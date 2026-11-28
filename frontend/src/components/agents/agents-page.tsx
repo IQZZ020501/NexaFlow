@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { createUuid } from "@/lib/uuid"
 import { isStaleRunSnapshot } from "@/lib/run-state"
 import {
   includesAgentProcessDelta,
@@ -1279,7 +1280,7 @@ export function AgentsPage({
     let isCurrent = true
     const requestedConversationId = activeConversationIdRef.current
     if (!requestedConversationId) {
-      const conversationId = crypto.randomUUID()
+      const conversationId = createUuid()
       activeConversationIdRef.current = conversationId
       setRuns([])
       setIsRunsLoading(false)
@@ -1751,7 +1752,7 @@ export function AgentsPage({
     const input =
       previous?.content === content
         ? previous
-        : { input_id: crypto.randomUUID(), mode: "follow_up" as const, content }
+        : { input_id: createUuid(), mode: "follow_up" as const, content }
     sessionInputRef.current = input
     sessionInputBusyRef.current = true
     try {
@@ -1811,7 +1812,7 @@ export function AgentsPage({
     const conversationId =
       activeConversationIdRef.current ??
       initialConversationId ??
-      crypto.randomUUID()
+      createUuid()
     activeConversationIdRef.current = conversationId
     window.history.replaceState(
       null,
@@ -2164,7 +2165,7 @@ export function AgentsPage({
     historyMethod: "pushState" | "replaceState"
   ) {
     if (!selectedAgentId) return
-    const conversationId = crypto.randomUUID()
+    const conversationId = createUuid()
     activeConversationIdRef.current = conversationId
     askAbortController?.abort()
     setRuns([])

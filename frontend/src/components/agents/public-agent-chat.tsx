@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { createUuid } from "@/lib/uuid"
 import { useAutoFollowScroll } from "@/lib/use-auto-follow-scroll"
 import { PublicChatHistory as ConversationHistory } from "@/components/agents/public-chat-history"
 import {
@@ -2308,7 +2309,7 @@ export function PublicAgentChat({
     const input =
       previous?.content === content
         ? previous
-        : { input_id: crypto.randomUUID(), mode: "follow_up" as const, content }
+        : { input_id: createUuid(), mode: "follow_up" as const, content }
     sessionInputRef.current = input
     sessionInputBusyRef.current = true
     setSendError(null)

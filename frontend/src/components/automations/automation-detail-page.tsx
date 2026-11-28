@@ -42,6 +42,7 @@ import {
   type AutomationExecutionSummary,
 } from "@/lib/api/automations"
 import { getErrorMessage } from "@/lib/errors"
+import { createUuid } from "@/lib/uuid"
 
 export function AutomationDetailPage(props: {
   automationId?: string
@@ -243,7 +244,7 @@ function AutomationDetailContent({
         token,
         selectedWorkspaceId,
         automation.id,
-        (executeKey.current ??= crypto.randomUUID())
+        (executeKey.current ??= createUuid())
       )
       executeKey.current = null
       setExecutionDetail(created)
