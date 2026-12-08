@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -950,6 +951,173 @@ def assert_session_input_api_isolation():
             )
 
 
+async def assert_compaction_checkpoint_resume_and_result_readback():
+    from app.domain.agents.runtime import deserialize_agent_state
+    from app.domain.agents.runtime.context import MEMORY_FIELDS
+
+    full_payload = ("ROW_DATA_" * 350) + "EXACT_TAIL_TOKEN_987"
+    assert len(full_payload) > 3000
+    preview_payload = {
+        "stdout": full_payload[:2000],
+        "stderr": "",
+        "exit_code": 0,
+        "truncated": True,
+        "full_result_available": True,
+        "result_id": "res-full-1",
+        "total_characters": len(full_payload),
+        "artifacts": [
+            {
+                "artifact_id": "art-doc-1",
+                "filename": "report.md",
+                "relative_path": "report.md",
+                "content_hash": "hash-abc",
+                "previous_artifact_id": None,
+                "download_url": "/download/art-doc-1",
+            }
+        ],
+    }
+
+    async def large_tool(_raw: str) -> AgentToolResult:
+        return AgentToolResult(
+            content=json.dumps(preview_payload, ensure_ascii=False),
+            summary="Large result produced.",
+            output=preview_payload,
+        )
+
+    async def read_result(result_id: str, offset: int, limit: int) -> AgentToolResult:
+        assert result_id == "res-full-1"
+        chunk = full_payload[offset : offset + limit]
+        page = {
+            "result_id": result_id,
+            "offset": offset,
+            "next_offset": offset + len(chunk) if offset + len(chunk) < len(full_payload) else None,
+            "total_characters": len(full_payload),
+            "content": chunk,
+        }
+        return AgentToolResult(
+            content=json.dumps(page, ensure_ascii=False),
+            summary="Stored Tool result read.",
+            output=page,
+        )
+
+    tool = create_agent_tool(
+        name="large_tool",
+        description="Produce large output",
+        parameters={"type": "object", "properties": {}, "additionalProperties": False},
+        execute=large_tool,
+        kind="builtin",
+    )
+    registry = CapabilityRegistry(
+        ExtensionRuntime([AgentExtension("large", "1", (tool,))]),
+        [],
+        result_reader=read_result,
+    )
+
+    class CompactionAwareModel:
+        def __init__(self, responses: list[AIMessage]) -> None:
+            self.responses = list(responses)
+            self.requests: list[list] = []
+            self.compaction_requests: list[list] = []
+
+        def bind_tools(self, *_args, **_kwargs):
+            return self
+
+        async def ainvoke(self, messages):
+            if messages and "Extract durable memory" in str(messages[0].content):
+                self.compaction_requests.append(list(messages))
+                return AIMessage(
+                    content=json.dumps(
+                        {
+                            **{key: [] for key in MEMORY_FIELDS},
+                            "goals": ["Verify exact tail"],
+                            "files": ["report.md"],
+                            "important_results": ["result_id: res-full-1"],
+                        }
+                    ),
+                    usage_metadata={"input_tokens": 20, "output_tokens": 10, "total_tokens": 30},
+                )
+            self.requests.append(list(messages))
+            return self.responses.pop(0)
+
+    deadline = datetime.now(UTC) + timedelta(seconds=600)
+    checkpoints: list[dict] = []
+
+    async def save_checkpoint(state, _phase):
+        checkpoints.append(json.loads(json.dumps(state)))
+
+    model = CompactionAwareModel(
+        [
+            call("large_tool", {}, "call-large-1"),
+            answer_message("Initial draft complete. " + "d" * 4000),
+        ]
+    )
+    manager = AgentContextManager(model, 16384)
+    first_result = await run_agent(
+        model,
+        [{"role": "user", "content": "Run large_tool and draft report. " + "q" * 1200}],
+        [],
+        session=AgentSession(registry, manager),
+        on_checkpoint=save_checkpoint,
+        max_turns=8,
+        max_tool_calls=8,
+        execution_deadline_at=deadline,
+    )
+    assert first_result.content.startswith("Initial draft complete.")
+    assert "res-full-1" in first_result.harness["exact_references"]["results"]
+    assert "art-doc-1" in first_result.harness["exact_references"]["artifacts"]
+
+    follow_ups = [
+        {"id": 1, "input_id": "verify-tail", "mode": "follow_up", "content": "Check exact tail of res-full-1. " + "f" * 1200}
+    ]
+
+    async def input_source(consumed):
+        return [item for item in follow_ups if item["id"] not in consumed]
+
+    resumed_model = CompactionAwareModel(
+        [
+            call(
+                "read_tool_result",
+                {"result_id": "res-full-1", "offset": len(full_payload) - 100, "limit": 200},
+                "call-read-tail",
+            ),
+            answer_message("Verified: EXACT_TAIL_TOKEN_987"),
+        ]
+    )
+    resumed_registry = CapabilityRegistry(
+        ExtensionRuntime([AgentExtension("large", "1", (tool,))]),
+        [],
+        result_reader=read_result,
+    )
+    resumed_session = AgentSession(
+        resumed_registry,
+        AgentContextManager(resumed_model, 16384),
+        input_source=input_source,
+    )
+    resumed = await run_agent(
+        resumed_model,
+        [{"role": "user", "content": "Ignored on resume"}],
+        [],
+        checkpoint=checkpoints[-1],
+        session=resumed_session,
+        max_turns=8,
+        max_tool_calls=8,
+        execution_deadline_at=deadline,
+    )
+    assert resumed.content == "Verified: EXACT_TAIL_TOKEN_987"
+    assert resumed.harness["compaction_count"] >= 1
+    assert "res-full-1" in resumed.harness["exact_references"]["results"]
+    assert "art-doc-1" in resumed.harness["exact_references"]["artifacts"]
+    assert "3/8" in resumed_model.requests[0][-1].content
+    assert "1/8" in resumed_model.requests[0][-1].content
+    assert "4/8" in resumed_model.requests[1][-1].content
+    assert "2/8" in resumed_model.requests[1][-1].content
+    assert "EXACT_TAIL_TOKEN_987" in str(resumed_model.requests[1])
+    assert "Execution deadline" in resumed_model.requests[0][-1].content
+    restored_state = deserialize_agent_state(checkpoints[-1])
+    assert restored_state["turn"] == 2
+    assert restored_state["tool_call_count"] == 1
+
+
 def main():
     from tests.agents.mcp_approval import assert_mcp_conversation_approval
 
@@ -971,6 +1139,7 @@ def main():
     assert_implicit_shell_agent_run()
     asyncio.run(assert_follow_up_queue())
     asyncio.run(assert_context_compaction_and_hooks())
+    asyncio.run(assert_compaction_checkpoint_resume_and_result_readback())
     asyncio.run(assert_durable_input_finalization())
     assert_session_input_api_isolation()
     print("AGENT_HARNESS_OK")

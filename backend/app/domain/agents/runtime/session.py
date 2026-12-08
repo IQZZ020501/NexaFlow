@@ -7,7 +7,11 @@ from langchain_core.messages import HumanMessage
 
 from app.domain.agents.runtime.callbacks import CompactionProgressHandler
 from app.domain.agents.runtime.capabilities import CATALOG_MARKER, CapabilityRegistry
-from app.domain.agents.runtime.context import AgentContextManager
+from app.domain.agents.runtime.context import (
+    PERSONAL_CONTEXT_MARKER,
+    AgentContextManager,
+    context_budget,
+)
 from app.domain.agents.runtime.references import (
     REFERENCE_MARKER,
     collect_references,
@@ -17,7 +21,6 @@ from app.domain.agents.runtime.state import AgentState
 from app.domain.agents.runtime.usage import merge_usage
 
 SessionInputSource = Callable[[list[int]], Awaitable[list[dict[str, Any]]]]
-PERSONAL_CONTEXT_MARKER = "nexaflow_personal_context"
 
 
 class AgentSession:
@@ -123,10 +126,19 @@ class AgentSession:
                     content=personal,
                     additional_kwargs={PERSONAL_CONTEXT_MARKER: True},
                 )
-                if self.context is None or self.context.tokens(
-                    [*messages, personal_message], self.capabilities.tools
-                ) <= int(self.context.context_window * 0.8) - min(
-                    4096, self.context.context_window // 4
+                budget = (
+                    getattr(self.context, "budget", None)
+                    if self.context is not None
+                    else None
+                )
+                if budget is None and self.context is not None:
+                    budget = context_budget(self.context.context_window)
+                if self.context is None or (
+                    budget is not None
+                    and self.context.tokens(
+                        [*messages, personal_message], self.capabilities.tools
+                    )
+                    <= budget
                 ):
                     messages.append(personal_message)
         return {**state, "messages": messages, "model_usage": usage, "harness": harness}

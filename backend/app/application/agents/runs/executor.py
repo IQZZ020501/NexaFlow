@@ -543,7 +543,10 @@ async def _execute_claimed_agent_run(
         )
         for snapshot in scope.tool_snapshots
     )
-    from app.application.agents.runs.memory import _configured_context_window
+    from app.application.agents.runs.memory import (
+        _configured_context_window,
+        _summary_options,
+    )
     from app.application.agents.runs.service import (
         execution_messages,
     )
@@ -607,10 +610,13 @@ async def _execute_claimed_agent_run(
         async with get_session_factory()() as db:
             return await memory_context(db, run, query)
 
+    context_window = _configured_context_window(scope.model, chat_model)
     session = AgentSession(
         registry,
         AgentContextManager(
-            chat_model, _configured_context_window(scope.model, chat_model)
+            chat_model,
+            context_window,
+            summary_options=_summary_options(scope.model, context_window),
         ),
         session_inputs,
         reference_source,

@@ -17,42 +17,81 @@ def collect_references(harness: dict[str, Any], events: list[dict[str, Any]]) ->
     results = dict(previous.get("results", {}))
     for event in events:
         output = event.get("output")
-        if event.get("status") != "succeeded" or not isinstance(output, dict):
+        if isinstance(output, str):
+            try:
+                parsed = json.loads(output)
+            except (TypeError, ValueError):
+                parsed = None
+            if isinstance(parsed, dict):
+                output = parsed
+        if not isinstance(output, dict):
             continue
-        files = (
-            [output, *output.get("artifacts", []), *(output.get("project_conflicts", []) if isinstance(output.get("project_conflicts", []), list) else [])]
-            if isinstance(output.get("artifacts", []), list)
-            else [output]
+        status = event.get("status")
+        if status == "succeeded":
+            files = (
+                [
+                    output,
+                    *output.get("artifacts", []),
+                    *(
+                        output.get("project_conflicts", [])
+                        if isinstance(output.get("project_conflicts", []), list)
+                        else []
+                    ),
+                ]
+                if isinstance(output.get("artifacts", []), list)
+                else [output]
+            )
+            for item in files:
+                if not isinstance(item, dict) or not isinstance(
+                    item.get("artifact_id"), str
+                ):
+                    continue
+                artifacts[item["artifact_id"]] = {
+                    key: item[key]
+                    for key in (
+                        "artifact_id",
+                        "filename",
+                        "relative_path",
+                        "content_hash",
+                        "previous_artifact_id",
+                        "run_id",
+                    )
+                    if key in item
+                } | {"call_id": event.get("call_id")}
+                if previous.get("source_run_id"):
+                    artifacts[item["artifact_id"]].setdefault(
+                        "run_id", previous["source_run_id"]
+                    )
+        has_retained_result = status == "succeeded" or (
+            status == "failed"
+            and (
+                output.get("full_result_available") is True
+                or (
+                    isinstance(output.get("_meta"), dict)
+                    and output["_meta"].get("nexaflow/full_result_available") is True
+                )
+            )
         )
-        for item in files:
-            if not isinstance(item, dict) or not isinstance(
-                item.get("artifact_id"), str
-            ):
-                continue
-            artifacts[item["artifact_id"]] = {
-                key: item[key]
-                for key in (
-                    "artifact_id",
-                    "filename",
-                    "relative_path",
-                    "content_hash",
-                    "previous_artifact_id",
-                    "run_id",
-                )
-                if key in item
-            } | {"call_id": event.get("call_id")}
-            if previous.get("source_run_id"):
-                artifacts[item["artifact_id"]].setdefault(
-                    "run_id", previous["source_run_id"]
-                )
-        if isinstance(output.get("result_id"), str):
-            results[output["result_id"]] = {
+        if has_retained_result and isinstance(output.get("result_id"), str):
+            entry: dict[str, Any] = {
                 key: output[key]
                 for key in ("result_id", "total_characters", "offset", "next_offset")
                 if key in output
             } | {"call_id": event.get("call_id")}
-            if previous.get("source_run_id"):
-                results[output["result_id"]]["run_id"] = previous["source_run_id"]
+            if status == "failed":
+                entry["is_error"] = True
+            if (
+                event.get("tool_name") == "read_conversation_history"
+                and isinstance(event.get("input"), dict)
+                and isinstance(event["input"].get("run_id"), str)
+                and event["input"]["run_id"]
+            ):
+                entry["run_id"] = event["input"]["run_id"]
+            elif isinstance(output.get("run_id"), str) and output["run_id"]:
+                entry["run_id"] = output["run_id"]
+            elif previous.get("source_run_id"):
+                entry.setdefault("run_id", previous["source_run_id"])
+            results[output["result_id"]] = entry
     return {
         "schema_version": 1,
         "source_run_id": previous.get("source_run_id"),
