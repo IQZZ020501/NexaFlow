@@ -9,6 +9,7 @@ from redis.exceptions import RedisError
 from app.infra.config.settings import Settings
 from app.infra.observability.errors import log_error
 from app.infra.observability.logger import get_logger
+from app.infra.redis_pool import pooled_redis
 
 logger = get_logger("agent_live_stream")
 
@@ -27,12 +28,7 @@ def live_stream_key(run_id: str) -> str:
 
 
 def _redis_client(settings: Settings) -> Redis:
-    return Redis.from_url(
-        settings.celery_broker_url,
-        decode_responses=True,
-        socket_connect_timeout=1,
-        socket_timeout=1,
-    )
+    return pooled_redis(settings.celery_broker_url)
 
 
 class AgentLiveStreamPublisher:

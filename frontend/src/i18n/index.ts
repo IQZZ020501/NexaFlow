@@ -14,15 +14,23 @@ export const languageOptions: Array<{
 ]
 
 import { zhHans } from "./zh-hans"
-import { zhHant } from "./zh-hant"
-import { en } from "./en"
 import type { TranslationKey } from "./zh-hans"
 
-const translations = {
-  "zh-Hans": zhHans,
-  "zh-Hant": zhHant,
-  en,
-} satisfies Record<Language, Record<TranslationKey, string>>
+export type Dictionary = Record<TranslationKey, string>
+
+const translations: Partial<Record<Language, Promise<Dictionary>>> = {}
+
+export function loadDictionary(language: Language): Promise<Dictionary> {
+  if (language === DEFAULT_LANGUAGE) return Promise.resolve(zhHans)
+  return (translations[language] ??= (
+    language === "en"
+      ? import("./en").then((module) => module.en)
+      : import("./zh-hant").then((module) => module.zhHant)
+  ).catch((error: unknown) => {
+    delete translations[language]
+    throw error
+  }))
+}
 
 export const languageLocales: Record<Language, string> = {
   "zh-Hans": "zh-CN",
@@ -47,11 +55,11 @@ export function isLanguage(value: string | null): value is Language {
  * @returns The translated message, falling back to Simplified Chinese or the translation key when necessary.
  */
 export function translate(
-  language: Language,
+  dictionary: Dictionary,
   key: TranslationKey,
   values?: Record<string, string | number>
 ) {
-  const message = translations[language][key] ?? zhHans[key] ?? key
+  const message = dictionary[key] ?? zhHans[key] ?? key
 
   if (!values) {
     return message
@@ -65,4 +73,4 @@ export function translate(
 }
 
 export type { TranslationKey, TFunction } from "./zh-hans"
-export { zhHans, zhHant, en }
+export { zhHans }

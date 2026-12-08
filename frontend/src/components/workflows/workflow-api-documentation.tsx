@@ -29,15 +29,14 @@ export function WorkflowApiDocumentation({
   workflowId: string
 }) {
   const { t } = useLanguage()
-  const { token, isSessionRestored } = useSession()
+  const { getToken, isAuthenticated, isSessionRestored } = useSession()
+  const token = isAuthenticated ? getToken : null
   const [key, setKey] = React.useState("")
   const [visible, setVisible] = React.useState(false)
   const [loading, setLoading] = React.useState(false)
   const [documentation, setDocumentation] =
     React.useState<Documentation | null>(null)
-  const [checkedSessionToken, setCheckedSessionToken] = React.useState<
-    string | null
-  >(null)
+  const [checkedSessionToken, setCheckedSessionToken] = React.useState<typeof token>(null)
   const [error, setError] = React.useState<string | null>(null)
 
   React.useEffect(() => {
@@ -57,7 +56,7 @@ export function WorkflowApiDocumentation({
       })
       .catch(() => undefined)
       .finally(() => {
-        if (isCurrent) setCheckedSessionToken(token)
+        if (isCurrent) setCheckedSessionToken(() => token)
       })
 
     return () => {

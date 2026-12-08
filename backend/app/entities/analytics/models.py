@@ -1,6 +1,5 @@
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Any
+from datetime import date, datetime
 
 
 @dataclass(frozen=True)
@@ -11,29 +10,71 @@ class WorkspaceAnalyticsCounts:
 
 
 @dataclass(frozen=True)
-class WorkspaceAnalyticsTeamMember:
-    team_id: str = ""
-    team_name: str = ""
-    user_id: str = ""
+class WorkspaceAnalyticsPeriodUsage:
+    active_users: int
+    runs: int
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+    unreported_runs: int
+    succeeded: int
+    terminal: int
+    average_duration_ms: float | None
 
 
 @dataclass(frozen=True)
-class WorkspaceAnalyticsRun:
-    id: str = ""
-    agent_id: str = ""
-    application_name: str = ""
-    app_type: str = "agent"
-    requested_by_user_id: str | None = None
-    requester_username: str | None = None
-    requester_name: str | None = None
-    access_source: str = "console"
-    status: str = "queued"
-    goal: str = ""
-    model_usage: dict[str, Any] = field(default_factory=dict)
-    workflow_token_usage: int | None = None
-    started_at: datetime | None = None
-    finished_at: datetime | None = None
-    created_at: datetime | None = None
+class WorkspaceAnalyticsTimeBucket:
+    day: date
+    hour: int
+    runs: int
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+
+
+@dataclass(frozen=True)
+class WorkspaceAnalyticsMemberDay:
+    day: date
+    user_id: str
+    name: str
+    runs: int
+    total_tokens: int
+
+
+@dataclass(frozen=True)
+class WorkspaceAnalyticsApplicationUsage:
+    application_id: str
+    name: str
+    app_type: str
+    runs: int
+    total_tokens: int
+    succeeded: int
+    terminal: int
+
+
+@dataclass(frozen=True)
+class WorkspaceAnalyticsTeamUsage:
+    team_id: str
+    name: str
+    runs: int
+    peak_daily_runs: int
+
+
+@dataclass(frozen=True)
+class WorkspaceAnalyticsRunBreakdown:
+    app_type: str
+    access_source: str
+    status: str
+    runs: int
+    total_tokens: int
+
+
+@dataclass(frozen=True)
+class WorkspaceAnalyticsQuestionGroup:
+    goal: str
+    count: int
+    latest_at: datetime
+    latest_id: str
 
 
 @dataclass(frozen=True)
@@ -75,18 +116,15 @@ class WorkspaceAnalyticsInventory:
 
 
 @dataclass(frozen=True)
-class WorkspaceAnalyticsToolCall:
-    id: str = ""
-    tool_id: str = ""
-    tool_name: str = ""
-    tool_kind: str = ""
-    status: str = ""
-    approved: bool = False
-    created_at: datetime | None = None
-
-
-@dataclass(frozen=True)
 class WorkspaceAnalyticsToolCallSummary:
     total: int = 0
     succeeded: int = 0
     failed: int = 0
+    approved: int = 0
+
+
+@dataclass(frozen=True)
+class WorkspaceAnalyticsToolUsage(WorkspaceAnalyticsToolCallSummary):
+    tool_id: str = ""
+    name: str = ""
+    kind: str = ""

@@ -11,7 +11,7 @@ import dataclasses
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 from types import SimpleNamespace
@@ -998,34 +998,18 @@ async def exercise_repository_bindings(
         assert await agent_repository.list_binding_map(db, [agent_id]) == {
             agent_id: []
         }
-        assert await agent_repository.list_mcp_binding_map(db, []) == {}
-        assert await agent_repository.list_mcp_binding_map(db, [agent_id]) == {
-            agent_id: []
-        }
 
         agent = Agent(id=agent_id, workspace_id=workspace_id)
         await agent_repository.replace_bindings(db, agent, [kb_id])
-        await agent_repository.replace_mcp_bindings(
-            db,
-            agent,
-            [{"server_id": mcp_server_id, "tool_name": "lookup_release"}],
-        )
         await db.commit()
         assert await agent_repository.list_binding_map(db, [agent_id]) == {
             agent_id: [kb_id]
         }
-        assert await agent_repository.list_mcp_binding_map(db, [agent_id]) == {
-            agent_id: [{"server_id": mcp_server_id, "tool_name": "lookup_release"}]
-        }
 
         # replace again (delete + re-add path)
         await agent_repository.replace_bindings(db, agent, [])
-        await agent_repository.replace_mcp_bindings(db, agent, [])
         await db.commit()
         assert await agent_repository.list_binding_map(db, [agent_id]) == {
-            agent_id: []
-        }
-        assert await agent_repository.list_mcp_binding_map(db, [agent_id]) == {
             agent_id: []
         }
 
@@ -1164,16 +1148,18 @@ async def exercise_repository_runs(
         )
         assert total == 2
         assert len(stats) == 2
-        monitoring = await agent_repository.list_agent_monitoring_rows(
-            db, workspace_id, agent_id, now - timedelta(hours=1)
+        monitoring, daily = await agent_repository.get_agent_monitoring_totals(
+            db, workspace_id, agent_id, now - timedelta(hours=1), now + timedelta(hours=1)
         )
-        assert len(monitoring) == 6
-        assert (
-            await agent_repository.list_agent_monitoring_rows(
-                db, workspace_id, agent_id, now + timedelta(hours=1)
-            )
-            == []
+        assert monitoring.runs == 6
+        assert monitoring.active_users == 2
+        assert monitoring.conversations == 4
+        assert sum(point.runs for point in daily.values()) == 6
+        empty, days = await agent_repository.get_agent_monitoring_totals(
+            db, workspace_id, agent_id, now + timedelta(hours=1), now + timedelta(hours=2)
         )
+        assert empty.runs == 0
+        assert days == {}
         conversations = await agent_repository.list_consumer_conversations(
             db, agent_id, "console", admin_id
         )
@@ -1547,11 +1533,11 @@ async def exercise_repository_runs(
         )
         assert event.id is not None
         answer_started_at = event.event["event"]["created_at"]
-        assert answer_started_at == event.created_at.isoformat()
+        assert datetime.fromisoformat(answer_started_at).astimezone(UTC) == event.created_at.replace(tzinfo=UTC)
         await db.commit()
         events = await agent_repository.list_agent_run_events(db, r3.id)
         assert len(events) == 1
-        projected = await agent_repository.get_agent_run_by_id(db, r3.id)
+        projected = await agent_repository.get_agent_run_by_id(db, r3.id, include_events=True)
         assert projected is not None
         assert projected.events[0]["created_at"] == answer_started_at
         after = await agent_repository.list_agent_run_events(
@@ -1792,11 +1778,6 @@ async def exercise_repository_graph_deletion(
                 created_by_user_id=admin_id,
             ),
         )
-        await agent_repository.replace_mcp_bindings(
-            db,
-            Agent(id=agent_id, workspace_id=workspace_id),
-            [{"server_id": mcp_id, "tool_name": "lookup_release"}],
-        )
         await agent_repository.replace_bindings(
             db, Agent(id=agent_id, workspace_id=workspace_id), [kb_id]
         )
@@ -1815,9 +1796,6 @@ async def exercise_repository_graph_deletion(
             is None
         )
         assert await agent_repository.list_binding_map(db, [agent_id]) == {
-            agent_id: []
-        }
-        assert await agent_repository.list_mcp_binding_map(db, [agent_id]) == {
             agent_id: []
         }
 

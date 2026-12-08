@@ -1,3 +1,4 @@
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import { Badge } from "@/components/ui/badge"
 import { useLanguage } from "@/contexts/language-provider"
@@ -27,7 +28,7 @@ function AssetImage({
   documentId,
   asset,
 }: {
-  token: string
+  token: AccessToken
   workspaceId: string
   knowledgeBaseId: string
   documentId: string
@@ -36,12 +37,20 @@ function AssetImage({
   const { t } = useLanguage()
   const [objectUrl, setObjectUrl] = React.useState<string | null>(null)
   const [failed, setFailed] = React.useState(false)
+  const tokenRef = React.useRef(token)
+  const hasToken = Boolean(token)
+
+  React.useLayoutEffect(() => {
+    tokenRef.current = token
+  }, [token])
 
   React.useEffect(() => {
+    const currentToken = tokenRef.current
+    if (!hasToken || !currentToken) return
     let cancelled = false
     let createdUrl: string | null = null
     loadKnowledgeAsset(
-      token,
+      currentToken,
       workspaceId,
       knowledgeBaseId,
       documentId,
@@ -65,7 +74,7 @@ function AssetImage({
         URL.revokeObjectURL(createdUrl)
       }
     }
-  }, [asset.id, documentId, knowledgeBaseId, token, workspaceId])
+  }, [asset.id, documentId, hasToken, knowledgeBaseId, workspaceId])
 
   if (failed) {
     return (
@@ -144,7 +153,7 @@ export function ChunkPreviewList({
 }: {
   chunks: KnowledgeDocumentChunk[]
   fileName: string
-  token: string
+  token: AccessToken
   workspaceId: string
   knowledgeBaseId: string
 }) {

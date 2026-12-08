@@ -351,14 +351,13 @@ async def _workflow_has_unpublished_changes(db: AsyncSession, agent: Agent) -> b
     knowledge_base_ids = (await agent_repository.list_binding_map(db, [agent.id]))[
         agent.id
     ]
-    mcp_tools = (await agent_repository.list_mcp_binding_map(db, [agent.id]))[agent.id]
     graph_hashes = (
         await workflow_repository.map_graph_hashes(db, agent.workspace_id, [agent.id])
     )[agent.id]
     return _workflow_publication_differs(
         agent,
         knowledge_base_ids,
-        mcp_tools,
+        [],
         graph_hashes,
     )
 

@@ -1,5 +1,6 @@
 "use client"
 
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import { LoaderCircleIcon, TargetIcon } from "lucide-react"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
@@ -27,7 +28,7 @@ import type { TFunction, TranslationKey } from "@/i18n"
 import { MarkdownContent } from "@/components/knowledge/markdown-content"
 
 type KnowledgeHitTestProps = {
-  token: string
+  token: AccessToken
   workspaceId: string
   knowledgeBaseId: string
   reportError: (error: unknown) => void

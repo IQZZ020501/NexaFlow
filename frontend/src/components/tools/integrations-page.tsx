@@ -1,5 +1,6 @@
 "use client"
 
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import Image from "next/image"
 import { CheckIcon, LoaderCircleIcon, SearchIcon } from "lucide-react"
@@ -45,7 +46,8 @@ type DeviceAuthorization = IntegrationAuthorization & {
 }
 
 export function IntegrationsPage() {
-  const { token, me, selectedWorkspaceId } = useSession()
+  const { getToken, isAuthenticated, me, selectedWorkspaceId } = useSession()
+  const token = isAuthenticated ? getToken : null
   if (!token || !me || !selectedWorkspaceId) return null
   return (
     <IntegrationsCatalog
@@ -60,7 +62,7 @@ export function IntegrationsCatalog({
   token,
   workspaceId,
 }: {
-  token: string
+  token: AccessToken
   workspaceId: string
 }) {
   const { t } = useLanguage()

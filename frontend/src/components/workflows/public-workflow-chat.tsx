@@ -492,7 +492,8 @@ export function PublicWorkflowChat({
 }) {
   const { language, t } = useLanguage()
   const [confirm, confirmDialog] = useConfirmDialog()
-  const { token, isSessionRestored, notify } = useSession()
+  const { getToken, isAuthenticated, isSessionRestored, notify } = useSession()
+  const token = isAuthenticated ? getToken : null
   const viewportStyle = useVisualViewportShellStyle()
   const [profile, setProfile] = React.useState<PublicWorkflowProfile | null>(
     null
@@ -696,28 +697,33 @@ export function PublicWorkflowChat({
         `/chat/${workflowId}?conversation_id=${encodeURIComponent(nextConversationId)}`
       )
       if (!["succeeded", "failed", "cancelled"].includes(run.status)) {
+        streamRef.current?.abort()
         const controller = new AbortController()
         streamRef.current = controller
-        await observePublicWorkflowRun(
-          workflowId,
-          token,
-          run.id,
-          (streamEvent) => {
-            setRuns((current) => updateRun(current, run.id, streamEvent))
-            if (
-              streamEvent.type === "complete" &&
-              streamEvent.run.status === "succeeded" &&
-              profile.interaction_config.tts_type === "BROWSER"
-            ) {
-              speakBrowserText(
-                workflowSpeechText(streamEvent.run.outputs),
-                language
-              )
-            }
-          },
-          controller.signal
-        )
-        if (streamRef.current === controller) streamRef.current = null
+        try {
+          await observePublicWorkflowRun(
+            workflowId,
+            token,
+            run.id,
+            (streamEvent) => {
+              if (streamRef.current !== controller) return
+              setRuns((current) => updateRun(current, run.id, streamEvent))
+              if (
+                streamEvent.type === "complete" &&
+                streamEvent.run.status === "succeeded" &&
+                profile.interaction_config.tts_type === "BROWSER"
+              ) {
+                speakBrowserText(
+                  workflowSpeechText(streamEvent.run.outputs),
+                  language
+                )
+              }
+            },
+            controller.signal
+          )
+        } finally {
+          if (streamRef.current === controller) streamRef.current = null
+        }
       } else if (
         run.status === "succeeded" &&
         profile.interaction_config.tts_type === "BROWSER"
@@ -841,6 +847,7 @@ export function PublicWorkflowChat({
     if (!token || resolvingCallId) return
     setResolvingCallId(`${run.id}:${callId}`)
     setError(null)
+    let activeController: AbortController | null = null
     try {
       const resumed = await resolvePublicWorkflowToolApproval(
         workflowId,
@@ -856,13 +863,18 @@ export function PublicWorkflowChat({
       )
       if (resumed.status !== "awaiting_approval") {
         setRunning(true)
+        streamRef.current?.abort()
         const controller = new AbortController()
+        activeController = controller
         streamRef.current = controller
         await observePublicWorkflowRun(
           workflowId,
           token,
           run.id,
-          (event) => setRuns((current) => updateRun(current, run.id, event)),
+          (event) => {
+            if (streamRef.current !== controller) return
+            setRuns((current) => updateRun(current, run.id, event))
+          },
           controller.signal
         )
       }
@@ -870,6 +882,9 @@ export function PublicWorkflowChat({
       if (!(reason instanceof DOMException && reason.name === "AbortError"))
         setError(getErrorMessage(reason, t))
     } finally {
+      if (activeController && streamRef.current === activeController) {
+        streamRef.current = null
+      }
       setResolvingCallId(null)
       setRunning(false)
     }
@@ -883,6 +898,7 @@ export function PublicWorkflowChat({
     setSubmittingFormRunId(run.id)
     setRunning(true)
     setError(null)
+    let activeController: AbortController | null = null
     try {
       const resumed = await submitPublicWorkflowForm(
         workflowId,
@@ -896,13 +912,16 @@ export function PublicWorkflowChat({
           item.id === run.id ? { ...resumed, progress: item.progress } : item
         )
       )
+      streamRef.current?.abort()
       const controller = new AbortController()
+      activeController = controller
       streamRef.current = controller
       await observePublicWorkflowRun(
         workflowId,
         token,
         run.id,
         (streamEvent) => {
+          if (streamRef.current !== controller) return
           setRuns((current) => updateRun(current, run.id, streamEvent))
           if (
             streamEvent.type === "complete" &&
@@ -924,7 +943,9 @@ export function PublicWorkflowChat({
         setError(getErrorMessage(reason, t))
       }
     } finally {
-      if (streamRef.current) streamRef.current = null
+      if (activeController && streamRef.current === activeController) {
+        streamRef.current = null
+      }
       setSubmittingFormRunId(null)
       setRunning(false)
     }

@@ -11,14 +11,19 @@ bun run dev
 
 开发服务器默认监听 <http://localhost:3000>，并将 `/api`、`/health`、`/docs` 和 `/openapi.json` 转发到 `http://127.0.0.1:8000`。如需使用其他后端地址，设置 `NEXAFLOW_API_PROXY`。
 
+开发模式自动允许本机网卡的 IPv4／IPv6 地址，以及 `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16` 内网地址，无需逐个维护 IP。网卡地址在启动时读取，新增或变更后需重启开发服务器；使用自定义域名访问时，仍需在 `next.config.ts` 的 `allowedDevOrigins` 中添加该域名。此配置不影响生产模式。
+
 ## 常用检查
 
 ```bash
 bun run typecheck
 bun run lint
+bun run test:proxy
 bun test --parallel
 bun run build
 ```
+
+浏览器验证使用 `bunx playwright install chromium` 和 `bun run test:e2e`。测试启动临时 SQLite API 与 Next.js，默认使用本机 Redis 的 15 号库，可通过 `NEXAFLOW_E2E_REDIS_URL` 覆盖。
 
 ## 目录约定
 

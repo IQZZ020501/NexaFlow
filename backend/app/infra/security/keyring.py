@@ -74,9 +74,8 @@ async def initialize_secret_keys(
 ) -> dict[str, str]:
     """Create missing deployment keys and cache the authoritative values.
 
-    Both the API and the Worker call this once at startup. The API keeps the
-    values in process; the Worker exports them to the Celery process so a
-    generated key is never lost with the resolving process.
+    The API loads these values at startup and each Celery task process resolves
+    them before running its first task. The values stay in the process cache.
     """
     factory = session_factory or get_session_factory()
     async with factory() as db:

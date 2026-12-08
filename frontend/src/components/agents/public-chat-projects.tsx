@@ -1,5 +1,6 @@
 "use client"
 
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import {
   DownloadIcon,
@@ -40,7 +41,7 @@ import {
 
 export function usePublicChatProjects(
   agentId: string,
-  token: string | null,
+  token: AccessToken | null,
   ready: boolean
 ) {
   const [state, setState] = React.useState({
@@ -112,7 +113,7 @@ export function CreateChatProjectDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
   agentId: string
-  token: string
+  token: AccessToken
   onCreated: (project: ChatProject) => void
 }) {
   const { t } = useLanguage()
@@ -215,7 +216,7 @@ export function EditChatProjectDialog({
 }: {
   project: ChatProject
   agentId: string
-  token: string
+  token: AccessToken
   onClose: () => void
   onSave: (project: ChatProject) => Promise<void>
   onReturnFocus: () => void

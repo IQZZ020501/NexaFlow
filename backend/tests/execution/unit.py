@@ -700,7 +700,7 @@ async def assert_capacity_bounds_live_sandboxes():
     scope = execution_scope.set(ExecutionScope("tenant-a", "call-1", "run-capacity"))
     try:
         with (
-            patch.object(capacity, "Redis", FakeRedis),
+            patch.object(capacity, "pooled_redis", FakeRedis.from_url),
             patch.object(capacity, "ACQUIRE_WAIT_SECONDS", 0),
             patch.object(
                 adapter.Sandbox, "create", AsyncMock(side_effect=[held, spare])
@@ -1090,8 +1090,10 @@ async def assert_execution_deadline_covers_pre_dispatch_waits():
     adapter.OpenSandboxExecution, "_fetch_policy", new=AsyncMock(return_value=policy_state())
 )
 async def assert_timed_out_session_cleanup_stays_pending():
+    finish_destroy = asyncio.Event()
+
     async def blocked():
-        await asyncio.Event().wait()
+        await finish_destroy.wait()
 
     guest = sandbox(run=AsyncMock(side_effect=TimeoutError("reply lost")))
     guest.id = "pending-cleanup"
@@ -1117,8 +1119,12 @@ async def assert_timed_out_session_cleanup_stays_pending():
                 raise AssertionError("An unconfirmed command became safe to retry")
         record = (await platform.store.for_run("pending-cleanup", "run-cleanup"))[0]
         assert record.state == "closing"
-        assert platform._capacity_slots[guest.id] == "pending-slot"
+        assert guest.id not in platform._capacity_slots
         platform.capacity.release.assert_not_awaited()
+        finish_destroy.set()
+        await asyncio.sleep(0)
+        platform.capacity.release.assert_awaited_once()
+        assert platform.capacity.release.await_args.args[0] == "pending-slot"
     finally:
         execution_scope.reset(scope)
 
@@ -1555,14 +1561,13 @@ def assert_private_server_configuration():
 
 def patch_policy(status):
     """Serve a fixed policy status to the adapter's policy reader."""
-    original_client = httpx.AsyncClient
     transport = httpx.MockTransport(
         lambda request: httpx.Response(200, json=status)
     )
     return patch.object(
-        adapter.httpx,
-        "AsyncClient",
-        side_effect=lambda **kwargs: original_client(transport=transport, **kwargs),
+        adapter,
+        "_sandbox_http_client",
+        return_value=httpx.AsyncClient(transport=transport),
     )
 
 
@@ -1572,7 +1577,6 @@ async def assert_network_enforcement():
         return_value=SimpleNamespace(headers={"OPENSANDBOX-EGRESS-AUTH": "test"})
     )
     valid = policy_status()
-    original_client = httpx.AsyncClient
     for status in (
         valid,
         {**valid, "enforcementMode": "dns"},
@@ -1588,14 +1592,7 @@ async def assert_network_enforcement():
             },
         },
     ):
-        transport = httpx.MockTransport(
-            lambda request: httpx.Response(200, json=status)
-        )
-        with patch.object(
-            adapter.httpx,
-            "AsyncClient",
-            side_effect=lambda **kwargs: original_client(transport=transport, **kwargs),
-        ):
+        with patch_policy(status):
             try:
                 await adapter.OpenSandboxExecution(
                     runtime_settings()

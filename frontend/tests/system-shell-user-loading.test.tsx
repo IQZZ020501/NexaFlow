@@ -253,7 +253,7 @@ test("does not reuse another account's loaded users", async () => {
   const view = renderPage(trackedShell(frames))
   await screen.findByText("Old account user")
   session.me.user = { ...session.me.user, id: "new-account" }
-  session.token = "new-account-token"
+  session.getToken = () => "new-account-token"
   frames.length = 0
   view.rerender(
     <LanguageProvider defaultLanguage="zh-Hans">

@@ -68,9 +68,15 @@ def parse_candidates(
     text: str, sources: list[str], *, automatic: bool, project_id: str
 ):
     """An exact quote and an eligible user source are mandatory for every edit."""
+    if not isinstance(text, str):
+        return []
+    text = text.strip()
+    fenced = re.fullmatch(r"```(?:json)?[^\S\n]*\n(.*?)\n```", text, re.I | re.S)
+    if fenced:
+        text = fenced.group(1)
     try:
         values = json.loads(text)
-    except (TypeError, ValueError):
+    except ValueError:
         return []
     if not isinstance(values, list):
         return []

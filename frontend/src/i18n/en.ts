@@ -2252,6 +2252,8 @@ export const en = {
   额外请求参数: "Extra request parameters",
   "以 JSON 对象传入模型接口参数；供应商扩展参数可放在 extra_body 中。":
     "Pass model API parameters as JSON; put provider extensions in extra_body.",
+  每分钟请求上限: "Requests per minute limit",
+  "每分钟 Token 上限": "Tokens per minute limit",
   "额外请求参数必须是有效的 JSON 对象。":
     "Extra request parameters must be a valid JSON object.",
   温度: "Temperature",

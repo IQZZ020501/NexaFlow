@@ -16,7 +16,8 @@ import {
   type AgentFormState,
 } from "@/components/agents/agents-page"
 import { LanguageProvider, useLanguage } from "@/contexts/language-provider"
-import { LANGUAGE_STORAGE_KEY, translate } from "@/i18n"
+import { translate } from "./helpers/translations"
+import { LANGUAGE_STORAGE_KEY } from "@/i18n"
 import type {
   Agent,
   AgentRun,
@@ -438,12 +439,18 @@ let routes: FetchCase[] = []
 const fetchStub = ((url: string, init?: RequestInit) =>
   fetchRouter(routes)(url, init)) as unknown as typeof fetch
 const originalFetch = globalThis.fetch
+const originalRandomUUID = Object.getOwnPropertyDescriptor(crypto, "randomUUID")
 beforeEach(() => {
   globalThis.fetch = fetchStub
 })
 afterEach(() => {
   cleanup()
   globalThis.fetch = originalFetch
+  if (originalRandomUUID) {
+    Object.defineProperty(crypto, "randomUUID", originalRandomUUID)
+  } else {
+    Reflect.deleteProperty(crypto, "randomUUID")
+  }
 })
 
 function resetNav() {
@@ -1291,9 +1298,9 @@ describe("AgentsPage create flow", () => {
           fireEvent.click(screen.getByRole("button", { name: switchLabel }))
         }
         fireEvent.click(
-          screen.getAllByRole("button", {
+          (await screen.findAllByRole("button", {
             name: translate(language, "新建应用"),
-          })[0]
+          }))[0]
         )
         fireEvent.click(
           screen.getByText(
@@ -1484,7 +1491,11 @@ describe("AgentsPage create flow", () => {
 })
 
 describe("AgentsPage detail view", () => {
-  test("starts a new preview conversation each time settings is entered", async () => {
+  test("starts preview conversations on settings entry without native randomUUID", async () => {
+    Object.defineProperty(crypto, "randomUUID", {
+      configurable: true,
+      value: undefined,
+    })
     const testWindow = window as typeof window & {
       happyDOM: { setURL: (url: string) => void }
     }
@@ -1537,7 +1548,11 @@ describe("AgentsPage detail view", () => {
     expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
   })
 
-  test("starts a fresh conversation without restoring the latest run", async () => {
+  test("starts a fresh conversation without native randomUUID or restoring the latest run", async () => {
+    Object.defineProperty(crypto, "randomUUID", {
+      configurable: true,
+      value: undefined,
+    })
     const testWindow = window as typeof window & {
       happyDOM: { setURL: (url: string) => void }
     }
@@ -3088,7 +3103,7 @@ describe("AgentsPage run flows", () => {
       ],
     })
 
-    const exchange = screen.getByText("First question").closest("article")!
+    const exchange = (await screen.findByText("First question")).closest("article")!
     const processes = within(exchange)
       .getAllByText("执行过程")
       .map((heading) => heading.closest("details")!)
@@ -3632,7 +3647,11 @@ describe("AgentsPage run flows", () => {
     )
   })
 
-  test("starts a new conversation and resets the preview", async () => {
+  test("starts a new conversation and resets the preview without native randomUUID", async () => {
+    Object.defineProperty(crypto, "randomUUID", {
+      configurable: true,
+      value: undefined,
+    })
     const testWindow = window as typeof window & {
       happyDOM: { setURL: (url: string) => void }
     }

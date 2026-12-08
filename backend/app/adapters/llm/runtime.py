@@ -57,6 +57,7 @@ from app.adapters.llm.network import (
     public_client,
     public_client_options,
     public_transport,
+    shared_public_transport,
 )
 from app.adapters.llm.response_limits import (
     MAX_PROBE_EVENTS,
@@ -575,7 +576,7 @@ def _ollama_public_options(credentials):
     if credentials.get(PUBLIC_ENDPOINT_CREDENTIAL) != "true":
         return {}
     probe = active_probe.get()
-    transport = public_transport()
+    transport = public_transport() if probe else shared_public_transport()
     if probe:
         probe.resources.callback(transport.close)
     return {
@@ -586,7 +587,7 @@ def _ollama_public_options(credentials):
             "follow_redirects": False,
         },
         "async_client_kwargs": {
-            "transport": public_transport(asynchronous=True),
+            "transport": shared_public_transport(asynchronous=True),
             "trust_env": False,
             "follow_redirects": False,
         },
@@ -924,11 +925,11 @@ def _test_model_connection(
     budget: ResponseBudget,
 ) -> dict[str, bool]:
     if model_type in {"LLM", "VISION"}:
-        output_limit = (
-            {"num_predict": 1}
-            if provider_type == "ollama"
-            else {"max_tokens": 1}
-        )
+        output_parameter = {
+            "ollama": "num_predict",
+            "google_genai": "max_output_tokens",
+        }.get(provider_type, "max_tokens")
+        output_limit = {output_parameter: 1}
 
         def chat(*, stream_usage: bool = False) -> Any:
             return build_chat_model(

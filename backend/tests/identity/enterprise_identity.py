@@ -420,7 +420,7 @@ def main() -> None:
     assert safe_next_path("/" + "a" * 2048) == "/app/apps"
     _raises(Exception, lambda: validate_connection_fields("unknown", "id", "tenant", None))
     _raises(Exception, lambda: validate_connection_fields("feishu", " ", "tenant", None))
-    validate_connection_fields("feishu", "client", None, None)
+    _raises(Exception, lambda: validate_connection_fields("feishu", "client", None, None))
     _raises(Exception, lambda: validate_connection_fields("dingtalk", "client", None, None))
     _raises(Exception, lambda: validate_connection_fields("wecom", "id", "tenant", None))
 
@@ -775,6 +775,12 @@ def main() -> None:
         headers = auth_headers(admin_token)
         base = f"/api/v1/admin/enterprise-identity/workspaces/{workspace_id}"
 
+        missing_tenant = client.put(
+            f"{base}/connections/feishu",
+            headers=headers,
+            json={"name": "Feishu", "client_id": "cli_test", "client_secret": "secret"},
+        )
+        assert missing_tenant.status_code == 422, missing_tenant.text
         created = client.put(
             f"{base}/connections/feishu",
             headers=headers,
@@ -782,12 +788,13 @@ def main() -> None:
                 "name": "Company Feishu",
                 "client_id": "cli_test",
                 "client_secret": "super-secret",
+                "tenant_id": "tenant_test",
                 "enabled": True,
             },
         )
         assert created.status_code == 200, created.text
         connection = created.json()
-        assert connection["tenant_id"] == ""
+        assert connection["tenant_id"] == "tenant_test"
         assert connection["has_client_secret"] is True
         assert connection["client_secret_hint"] == "****cret"
         assert "super-secret" not in created.text
@@ -857,7 +864,6 @@ def main() -> None:
         assert public.status_code == 200, public.text
         assert public.json()["connections"] == [
             {
-                "id": connection["id"],
                 "provider": "feishu",
                 "name": "Company Feishu",
                 "start_url": (
@@ -868,8 +874,6 @@ def main() -> None:
         public_without_workspace = client.get("/api/v1/auth/enterprise/connections")
         assert public_without_workspace.status_code == 200, public_without_workspace.text
         assert public_without_workspace.json() == {
-            "workspace_id": None,
-            "workspace_name": None,
             "connections": public.json()["connections"],
         }
 
@@ -1063,11 +1067,12 @@ def main() -> None:
             json={
                 "name": "Company Feishu",
                 "client_id": "cli_reconfigured",
+                "tenant_id": "tenant_test",
                 "enabled": True,
             },
         )
         assert reconfigured.status_code == 200, reconfigured.text
-        assert reconfigured.json()["tenant_id"] == ""
+        assert reconfigured.json()["tenant_id"] == "tenant_test"
         assert (
             client.get(
                 "/api/v1/auth/me", headers=auth_headers(enterprise_access_token)
@@ -1100,8 +1105,11 @@ def main() -> None:
                 f"/api/v1/auth/enterprise/{connection['id']}/start",
                 follow_redirects=False,
             )
+            limited_list = client.get("/api/v1/auth/enterprise/connections")
         assert limited.status_code == 429
         assert limited.headers["retry-after"] == "7"
+        assert limited_list.status_code == 429
+        assert limited_list.headers["retry-after"] == "7"
         with patch(
             "app.api.v1.identity.enterprise.enforce_enterprise_login_rate_limit",
             new=AsyncMock(side_effect=EnterpriseLoginRateLimitUnavailable()),

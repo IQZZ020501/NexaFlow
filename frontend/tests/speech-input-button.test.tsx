@@ -212,7 +212,7 @@ describe("SpeechInputButton", () => {
     expect(nextRecognition.aborted).toBe(true)
   })
 
-  test("reports permission and network errors in the current language and permits retry", () => {
+  test("reports permission and network errors in the current language and permits retry", async () => {
     installRecognition()
     renderPage(<SpeechHarness />)
     const recognition = startRecognition()
@@ -223,7 +223,7 @@ describe("SpeechInputButton", () => {
     )
     expect(errors).toEqual(["请允许麦克风权限后重试。"])
     fireEvent.click(screen.getByRole("button", { name: "English" }))
-    fireEvent.click(screen.getByRole("button", { name: "Start voice input" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Start voice input" }))
     expect(FakeSpeechRecognition.current.lang).toBe("en-US")
     act(() =>
       FakeSpeechRecognition.current.onerror?.(
@@ -235,13 +235,14 @@ describe("SpeechInputButton", () => {
     )
   })
 
-  test("changing the language ends the current recognition session", () => {
+  test("changing the language ends the current recognition session", async () => {
     installRecognition()
     renderPage(<SpeechHarness />)
     const recognition = startRecognition()
     fireEvent.click(screen.getByRole("button", { name: "English" }))
+    const start = await screen.findByRole("button", { name: "Start voice input" })
     expect(recognition.aborted).toBe(true)
-    fireEvent.click(screen.getByRole("button", { name: "Start voice input" }))
+    fireEvent.click(start)
     expect(FakeSpeechRecognition.current.lang).toBe("en-US")
   })
 

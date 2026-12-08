@@ -12,7 +12,6 @@ from app.domain.agents.models import (  # noqa: F401
     Agent,
     AgentApiCredential,
     AgentKnowledgeBase,
-    AgentMcpTool,
     AgentPublicationVersion,
     AgentRun,
     AgentRunEvent,
@@ -32,7 +31,9 @@ from app.domain.execution.models import (  # noqa: F401
     ExecutionSession,
 )
 from app.domain.governance.models import (  # noqa: F401
+    ModelMinuteUsage,
     ModelUsageReservation,
+    WorkspaceQuotaAlertPeriod,
     WorkspaceTokenMonth,
 )
 from app.domain.identity.enterprise.models import (  # noqa: F401
@@ -47,6 +48,7 @@ from app.domain.knowledge.models import (  # noqa: F401
     KnowledgeChunkAsset,
     KnowledgeDocument,
     KnowledgeDocumentChunk,
+    KnowledgeDocumentCleanup,
     KnowledgeDocumentParentChunk,
     KnowledgeEvaluationCase,
     KnowledgeEvaluationExpectation,
@@ -66,6 +68,7 @@ from app.domain.platform.models import (  # noqa: F401
     PlatformSecret,
     RefreshSession,
     ResourcePermission,
+    RotatedRefreshToken,
     SmtpSettings,
     Team,
     TeamMembership,
@@ -97,7 +100,6 @@ from app.domain.tools.mcp.task_models import McpRemoteTask  # noqa: F401
 from app.domain.tools.models import (  # noqa: F401
     ApplicationToolBinding,
     McpServer,
-    McpToolPolicy,
     Tool,
     ToolInvocation,
     ToolPolicy,
@@ -132,6 +134,7 @@ def run_migrations_offline() -> None:
     context.configure(
         url=get_url(),
         target_metadata=target_metadata,
+        transaction_per_migration=True,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
     )
@@ -150,7 +153,11 @@ def run_migrations_online() -> None:
     )
 
     with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
+        context.configure(
+            connection=connection,
+            target_metadata=target_metadata,
+            transaction_per_migration=True,
+        )
 
         with context.begin_transaction():
             context.run_migrations()

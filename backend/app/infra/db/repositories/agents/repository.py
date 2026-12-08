@@ -2,10 +2,25 @@
 import hashlib
 import json
 from dataclasses import fields
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import and_, case, delete, exists, func, or_, select, update
+from sqlalchemy import (
+    Date,
+    and_,
+    case,
+    delete,
+    distinct,
+    exists,
+    func,
+    literal,
+    or_,
+    select,
+    true,
+    tuple_,
+    union_all,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -33,7 +48,6 @@ from app.domain.agents.models import (
     Agent,
     AgentApiCredential,
     AgentKnowledgeBase,
-    AgentMcpTool,
     AgentPublicationVersion,
     AgentRun,
     AgentRunEvent,
@@ -50,7 +64,7 @@ from app.entities.agents import AgentApiCredential as AgentApiCredentialEntity
 from app.entities.agents import (
     AgentConsumerConversation,
     AgentConsumerStats,
-    AgentMonitoringRow,
+    AgentMonitoringTotals,
 )
 from app.entities.agents import (
     AgentPublicationVersion as AgentPublicationVersionEntity,
@@ -66,6 +80,7 @@ from app.infra.db.mapping import (
     to_entity,
     to_orm,
 )
+from app.infra.db.repositories.analytics.expressions import local_timestamp, usage_count
 
 _INTERNAL_TOOL_LEDGER = "agent_internal_v1"
 
@@ -110,6 +125,7 @@ from app.infra.db.repositories.runs.runs import (
     get_agent_run_by_id,
     get_agent_run_by_request,
     get_agent_run_poll_state,
+    get_agent_runs_by_ids,
     list_agent_run_sources_by_ids,
     pause_agent_run,
     pause_agent_run_for_child,
@@ -448,52 +464,6 @@ async def replace_bindings(
     )
 
 
-async def list_mcp_binding_map(
-    db: AsyncSession,
-    agent_ids: list[str],
-) -> dict[str, list[dict[str, str]]]:
-    bindings: dict[str, list[dict[str, str]]] = {
-        agent_id: [] for agent_id in agent_ids
-    }
-    if not agent_ids:
-        return bindings
-    rows = await db.execute(
-        select(
-            AgentMcpTool.agent_id,
-            AgentMcpTool.mcp_server_id,
-            AgentMcpTool.tool_name,
-        )
-        .where(AgentMcpTool.agent_id.in_(agent_ids))
-        .order_by(AgentMcpTool.created_at)
-    )
-    for agent_id, server_id, tool_name in rows.all():
-        bindings[agent_id].append(
-            {"server_id": server_id, "tool_name": tool_name}
-        )
-    return bindings
-
-
-async def replace_mcp_bindings(
-    db: AsyncSession,
-    agent: AgentEntity,
-    references: list[dict[str, str]],
-) -> None:
-    await db.execute(
-        delete(AgentMcpTool).where(AgentMcpTool.agent_id == agent.id)
-    )
-    db.add_all(
-        [
-            AgentMcpTool(
-                workspace_id=agent.workspace_id,
-                agent_id=agent.id,
-                mcp_server_id=reference["server_id"],
-                tool_name=reference["tool_name"],
-            )
-            for reference in references
-        ]
-    )
-
-
 async def list_agent_runs(
     db: AsyncSession,
     agent_id: str,
@@ -670,29 +640,83 @@ async def list_agent_consumer_stats(
     return [to_entity(AgentConsumerStats, row) for row in result.all()], total
 
 
-async def list_agent_monitoring_rows(
+async def get_agent_monitoring_totals(
     db: AsyncSession,
     workspace_id: str,
     agent_id: str,
     since: datetime,
-) -> list[AgentMonitoringRow]:
-    result = await db.execute(
+    until: datetime,
+) -> tuple[AgentMonitoringTotals, dict[date, AgentMonitoringTotals]]:
+    runs = (
         select(
             AgentRun.created_at,
             AgentRun.access_source,
             AgentRun.consumer_id,
             AgentRun.conversation_id,
             AgentRunState.status,
-            AgentRunState.model_usage,
+            usage_count(db, AgentRunState.model_usage, "total_tokens", monitoring=True).label(
+                "tokens"
+            ),
         )
-        .join(AgentRunState, AgentRunState.run_id == AgentRun.id)
+        .select_from(AgentRun)
+        .join(
+            AgentRunState,
+            and_(
+                AgentRunState.workspace_id == AgentRun.workspace_id,
+                AgentRunState.run_id == AgentRun.id,
+            ),
+        )
         .where(
             AgentRun.workspace_id == workspace_id,
             AgentRun.agent_id == agent_id,
             AgentRun.created_at >= since,
         )
+        .cte("monitoring_runs")
     )
-    return [to_entity(AgentMonitoringRow, row) for row in result.all()]
+    run = runs.c
+    identity_tuple = func.json_array if db.get_bind().dialect.name == "sqlite" else tuple_
+    user = identity_tuple(run.access_source, run.consumer_id)
+    conversation = identity_tuple(run.access_source, run.consumer_id, run.conversation_id)
+    day = func.date(local_timestamp(db, run.created_at), type_=Date)
+    within_days = run.created_at < until
+
+    def counters(included):
+        return (
+            func.count(distinct(user)).filter(included).label("active_users"),
+            func.count(distinct(conversation)).filter(included).label("conversations"),
+            func.count().label("runs"),
+            func.count().filter(included, run.status == AGENT_RUN_SUCCEEDED_STATUS).label("succeeded"),
+            func.count().filter(included, run.status == AGENT_RUN_FAILED_STATUS).label("failed"),
+            func.coalesce(func.sum(run.tokens).filter(included), 0).label("total_tokens"),
+        )
+
+    rows = await db.execute(
+        union_all(
+            # The overall run count has always included every run since the
+            # start boundary. Other counters use the displayed calendar days.
+            select(literal(None, type_=Date).label("day"), *counters(within_days)).select_from(runs),
+            select(day.label("day"), *counters(true()))
+            .select_from(runs)
+            .where(within_days)
+            .group_by(day),
+        )
+    )
+    summary = AgentMonitoringTotals()
+    daily: dict[date, AgentMonitoringTotals] = {}
+    for row in rows:
+        totals = AgentMonitoringTotals(
+            active_users=row.active_users,
+            conversations=row.conversations,
+            runs=row.runs,
+            succeeded=row.succeeded,
+            failed=row.failed,
+            total_tokens=int(row.total_tokens),
+        )
+        if row.day is None:
+            summary = totals
+        else:
+            daily[row.day] = totals
+    return summary, daily
 
 
 async def list_consumer_conversations(
@@ -1343,7 +1367,8 @@ async def create_agent_tool_call(
         ),
     )
     current = await get_agent_tool_call(db, entity.run_id, entity.turn, entity.call_id)
-    assert current is not None
+    if current is None:
+        raise RuntimeError("Stored tool invocation is missing.")
     return current
 
 
@@ -1605,7 +1630,6 @@ async def delete_agent_graph(
     await db.execute(
         delete(AgentApiCredential).where(AgentApiCredential.agent_id == agent_id)
     )
-    await db.execute(delete(AgentMcpTool).where(AgentMcpTool.agent_id == agent_id))
     await db.execute(
         delete(AgentKnowledgeBase).where(AgentKnowledgeBase.agent_id == agent_id)
     )
@@ -1672,9 +1696,6 @@ async def delete_workspace_agent_graph(db: AsyncSession, workspace_id: str) -> N
         delete(AgentApiCredential).where(
             AgentApiCredential.workspace_id == workspace_id
         )
-    )
-    await db.execute(
-        delete(AgentMcpTool).where(AgentMcpTool.workspace_id == workspace_id)
     )
     await db.execute(
         delete(AgentKnowledgeBase).where(

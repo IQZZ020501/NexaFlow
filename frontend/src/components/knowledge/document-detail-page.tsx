@@ -34,7 +34,7 @@ import type {
   KnowledgeDocumentChunk,
   KnowledgeTask,
 } from "@/lib/api/knowledge"
-import { ApiError } from "@/lib/api-client"
+import { ApiError, type AccessToken } from "@/lib/api-client"
 import { formatDateTime } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
 import { cn } from "@/lib/utils"
@@ -56,7 +56,8 @@ const PROCESSING_TASK_STATUSES: Record<string, true> = {
  * Renders the document detail page for the authenticated session.
  */
 export function DocumentDetailPage() {
-  const { token, selectedWorkspaceId, notify } = useSession()
+  const { getToken, isAuthenticated, selectedWorkspaceId, notify } = useSession()
+  const token = isAuthenticated ? getToken : null
 
   if (!token) {
     return null
@@ -82,7 +83,7 @@ function DocumentDetailPageContent({
   selectedWorkspaceId,
   notify,
 }: {
-  token: string
+  token: AccessToken
   selectedWorkspaceId: string | null
   notify: (kind: AppNotification["kind"], message: string) => void
 }) {

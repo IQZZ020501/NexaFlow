@@ -35,8 +35,15 @@ export function MessageCenterProvider({
 }: {
   children: React.ReactNode
 }) {
-  const { token, selectedWorkspaceId, mustChangePassword, notify } =
-    useSession()
+  const {
+    getToken,
+    isAuthenticated,
+    selectedWorkspaceId,
+    mustChangePassword,
+    isSessionLoading,
+    notify,
+  } = useSession()
+  const token = isAuthenticated ? getToken : null
   const { t } = useLanguage()
   const [messages, setMessages] = React.useState<MessageItem[]>([])
   const [unreadCount, setUnreadCount] = React.useState(0)
@@ -85,11 +92,12 @@ export function MessageCenterProvider({
   }, [mustChangePassword, selectedWorkspaceId, token])
 
   React.useEffect(() => {
+    if (isSessionLoading) return
     const timer = window.setTimeout(() => {
       void refresh()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [refresh])
+  }, [isSessionLoading, refresh])
 
   React.useEffect(() => {
     if (!nextExpirationAt) return
@@ -112,7 +120,7 @@ export function MessageCenterProvider({
   }, [messages])
 
   React.useEffect(() => {
-    if (!token || mustChangePassword) {
+    if (!token || mustChangePassword || isSessionLoading) {
       isStreamConnectedRef.current = false
       return
     }
@@ -141,10 +149,10 @@ export function MessageCenterProvider({
       isStreamConnectedRef.current = false
       controller.abort()
     }
-  }, [mustChangePassword, refresh, selectedWorkspaceId, token])
+  }, [isSessionLoading, mustChangePassword, refresh, selectedWorkspaceId, token])
 
   React.useEffect(() => {
-    if (!token || mustChangePassword) return
+    if (!isAuthenticated || mustChangePassword || isSessionLoading) return
     const revalidate = () => {
       if (
         !isStreamConnectedRef.current &&
@@ -159,7 +167,7 @@ export function MessageCenterProvider({
       window.clearInterval(timer)
       document.removeEventListener("visibilitychange", revalidate)
     }
-  }, [mustChangePassword, refresh, token])
+  }, [isAuthenticated, isSessionLoading, mustChangePassword, refresh])
 
   const markRead = React.useCallback(
     async (messageId: string) => {

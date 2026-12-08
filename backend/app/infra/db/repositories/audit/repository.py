@@ -10,6 +10,8 @@ from app.domain.audit.models import (
 )
 from app.entities.audit import (
     AuditLog as AuditLogEntity,
+)
+from app.entities.audit import (
     AuditRetentionSettings as AuditRetentionSettingsEntity,
 )
 from app.entities.defaults import utc_now
@@ -35,6 +37,10 @@ def add(db: AsyncSession, entity: AuditLogEntity) -> None:
 
 
 
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _audit_filter_clauses(
     *,
     workspace_id: str | None = None,
@@ -50,11 +56,12 @@ def _audit_filter_clauses(
     if workspace_id:
         clauses.append(AuditLog.workspace_id == workspace_id)
     if actor:
+        actor_pattern = f"%{_escape_like(actor)}%"
         clauses.append(
             or_(
                 AuditLog.actor_user_id == actor,
-                AuditLog.actor_username.ilike(f"%{actor}%"),
-                AuditLog.actor_name.ilike(f"%{actor}%"),
+                AuditLog.actor_username.ilike(actor_pattern, escape="\\"),
+                AuditLog.actor_name.ilike(actor_pattern, escape="\\"),
             )
         )
     if action:
@@ -64,13 +71,13 @@ def _audit_filter_clauses(
     if resource_id:
         clauses.append(AuditLog.resource_id == resource_id)
     if search:
-        pattern = f"%{search}%"
+        pattern = f"%{_escape_like(search)}%"
         clauses.append(
             or_(
-                AuditLog.action.ilike(pattern),
-                AuditLog.resource_name.ilike(pattern),
-                AuditLog.resource_type.ilike(pattern),
-                AuditLog.actor_username.ilike(pattern),
+                AuditLog.action.ilike(pattern, escape="\\"),
+                AuditLog.resource_name.ilike(pattern, escape="\\"),
+                AuditLog.resource_type.ilike(pattern, escape="\\"),
+                AuditLog.actor_username.ilike(pattern, escape="\\"),
             )
         )
     if from_date:
@@ -251,13 +258,16 @@ async def delete_audit_logs_before(
     cutoff: datetime,
     *,
     batch_size: int = 1000,
+    workspace_id: str | None = None,
 ) -> int:
     """Delete up to ``batch_size`` audit logs strictly older than ``cutoff``."""
+    statement = select(AuditLog.id).where(AuditLog.created_at < cutoff)
+    if workspace_id is not None:
+        statement = statement.where(AuditLog.workspace_id == workspace_id)
     ids = list(
         (
             await db.scalars(
-                select(AuditLog.id)
-                .where(AuditLog.created_at < cutoff)
+                statement
                 .order_by(AuditLog.created_at.asc(), AuditLog.id.asc())
                 .limit(batch_size)
             )

@@ -3614,15 +3614,15 @@ def test_workflow_agent_node_runs_one_durable_pinned_child() -> None:
                 )
             finally:
                 agent_repository.pause_agent_run_for_child = real_pause
-            assert outcome == "finished"
+            assert outcome == "leased"
             async with get_session_factory()() as db:
                 lease_run = await agent_repository.get_agent_run_by_id(
                     db,
                     lease_run_id,
                 )
                 assert lease_run is not None
-                assert lease_run.status == AGENT_RUN_FAILED_STATUS
-                assert "lease was lost" in (lease_run.last_error or "")
+                assert lease_run.status == AGENT_RUN_UNIFIED_RUNNING_STATUS
+                assert not lease_run.last_error
 
             # Scenario D: the real child-request path (485-486, 524-529,
             # 568-571, 584-585): the child is persisted, paused for, and
@@ -4256,6 +4256,130 @@ def test_workflow_executor_recovery_paths() -> None:
         asyncio.run(run_scenarios())
 
 
+def test_parallel_branch_with_agent_child_node_does_not_lose_lease() -> None:
+    from tests.agents.agents import agent_model_server, model_payload
+
+    with test_client() as client, agent_model_server() as model_base_url:
+        token, workspace_id = activate_admin(client)
+        headers = auth_headers(token)
+        model = client.post(
+            f"/api/v1/workspaces/{workspace_id}/models",
+            headers=headers,
+            json=model_payload(model_base_url, "Parallel Child Model"),
+        )
+        assert model.status_code == 201, model.text
+        agent = client.post(
+            f"/api/v1/workspaces/{workspace_id}/agents",
+            headers=headers,
+            json={
+                "name": "Parallel Child Agent",
+                "app_type": "agent",
+                "instructions": "Answer concisely.",
+                "model_id": model.json()["id"],
+            },
+        )
+        assert agent.status_code == 201, agent.text
+        agent_id = agent.json()["id"]
+        published = client.patch(
+            f"/api/v1/workspaces/{workspace_id}/agents/{agent_id}",
+            headers=headers,
+            json={"published": True},
+        )
+        assert published.status_code == 200, published.text
+        version_id = published.json()["current_published_version_id"]
+
+        workflow = client.post(
+            f"/api/v1/workspaces/{workspace_id}/agents",
+            headers=headers,
+            json={
+                "name": "Parallel Child Workflow",
+                "app_type": "workflow",
+                "model_id": model.json()["id"],
+            },
+        )
+        assert workflow.status_code == 201, workflow.text
+        workflow_id = workflow.json()["id"]
+        base = f"/api/v1/workspaces/{workspace_id}/workflows/{workflow_id}"
+        definition = client.get(f"{base}/definition", headers=headers)
+        assert definition.status_code == 200, definition.text
+        parallel_graph = {
+            "nodes": [
+                {
+                    "id": "start",
+                    "type": "workflow",
+                    "position": {"x": 0, "y": 0},
+                    "data": {"type": "start", "title": "Start", "config": {}},
+                },
+                {
+                    "id": "child",
+                    "type": "workflow",
+                    "position": {"x": 220, "y": 0},
+                    "data": {
+                        "type": "agent",
+                        "title": "Child Agent",
+                        "config": {
+                            "agent_id": agent_id,
+                            "agent_version_id": version_id,
+                            "input": "{{start.question}}",
+                        },
+                    },
+                },
+                {
+                    "id": "sibling",
+                    "type": "workflow",
+                    "position": {"x": 220, "y": 140},
+                    "data": {
+                        "type": "template",
+                        "title": "Sibling Template",
+                        "config": {"template": "sibling:{{start.question}}"},
+                    },
+                },
+                {
+                    "id": "end",
+                    "type": "workflow",
+                    "position": {"x": 460, "y": 70},
+                    "data": {
+                        "type": "end",
+                        "title": "End",
+                        "config": {
+                            "outputs": {
+                                "child": "{{child.result}}",
+                                "sibling": "{{sibling.text}}",
+                            }
+                        },
+                    },
+                },
+            ],
+            "edges": [
+                {"id": "e1", "source": "start", "target": "child"},
+                {"id": "e2", "source": "start", "target": "sibling"},
+                {"id": "e3", "source": "child", "target": "end"},
+                {"id": "e4", "source": "sibling", "target": "end"},
+            ],
+            "viewport": {"x": 0, "y": 0, "zoom": 1},
+        }
+        saved = client.put(
+            f"{base}/definition",
+            headers=headers,
+            json={
+                "expected_revision": definition.json()["revision"],
+                "graph": parallel_graph,
+            },
+        )
+        assert saved.status_code == 200, saved.text
+        run = client.post(
+            f"{base}/runs",
+            headers=headers,
+            json={"source": "draft", "question": "parallel ok"},
+        )
+        assert run.status_code == 201, run.text
+        assert run.json()["status"] == "succeeded", run.text
+        assert run.json()["outputs"] == {
+            "child": "Completed.",
+            "sibling": "sibling:parallel ok",
+        }
+
+
 def main() -> None:
     test_default_workflow_only_contains_start()
     test_workflow_interaction_config_rejects_audio_uploads()
@@ -4281,6 +4405,7 @@ def main() -> None:
     test_interaction_config_migration_upgrades_prerequisites()
     test_workflow_api_definition_publish_run_and_audit()
     test_workflow_agent_node_runs_one_durable_pinned_child()
+    test_parallel_branch_with_agent_child_node_does_not_lose_lease()
     test_cancelling_queued_workflow_run_is_idempotent()
     test_workflow_executor_recovery_paths()
     print("WORKFLOW_SUITE_OK")

@@ -10,6 +10,7 @@ from app.domain.knowledge.tasks.orchestration import (
 from app.entities.defaults import new_id
 from app.entities.identity.user import User
 from app.entities.knowledge import (
+    TASK_CANCELLED_STATUS,
     TASK_EVALUATE,
     TASK_FAILED_STATUS,
     TASK_SUCCEEDED_STATUS,
@@ -110,7 +111,6 @@ async def create_evaluation_case(
         workspace_id=knowledge_base.workspace_id,
         knowledge_base_id=knowledge_base.id,
         question=question,
-        answer_points=[],
         created_by_user_id=actor.id,
     )
     expectations = [
@@ -267,7 +267,7 @@ async def delete_evaluation_run(
     )
     if task is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Evaluation run not found.")
-    if task.status not in {TASK_SUCCEEDED_STATUS, TASK_FAILED_STATUS}:
+    if task.status not in {TASK_SUCCEEDED_STATUS, TASK_FAILED_STATUS, TASK_CANCELLED_STATUS}:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "Only finished evaluation runs can be deleted.",

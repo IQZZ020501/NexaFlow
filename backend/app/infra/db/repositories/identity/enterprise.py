@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.identity.enterprise.models import (
@@ -36,15 +36,21 @@ async def list_connections(
 
 async def list_enabled_connections(
     db: AsyncSession,
-) -> list[EnterpriseIdentityConnection]:
-    rows = await db.scalars(
-        select(EnterpriseIdentityConnectionOrm)
+    workspace_id: str | None,
+) -> list[tuple[str, str, str]]:
+    statement = (
+        select(
+            EnterpriseIdentityConnectionOrm.id,
+            EnterpriseIdentityConnectionOrm.provider,
+            EnterpriseIdentityConnectionOrm.name,
+        )
         .join(
             WorkspaceOrm,
             EnterpriseIdentityConnectionOrm.workspace_id == WorkspaceOrm.id,
         )
         .where(
             EnterpriseIdentityConnectionOrm.enabled.is_(True),
+            func.trim(EnterpriseIdentityConnectionOrm.tenant_id) != "",
             WorkspaceOrm.status == "active",
         )
         .order_by(
@@ -52,7 +58,10 @@ async def list_enabled_connections(
             EnterpriseIdentityConnectionOrm.workspace_id,
         )
     )
-    return [mapping.to_entity(EnterpriseIdentityConnection, row) for row in rows.all()]
+    if workspace_id is not None:
+        statement = statement.where(EnterpriseIdentityConnectionOrm.workspace_id == workspace_id)
+    rows = await db.execute(statement)
+    return [(connection_id, provider, name) for connection_id, provider, name in rows]
 
 
 async def get_connection_by_id(
@@ -194,7 +203,13 @@ async def delete_sessions_for_connection(db: AsyncSession, connection_id: str) -
 
 
 async def delete_expired_login_states(db: AsyncSession, now: datetime) -> None:
-    await db.execute(delete(EnterpriseLoginStateOrm).where(EnterpriseLoginStateOrm.expires_at <= now))
+    await db.execute(delete(EnterpriseLoginStateOrm).where(
+        EnterpriseLoginStateOrm.id.in_(
+            select(EnterpriseLoginStateOrm.id)
+            .where(EnterpriseLoginStateOrm.expires_at <= now)
+            .order_by(EnterpriseLoginStateOrm.expires_at).limit(500)
+        )
+    ))
 
 
 async def save_login_state(

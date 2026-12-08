@@ -21,10 +21,16 @@ import {
 import { jsonResponse, resetFetch, withFetch } from "./helpers/dom"
 
 const originalSetTimeout = globalThis.setTimeout
+const originalRandomUUID = Object.getOwnPropertyDescriptor(crypto, "randomUUID")
 
 afterEach(() => {
   resetFetch()
   globalThis.setTimeout = originalSetTimeout
+  if (originalRandomUUID) {
+    Object.defineProperty(crypto, "randomUUID", originalRandomUUID)
+  } else {
+    Reflect.deleteProperty(crypto, "randomUUID")
+  }
 })
 
 type CapturedRequest = {
@@ -119,7 +125,11 @@ describe("public agent API", () => {
     })
   })
 
-  test("retries a lost create response with the same request identity", async () => {
+  test("retries a lost create response with the same identity without native randomUUID", async () => {
+    Object.defineProperty(crypto, "randomUUID", {
+      configurable: true,
+      value: undefined,
+    })
     const bodies: string[] = []
     withFetch((_url, init) => {
       bodies.push(String(init?.body))

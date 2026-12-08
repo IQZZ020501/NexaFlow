@@ -51,3 +51,24 @@ class ModelUsageReservation(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now
     )
+
+
+class WorkspaceQuotaAlertPeriod(Base):
+    __tablename__ = "workspace_quota_alert_periods"
+
+    workspace_id: Mapped[str] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True
+    )
+    metric: Mapped[str] = mapped_column(String(20), primary_key=True)
+    period: Mapped[str] = mapped_column(String(10), nullable=False)
+
+
+class ModelMinuteUsage(Base):
+    __tablename__ = "model_minute_usage"
+
+    model_id: Mapped[str] = mapped_column(
+        ForeignKey("model.id", ondelete="CASCADE"), primary_key=True
+    )
+    minute: Mapped[int] = mapped_column(BigInteger, primary_key=True, index=True)
+    requests: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    tokens: Mapped[int] = mapped_column(BigInteger, nullable=False)

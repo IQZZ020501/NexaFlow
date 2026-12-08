@@ -165,7 +165,7 @@ describe("system memories tab", () => {
     expect(document.body.style.pointerEvents).not.toBe("none")
   })
 
-  for (const scopeChange of ["workspace", "token"] as const) {
+  for (const scopeChange of ["workspace", "account"] as const) {
     test(`hides previous memories on a ${scopeChange} change while the panel is hidden`, async () => {
       const response = deferredResponse()
       let memoryRequests = 0
@@ -186,7 +186,8 @@ describe("system memories tab", () => {
       if (scopeChange === "workspace") {
         session.selectedWorkspaceId = "ws-2"
       } else {
-        session.token = "replacement-token"
+        session.me.user = { ...session.me.user, id: "new-account" }
+        session.getToken = () => "replacement-token"
       }
       view.rerender(
         <LanguageProvider defaultLanguage="zh-Hans">
@@ -410,7 +411,7 @@ describe("other system tabs", () => {
     ).toBe(true)
   })
 
-  for (const scopeChange of ["workspace", "token"] as const) {
+  for (const scopeChange of ["workspace", "account"] as const) {
     test(`hides old resource grants on a ${scopeChange} change while the panel is hidden`, async () => {
       session.workspaces.push({
         ...session.workspaces[0],
@@ -443,7 +444,10 @@ describe("other system tabs", () => {
       await screen.findByText("Private old catalog")
       fireEvent.click(screen.getByRole("tab", { name: "团队" }))
       if (scopeChange === "workspace") session.selectedWorkspaceId = "ws-2"
-      else session.token = "replacement-token"
+      else {
+        session.me.user = { ...session.me.user, id: "new-account" }
+        session.getToken = () => "replacement-token"
+      }
       view.rerender(
         <LanguageProvider defaultLanguage="zh-Hans">
           {trackedShell("teams", frames, "div.w-full.min-w-0")}

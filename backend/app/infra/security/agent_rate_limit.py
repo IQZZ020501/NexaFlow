@@ -5,6 +5,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from app.infra.config.settings import Settings
+from app.infra.redis_pool import pooled_redis
 
 _FIXED_WINDOW_SCRIPT = """
 local agent_count = redis.call('INCR', KEYS[1])
@@ -23,15 +24,7 @@ _redis_client: Redis | None = None
 
 
 def _rate_limit_redis(url: str) -> Redis:
-    global _redis_client
-    if _redis_client is None:
-        _redis_client = Redis.from_url(
-            url,
-            decode_responses=True,
-            socket_connect_timeout=1,
-            socket_timeout=1,
-        )
-    return _redis_client
+    return _redis_client if _redis_client is not None else pooled_redis(url)
 
 
 class AgentRateLimitExceeded(Exception):

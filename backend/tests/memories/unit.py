@@ -64,6 +64,11 @@ class MemoryTests(unittest.TestCase):
             project_id="",
         )
         self.assertEqual(accepted[0]["origin"], "explicit")
+        fenced = "```json\n" + json.dumps([candidate]) + "\n```"
+        self.assertEqual(
+            parse_candidates(fenced, ["请记住，回答简洁"], automatic=False, project_id=""),
+            accepted,
+        )
         for patch in (
             {"quote": "assistant invented"},
             {"source_index": True},

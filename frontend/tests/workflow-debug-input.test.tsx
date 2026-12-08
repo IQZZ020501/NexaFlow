@@ -1,7 +1,8 @@
 /* @jsxImportSource react */
 import { afterEach, expect, mock, test } from "bun:test"
 import { cleanup, fireEvent, screen, within } from "@testing-library/react"
-import { translate, type TFunction } from "@/i18n"
+import { translate } from "./helpers/translations"
+import {  type TFunction } from "@/i18n"
 import type { Agent } from "@/lib/api/agents"
 import type { AgentFormState } from "@/components/agents/agents-page"
 import { defaultInteractionConfig } from "@/lib/interaction-config"

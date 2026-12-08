@@ -3,6 +3,8 @@ import {
   request,
   requestBlob,
   requestText,
+  type AccessToken,
+  MAX_LIST_PAGES,
 } from "@/lib/api-client"
 import type { User } from "@/lib/api/auth"
 
@@ -300,7 +302,7 @@ export type KnowledgeModelTestResult = {
  * @returns The workspace's knowledge bases
  */
 export function listKnowledgeBases(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   options: { limit?: number; offset?: number } = {}
 ) {
@@ -318,7 +320,7 @@ export function listKnowledgeBases(
  * @returns The created knowledge base
  */
 export function createKnowledgeBase(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   payload: {
     name: string
@@ -346,7 +348,7 @@ export function createKnowledgeBase(
  * @returns The updated knowledge base
  */
 export function updateKnowledgeBase(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   payload: {
@@ -371,7 +373,7 @@ export function updateKnowledgeBase(
  * Deletes a knowledge base from a workspace.
  */
 export function deleteKnowledgeBase(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string
 ) {
@@ -391,7 +393,7 @@ export function deleteKnowledgeBase(
  * @returns The knowledge base documents.
  */
 export function listKnowledgeDocuments(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   options: { includeStaged?: boolean } = {}
@@ -404,7 +406,7 @@ export function listKnowledgeDocuments(
 }
 
 export function getKnowledgeDocumentPage(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   options: {
@@ -433,7 +435,7 @@ export function getKnowledgeDocumentPage(
 }
 
 export function getKnowledgeDocument(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   documentId: string
@@ -445,7 +447,7 @@ export function getKnowledgeDocument(
 }
 
 export function getKnowledgeDocumentOptions(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string
 ) {
@@ -456,7 +458,7 @@ export function getKnowledgeDocumentOptions(
 }
 
 export function getKnowledgeTaskPage(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   options: { limit: number; offset: number }
@@ -474,7 +476,7 @@ export function getKnowledgeTaskPage(
  * @returns The uploaded knowledge attachment.
  */
 export function uploadKnowledgeAttachment(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   file: File
@@ -499,7 +501,7 @@ export function uploadKnowledgeAttachment(
  * @param attachmentId - The attachment to delete
  */
 export function deleteKnowledgeAttachment(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   attachmentId: string
@@ -519,7 +521,7 @@ export function deleteKnowledgeAttachment(
  * @returns The created knowledge-base documents
  */
 export function createKnowledgeDocuments(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   attachmentIds: string[],
@@ -550,7 +552,7 @@ export function createKnowledgeDocuments(
  * @returns The parsing task
  */
 export function parseKnowledgeDocument(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   documentId: string,
@@ -577,7 +579,7 @@ export type KnowledgeDocumentIndexScope = "all" | "unsuccessful"
 
 /** Queues all eligible documents in the knowledge base for the chosen scope. */
 export function indexKnowledgeDocuments(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   scope: KnowledgeDocumentIndexScope
@@ -598,7 +600,7 @@ export function indexKnowledgeDocuments(
  * @returns The indexing task
  */
 export function indexKnowledgeDocument(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   documentId: string
@@ -616,7 +618,7 @@ export function indexKnowledgeDocument(
  * Deletes a document from a knowledge base.
  */
 export function deleteKnowledgeDocument(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   documentId: string
@@ -637,7 +639,7 @@ export function deleteKnowledgeDocument(
  * @returns The updated knowledge document.
  */
 export function setKnowledgeDocumentActive(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   documentId: string,
@@ -660,7 +662,7 @@ export function setKnowledgeDocumentActive(
  * @throws `ApiError` when the download request fails.
  */
 export async function downloadKnowledgeDocument(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   documentId: string,
@@ -687,14 +689,14 @@ export async function downloadKnowledgeDocument(
  * @returns All chunks belonging to the document
  */
 export async function listKnowledgeDocumentChunks(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   documentId: string
 ) {
   const chunks: KnowledgeDocumentChunk[] = []
   const limit = 200
-  while (true) {
+  for (let pageIndex = 0; pageIndex < MAX_LIST_PAGES; pageIndex++) {
     const page = await request<KnowledgeDocumentChunk[]>(
       `/api/v1/workspaces/${workspaceId}/knowledge-bases/${knowledgeBaseId}/documents/${documentId}/chunks?limit=${limit}&offset=${chunks.length}`,
       { token }
@@ -704,13 +706,14 @@ export async function listKnowledgeDocumentChunks(
       return chunks
     }
   }
+  throw new Error("The list exceeds the supported page limit.")
 }
 
 /**
  * Loads the canonical Markdown representation of a parsed knowledge document.
  */
 export function loadKnowledgeDocumentMarkdown(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   documentId: string
@@ -731,7 +734,7 @@ export function loadKnowledgeDocumentMarkdown(
  * @returns The asset data as a blob
  */
 export function loadKnowledgeAsset(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   documentId: string,
@@ -750,7 +753,7 @@ export function loadKnowledgeAsset(
  * @returns The matching knowledge-base tasks
  */
 export function listKnowledgeTasks(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   documentId?: string
@@ -772,7 +775,7 @@ export function listKnowledgeTasks(
  * @returns The retried knowledge-base task
  */
 export function retryKnowledgeTask(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   taskId: string
@@ -787,7 +790,7 @@ export function retryKnowledgeTask(
 }
 
 export function stopKnowledgeTask(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   taskId: string
@@ -802,7 +805,7 @@ export function stopKnowledgeTask(
 }
 
 export function deleteKnowledgeTask(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   taskId: string
@@ -817,7 +820,7 @@ export function deleteKnowledgeTask(
 }
 
 export function deleteKnowledgeTasks(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   taskIds: string[]
@@ -840,7 +843,7 @@ export function deleteKnowledgeTasks(
  * @returns The task created for the index rebuild
  */
 export function rebuildKnowledgeIndex(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string
 ) {
@@ -860,7 +863,7 @@ export function rebuildKnowledgeIndex(
  * @returns The matched results and detailed retrieval trace
  */
 export function inspectKnowledgeBase(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   payload: KnowledgeQueryInspectRequest
@@ -884,7 +887,7 @@ function evaluationPath(
 }
 
 export function listKnowledgeEvaluationCases(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string
 ) {
@@ -901,7 +904,7 @@ export function listKnowledgeEvaluationCases(
  * @returns The created evaluation case
  */
 export function createKnowledgeEvaluationCase(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   payload: {
@@ -924,7 +927,7 @@ export function createKnowledgeEvaluationCase(
  * @param caseId - Evaluation case to delete
  */
 export function deleteKnowledgeEvaluationCase(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   caseId: string
@@ -941,7 +944,7 @@ export function deleteKnowledgeEvaluationCase(
  * @returns The knowledge base's evaluation runs
  */
 export function listKnowledgeEvaluationRuns(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string
 ) {
@@ -958,7 +961,7 @@ export function listKnowledgeEvaluationRuns(
  * @returns The task created for the evaluation run.
  */
 export function createKnowledgeEvaluationRun(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   payload: KnowledgeEvaluationRunRequest
@@ -979,7 +982,7 @@ export function createKnowledgeEvaluationRun(
  * @returns The evaluation run task
  */
 export function getKnowledgeEvaluationRun(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   taskId: string
@@ -996,7 +999,7 @@ export function getKnowledgeEvaluationRun(
  * @param taskId - The identifier of the evaluation run to delete
  */
 export function deleteKnowledgeEvaluationRun(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   taskId: string
@@ -1014,7 +1017,7 @@ export function deleteKnowledgeEvaluationRun(
  * @returns The evaluation summary, metrics, latency statistics, task details, and results
  */
 export function getKnowledgeEvaluationSummary(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   taskId: string
@@ -1031,7 +1034,7 @@ export function getKnowledgeEvaluationSummary(
  * @returns The model test result.
  */
 export function testKnowledgeBaseModels(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string
 ) {
@@ -1053,7 +1056,7 @@ export function testKnowledgeBaseModels(
  * @returns The knowledge base permissions
  */
 export function listKnowledgeBasePermissions(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string
 ) {
@@ -1074,7 +1077,7 @@ export function listKnowledgeBasePermissions(
  * @returns The updated resource permission
  */
 export function upsertKnowledgeBasePermission(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   userId: string,
@@ -1096,7 +1099,7 @@ export function upsertKnowledgeBasePermission(
  * @param userId - The ID of the user whose permission is removed
  */
 export function revokeKnowledgeBasePermission(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
   userId: string

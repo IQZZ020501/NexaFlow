@@ -1,5 +1,6 @@
 "use client"
 
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import {
   ActivityIcon,
@@ -35,7 +36,7 @@ import { getErrorMessage } from "@/lib/errors"
 
 type MonitoringPanelProps = {
   agent: Agent
-  token: string
+  token: AccessToken
   workspaceId: string
   t: TFunction
   notify: (kind: "success" | "error", message: string) => void

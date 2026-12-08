@@ -18,7 +18,8 @@ import {
 
 export function useResourceFolders(resourceType: FolderResourceType) {
   const { t } = useLanguage()
-  const { token, selectedWorkspaceId, notify } = useSession()
+  const { getToken, isAuthenticated, selectedWorkspaceId, notify } = useSession()
+  const token = isAuthenticated ? getToken : null
   const [folders, setFolders] = React.useState<ResourceFolder[]>([])
   const [selectedFolderId, setSelectedFolderId] = React.useState<string | null>(
     null

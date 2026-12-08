@@ -72,6 +72,14 @@ def main():
         assert "inspection limits" in str(exc)
     else:
         raise AssertionError("Unbounded Office expansion was accepted.")
+    try:
+        validate_generated_artifact("png", "fake.png", b"not-a-png")
+    except ValueError as exc:
+        assert "valid PNG" in str(exc)
+    else:
+        raise AssertionError("Non-PNG bytes were accepted as PNG.")
+    valid_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00"
+    assert validate_generated_artifact("png", "pixel.png", valid_png) == "image/png"
     asyncio.run(persistence())
     print("ARTIFACT_QUALITY_OK")
 

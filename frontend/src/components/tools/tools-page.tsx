@@ -195,7 +195,8 @@ function transportLabel(transport: ToolSourceDetail["transport"]) {
  */
 export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
   const { language, t } = useLanguage()
-  const { token, me, selectedWorkspaceId, notify } = useSession()
+  const { getToken, isAuthenticated, me, selectedWorkspaceId, notify } = useSession()
+  const token = isAuthenticated ? getToken : null
   const resourceFolders = useResourceFolders("tool")
   const [confirmAction, confirmDialog] = useConfirmDialog()
   const [activeKind, setActiveKind] = React.useState<ToolKind>(

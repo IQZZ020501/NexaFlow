@@ -1,4 +1,4 @@
-import { request } from "@/lib/api-client"
+import { request, type AccessToken } from "@/lib/api-client"
 
 export type AnalyticsComparison = {
   value: number
@@ -134,7 +134,7 @@ export type WorkspaceAnalytics = {
 }
 
 export function getWorkspaceAnalytics(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   range: { from: string; to: string },
   signal?: AbortSignal

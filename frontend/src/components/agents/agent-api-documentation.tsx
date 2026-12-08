@@ -33,16 +33,15 @@ type AgentApiDocumentationProps = {
  */
 export function AgentApiDocumentation({ agentId }: AgentApiDocumentationProps) {
   const { t } = useLanguage()
-  const { token, isSessionRestored } = useSession()
+  const { getToken, isAuthenticated, isSessionRestored } = useSession()
+  const token = isAuthenticated ? getToken : null
   const [apiKey, setApiKey] = React.useState("")
   const [documentation, setDocumentation] =
     React.useState<AgentApiDocumentationData | null>(null)
   const [accessMode, setAccessMode] = React.useState<
     "session" | "api_key" | null
   >(null)
-  const [checkedSessionToken, setCheckedSessionToken] = React.useState<
-    string | null
-  >(null)
+  const [checkedSessionToken, setCheckedSessionToken] = React.useState<typeof token>(null)
   const [isKeyVisible, setIsKeyVisible] = React.useState(false)
   const [isLoading, setIsLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -66,7 +65,7 @@ export function AgentApiDocumentation({ agentId }: AgentApiDocumentationProps) {
       })
       .catch(() => undefined)
       .finally(() => {
-        if (isCurrent) setCheckedSessionToken(token)
+        if (isCurrent) setCheckedSessionToken(() => token)
       })
 
     return () => {

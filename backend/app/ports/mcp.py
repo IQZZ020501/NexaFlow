@@ -8,6 +8,7 @@ import time - delegates resolve the current adapter lazily.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -52,6 +53,7 @@ class McpConnection:
     stdio_config: McpStdioConfig | None = None
     network_policy: Literal["public_only", "deployment"] = "public_only"
     workspace_id: str | None = None
+    refresh_token: Callable[[str], Awaitable[str]] | None = None
 
 
 @dataclass(frozen=True)

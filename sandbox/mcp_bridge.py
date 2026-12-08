@@ -3,6 +3,7 @@
 import asyncio
 import hmac
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -35,15 +36,36 @@ async def serve(payload):
     token = payload["token"]
     if not isinstance(token, str) or not 32 <= len(token) <= 128:
         raise ValueError("Invalid bridge token.")
-    transport = stdio_client(StdioServerParameters(command=config["command"], args=config.get("args", []), cwd=config.get("cwd"), env={"TZ": "Asia/Shanghai", **config.get("env", {})}))
-    async with Client(transport, cache=None, read_timeout_seconds=300) as client:
+    timeout = payload.get("timeout_seconds", 30)
+    if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 300:
+        raise ValueError("Invalid MCP timeout.")
+    transport = stdio_client(
+        StdioServerParameters(
+            command=config["command"],
+            args=config.get("args", []),
+            cwd=config.get("cwd"),
+            env={"TZ": "Asia/Shanghai", **config.get("env", {})},
+        )
+    )
+    async with Client(transport, cache=None, read_timeout_seconds=timeout) as client:
         async def list_tools(_context, params):
             return await client.list_tools(cursor=params.cursor if params else None, cache_mode="reload")
 
         async def call_tool(_context, params):
-            return await client.call_tool(params.name, params.arguments or {}, meta=params.meta, read_timeout_seconds=300)
+            return await client.call_tool(
+                params.name,
+                params.arguments or {},
+                meta=params.meta,
+                read_timeout_seconds=timeout,
+            )
 
         async def health(_request):
+            try:
+                async with asyncio.timeout(min(2, timeout)):
+                    # Modern MCP removed ping. This bridge only hosts tool servers.
+                    await client.list_tools(cache_mode="reload")
+            except Exception:
+                return JSONResponse({"ready": False}, status_code=503)
             return JSONResponse({"ready": True})
 
         server = Server("nexaflow-stdio-bridge", on_list_tools=list_tools, on_call_tool=call_tool)

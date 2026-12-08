@@ -1,4 +1,5 @@
 import { ApiError, request, type RequestOptions } from "@/lib/api-client"
+import { createUuid } from "@/lib/uuid"
 
 /** Keep one client identity across an ambiguous transport failure. */
 export async function requestRun<T>(
@@ -8,7 +9,7 @@ export async function requestRun<T>(
 ) {
   const body = JSON.stringify({
     ...payload,
-    request_id: payload.request_id ?? crypto.randomUUID(),
+    request_id: payload.request_id ?? createUuid(),
   })
   const send = () => request<T>(path, { ...options, method: "POST", body })
   try {

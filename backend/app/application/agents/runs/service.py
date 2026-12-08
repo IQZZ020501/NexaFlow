@@ -107,10 +107,10 @@ async def enqueue_prepared_agent_run(
     settings: Settings,
     *,
     unified: bool = True,
-) -> None:
+) -> bool:
     from app.ports.runs import enqueue_agent_run
 
-    await enqueue_agent_run(
+    return await enqueue_agent_run(
         run_id,
         settings,
         generation="unified" if unified else "legacy",
@@ -342,8 +342,9 @@ async def cancel_agent_run(
         raise HTTPException(status.HTTP_409_CONFLICT, "Agent run is already finished.")
     await db.commit()
     await close_cancelled_execution_sessions(db)
-    current = await agent_repository.get_agent_run_by_id(db, run.id)
-    assert current is not None
+    current = await agent_repository.get_agent_run_by_id(db, run.id, include_events=True)
+    if current is None:
+        raise HTTPException(404, "Agent run not found.")
     return run_to_response(current, trace_id=current.trace_id)
 
 
@@ -370,7 +371,7 @@ async def get_agent_run_entity(
     agent = await get_agent(db, workspace_id, agent_id)
     await require_agent_view(db, agent, actor)
     _require_agent_run_application(agent)
-    run = await agent_repository.get_agent_run_by_id(db, run_id)
+    run = await agent_repository.get_agent_run_by_id(db, run_id, include_events=True)
     if (
         run is None
         or run.workspace_id != workspace_id
@@ -663,7 +664,8 @@ async def regenerate_agent_run_from_source(
         unified=regenerated.configuration_source in {"draft", "published"},
     )
     current = await agent_repository.get_agent_run_by_id(db, regenerated.id)
-    assert current is not None
+    if current is None:
+        raise HTTPException(404, "Agent run not found.")
     return current
 
 
@@ -1091,7 +1093,8 @@ async def resolve_agent_tool_approval(
         workspace_role,
     )
     run = await agent_repository.get_agent_run_by_id(db, run_id)
-    assert run is not None
+    if run is None:
+        raise HTTPException(404, "Agent run not found.")
     run = await resolve_agent_run_tool_approval(
         db,
         run,
@@ -1455,7 +1458,6 @@ async def prepare_agent_run(
         ),
         status=queued_agent_run_status(agent_run_generation(configuration_source)),
         trace_id=new_id(),
-        plan=[],
         events=[],
         result="",
         context_summary="",
@@ -1565,6 +1567,7 @@ async def stream_agent_run(
                         loaded = await agent_repository.get_agent_run_by_id(
                             event_db,
                             run.id,
+                            include_events=True,
                         )
                         if loaded is None:
                             return
@@ -1580,9 +1583,13 @@ async def stream_agent_run(
                         ).model_dump(mode="json"),
                     }
                 recovery_notified = expired
-                next_database_poll = loop.time() + settings.agent_event_poll_seconds
+                next_database_poll = loop.time() + (
+                    settings.agent_event_poll_seconds if reader.available
+                    else max(2.0, settings.agent_event_poll_seconds)
+                )
                 for row in rows:
-                    assert row.id is not None
+                    if row.id is None:
+                        raise RuntimeError("Persisted Agent event has no sequence.")
                     cursor = row.id
                     event = {**row.event, "sequence": cursor}
                     if event.get("type") == "process":
@@ -1615,7 +1622,7 @@ async def stream_agent_run(
                         if current.status != run_status:
                             async with get_session_factory()() as event_db:
                                 loaded = await agent_repository.get_agent_run_by_id(
-                                    event_db, run.id
+                                    event_db, run.id, include_events=True
                                 )
                                 if loaded is not None:
                                     current = loaded

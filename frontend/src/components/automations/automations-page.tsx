@@ -49,6 +49,7 @@ import {
 } from "@/lib/api/automations"
 import { formatDateTime } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
+import { createUuid } from "@/lib/uuid"
 
 export function AutomationsPage() {
   const { selectedWorkspaceId } = useSession()
@@ -58,7 +59,8 @@ export function AutomationsPage() {
 function AutomationsWorkspace() {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { token, selectedWorkspaceId, notify } = useSession()
+  const { getToken, isAuthenticated, selectedWorkspaceId, notify } = useSession()
+  const token = isAuthenticated ? getToken : null
   const { language, t } = useLanguage()
   const messageCenter = useOptionalMessageCenter()
   const locale = languageLocales[language]
@@ -173,7 +175,7 @@ function AutomationsWorkspace() {
         token,
         selectedWorkspaceId,
         item.id,
-        (executeKeys.current[item.id] ??= crypto.randomUUID())
+        (executeKeys.current[item.id] ??= createUuid())
       )
       delete executeKeys.current[item.id]
       notify("success", t("已触发立即执行"))

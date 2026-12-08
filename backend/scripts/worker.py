@@ -23,16 +23,22 @@ from urllib.request import getproxies
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.infra.config.settings import Settings
-from app.infra.db.session import configure_database, get_session_factory
+from app.infra.db.session import (
+    WORKER_DB_MAX_OVERFLOW,
+    WORKER_DB_POOL_SIZE,
+    configure_database,
+    get_session_factory,
+    worker_db_pool_limits,
+)
 from app.infra.queue.celery import worker_pool_for_platform
 from app.infra.security.keyring import KEY_SPECS, initialize_secret_keys
 
 BACKGROUND_QUEUES = ("celery",)
 AGENT_QUEUES = ("agents-legacy", "agents-v2")
 WORKER_ROLES = ("all", "background", "agents")
-# Worker sessions use NullPool, so this also bounds the PostgreSQL connections
-# one Agent worker opens against the server default max_connections of 100.
-AGENT_WORKER_CONCURRENCY = 32
+# The threads pool shares one PostgreSQL pool per process. Match the default
+# Run concurrency to its connection capacity, including overflow.
+AGENT_WORKER_CONCURRENCY = WORKER_DB_POOL_SIZE + WORKER_DB_MAX_OVERFLOW
 
 
 @dataclass(frozen=True)
@@ -99,7 +105,7 @@ def worker_command(
         "-A",
         "app.infra.queue.celery:celery_app",
         "worker",
-        *(["--beat"] if role.beat else []),
+        *(["--beat", "--schedule", str(pidfile.with_suffix(".schedule"))] if role.beat else []),
         f"--queues={','.join(role.queues)}",
         "--loglevel=info",
         "--pool",
@@ -139,16 +145,20 @@ def main() -> None:
     role_name, concurrency, celery_arguments = parse_worker_arguments(sys.argv[1:])
     role = worker_role(role_name)
     settings = Settings.from_env(require_bootstrap=False)
+    if role_name == "agents" and concurrency is None and settings.database_url.startswith(
+        "postgresql+psycopg://"
+    ):
+        concurrency = sum(worker_db_pool_limits(settings))
     if not settings.opensandbox_api_key and not settings.opensandbox_hosts:
         raise SystemExit(
             "OPENSANDBOX_API_KEY is required; no host execution fallback is available."
         )
     preserve_macos_proxy_environment()
-    resolved = asyncio.run(resolve_deployment_keys(settings))
-    # The Celery process inherits these, so a stored key never depends on this
-    # process staying alive or on the .env values still being present.
+    asyncio.run(resolve_deployment_keys(settings))
+    # Celery task processes adopt the stored keys directly from PostgreSQL.
+    # Keep signing/encryption keys out of Celery's inherited environment.
     for spec in KEY_SPECS:
-        os.environ[spec.environment_variable] = resolved[spec.name]
+        os.environ[spec.environment_variable] = ""
     os.execv(
         sys.executable,
         worker_command(

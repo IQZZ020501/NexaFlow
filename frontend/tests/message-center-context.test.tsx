@@ -1,6 +1,7 @@
 /* @jsxImportSource react */
 import { afterEach, describe, expect, mock, test } from "bun:test"
 
+import { LanguageProvider } from "@/contexts/language-provider"
 import {
   MessageCenterProvider,
   useMessageCenter,
@@ -15,20 +16,23 @@ import {
   waitFor,
 } from "./helpers/dom"
 
+let listRequests = 0
 let unreadRequests = 0
 let expiresSoon = true
 let readFails = false
 const notifications: Array<[string, string]> = []
+const streamCalls: Array<{ workspaceId: string | null; aborted: boolean }> = []
+const defaultNotify = (kind: string, message: string) => {
+  notifications.push([kind, message])
+}
+const session = makeSession({ notify: defaultNotify })
 
-mockUseSession(
-  makeSession({
-    notify: (kind: string, message: string) => {
-      notifications.push([kind, message])
-    },
-  })
-)
+mockUseSession(session)
 mock.module("@/lib/api/messages", () => ({
-  listMessages: async () => ({ items: [], total: 0 }),
+  listMessages: async () => {
+    listRequests += 1
+    return { items: [], total: 0 }
+  },
   getUnreadMessageCount: async () => {
     unreadRequests += 1
     if (!expiresSoon) return { count: 1, next_expiration_at: null }
@@ -48,12 +52,22 @@ mock.module("@/lib/api/messages", () => ({
   },
   observeMessageStream: async (
     _token: string,
-    _workspaceId: string | null,
+    workspaceId: string | null,
     signal: AbortSignal
-  ) =>
+  ) => {
+    const entry = { workspaceId, aborted: false }
+    streamCalls.push(entry)
     await new Promise<void>((resolve) => {
-      signal.addEventListener("abort", () => resolve(), { once: true })
-    }),
+      signal.addEventListener(
+        "abort",
+        () => {
+          entry.aborted = true
+          resolve()
+        },
+        { once: true }
+      )
+    })
+  },
 }))
 
 function UnreadCount() {
@@ -73,13 +87,47 @@ function UnreadCount() {
 
 afterEach(() => {
   cleanup()
+  Object.assign(session, makeSession({ notify: defaultNotify }))
+  listRequests = 0
   unreadRequests = 0
   expiresSoon = true
   readFails = false
   notifications.length = 0
+  streamCalls.length = 0
 })
 
 describe("MessageCenterProvider", () => {
+  test("waits for initial session loading before connecting message stream", async () => {
+    expiresSoon = false
+    session.isSessionLoading = true
+    session.selectedWorkspaceId = null as unknown as string
+
+    const view = renderPage(
+      <MessageCenterProvider>
+        <UnreadCount />
+      </MessageCenterProvider>
+    )
+
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(streamCalls).toEqual([])
+    expect(listRequests).toBe(0)
+    expect(unreadRequests).toBe(0)
+
+    session.isSessionLoading = false
+    session.selectedWorkspaceId = "ws-1"
+    view.rerender(
+      <LanguageProvider defaultLanguage="zh-Hans">
+        <MessageCenterProvider>
+          <UnreadCount />
+        </MessageCenterProvider>
+      </LanguageProvider>
+    )
+
+    await waitFor(() => expect(streamCalls).toHaveLength(1))
+    expect(streamCalls).toEqual([{ workspaceId: "ws-1", aborted: false }])
+    expect(listRequests).toBe(1)
+    expect(unreadRequests).toBe(1)
+  })
   test("refreshes when the next visible announcement expires", async () => {
     renderPage(
       <MessageCenterProvider>
@@ -134,5 +182,33 @@ describe("MessageCenterProvider", () => {
     await waitFor(() =>
       expect(notifications).toEqual([["error", "请求失败"]])
     )
+  })
+
+  test("does not reconnect message stream or refetch on silent token rotation", async () => {
+    expiresSoon = false
+    let token = "test-token"
+    session.getToken = () => token
+    const view = renderPage(
+      <MessageCenterProvider>
+        <UnreadCount />
+      </MessageCenterProvider>
+    )
+    await waitFor(() => expect(streamCalls).toHaveLength(1))
+    expect(listRequests).toBe(1)
+    expect(unreadRequests).toBe(1)
+
+    token = "refreshed-token-2"
+    view.rerender(
+      <LanguageProvider defaultLanguage="zh-Hans">
+        <MessageCenterProvider>
+          <UnreadCount />
+        </MessageCenterProvider>
+      </LanguageProvider>
+    )
+
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(streamCalls).toEqual([{ workspaceId: "ws-1", aborted: false }])
+    expect(listRequests).toBe(1)
+    expect(unreadRequests).toBe(1)
   })
 })

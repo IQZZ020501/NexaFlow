@@ -11,6 +11,7 @@ from app.entities.defaults import APP_TIMEZONE_NAME
 from app.infra.config.settings import Settings
 from app.infra.observability.errors import log_error
 from app.infra.observability.logger import get_logger, setup_logging
+from app.infra.observability.telemetry import celery_task_span, inject_trace_headers
 from app.infra.runtime.event_loop import configure_windows_event_loop_policy
 from app.infra.runtime.timezone import configure_process_timezone
 
@@ -59,6 +60,10 @@ class NexaFlowTask(Task):
 
     def shadow_name(self, args, kwargs, options):
         return display_task_name(self.name)
+
+    def __call__(self, *args, **kwargs):
+        with celery_task_span(self.name, self.request.headers):
+            return self.run(*args, **kwargs)
 
 
 def display_task_name(task_name: str | None) -> str:
@@ -219,6 +224,7 @@ async def publish_task(
         celery_app.conf.update(**updates)
 
     async def _dispatch() -> None:
+        trace_headers = inject_trace_headers()
         await asyncio.to_thread(
             celery_app.send_task,
             task_name,
@@ -229,6 +235,7 @@ async def publish_task(
             retry_policy=retry_policy,
             soft_time_limit=soft_time_limit,
             time_limit=time_limit,
+            **({"headers": trace_headers} if trace_headers else {}),
         )
 
     if timeout_seconds is not None:

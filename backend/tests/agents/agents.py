@@ -2462,7 +2462,7 @@ async def assert_run_lease_takeover(
             "model_calls": 1,
             "total_tokens": 12,
         }
-        assert checkpointed_run.grounding_status == "pending"
+        assert checkpointed_run.grounding_status == "not_started"
         assert checkpointed_run.grounding_meta == {}
         assert (
             await agent_repository.append_owned_agent_run_event(
@@ -3647,6 +3647,44 @@ def assert_external_agent_access() -> None:
             assert logs.status_code == 200, logs.text
             assert logs.json()["total"] >= 6
             assert all(item["display_name"] for item in logs.json()["items"])
+            assert all(
+                not item["status"].endswith("_v2") for item in logs.json()["items"]
+            )
+            from app.entities.runs import AgentRun as AgentRunEntity
+
+            async def seed_v2_status_run() -> str:
+                async with get_session_factory()() as db:
+                    target_agent = await agent_repository.get_agent_by_id(db, agent_id)
+                    assert target_agent is not None
+                    v2_run = await agent_repository.create_agent_run(
+                        db,
+                        AgentRunEntity(
+                            workspace_id=workspace_id,
+                            agent_id=agent_id,
+                            requested_by_user_id=admin_user_id,
+                            execution_user_id=admin_user_id,
+                            access_source="console",
+                            consumer_id=admin_user_id,
+                            conversation_id="v2-status-log-check",
+                            goal="Check display status projection",
+                            model_id=target_agent.model_id,
+                            status="queued_v2",
+                            configuration_source="draft",
+                        ),
+                    )
+                    await db.commit()
+                    return v2_run.id
+
+            v2_run_id = asyncio.run(seed_v2_status_run())
+            v2_logs = client.get(
+                f"{management_base}/logs?limit=20&offset=0",
+                headers=auth_headers(admin_token),
+            )
+            assert v2_logs.status_code == 200, v2_logs.text
+            v2_item = next(
+                item for item in v2_logs.json()["items"] if item["id"] == v2_run_id
+            )
+            assert v2_item["status"] == "queued"
             users = client.get(
                 f"{management_base}/conversation-users",
                 headers=auth_headers(admin_token),
@@ -4397,7 +4435,7 @@ def main() -> None:
             assert executed["status"] == "succeeded"
             assert executed["conversation_id"] == member_run["conversation_id"]
             assert executed["result"] == "Completed."
-            assert executed["grounding_status"] == "skipped"
+            assert executed["grounding_status"] == "not_started"
             assert executed["grounding_meta"] == {}
             assert not any(
                 str(event.get("summary", "")).startswith("agent.grounding_")

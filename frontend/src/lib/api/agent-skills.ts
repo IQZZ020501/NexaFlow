@@ -1,4 +1,4 @@
-import { listQuery, request } from "@/lib/api-client"
+import { MAX_LIST_PAGES, listQuery, request, type AccessToken } from "@/lib/api-client"
 import type { ToolRef } from "@/lib/api/tools"
 
 export type AgentSkillDefinition = {
@@ -44,7 +44,7 @@ function skillsPath(workspaceId: string, suffix = "") {
   return `/api/v1/workspaces/${workspaceId}/agent-skills${suffix}`
 }
 
-export function deleteAgentSkill(token: string, workspaceId: string, skillId: string) {
+export function deleteAgentSkill(token: AccessToken, workspaceId: string, skillId: string) {
   return request<void>(skillsPath(workspaceId, `/${skillId}`), {
     token,
     method: "DELETE",
@@ -65,7 +65,7 @@ export type AgentSkillVersion = SkillDraft & {
 }
 
 export function inspectSkillImport(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   file: File
 ) {
@@ -79,7 +79,7 @@ export function inspectSkillImport(
 }
 
 export function createAgentSkill(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   draft: SkillDraft
 ) {
@@ -91,7 +91,7 @@ export function createAgentSkill(
 }
 
 export function updateAgentSkill(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   skillId: string,
   payload: Partial<SkillDraft> & { status?: "active" | "disabled" }
@@ -104,7 +104,7 @@ export function updateAgentSkill(
 }
 
 export function publishAgentSkill(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   skillId: string
 ) {
@@ -115,7 +115,7 @@ export function publishAgentSkill(
 }
 
 export function listAgentSkillVersions(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   skillId: string
 ) {
@@ -126,7 +126,7 @@ export function listAgentSkillVersions(
 }
 
 export function listAgentSkills(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   options: { limit?: number; offset?: number } = {}
 ) {
@@ -136,11 +136,11 @@ export function listAgentSkills(
   )
 }
 
-export async function listAllAgentSkills(token: string, workspaceId: string) {
+export async function listAllAgentSkills(token: AccessToken, workspaceId: string) {
   const skills: AgentSkill[] = []
   let offset = 0
   const pageSize = 200
-  while (true) {
+  for (let pageIndex = 0; pageIndex < MAX_LIST_PAGES; pageIndex++) {
     const page = await listAgentSkills(token, workspaceId, {
       limit: pageSize,
       offset,
@@ -149,4 +149,5 @@ export async function listAllAgentSkills(token: string, workspaceId: string) {
     if (page.length < pageSize) return skills
     offset += page.length
   }
+  throw new Error("The list exceeds the supported page limit.")
 }

@@ -6,11 +6,10 @@ from uuid import uuid4
 
 from sqlalchemy.exc import IntegrityError
 
-from app.entities.defaults import utc_now
 from app.entities.execution import ExecutionSession
 from app.infra.db.repositories.execution import placements
 from app.infra.db.repositories.execution import sessions as repository
-from app.infra.db.session import get_session_factory
+from app.infra.db.session import database_now, get_session_factory
 from app.infra.execution.placement import host_fingerprint, require_host
 from app.infra.execution.profile import execution_profile, require_execution_profile
 from app.ports.execution import ExecutionBusy, ExecutionNotStarted
@@ -26,13 +25,14 @@ class SessionStore:
                 if settings.opensandbox_hosts
                 else settings.opensandbox_url,
             )
+            now = await database_now(db)
             if session is not None:
                 info = await repository.run_for_execution(
                     db, scope.workspace_id, scope.run_id
                 )
                 if (
                     not info
-                    or info[0].deadline_at <= utc_now()
+                    or info[0].deadline_at <= now
                     or (
                         scope.worker_task_id is not None
                         and info[0].worker_task_id != scope.worker_task_id
@@ -40,7 +40,7 @@ class SessionStore:
                 ):
                     raise ExecutionBusy("Run execution lease was lost.")
             token, reservation = await reserve(
-                await repository.capacity_records(db, utc_now())
+                await repository.capacity_records(db, now)
             )
             if session is not None:
                 saved = await repository.update_owned(
@@ -63,9 +63,9 @@ class SessionStore:
         return token
 
     async def acquire(self, settings, scope, timeout, *, purpose="run", owner_key=""):
-        now = utc_now()
         holder = uuid4().hex
         async with get_session_factory()() as db:
+            now = await database_now(db)
             info = await repository.run_for_execution(
                 db, scope.workspace_id, scope.run_id
             )
@@ -173,9 +173,9 @@ class SessionStore:
         the workspace is gone, and creating a fresh guest would only produce
         an empty workspace to fail in.
         """
-        now = utc_now()
         holder = uuid4().hex
         async with get_session_factory()() as db:
+            now = await database_now(db)
             info = await repository.run_for_execution(
                 db, scope.workspace_id, scope.run_id
             )
@@ -226,12 +226,13 @@ class SessionStore:
         reset = values.pop("workspace_reset", False)
         async with get_session_factory()() as db:
             if scope is not None:
+                now = await database_now(db)
                 info = await repository.run_for_execution(
                     db, scope.workspace_id, scope.run_id
                 )
                 if (
                     not info
-                    or info[0].deadline_at <= utc_now()
+                    or info[0].deadline_at <= now
                     or (
                         scope.worker_task_id is not None
                         and info[0].worker_task_id != scope.worker_task_id
@@ -249,6 +250,7 @@ class SessionStore:
 
     async def current(self, session, scope):
         async with get_session_factory()() as db:
+            now = await database_now(db)
             info = await repository.run_for_execution(
                 db, scope.workspace_id, scope.run_id
             )
@@ -259,8 +261,8 @@ class SessionStore:
                 and row.state in {"creating", "ready"}
                 and row.holder == session.holder
                 and row.holder_expires_at
-                and repository.aware(row.holder_expires_at) > utc_now()
-                and info[0].deadline_at > utc_now()
+                and repository.aware(row.holder_expires_at) > now
+                and info[0].deadline_at > now
                 and (
                     scope.worker_task_id is None
                     or info[0].worker_task_id == scope.worker_task_id
@@ -271,7 +273,7 @@ class SessionStore:
                     db,
                     session,
                     session.holder,
-                    holder_expires_at=utc_now() + timedelta(seconds=15),
+                    holder_expires_at=now + timedelta(seconds=15),
                 )
                 await db.commit()
             return valid
@@ -311,7 +313,7 @@ class SessionStore:
 
     async def reclaimable(self, host_id=None):
         async with get_session_factory()() as db:
-            records = await repository.reclaimable(db, utc_now())
+            records = await repository.reclaimable(db, await database_now(db))
             return [
                 record
                 for record in records
@@ -334,9 +336,10 @@ class SessionStore:
 
     async def reservation_held(self, identity):
         async with get_session_factory()() as db:
+            now = await database_now(db)
             placement = await placements.get(db, identity)
             return bool(
                 placement
                 and not placement.released
-                and repository.aware(placement.expires_at) > utc_now()
+                and repository.aware(placement.expires_at) > now
             )

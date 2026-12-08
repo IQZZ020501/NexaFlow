@@ -269,7 +269,7 @@ describe("workspace governance settings", () => {
     fireEvent.change(screen.getByLabelText("月度 Token 上限"), {
       target: { value: "" },
     })
-    fireEvent.change(screen.getByLabelText("数据保留天数"), {
+    fireEvent.change(screen.getByLabelText("审计日志 · 保留天数"), {
       target: { value: "" },
     })
     fireEvent.click(screen.getByRole("button", { name: "保存策略" }))
@@ -516,7 +516,7 @@ describe("workspace governance settings", () => {
 
     await waitFor(() => expect(revoked).toBe(1))
     expect(notifications).toContainEqual(["success", "邀请已撤销"])
-    await waitFor(() => expect(screen.getByText("已撤销或已接受")).toBeTruthy())
+    await waitFor(() => expect(screen.getByText("已撤销", { exact: true })).toBeTruthy())
   })
 
   test("deletes an invitation after confirmation", async () => {

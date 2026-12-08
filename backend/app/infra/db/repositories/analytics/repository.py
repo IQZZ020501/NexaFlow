@@ -1,10 +1,16 @@
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import datetime
 
-from sqlalchemy import and_, case, func, select
+from sqlalchemy import Date, and_, case, extract, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.domain.agents.models import (
+    AGENT_RUN_CANCELLED_STATUS,
+    AGENT_RUN_FAILED_STATUS,
+    AGENT_RUN_SUCCEEDED_STATUS,
+)
 from app.domain.agents.models import Agent as AgentOrm
 from app.domain.agents.models import AgentRun as AgentRunOrm
 from app.domain.agents.models import AgentRunState as AgentRunStateOrm
@@ -28,15 +34,29 @@ from app.domain.tools.runtime import (
 )
 from app.domain.workflows.models import WorkflowRunDetail as WorkflowRunDetailOrm
 from app.entities.analytics import (
+    WorkspaceAnalyticsApplicationUsage,
     WorkspaceAnalyticsCounts,
     WorkspaceAnalyticsInventory,
     WorkspaceAnalyticsInventoryApplications,
     WorkspaceAnalyticsInventoryKnowledge,
     WorkspaceAnalyticsInventoryTools,
-    WorkspaceAnalyticsRun,
-    WorkspaceAnalyticsTeamMember,
-    WorkspaceAnalyticsToolCall,
+    WorkspaceAnalyticsMemberDay,
+    WorkspaceAnalyticsPeriodUsage,
+    WorkspaceAnalyticsQuestionGroup,
+    WorkspaceAnalyticsRunBreakdown,
+    WorkspaceAnalyticsTeamUsage,
+    WorkspaceAnalyticsTimeBucket,
     WorkspaceAnalyticsToolCallSummary,
+    WorkspaceAnalyticsToolUsage,
+)
+from app.entities.knowledge import (
+    DOCUMENT_DELETED_STATUS,
+    DOCUMENT_STAGED_META_KEY,
+)
+from app.infra.db.repositories.analytics.expressions import (
+    elapsed_milliseconds,
+    local_timestamp,
+    usage_count,
 )
 from app.infra.db.repositories.tools.inventory import (
     tool_catalog_conditions,
@@ -76,63 +96,50 @@ async def get_workspace_analytics_counts(
     )
 
 
-async def list_workspace_analytics_team_members(
-    db: AsyncSession,
-    workspace_id: str,
-) -> list[WorkspaceAnalyticsTeamMember]:
-    rows = await db.execute(
-        select(
-            TeamOrm.id.label("team_id"),
-            TeamOrm.name.label("team_name"),
-            TeamMembershipOrm.user_id,
-        )
-        .select_from(TeamMembershipOrm)
-        .join(
-            TeamOrm,
-            and_(
-                TeamOrm.workspace_id == TeamMembershipOrm.workspace_id,
-                TeamOrm.id == TeamMembershipOrm.team_id,
-            ),
-        )
-        .where(
-            TeamMembershipOrm.workspace_id == workspace_id,
-            TeamOrm.status == "active",
-        )
-        .order_by(TeamOrm.name, TeamOrm.id, TeamMembershipOrm.user_id)
+# Agent display statuses normalize legacy queue names. Terminal values are
+# stored identically on both runtimes.
+_TERMINAL_STATUSES = (
+    AGENT_RUN_SUCCEEDED_STATUS,
+    AGENT_RUN_FAILED_STATUS,
+    AGENT_RUN_CANCELLED_STATUS,
+)
+_MEMBER_SOURCES = ("console", "automation")
+
+
+def _run_scope(workspace_id: str, start_at: datetime, end_at: datetime):
+    return (
+        AgentRunOrm.workspace_id == workspace_id,
+        AgentRunOrm.depth == 0,
+        AgentRunOrm.created_at >= start_at,
+        AgentRunOrm.created_at < end_at,
     )
-    return [
-        WorkspaceAnalyticsTeamMember(
-            team_id=row.team_id,
-            team_name=row.team_name,
-            user_id=row.user_id,
-        )
-        for row in rows.all()
-    ]
 
 
-async def list_workspace_analytics_runs(
-    db: AsyncSession,
-    workspace_id: str,
-    start_at: datetime,
-    end_at: datetime,
-) -> list[WorkspaceAnalyticsRun]:
-    rows = await db.execute(
+def _run_usage(db: AsyncSession, workspace_id: str, start_at: datetime, end_at: datetime):
+    usage = AgentRunStateOrm.model_usage
+    workflow_usage = WorkflowRunDetailOrm.token_usage
+    return (
         select(
             AgentRunOrm.id,
             AgentRunOrm.agent_id,
             AgentOrm.name.label("application_name"),
             AgentOrm.app_type,
-            AgentRunOrm.requested_by_user_id,
-            UserOrm.username.label("requester_username"),
-            UserOrm.name.label("requester_name"),
+            AgentRunOrm.requested_by_user_id.label("user_id"),
             AgentRunOrm.access_source,
             AgentRunStateOrm.status,
-            AgentRunOrm.goal,
-            AgentRunStateOrm.model_usage,
-            WorkflowRunDetailOrm.token_usage.label("workflow_token_usage"),
+            AgentRunOrm.created_at,
             AgentRunStateOrm.started_at,
             AgentRunStateOrm.finished_at,
-            AgentRunOrm.created_at,
+            usage_count(db, usage, "input_tokens").label("input_tokens"),
+            usage_count(db, usage, "output_tokens").label("output_tokens"),
+            case(
+                (workflow_usage < 0, 0),
+                else_=func.coalesce(workflow_usage, usage_count(db, usage, "total_tokens")),
+            ).label("total_tokens"),
+            (
+                usage_count(db, usage, "model_calls")
+                > usage_count(db, usage, "reported_model_calls")
+            ).label("unreported"),
         )
         .select_from(AgentRunOrm)
         .join(
@@ -149,7 +156,6 @@ async def list_workspace_analytics_runs(
                 AgentRunStateOrm.run_id == AgentRunOrm.id,
             ),
         )
-        .outerjoin(UserOrm, UserOrm.id == AgentRunOrm.requested_by_user_id)
         .outerjoin(
             WorkflowRunDetailOrm,
             and_(
@@ -157,53 +163,212 @@ async def list_workspace_analytics_runs(
                 WorkflowRunDetailOrm.run_id == AgentRunOrm.id,
             ),
         )
-        .where(
-            AgentRunOrm.workspace_id == workspace_id,
-            AgentRunOrm.depth == 0,
-            AgentRunOrm.created_at >= start_at,
-            AgentRunOrm.created_at < end_at,
+        .where(*_run_scope(workspace_id, start_at, end_at))
+        .subquery()
+    )
+
+
+def _member_run(run):
+    return and_(run.access_source.in_(_MEMBER_SOURCES), run.user_id != "")
+
+
+def _sum(quantity, label):
+    return func.coalesce(func.sum(quantity), 0).label(label)
+
+
+async def get_workspace_analytics_period(
+    db: AsyncSession, workspace_id: str, start_at: datetime, end_at: datetime
+) -> WorkspaceAnalyticsPeriodUsage:
+    usage = _run_usage(db, workspace_id, start_at, end_at)
+    run = usage.c
+    duration = elapsed_milliseconds(db, run.started_at, run.finished_at)
+    terminal = run.status.in_(_TERMINAL_STATUSES)
+    row = (
+        await db.execute(
+            select(
+                func.count(func.distinct(run.user_id))
+                .filter(_member_run(run))
+                .label("active_users"),
+                func.count().label("runs"),
+                _sum(run.input_tokens, "input_tokens"),
+                _sum(run.output_tokens, "output_tokens"),
+                _sum(run.total_tokens, "total_tokens"),
+                func.count().filter(run.unreported).label("unreported_runs"),
+                func.count().filter(run.status == AGENT_RUN_SUCCEEDED_STATUS).label("succeeded"),
+                func.count().filter(terminal).label("terminal"),
+                func.avg(duration)
+                .filter(terminal, run.finished_at >= run.started_at)
+                .label("average_duration_ms"),
+            ).select_from(usage)
         )
-        .order_by(AgentRunOrm.created_at, AgentRunOrm.id)
+    ).one()
+    return WorkspaceAnalyticsPeriodUsage(
+        active_users=row.active_users,
+        runs=row.runs,
+        input_tokens=int(row.input_tokens),
+        output_tokens=int(row.output_tokens),
+        total_tokens=int(row.total_tokens),
+        unreported_runs=row.unreported_runs,
+        succeeded=row.succeeded,
+        terminal=row.terminal,
+        average_duration_ms=(
+            float(row.average_duration_ms) if row.average_duration_ms is not None else None
+        ),
+    )
+
+
+async def list_workspace_analytics_time_buckets(
+    db: AsyncSession, workspace_id: str, start_at: datetime, end_at: datetime
+) -> list[WorkspaceAnalyticsTimeBucket]:
+    usage = _run_usage(db, workspace_id, start_at, end_at)
+    run = usage.c
+    local = local_timestamp(db, run.created_at)
+    day = func.date(local, type_=Date)
+    hour = extract("hour", local)
+    rows = await db.execute(
+        select(
+            day.label("day"),
+            hour.label("hour"),
+            func.count().label("runs"),
+            _sum(run.input_tokens, "input_tokens"),
+            _sum(run.output_tokens, "output_tokens"),
+            _sum(run.total_tokens, "total_tokens"),
+        )
+        .select_from(usage)
+        .group_by(day, hour)
     )
     return [
-        WorkspaceAnalyticsRun(
-            id=row.id,
-            agent_id=row.agent_id,
-            application_name=row.application_name,
-            app_type=row.app_type,
-            requested_by_user_id=row.requested_by_user_id,
-            requester_username=row.requester_username,
-            requester_name=row.requester_name,
-            access_source=row.access_source,
-            status=row.status,
-            goal=row.goal,
-            model_usage=dict(row.model_usage or {}),
-            workflow_token_usage=row.workflow_token_usage,
-            started_at=row.started_at,
-            finished_at=row.finished_at,
-            created_at=row.created_at,
+        WorkspaceAnalyticsTimeBucket(
+            row.day, int(row.hour), row.runs, int(row.input_tokens),
+            int(row.output_tokens), int(row.total_tokens),
         )
-        for row in rows.all()
+        for row in rows
     ]
 
 
-async def list_workspace_analytics_previous_runs(
-    db: AsyncSession,
-    workspace_id: str,
-    start_at: datetime,
-    end_at: datetime,
-) -> list[WorkspaceAnalyticsRun]:
-    """Load only the columns needed to summarize the previous comparison window."""
+async def list_workspace_analytics_member_days(
+    db: AsyncSession, workspace_id: str, start_at: datetime, end_at: datetime
+) -> list[WorkspaceAnalyticsMemberDay]:
+    usage = _run_usage(db, workspace_id, start_at, end_at)
+    run = usage.c
+    day = func.date(local_timestamp(db, run.created_at), type_=Date)
+    name = func.coalesce(func.nullif(UserOrm.name, ""), func.nullif(UserOrm.username, ""), run.user_id)
+    rows = await db.execute(
+        select(day, run.user_id, name, func.count(), func.sum(run.total_tokens))
+        .select_from(usage)
+        .outerjoin(UserOrm, UserOrm.id == run.user_id)
+        .where(_member_run(run))
+        .group_by(day, run.user_id, name)
+        .order_by(func.min(run.created_at), run.user_id)
+    )
+    return [
+        WorkspaceAnalyticsMemberDay(day, user_id, name, count, int(tokens))
+        for day, user_id, name, count, tokens in rows
+    ]
+
+
+async def list_workspace_analytics_team_usage(
+    db: AsyncSession, workspace_id: str, start_at: datetime, end_at: datetime
+) -> list[WorkspaceAnalyticsTeamUsage]:
+    usage = _run_usage(db, workspace_id, start_at, end_at)
+    run = usage.c
+    day = func.date(local_timestamp(db, run.created_at), type_=Date)
+    daily = (
+        select(
+            TeamOrm.id.label("team_id"),
+            TeamOrm.name,
+            func.count().label("runs"),
+            func.min(run.created_at).label("first_run"),
+        )
+        .select_from(usage)
+        .join(
+            TeamMembershipOrm,
+            and_(
+                TeamMembershipOrm.user_id == run.user_id,
+                TeamMembershipOrm.workspace_id == workspace_id,
+            ),
+        )
+        .join(
+            TeamOrm,
+            and_(
+                TeamOrm.workspace_id == TeamMembershipOrm.workspace_id,
+                TeamOrm.id == TeamMembershipOrm.team_id,
+            ),
+        )
+        .where(_member_run(run), TeamOrm.status == "active")
+        .group_by(day, TeamOrm.id, TeamOrm.name)
+        .subquery()
+    )
+    rows = await db.execute(
+        select(daily.c.team_id, daily.c.name, func.sum(daily.c.runs), func.max(daily.c.runs))
+        .group_by(daily.c.team_id, daily.c.name)
+        .order_by(func.min(daily.c.first_run), daily.c.team_id)
+    )
+    return [
+        WorkspaceAnalyticsTeamUsage(team_id, name, int(runs), peak)
+        for team_id, name, runs, peak in rows
+    ]
+
+
+async def list_workspace_analytics_application_usage(
+    db: AsyncSession, workspace_id: str, start_at: datetime, end_at: datetime
+) -> list[WorkspaceAnalyticsApplicationUsage]:
+    usage = _run_usage(db, workspace_id, start_at, end_at)
+    run = usage.c
     rows = await db.execute(
         select(
-            AgentRunOrm.id,
-            AgentRunOrm.requested_by_user_id,
-            AgentRunOrm.access_source,
-            AgentRunStateOrm.status,
-            AgentRunStateOrm.model_usage,
-            WorkflowRunDetailOrm.token_usage.label("workflow_token_usage"),
-            AgentRunStateOrm.started_at,
-            AgentRunStateOrm.finished_at,
+            run.agent_id,
+            run.application_name,
+            run.app_type,
+            func.count().label("runs"),
+            _sum(run.total_tokens, "total_tokens"),
+            func.count().filter(run.status == AGENT_RUN_SUCCEEDED_STATUS).label("succeeded"),
+            func.count().filter(run.status.in_(_TERMINAL_STATUSES)).label("terminal"),
+        )
+        .group_by(run.agent_id, run.application_name, run.app_type)
+        .order_by(func.min(run.created_at), run.agent_id)
+    )
+    return [
+        WorkspaceAnalyticsApplicationUsage(
+            row.agent_id, row.application_name, row.app_type, row.runs,
+            int(row.total_tokens), row.succeeded, row.terminal,
+        )
+        for row in rows
+    ]
+
+
+async def list_workspace_analytics_run_breakdown(
+    db: AsyncSession, workspace_id: str, start_at: datetime, end_at: datetime
+) -> list[WorkspaceAnalyticsRunBreakdown]:
+    usage = _run_usage(db, workspace_id, start_at, end_at)
+    run = usage.c
+    rows = await db.execute(
+        select(run.app_type, run.access_source, run.status, func.count(), func.sum(run.total_tokens))
+        .group_by(run.app_type, run.access_source, run.status)
+    )
+    return [
+        WorkspaceAnalyticsRunBreakdown(kind, source, status, count, int(tokens))
+        for kind, source, status, count, tokens in rows
+    ]
+
+
+async def stream_workspace_analytics_question_groups(
+    db: AsyncSession, workspace_id: str, start_at: datetime, end_at: datetime
+) -> AsyncIterator[WorkspaceAnalyticsQuestionGroup]:
+    # Keep only one row per exact goal. The domain merges spelling variants
+    # using Unicode casefold, which differs from SQL lower on PostgreSQL 17.
+    goal = AgentRunOrm.goal
+    created_at = AgentRunOrm.created_at
+    run_id = AgentRunOrm.id
+    ranked = (
+        select(
+            goal,
+            created_at,
+            run_id,
+            func.count().over(partition_by=goal).label("count"),
+            func.row_number()
+            .over(partition_by=goal, order_by=(created_at.desc(), run_id.desc()))
+            .label("rank"),
         )
         .select_from(AgentRunOrm)
         .join(
@@ -213,58 +378,44 @@ async def list_workspace_analytics_previous_runs(
                 AgentRunStateOrm.run_id == AgentRunOrm.id,
             ),
         )
-        .outerjoin(
-            WorkflowRunDetailOrm,
-            and_(
-                WorkflowRunDetailOrm.workspace_id == AgentRunOrm.workspace_id,
-                WorkflowRunDetailOrm.run_id == AgentRunOrm.id,
-            ),
+        .join(
+            AgentOrm,
+            and_(AgentOrm.id == AgentRunOrm.agent_id, AgentOrm.workspace_id == workspace_id),
         )
-        .where(
-            AgentRunOrm.workspace_id == workspace_id,
-            AgentRunOrm.depth == 0,
-            AgentRunOrm.created_at >= start_at,
-            AgentRunOrm.created_at < end_at,
-        )
+        .where(*_run_scope(workspace_id, start_at, end_at), goal != "")
+        .subquery()
     )
-    return [
-        WorkspaceAnalyticsRun(
-            id=row.id,
-            requested_by_user_id=row.requested_by_user_id,
-            access_source=row.access_source,
-            status=row.status,
-            model_usage=dict(row.model_usage or {}),
-            workflow_token_usage=row.workflow_token_usage,
-            started_at=row.started_at,
-            finished_at=row.finished_at,
-        )
-        for row in rows.all()
-    ]
+    rows = await db.stream(
+        select(ranked.c.goal, ranked.c.count, ranked.c.created_at, ranked.c.id)
+        .where(ranked.c.rank == 1)
+        .execution_options(yield_per=256)
+    )
+    try:
+        async for goal, count, latest_at, latest_id in rows:
+            yield WorkspaceAnalyticsQuestionGroup(goal, count, latest_at, latest_id)
+    finally:
+        await rows.close()
 
 
-async def list_workspace_analytics_tool_calls(
-    db: AsyncSession,
-    workspace_id: str,
-    start_at: datetime,
-    end_at: datetime,
-) -> list[WorkspaceAnalyticsToolCall]:
-    # A tool is reported only while the workspace catalog still lists it, so
-    # re-registered MCP servers and archived probes keep their history out of
-    # the ranking unless an active tool with the same key exists.
+def _catalog_tool_invocations(workspace_id: str, start_at: datetime, end_at: datetime):
+    # Keep history only for stable keys still listed by the workspace catalog.
     active_tool = aliased(ToolOrm)
-    rows = await db.execute(
+    return (
         select(
-            ToolInvocationOrm.id,
             ToolInvocationOrm.tool_id,
             ToolInvocationOrm.status,
             ToolInvocationOrm.approved_by_user_id,
             ToolInvocationOrm.created_at,
-            ToolOrm.kind.label("tool_kind"),
-            ToolVersionOrm.display_name.label("tool_display_name"),
-            ToolOrm.function_name.label("tool_function_name"),
+            ToolInvocationOrm.id,
+            func.coalesce(
+                func.nullif(ToolVersionOrm.display_name, ""),
+                func.nullif(ToolOrm.function_name, ""),
+                ToolInvocationOrm.tool_id,
+            ).label("tool_name"),
+            func.coalesce(func.nullif(ToolOrm.kind, ""), "unknown").label("kind"),
         )
         .select_from(ToolInvocationOrm)
-        .outerjoin(
+        .join(
             ToolOrm,
             and_(
                 ToolOrm.workspace_id == ToolInvocationOrm.workspace_id,
@@ -280,106 +431,54 @@ async def list_workspace_analytics_tool_calls(
         )
         .where(
             ToolInvocationOrm.workspace_id == workspace_id,
-            # Agent-internal ledger entries carry no catalog tool reference and
-            # would otherwise double-count agent steps as tool usage.
-            ToolInvocationOrm.tool_id.is_not(None),
+            ToolInvocationOrm.created_at >= start_at,
+            ToolInvocationOrm.created_at < end_at,
             select(active_tool.id)
             .where(
                 *tool_catalog_conditions(workspace_id, tool=active_tool),
                 active_tool.stable_key == ToolOrm.stable_key,
             )
             .exists(),
-            ToolInvocationOrm.created_at >= start_at,
-            ToolInvocationOrm.created_at < end_at,
         )
-        .order_by(ToolInvocationOrm.created_at, ToolInvocationOrm.id)
     )
-    return [
-        WorkspaceAnalyticsToolCall(
-            id=row.id,
-            tool_id=row.tool_id or "",
-            tool_name=row.tool_display_name
-            or row.tool_function_name
-            or row.tool_id
-            or "",
-            tool_kind=row.tool_kind or "unknown",
-            status=row.status or "",
-            approved=row.approved_by_user_id is not None,
-            created_at=row.created_at,
-        )
-        for row in rows.all()
-    ]
+
+
+def _tool_counts(call):
+    return (
+        func.count().label("total"),
+        func.count().filter(call.status == TOOL_INVOCATION_SUCCEEDED).label("succeeded"),
+        func.count()
+        .filter(call.status.in_((TOOL_INVOCATION_FAILED, TOOL_INVOCATION_UNCERTAIN)))
+        .label("failed"),
+        func.count(call.approved_by_user_id).label("approved"),
+    )
+
+
+async def list_workspace_analytics_tool_usage(
+    db: AsyncSession, workspace_id: str, start_at: datetime, end_at: datetime
+) -> list[WorkspaceAnalyticsToolUsage]:
+    calls = _catalog_tool_invocations(workspace_id, start_at, end_at).subquery()
+    call = calls.c
+    # Use the earliest invocation's version label, including historic versions.
+    first_name = func.first_value(call.tool_name).over(
+        partition_by=call.tool_id, order_by=(call.created_at, call.id)
+    )
+    ranked = select(calls, first_name.label("first_name")).subquery()
+    row = ranked.c
+    results = await db.execute(
+        select(row.tool_id, row.first_name.label("name"), row.kind, *_tool_counts(row))
+        .group_by(row.tool_id, row.first_name, row.kind)
+        .order_by(func.min(row.created_at), row.tool_id)
+    )
+    return [WorkspaceAnalyticsToolUsage(**result) for result in results.mappings()]
 
 
 async def get_workspace_analytics_tool_call_summary(
-    db: AsyncSession,
-    workspace_id: str,
-    start_at: datetime,
-    end_at: datetime,
+    db: AsyncSession, workspace_id: str, start_at: datetime, end_at: datetime
 ) -> WorkspaceAnalyticsToolCallSummary:
-    """Aggregate tool invocation counts for the previous comparison window."""
-    active_tool = aliased(ToolOrm)
-    row = (
-        await db.execute(
-            select(
-                func.count().label("total"),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (
-                                ToolInvocationOrm.status == TOOL_INVOCATION_SUCCEEDED,
-                                1,
-                            ),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ).label("succeeded"),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (
-                                ToolInvocationOrm.status.in_(
-                                    (
-                                        TOOL_INVOCATION_FAILED,
-                                        TOOL_INVOCATION_UNCERTAIN,
-                                    )
-                                ),
-                                1,
-                            ),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ).label("failed"),
-            )
-            .select_from(ToolInvocationOrm)
-            .outerjoin(
-                ToolOrm,
-                and_(
-                    ToolOrm.workspace_id == ToolInvocationOrm.workspace_id,
-                    ToolOrm.id == ToolInvocationOrm.tool_id,
-                ),
-            )
-            .where(
-                ToolInvocationOrm.workspace_id == workspace_id,
-                ToolInvocationOrm.tool_id.is_not(None),
-                select(active_tool.id)
-                .where(
-                    *tool_catalog_conditions(workspace_id, tool=active_tool),
-                    active_tool.stable_key == ToolOrm.stable_key,
-                )
-                .exists(),
-                ToolInvocationOrm.created_at >= start_at,
-                ToolInvocationOrm.created_at < end_at,
-            )
-        )
-    ).one()
-    return WorkspaceAnalyticsToolCallSummary(
-        total=int(row.total or 0),
-        succeeded=int(row.succeeded or 0),
-        failed=int(row.failed or 0),
-    )
+    calls = _catalog_tool_invocations(workspace_id, start_at, end_at).subquery()
+    row = (await db.execute(select(*_tool_counts(calls.c)).select_from(calls))).mappings().one()
+    return WorkspaceAnalyticsToolCallSummary(**row)
 
 
 async def get_workspace_analytics_inventory(
@@ -426,6 +525,10 @@ async def get_workspace_analytics_inventory(
                 .where(
                     KnowledgeDocumentOrm.workspace_id == workspace_id,
                     KnowledgeDocumentOrm.is_active.is_(True),
+                    KnowledgeDocumentOrm.status != DOCUMENT_DELETED_STATUS,
+                    KnowledgeDocumentOrm.meta[DOCUMENT_STAGED_META_KEY]
+                    .as_boolean()
+                    .is_not(True),
                 )
                 .scalar_subquery()
                 .label("knowledge_documents"),

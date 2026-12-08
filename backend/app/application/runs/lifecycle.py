@@ -68,13 +68,18 @@ async def close_cancelled_execution_sessions(db: AsyncSession) -> None:
     for run_id in run_ids:
         run = await agent_repository.get_agent_run_by_id(db, run_id)
         if run:
+            import logging
+
+            logger = logging.getLogger(__name__)
             try:
                 await close_mcp_run_sessions(run_id)
+            except Exception:
+                logger.warning("Run MCP cleanup will be retried", exc_info=True)
+            try:
                 await platform.close_session(run.workspace_id, run_id)
             except Exception:
                 # Beat retries the cleanup intent committed with cancellation.
-                import logging
-                logging.getLogger(__name__).warning("Run sandbox cleanup will be retried", exc_info=True)
+                logger.warning("Run sandbox cleanup will be retried", exc_info=True)
 
 
 __all__ = [

@@ -188,6 +188,7 @@ async def login(
 @router.post("/refresh", response_model=TokenResponse)
 async def refresh(
     request: Request,
+    response: Response,
     settings: Annotated[Settings, Depends(get_settings)],
     db: Annotated[AsyncSession, Depends(get_db)],
     refresh_token: Annotated[str | None, Cookie(alias=REFRESH_TOKEN_COOKIE)] = None,
@@ -195,7 +196,9 @@ async def refresh(
     await _enforce_auth_ip_limit(request, settings, "refresh", 120)
     if refresh_token is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Refresh token required.")
-    return await refresh_access_token(db, refresh_token, settings)
+    token_response, replacement = await refresh_access_token(db, refresh_token, settings)
+    set_refresh_cookie(response, replacement, settings)
+    return token_response
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
@@ -283,6 +286,7 @@ async def change_current_password(
     Returns:
         Response: An HTTP 204 response with the replacement refresh-token cookie.
     """
+    await _enforce_auth_ip_limit(request, settings, "change-password", 20)
     refresh_token = await change_password(
         db,
         user,

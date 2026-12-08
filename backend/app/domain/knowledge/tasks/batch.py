@@ -54,6 +54,7 @@ async def enqueue_index_knowledge_documents(
     candidates = await indexing.list_batch_index_documents(db, knowledge_base, statuses)
     if not candidates:
         return []
+    had_embedding_model = knowledge_base.embedding_model_id is not None
     embedding_model = await resolve_embedding_model(
         db, knowledge_base, user_id=actor.id
     )
@@ -61,7 +62,7 @@ async def enqueue_index_knowledge_documents(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "Embedding model is required."
         )
-    if knowledge_base.embedding_model_id is None:
+    if not had_embedding_model:
         await knowledge_base_repository.set_knowledge_base_embedding_model_id(
             db, knowledge_base.id, embedding_model.id
         )

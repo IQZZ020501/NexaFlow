@@ -1,3 +1,4 @@
+import asyncio
 import ipaddress
 import json
 from urllib.parse import quote, urlparse
@@ -48,7 +49,8 @@ async def validate_endpoint(url, *, allow_private=False):
         return await validate_mcp_destination(url, allow_private)
     except (McpClientError, ValueError) as exc:
         raise OAuthExchangeError(
-            "OAuth endpoint is unavailable or disallowed."
+            "OAuth endpoint is unavailable or disallowed.",
+            retryable=isinstance(exc.__cause__, OSError),
         ) from exc
 
 
@@ -73,7 +75,7 @@ async def post(
         if client_auth == "client_secret_post":
             values["client_secret"] = client_secret
     try:
-        async with _hardened_http_client_factory(
+        async with asyncio.timeout(20), _hardened_http_client_factory(
             destination=destination, timeout=httpx2.Timeout(15), auth=auth
         ) as client:
             async with client.stream(
@@ -84,19 +86,28 @@ async def post(
                     raw.extend(chunk)
                     if len(raw) > 64 * 1024:
                         raise OAuthExchangeError("OAuth response exceeds its limit.")
-                if not 200 <= response.status_code < 300:
+                try:
+                    result = json.loads(raw) if raw else {}
+                except ValueError:
+                    if 200 <= response.status_code < 300:
+                        raise
+                    result = {}
+                code = result.get("error") if isinstance(result, dict) else None
+                if not 200 <= response.status_code < 300 or code:
                     raise OAuthExchangeError(
-                        "OAuth request failed; reconnect the source or check its client configuration."
+                        "OAuth request failed; check its client configuration.",
+                        code=code if code in ("invalid_grant", "invalid_client") else None,
+                        retryable=code in ("temporarily_unavailable", "server_error")
+                        or response.status_code == 429 and not code,
                     )
-                if not raw:
-                    return {}
-                result = json.loads(raw)
                 if not isinstance(result, dict):
                     raise ValueError()
                 return result
     except OAuthExchangeError:
         raise
-    except (httpx2.HTTPError, ValueError) as exc:
+    except (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout) as exc:
+        raise OAuthExchangeError("OAuth endpoint could not be reached.", retryable=True) from exc
+    except (httpx2.HTTPError, TimeoutError, ValueError) as exc:
         raise OAuthExchangeError(
             "OAuth response was unavailable; reconnect before retrying authorization."
         ) from exc

@@ -160,6 +160,12 @@ def validate_generated_artifact(
             ) from exc
     elif artifact_format == "pdf" and not content.startswith(b"%PDF-"):
         raise ValueError("Generated PDF is not a valid PDF file.")
+    elif artifact_format == "png" and (
+        len(content) < 24
+        or not content.startswith(b"\x89PNG\r\n\x1a\n")
+        or content[12:16] != b"IHDR"
+    ):
+        raise ValueError("Generated PNG is not a valid PNG image.")
     return (
         ARTIFACT_MEDIA_TYPES.get(artifact_format)
         or mimetypes.guess_type(filename, strict=False)[0]

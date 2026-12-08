@@ -8,10 +8,11 @@
  * refresh / me / workspaces / teams all go through the stubbed fetch.
  */
 import { beforeEach, describe, expect, mock, test } from "bun:test"
-import type { WheelEventHandler as ReactWheelEventHandler } from "react"
+import { useLayoutEffect, type WheelEventHandler as ReactWheelEventHandler } from "react"
 
 import { TopLoadingBar, TopProgress } from "@/components/app/top-progress"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
+import { useNotification } from "@/contexts/notification-context"
 import { OperationNotification } from "@/components/app/operation-notification"
 import {
   DropdownMenu,
@@ -226,13 +227,18 @@ function restoreHandler(options: {
 // Probe component exposing the whole session surface
 // ---------------------------------------------------------------------------
 
+let probeSession: ReturnType<typeof useSession>
+
 function SessionProbe() {
   const session = useSession()
+  const { notification, dismissNotification } = useNotification()
   const { setLanguage } = useLanguage()
+  useLayoutEffect(() => {
+    probeSession = session
+  }, [session])
   const wsName = useCurrentWorkspaceName()
   return (
     <div>
-      <span data-testid="token">{session.token ?? "null"}</span>
       <span data-testid="me">{session.me?.user.username ?? "null"}</span>
       <span data-testid="user-name">{session.me?.user.name ?? ""}</span>
       <span data-testid="memberships">
@@ -258,13 +264,13 @@ function SessionProbe() {
       <span data-testid="mcp">{String(session.mustChangePassword)}</span>
       <span data-testid="err">{session.sessionError ?? ""}</span>
       <span data-testid="notif">
-        {session.notification
-          ? `${session.notification.kind}:${session.notification.message}`
+        {notification
+          ? `${notification.kind}:${notification.message}`
           : "none"}
       </span>
       <OperationNotification
-        notification={session.notification}
-        onDismiss={session.dismissNotification}
+        notification={notification}
+        onDismiss={dismissNotification}
       />
       <span data-testid="pw">{String(session.passwordDialogOpen)}</span>
 
@@ -364,7 +370,7 @@ function SessionProbe() {
       <button type="button" onClick={() => setLanguage("en")}>
         language-en
       </button>
-      <button type="button" onClick={() => session.dismissNotification()}>
+      <button type="button" onClick={() => dismissNotification()}>
         dismiss
       </button>
       <button type="button" onClick={() => session.openPasswordDialog()}>
@@ -399,7 +405,7 @@ describe("SessionProvider", () => {
     const calls = restoreHandler()
     renderSession()
     await waitFor(() => expect(screen.getByTestId("teams").textContent).toBe("1"))
-    expect(screen.getByTestId("token").textContent).toBe("fresh-token")
+    expect(probeSession.getToken() || "null").toBe("fresh-token")
     expect(screen.getByTestId("me").textContent).toBe("admin")
     expect(screen.getByTestId("restored").textContent).toBe("true")
     expect(screen.getByTestId("loading").textContent).toBe("false")
@@ -464,7 +470,7 @@ describe("SessionProvider", () => {
     expect(screen.getByTestId("err").textContent).toBe("请求失败")
     expect(screen.getByTestId("notif").textContent).toBe("error:请求失败")
     expect(screen.getByTestId("loading").textContent).toBe("false")
-    expect(screen.getByTestId("token").textContent).toBe("null")
+    expect(probeSession.getToken() || "null").toBe("null")
   })
 
   test("ignores 401 during the initial restore", async () => {
@@ -473,7 +479,7 @@ describe("SessionProvider", () => {
     await waitFor(() => expect(screen.getByTestId("restored").textContent).toBe("true"))
     expect(screen.getByTestId("err").textContent).toBe("")
     expect(screen.getByTestId("notif").textContent).toBe("none")
-    expect(screen.getByTestId("token").textContent).toBe("null")
+    expect(probeSession.getToken() || "null").toBe("null")
   })
 
   test("renews the access token when me returns 401", async () => {
@@ -496,7 +502,7 @@ describe("SessionProvider", () => {
       return jsonResponse(null, 404)
     }
     renderSession()
-    await waitFor(() => expect(screen.getByTestId("token").textContent).toBe("renewed-token"))
+    await waitFor(() => expect(probeSession.getToken() || "null").toBe("renewed-token"))
     await waitFor(() => expect(screen.getByTestId("me").textContent).toBe("admin"))
     expect(refreshCalls).toBe(2)
   })
@@ -515,7 +521,7 @@ describe("SessionProvider", () => {
     }
     renderSession()
     await waitFor(() => expect(screen.getByTestId("restored").textContent).toBe("true"))
-    await waitFor(() => expect(screen.getByTestId("token").textContent).toBe("null"))
+    await waitFor(() => expect(probeSession.getToken() || "null").toBe("null"))
     expect(screen.getByTestId("me").textContent).toBe("null")
     expect(screen.getByTestId("ws").textContent).toBe("null")
     expect(screen.getByTestId("err").textContent).toBe("")
@@ -657,7 +663,7 @@ describe("SessionProvider", () => {
     await waitFor(() => expect(screen.getByTestId("ws").textContent).toBe("ws-1"))
     localStorage.setItem(LEGACY_TOKEN_KEY, "stale")
     fireEvent.click(screen.getByText("logout"))
-    await waitFor(() => expect(screen.getByTestId("token").textContent).toBe("null"))
+    await waitFor(() => expect(probeSession.getToken() || "null").toBe("null"))
     expect(calls).toContain("logout")
     expect(screen.getByTestId("me").textContent).toBe("null")
     expect(screen.getByTestId("ws").textContent).toBe("null")
@@ -727,7 +733,7 @@ describe("SessionProvider", () => {
     fireEvent.click(screen.getByText("logout"))
     resolveMe!(jsonResponse({ detail: "expired" }, 401))
 
-    await waitFor(() => expect(screen.getByTestId("token").textContent).toBe("null"))
+    await waitFor(() => expect(probeSession.getToken() || "null").toBe("null"))
     expect(refreshCalls).toBe(1)
   })
 
@@ -888,7 +894,7 @@ describe("SessionProvider", () => {
     expect(screen.getByTestId("teams-loading").textContent).toBe("false")
   })
 
-  test("renews the token when the refresh timer fires early", async () => {
+  test("renews the token without changing the session context", async () => {
     let refreshCalls = 0
     handler = (url) => {
       if (url.endsWith("/api/v1/auth/refresh")) {
@@ -904,15 +910,21 @@ describe("SessionProvider", () => {
       return jsonResponse(null, 404)
     }
     renderSession()
-    await waitFor(() => expect(screen.getByTestId("token").textContent).toBe("fresh-token"))
+    await waitFor(() => expect(probeSession.getToken() || "null").toBe("fresh-token"))
     fireEvent.click(screen.getByText("login-short"))
-    await waitFor(() => expect(screen.getByTestId("token").textContent).toBe("short-token"))
+    await waitFor(() => expect(probeSession.getToken() || "null").toBe("short-token"))
+    await waitFor(() =>
+      expect(screen.getByTestId("teams-loading").textContent).toBe("false")
+    )
+    const currentSession = probeSession
     // expiresIn=61 schedules the refresh one second out
     await waitFor(
-      () => expect(screen.getByTestId("token").textContent).toBe("timer-token-2"),
+      () => expect(probeSession.getToken() || "null").toBe("timer-token-2"),
       { timeout: 5000 }
     )
     expect(refreshCalls).toBe(2)
+    expect(probeSession).toBe(currentSession)
+    expect(probeSession.isAuthenticated).toBe(true)
   })
 
   test("retries the refresh timer after a non-auth failure", async () => {
@@ -930,14 +942,14 @@ describe("SessionProvider", () => {
       return jsonResponse(null, 404)
     }
     renderSession()
-    await waitFor(() => expect(screen.getByTestId("token").textContent).toBe("fresh-token"))
+    await waitFor(() => expect(probeSession.getToken() || "null").toBe("fresh-token"))
     fireEvent.click(screen.getByText("login-short"))
-    await waitFor(() => expect(screen.getByTestId("token").textContent).toBe("short-token"))
+    await waitFor(() => expect(probeSession.getToken() || "null").toBe("short-token"))
     await waitFor(
       () => expect(screen.getByTestId("notif").textContent).toBe("error:服务暂时不可用，请稍后重试"),
       { timeout: 5000 }
     )
-    expect(screen.getByTestId("token").textContent).toBe("short-token")
+    expect(probeSession.getToken() || "null").toBe("short-token")
   })
 
   test("clears the session when the refresh timer hits 401", async () => {
@@ -955,11 +967,11 @@ describe("SessionProvider", () => {
       return jsonResponse(null, 404)
     }
     renderSession()
-    await waitFor(() => expect(screen.getByTestId("token").textContent).toBe("fresh-token"))
+    await waitFor(() => expect(probeSession.getToken() || "null").toBe("fresh-token"))
     fireEvent.click(screen.getByText("login-short"))
-    await waitFor(() => expect(screen.getByTestId("token").textContent).toBe("short-token"))
+    await waitFor(() => expect(probeSession.getToken() || "null").toBe("short-token"))
     await waitFor(
-      () => expect(screen.getByTestId("token").textContent).toBe("null"),
+      () => expect(probeSession.getToken() || "null").toBe("null"),
       { timeout: 5000 }
     )
     expect(screen.getByTestId("me").textContent).toBe("null")
@@ -1068,10 +1080,10 @@ describe("LanguageProvider", () => {
     expect(screen.getByTestId("text").textContent).toBe("Save")
   })
 
-  test("setLanguage persists and updates the document language", () => {
+  test("setLanguage persists and updates the document language", async () => {
     renderPage(<LanguageProbe />)
     fireEvent.click(screen.getByText("to-en"))
-    expect(screen.getByTestId("lang").textContent).toBe("en")
+    await waitFor(() => expect(screen.getByTestId("lang").textContent).toBe("en"))
     expect(screen.getByTestId("text").textContent).toBe("Save")
     expect(localStorage.getItem("nexaflow.language")).toBe("en")
     expect(document.documentElement.lang).toBe("en")
@@ -1080,7 +1092,7 @@ describe("LanguageProvider", () => {
   test("storage events sync the language across tabs", async () => {
     renderPage(<LanguageProbe />)
     fireEvent.click(screen.getByText("to-hant"))
-    expect(screen.getByTestId("text").textContent).toBe("儲存")
+    await waitFor(() => expect(screen.getByTestId("text").textContent).toBe("儲存"))
     window.dispatchEvent(
       new StorageEvent("storage", {
         key: "nexaflow.language",

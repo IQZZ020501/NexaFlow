@@ -1,4 +1,4 @@
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +15,7 @@ from app.domain.knowledge.models import (
     KnowledgeTask as KnowledgeTaskORM,
 )
 from app.entities.knowledge import (
+    TASK_CANCELLED_STATUS,
     TASK_EVALUATE,
     TASK_FAILED_STATUS,
     TASK_SUCCEEDED_STATUS,
@@ -143,7 +144,9 @@ async def delete_evaluation_task(
             KnowledgeTaskORM.knowledge_base_id == knowledge_base.id,
             KnowledgeTaskORM.id == task_id,
             KnowledgeTaskORM.task_type == TASK_EVALUATE,
-            KnowledgeTaskORM.status.in_([TASK_SUCCEEDED_STATUS, TASK_FAILED_STATUS]),
+            KnowledgeTaskORM.status.in_(
+                [TASK_SUCCEEDED_STATUS, TASK_FAILED_STATUS, TASK_CANCELLED_STATUS]
+            ),
         )
     )
     return result.rowcount == 1
@@ -218,27 +221,6 @@ async def upsert_result(
     apply_to_orm(row, result)
     await db.flush()
     return to_entity(KnowledgeEvaluationResult, row)
-
-
-async def count_results(
-    db: AsyncSession,
-    knowledge_base: KnowledgeBase,
-    task_id: str,
-) -> int:
-    return int(
-        await db.scalar(
-            select(func.count())
-            .select_from(KnowledgeEvaluationResultORM)
-            .where(
-                KnowledgeEvaluationResultORM.workspace_id
-                == knowledge_base.workspace_id,
-                KnowledgeEvaluationResultORM.knowledge_base_id
-                == knowledge_base.id,
-                KnowledgeEvaluationResultORM.task_id == task_id,
-            )
-        )
-        or 0
-    )
 
 
 async def list_results_for_task(

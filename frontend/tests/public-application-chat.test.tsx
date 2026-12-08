@@ -3,6 +3,7 @@ import { afterEach, expect, mock, test } from "bun:test"
 import { cleanup, screen, waitFor } from "@testing-library/react"
 
 import { PublicApplicationChat } from "@/components/apps/public-application-chat"
+import { NotificationContext } from "@/contexts/notification-context"
 
 import {
   makeSession,
@@ -24,9 +25,7 @@ mock.module("@/lib/api/public-workflows", () => ({
   getPublicWorkflowProfile: async () => ({ id: "workflow-1" }),
 }))
 
-const session = makeSession({
-  notification: { id: 1, kind: "success", message: "已点赞" },
-})
+const session = makeSession()
 mockUseSession(session)
 mockNextNavigation()
 
@@ -34,10 +33,12 @@ afterEach(() => cleanup())
 
 test("shows operation notifications on the public chat route", async () => {
   renderPage(
-    <PublicApplicationChat
-      applicationId="agent-1"
-      initialConversationId={null}
-    />
+    <NotificationContext.Provider value={{
+      notification: { id: 1, kind: "success", message: "已点赞" },
+      dismissNotification: () => undefined,
+    }}>
+      <PublicApplicationChat applicationId="agent-1" initialConversationId={null} />
+    </NotificationContext.Provider>
   )
 
   await waitFor(() => expect(screen.getByText("Public Agent")).toBeTruthy())

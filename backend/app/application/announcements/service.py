@@ -54,7 +54,8 @@ def _message_response(
     item: Announcement,
     read: AnnouncementRead | None,
 ) -> AnnouncementMessageResponse:
-    assert item.published_at is not None
+    if item.published_at is None:
+        raise RuntimeError("Published announcement is missing its publication time.")
     return AnnouncementMessageResponse(
         id=item.id,
         scope_type=item.scope_type,

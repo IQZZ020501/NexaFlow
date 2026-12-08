@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal, cast
 
@@ -194,6 +195,7 @@ def mcp_server_connection(
     settings: Settings,
     *,
     oauth_token: str | None = None,
+    refresh_token: Callable[[str], Awaitable[str]] | None = None,
 ) -> McpConnection:
     if getattr(server, "auth_mode", "bearer") == "oauth" and not oauth_token:
         raise McpClientError(
@@ -211,6 +213,7 @@ def mcp_server_connection(
             Literal["public_only", "deployment"],
             server.network_policy,
         ),
+        refresh_token=refresh_token,
     )
 
 
@@ -218,8 +221,14 @@ async def resolved_mcp_server_connection(server, settings):
     if getattr(server, "auth_mode", "bearer") == "oauth":
         from app.domain.tools.mcp.oauth import access_token
 
+        async def refresh(rejected_token: str) -> str:
+            return await access_token(server, settings, rejected_token=rejected_token)
+
         return mcp_server_connection(
-            server, settings, oauth_token=await access_token(server, settings)
+            server,
+            settings,
+            oauth_token=await access_token(server, settings),
+            refresh_token=refresh,
         )
     return mcp_server_connection(server, settings)
 
@@ -249,16 +258,18 @@ async def list_mcp_servers(
     limit: int | None = None,
     offset: int = 0,
 ) -> list[McpServerResponse]:
-    return [
-        await _mcp_server_response(db, server)
-        for server in await mcp_repository.list_manageable_mcp_servers(
-            db,
-            workspace_id,
-            actor.id,
-            limit,
-            offset,
-        )
-    ]
+    servers = await mcp_repository.list_manageable_mcp_servers(
+        db, workspace_id, actor.id, limit, offset
+    )
+    if not servers:
+        return []
+    leaves_by_server: dict[str, list[McpCatalogLeaf]] = {}
+    for leaf in await list_mcp_catalog_leaves(
+        db, workspace_id, [server.id for server in servers], available_only=True
+    ):
+        if leaf.source.mcp_server_id is not None:
+            leaves_by_server.setdefault(leaf.source.mcp_server_id, []).append(leaf)
+    return [mcp_server_to_response(server, leaves_by_server.get(server.id, [])) for server in servers]
 
 
 async def get_mcp_server(
@@ -798,5 +809,6 @@ async def set_mcp_tool_policy(
         policy=policy,
     )
     legacy_policy = _legacy_mcp_policy(projected)
-    assert legacy_policy is not None
+    if legacy_policy is None:
+        raise RuntimeError("MCP tool policy could not be projected.")
     return legacy_policy

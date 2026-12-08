@@ -51,8 +51,9 @@ async def update_run_feedback(
     run.feedback_updated_at = utc_now() if value is not None else None
     run = await agent_repository.save_agent_run(db, run)
     await db.commit()
-    current = await agent_repository.get_agent_run_by_id(db, run.id)
-    assert current is not None
+    current = await agent_repository.get_agent_run_by_id(db, run.id, include_events=True)
+    if current is None:
+        raise RuntimeError("Run disappeared while saving feedback.")
     return current
 
 

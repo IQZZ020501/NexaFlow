@@ -36,14 +36,14 @@ api/v1/knowledge（routes/lifecycle/retrieval/evaluation 路由）
 - 文档创建 `POST /documents` 接收 `attachment_ids`、`staged` 和显式 `import_mode`（`document`/`qa`）；事务内消费附件并生成 staged 文档。解析/向量化一律走 Celery 任务（`POST /parse`、`POST /index`）。
 - 文档页「向量化」菜单可选择当前知识库的全部文档、未成功文档或勾选文档。全库入口 `POST /documents/index` 接收 `scope=all|unsuccessful`；`all` 包含已向量化文档，`unsuccessful` 仅选择已分段但尚未成功的文档。两者均跳过未分段、上传草稿、已删除和已有进行中任务的文档，与当前分页、搜索无关。服务端在知识库锁内复核编辑权限，一次事务创建文档索引任务并将对应文档改为 `index_queued`、清除旧错误，再返回 `queued_count` 并后台派发；队列故障时保留排队记录供 Beat 恢复。
 - 普通文档解析在前后端统一默认使用智能分段：`hierarchical`、1200 字符、150 字符重叠、按空行分隔，并依次执行 `trim_lines` 与 `remove_empty_lines`；高级模式仍可显式提交 `flat` 和自定义参数。省略解析请求体与提交空对象的语义一致。
-- QA 模式只接受 UTF-8 CSV 或 XLSX，表头支持 `question/问题`、`answer/答案` 和可选 `source/来源`。每行生成一个 `kind=qa` Child，答案作为返回正文，`question + answer` 作为检索文本；最多 5000 行，问题/答案分别限制为 2000/20000 字符，普通分段参数在该模式下忽略。
+- QA 模式接受 CSV 或 XLSX，表头支持 `question/问题`、`answer/答案` 和可选 `source/来源`。文本和 QA CSV 支持 UTF-8、带 BOM 或可识别字节序的 UTF-16，以及兼容 GBK 的 GB18030。每行生成一个 `kind=qa` Child，答案作为返回正文，`question + answer` 作为检索文本。最多 5000 行，问题和答案分别限制为 2000 和 20000 字符。
 - 图片资产：DOCX 解析时抽取内嵌图片落对象存储（`KnowledgeAsset`/`KnowledgeChunkAsset` 记录），chunk 正文保留原子占位符并用 `images[]` 结构化返回；前端经鉴权接口拉取 blob 渲染，不暴露对象路径。图片不参与向量化。
 - 附件生命周期：available → consumed（创建文档）→ deleted（删除文档/知识库时对象一并清理）。
 
 ### 持久表示
 
 - 原始文件是用户上传的事实来源，保存在共享对象存储；数据库只保存文档元数据、状态和清理意图。
-- 规范化全文工件是解析器为每种受支持格式（包括 QA CSV/XLSX）生成的 UTF-8 Markdown 快照，按内容 hash 以 `.md` 写入对象存储，并由 `document.meta.normalized_artifact_key`、`normalized_content_hash`、`normalized_content_type=text/markdown` 和 `normalized_text_version` 指向。它是分块和文档详情 Markdown 展示的输入，不替代原始文件；详情通过受知识库权限保护的 `GET /documents/{document_id}/content` 读取。
+- 规范化全文工件是解析器为每种受支持格式（包括 QA CSV/XLSX）生成的 UTF-8 Markdown 快照。内容有变化时写入独立存储键，由 `document.meta.normalized_artifact_key` 记录，并保留内容 hash。文档删除和重解析在同一数据库事务记录待清理的旧对象键与向量 ID，后台 Worker 失败后按退避重试。
 - Parent/Child 是可重建的结构化分段：Parent 保存章节上下文，Child 保存可检索正文、半开区间 offset 和索引状态。只有 Child 进入 Qdrant/`pg_search`；数据库中的文档、Parent、Child 状态和权限仍是检索事实来源。
 
 ORM 模型集中在 `backend/app/domain/knowledge/models.py`，Alembic `env.py` 从 `app.domain.*` 导入模型装载全部表。

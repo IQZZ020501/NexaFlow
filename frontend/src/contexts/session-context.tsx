@@ -4,11 +4,12 @@ import * as React from "react"
 import { usePathname } from "next/navigation"
 
 import { useLanguage } from "@/contexts/language-provider"
-import { ApiError } from "@/lib/api-client"
+import { ApiError, bindApiSession } from "@/lib/api-client"
 import {
   getMe,
   logout as endSession,
   refreshAccessToken,
+  type LoginResponse,
   type MeResponse,
   type User,
 } from "@/lib/api/auth"
@@ -22,13 +23,21 @@ import {
 import { displayWorkspaceName, hasWorkspaceMembership } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
 import type { AppNotification } from "@/lib/notifications"
+import { NotificationContext } from "@/contexts/notification-context"
 import { LEGACY_TOKEN_KEY, LOGGED_OUT_KEY, WORKSPACE_KEY } from "@/lib/storage"
 
 const ACCESS_TOKEN_REFRESH_EARLY_SECONDS = 60
 const REFRESH_RETRY_MILLISECONDS = 60_000
+const noToken = () => ""
+
+type SessionAccess = ReturnType<typeof bindApiSession> & {
+  getToken: () => string
+}
 
 type SessionContextValue = {
-  token: string | null
+  /** Reads the current bearer token for this login. The reader is stable across refreshes. */
+  getToken: () => string
+  isAuthenticated: boolean
   me: MeResponse | null
   workspaces: Workspace[]
   teams: Team[]
@@ -38,14 +47,12 @@ type SessionContextValue = {
   isSessionRestored: boolean
   isTeamsLoading: boolean
   sessionError: string | null
-  notification: AppNotification | null
   currentWorkspace: Workspace | null
   workspaceOptions: Workspace[]
   passwordDialogOpen: boolean
   login: (token: string, mustChangePassword: boolean, expiresIn: number) => void
   logout: () => void
   notify: (kind: AppNotification["kind"], message: string) => void
-  dismissNotification: () => void
   openPasswordDialog: () => void
   closePasswordDialog: () => void
   selectWorkspace: (workspaceId: string) => void
@@ -221,7 +228,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const { t } = useLanguage()
   const tRef = React.useRef(t)
   const [bootstrapCaptured, setBootstrapCaptured] = React.useState(false)
-  const [token, setToken] = React.useState<string | null>(null)
+  const [access, setAccess] = React.useState<SessionAccess | null>(null)
   const [sessionReloadSeq, setSessionReloadSeq] = React.useState(0)
   const [mustChangePassword, setMustChangePassword] = React.useState(false)
   const [isPasswordDialogOpen, setIsPasswordDialogOpen] = React.useState(false)
@@ -241,7 +248,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [notification, setNotification] =
     React.useState<AppNotification | null>(null)
   const [refreshAt, setRefreshAt] = React.useState<number | null>(null)
-  const tokenRef = React.useRef<string | null>(null)
+  const accessRef = React.useRef<SessionAccess | null>(null)
+  const tokenRef = React.useRef("")
   const meRef = React.useRef<MeResponse | null>(null)
   const bootstrapStartedRef = React.useRef(false)
   const lastReloadSeqRef = React.useRef(0)
@@ -251,6 +259,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     isMountedRef.current = true
     return () => {
       isMountedRef.current = false
+      accessRef.current?.dispose()
+      accessRef.current = null
     }
   }, [])
 
@@ -287,9 +297,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const clearSession = React.useCallback(() => {
     localStorage.removeItem(LEGACY_TOKEN_KEY)
     localStorage.removeItem(WORKSPACE_KEY)
-    tokenRef.current = null
+    accessRef.current?.dispose()
+    accessRef.current = null
+    tokenRef.current = ""
     meRef.current = null
-    setToken(null)
+    setAccess(null)
     setRefreshAt(null)
     setMustChangePassword(false)
     setIsPasswordDialogOpen(false)
@@ -299,6 +311,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     setSelectedWorkspaceId(null)
     setPendingWorkspaceId(null)
     setSessionError(null)
+    setIsSessionLoading(false)
+    setIsTeamsLoading(false)
   }, [])
 
   const applyAccessToken = React.useCallback(
@@ -310,8 +324,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     ) => {
       const shouldSkipReload =
         Boolean(options?.silent) &&
-        meRef.current !== null &&
-        !nextMustChangePassword
+        (!meRef.current ||
+          meRef.current.user.must_change_password === nextMustChangePassword)
       localStorage.removeItem(LOGGED_OUT_KEY)
       tokenRef.current = nextToken
       setSessionError(null)
@@ -319,7 +333,6 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         setIsSessionLoading(true)
         setSessionReloadSeq((current) => current + 1)
       }
-      setToken(nextToken)
       setMustChangePassword(nextMustChangePassword)
       setRefreshAt(
         Date.now() +
@@ -329,26 +342,38 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     []
   )
 
-  const renewAccessToken = React.useCallback(
-    async (options?: { silent?: boolean }) => {
-      if (localStorage.getItem(LOGGED_OUT_KEY)) {
-        return false
+  const startSession = React.useCallback(
+    (token: string, mustChangePassword: boolean, expiresIn: number) => {
+      if (accessRef.current) clearSession()
+      const getToken = () =>
+        accessRef.current === currentAccess ? tokenRef.current : ""
+      const currentAccess: SessionAccess = {
+        getToken,
+        ...bindApiSession(getToken, async (signal) => {
+          if (!getToken() || localStorage.getItem(LOGGED_OUT_KEY)) return
+          let payload: LoginResponse
+          try {
+            payload = await refreshAccessToken(signal)
+          } catch (error) {
+            if (getToken() && error instanceof ApiError && error.status === 401) {
+              clearSession()
+            }
+            throw error
+          }
+          if (!getToken() || localStorage.getItem(LOGGED_OUT_KEY)) return
+          applyAccessToken(
+            payload.access_token,
+            payload.must_change_password,
+            payload.expires_in,
+            { silent: true }
+          )
+        }),
       }
-
-      const payload = await refreshAccessToken()
-      if (localStorage.getItem(LOGGED_OUT_KEY)) {
-        return false
-      }
-
-      applyAccessToken(
-        payload.access_token,
-        payload.must_change_password,
-        payload.expires_in,
-        options
-      )
-      return true
+      accessRef.current = currentAccess
+      applyAccessToken(token, mustChangePassword, expiresIn)
+      setAccess(currentAccess)
     },
-    [applyAccessToken]
+    [applyAccessToken, clearSession]
   )
 
   const logout = React.useCallback(() => {
@@ -391,12 +416,13 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         .then((payload) => {
           if (
             !isMountedRef.current ||
+            accessRef.current ||
             localStorage.getItem(LOGGED_OUT_KEY)
           ) {
             return
           }
           restoredToken = true
-          applyAccessToken(
+          startSession(
             payload.access_token,
             payload.must_change_password,
             payload.expires_in
@@ -418,41 +444,44 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         .finally(() => {
           if (isMountedRef.current) {
             setIsSessionRestored(true)
-            if (!restoredToken) {
+            if (!restoredToken && !accessRef.current) {
               setIsSessionLoading(false)
             }
           }
         })
     },
-    [applyAccessToken, notify]
+    [notify, startSession]
   )
 
   const loadSession = React.useCallback(
-    async (nextToken: string) => {
+    async (currentAccess: SessionAccess) => {
+      const { getToken } = currentAccess
       try {
         const [nextMe, maybeWorkspaces] = await Promise.all([
-          getMe(nextToken),
-          listWorkspaces(nextToken).catch((error: unknown) => {
+          getMe(getToken),
+          listWorkspaces(getToken).catch((error: unknown) => {
             if (error instanceof ApiError && error.status === 403) {
               return null
             }
             throw error
           }),
         ])
+        if (!getToken()) return
+        const nextWorkspaces = nextMe.user.must_change_password
+          ? []
+          : (maybeWorkspaces ?? (await listWorkspaces(getToken)))
+        if (!getToken()) return
+
         meRef.current = nextMe
         setMe(nextMe)
         setMustChangePassword(nextMe.user.must_change_password)
         setSessionError(null)
-
         if (nextMe.user.must_change_password) {
           setWorkspaces([])
           setTeams([])
           setIsTeamsLoading(false)
           return
         }
-
-        const nextWorkspaces =
-          maybeWorkspaces ?? (await listWorkspaces(nextToken))
         const storedWorkspaceId = localStorage.getItem(WORKSPACE_KEY)
         const nextWorkspaceId = getInitialWorkspaceId(
           nextMe,
@@ -471,15 +500,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
           localStorage.removeItem(WORKSPACE_KEY)
         }
       } catch (error) {
+        if (!getToken()) return
         if (error instanceof ApiError && error.status === 401) {
-          try {
-            const renewed = await renewAccessToken({ silent: false })
-            if (!renewed) {
-              clearSession()
-            }
-          } catch {
-            clearSession()
-          }
+          clearSession()
           return
         }
 
@@ -487,46 +510,40 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         setSessionError(message)
         notify("error", message)
       } finally {
-        setIsSessionLoading(false)
+        if (getToken()) setIsSessionLoading(false)
       }
     },
-    [clearSession, notify, renewAccessToken]
+    [clearSession, notify]
   )
 
   React.useEffect(() => {
-    const currentToken = tokenRef.current
-    if (!currentToken || sessionReloadSeq === lastReloadSeqRef.current) {
+    if (!access || sessionReloadSeq === lastReloadSeqRef.current) {
       return
     }
     lastReloadSeqRef.current = sessionReloadSeq
-    void loadSession(currentToken)
-  }, [sessionReloadSeq, loadSession])
+    void loadSession(access)
+  }, [access, sessionReloadSeq, loadSession])
 
   React.useEffect(() => {
-    if (!token || refreshAt === null) {
+    if (!access || refreshAt === null) {
       return
     }
 
     const timer = window.setTimeout(() => {
-      void renewAccessToken({ silent: true }).catch((error: unknown) => {
-        if (error instanceof ApiError && error.status === 401) {
-          clearSession()
-          return
-        }
-
+      void access.refresh().catch((error: unknown) => {
+        if (!access.getToken()) return
         setRefreshAt(Date.now() + REFRESH_RETRY_MILLISECONDS)
         notify("error", getErrorMessage(error, tRef.current))
       })
     }, Math.max(refreshAt - Date.now(), 0))
 
     return () => window.clearTimeout(timer)
-  }, [clearSession, notify, refreshAt, renewAccessToken, token])
+  }, [access, notify, refreshAt])
 
   React.useEffect(() => {
-    const activeToken = tokenRef.current
     if (
       isSessionLoading ||
-      !activeToken ||
+      !access ||
       !selectedWorkspaceId ||
       mustChangePassword
     ) {
@@ -535,7 +552,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
     let isCurrent = true
 
-    listTeams(activeToken, selectedWorkspaceId)
+    listTeams(access.getToken, selectedWorkspaceId)
       .then((payload) => {
         if (isCurrent) {
           setTeams(payload)
@@ -557,6 +574,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       isCurrent = false
     }
   }, [
+    access,
     sessionReloadSeq,
     selectedWorkspaceId,
     mustChangePassword,
@@ -591,10 +609,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
   const handleLogin = React.useCallback(
     (nextToken: string, nextMustChangePassword: boolean, expiresIn: number) => {
-      applyAccessToken(nextToken, nextMustChangePassword, expiresIn)
+      startSession(nextToken, nextMustChangePassword, expiresIn)
       notify("success", tRef.current("登录成功"))
     },
-    [applyAccessToken, notify]
+    [notify, startSession]
   )
 
   const handleSelectWorkspace = React.useCallback(
@@ -745,8 +763,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     setSessionError(null)
     setMustChangePassword(false)
     setIsPasswordDialogOpen(false)
-    if (tokenRef.current) {
-      await loadSession(tokenRef.current)
+    if (accessRef.current) {
+      await loadSession(accessRef.current)
     }
     notify("success", tRef.current("密码已修改"))
   }, [loadSession, notify])
@@ -769,7 +787,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
   const value: SessionContextValue = React.useMemo(
     () => ({
-      token,
+      getToken: access?.getToken ?? noToken,
+      isAuthenticated: access !== null,
       me,
       workspaces,
       teams,
@@ -779,14 +798,12 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       isSessionRestored,
       isTeamsLoading,
       sessionError,
-      notification,
       currentWorkspace,
       workspaceOptions,
       passwordDialogOpen: isPasswordDialogOpen,
       login: handleLogin,
       logout,
       notify,
-      dismissNotification,
       openPasswordDialog,
       closePasswordDialog,
       selectWorkspace: handleSelectWorkspace,
@@ -802,7 +819,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       passwordChanged: handlePasswordChanged,
     }),
     [
-      token,
+      access,
       me,
       workspaces,
       teams,
@@ -812,14 +829,12 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       isSessionRestored,
       isTeamsLoading,
       sessionError,
-      notification,
       currentWorkspace,
       workspaceOptions,
       isPasswordDialogOpen,
       handleLogin,
       logout,
       notify,
-      dismissNotification,
       openPasswordDialog,
       closePasswordDialog,
       handleSelectWorkspace,
@@ -836,6 +851,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     ]
   )
 
+  const notificationState = React.useMemo(
+    () => ({ notification, dismissNotification }),
+    [notification, dismissNotification],
+  )
+
   return (
     <SessionContext.Provider value={value}>
       {!bootstrapCaptured ? (
@@ -846,7 +866,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
           onArriveAtApps={completePendingWorkspaceSwitch}
         />
       ) : null}
-      {children}
+      <NotificationContext.Provider value={notificationState}>
+        {children}
+      </NotificationContext.Provider>
     </SessionContext.Provider>
   )
 }

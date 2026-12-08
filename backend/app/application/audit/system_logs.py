@@ -1,11 +1,15 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.entities.audit.system_logs import SystemLog
+from app.entities.defaults import utc_now
 from app.infra.db.repositories.audit import system_logs as system_log_repository
+from app.infra.db.session import get_session_factory
 from app.schemas.audit.system_logs import SystemLogResponse
+
+DEFAULT_SYSTEM_LOG_RETENTION_DAYS = 90
 
 _SENSITIVE_PARTS = (
     "password",
@@ -135,7 +139,42 @@ async def count_system_logs(db: AsyncSession, **filters: Any) -> int:
     return await system_log_repository.count_system_logs(db, **filters)
 
 
+async def cleanup_expired_system_logs(
+    db: AsyncSession | None = None,
+    *,
+    retention_days: int = DEFAULT_SYSTEM_LOG_RETENTION_DAYS,
+    batch_size: int = 1000,
+    max_batches: int = 20,
+) -> int:
+    """Delete system logs older than ``retention_days`` in bounded batches."""
+
+    async def _run(session: AsyncSession) -> int:
+        cutoff = utc_now() - timedelta(days=retention_days)
+        total_deleted = 0
+        for _ in range(max_batches):
+            deleted = await system_log_repository.delete_system_logs_before(
+                session,
+                cutoff,
+                batch_size=batch_size,
+            )
+            if deleted <= 0:
+                break
+            await session.commit()
+            total_deleted += deleted
+            if deleted < batch_size:
+                break
+        return total_deleted
+
+    if db is not None:
+        return await _run(db)
+
+    async with get_session_factory()() as owned_db:
+        return await _run(owned_db)
+
+
 __all__ = [
+    "DEFAULT_SYSTEM_LOG_RETENTION_DAYS",
+    "cleanup_expired_system_logs",
     "count_system_logs",
     "list_system_logs",
 ]

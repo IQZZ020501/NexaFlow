@@ -45,6 +45,7 @@ from app.schemas.automations import (
     AutomationResponse,
     AutomationToolApprovalRequest,
     AutomationUpdateRequest,
+    AutomationUpdateResponse,
     AutomationWebhookReceiptResponse,
     AutomationWebhookSecretRotateResponse,
 )
@@ -122,14 +123,16 @@ async def get_workspace_automation(
     )
 
 
-@router.patch("/{automation_id}", response_model=AutomationResponse)
+@router.patch("/{automation_id}", response_model=AutomationUpdateResponse)
 async def update_workspace_automation(
     automation_id: str,
     payload: AutomationUpdateRequest,
     context: WorkspaceContextPathDep,
     db: DbSessionDep,
     settings: AppSettingsDep,
-) -> AutomationResponse:
+    response: Response,
+) -> AutomationUpdateResponse:
+    response.headers["Cache-Control"] = "no-store"
     return await update_automation(
         db,
         context.workspace.id,

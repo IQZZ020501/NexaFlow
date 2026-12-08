@@ -1,4 +1,4 @@
-import { listQuery, request } from "@/lib/api-client"
+import { listQuery, request, type AccessToken } from "@/lib/api-client"
 
 export type McpTool = {
   name: string
@@ -41,7 +41,7 @@ export type McpTaskConfiguration = {
 }
 
 export function getMcpTaskConfiguration(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   serverId: string
 ) {
@@ -52,7 +52,7 @@ export function getMcpTaskConfiguration(
 }
 
 export function configureMcpTasks(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   serverId: string,
   contracts: Record<string, McpTaskContract>
@@ -93,7 +93,7 @@ function mcpPath(workspaceId: string, suffix = "") {
 }
 
 export function getMcpOAuth(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   serverId: string
 ) {
@@ -103,7 +103,7 @@ export function getMcpOAuth(
 }
 
 export function configureMcpOAuth(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   serverId: string,
   payload: McpOAuthConfiguration
@@ -116,7 +116,7 @@ export function configureMcpOAuth(
 }
 
 export function authorizeMcpOAuth(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   serverId: string
 ) {
@@ -127,7 +127,7 @@ export function authorizeMcpOAuth(
 }
 
 export function completeMcpOAuth(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   serverId: string,
   state: string,
@@ -140,7 +140,7 @@ export function completeMcpOAuth(
 }
 
 export function disconnectMcpOAuth(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   serverId: string
 ) {
@@ -160,7 +160,7 @@ export function disconnectMcpOAuth(
  * @returns The workspace's MCP servers
  */
 export function listMcpServers(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   options: { limit?: number; offset?: number } = {}
 ) {
@@ -176,7 +176,7 @@ export function listMcpServers(
  * @returns The refreshed MCP server
  */
 export function refreshMcpServer(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   serverId: string
 ) {

@@ -33,7 +33,6 @@ from app.domain.agents.models import (
     Agent,
     AgentApiCredential,
     AgentKnowledgeBase,
-    AgentMcpTool,
     AgentPublicationVersion,
     AgentRun,
     AgentRunEvent,
@@ -293,7 +292,10 @@ async def _attach_events_and_session_inputs(
             AgentRunEvent.event,
             AgentRunEvent.created_at,
         )
-        .where(AgentRunEvent.run_id.in_(by_id))
+        .where(
+            AgentRunEvent.run_id.in_(by_id),
+            AgentRunEvent.event["type"].as_string().in_(("process", "session_input")),
+        )
         .order_by(AgentRunEvent.id)
     )
     stored_process: dict[str, list[dict[str, Any]]] = {run_id: [] for run_id in by_id}
@@ -363,7 +365,7 @@ async def get_agent_run_by_request(
             AgentRun.request_id == request_id,
         )
     )
-    return await get_agent_run_by_id(db, run_id) if run_id else None
+    return await get_agent_run_by_id(db, run_id, include_events=True) if run_id else None
 
 
 async def get_agent_run_by_id(
@@ -371,6 +373,7 @@ async def get_agent_run_by_id(
     run_id: str,
     *,
     for_update: bool = False,
+    include_events: bool = False,
 ) -> AgentRunEntity | None:
     if for_update:
         await db.execute(
@@ -382,8 +385,22 @@ async def get_agent_run_by_id(
     if row is None:
         return None
     entity = _to_agent_run_entity(*row)
-    await _attach_events_and_session_inputs(db, [entity])
+    if include_events:
+        await _attach_events_and_session_inputs(db, [entity])
     return entity
+
+
+async def get_agent_runs_by_ids(
+    db: AsyncSession, run_ids: list[str], *, workspace_id: str
+) -> dict[str, AgentRunEntity]:
+    if not run_ids:
+        return {}
+    rows = await db.execute(
+        _run_query().where(
+            AgentRun.id.in_(run_ids), AgentRun.workspace_id == workspace_id
+        )
+    )
+    return {row[0].id: _to_agent_run_entity(*row) for row in rows}
 
 
 async def get_agent_run_poll_state(
@@ -481,7 +498,7 @@ async def save_agent_run(db: AsyncSession, entity: AgentRunEntity) -> AgentRunEn
     return _to_agent_run_entity(run, state, snapshot, events=list(entity.events))
 
 async def refresh_agent_run(db: AsyncSession, entity: AgentRunEntity) -> AgentRunEntity:
-    current = await get_agent_run_by_id(db, entity.id)
+    current = await get_agent_run_by_id(db, entity.id, include_events=True)
     if current is None:
         raise RuntimeError("Agent run no longer exists.")
     return current

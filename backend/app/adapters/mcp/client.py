@@ -89,7 +89,8 @@ class _PinnedNetworkBackend(httpcore2.AsyncNetworkBackend):
                 )
             except (httpcore2.ConnectError, httpcore2.ConnectTimeout) as exc:
                 last_error = exc
-        assert last_error is not None
+        if last_error is None:
+            raise httpcore2.ConnectError("MCP destination has no addresses.")
         raise last_error
 
     async def connect_unix_socket(
@@ -111,6 +112,28 @@ def _pinned_http_transport(
     # httpx2 2.5 has no public resolver hook; its pool accepts the backend
     # internally and is covered by the pinned-connection regression test.
     transport._pool._network_backend = _PinnedNetworkBackend(destination)
+    return transport
+
+
+class _PublicNetworkBackend(httpcore2.AnyIOBackend):
+    async def connect_tcp(
+        self, host, port, timeout=None, local_address=None, socket_options=None
+    ):
+        try:
+            destination = await _resolve_destination(host, port)
+        except McpClientError as exc:
+            raise httpcore2.ConnectError("Public destination could not be resolved.") from exc
+        return await _PinnedNetworkBackend(destination).connect_tcp(
+            host, port, timeout, local_address, socket_options
+        )
+
+    async def connect_unix_socket(self, *args, **kwargs):
+        raise httpcore2.ConnectError("Unix sockets are not allowed.")
+
+
+def public_http_transport() -> httpx2.AsyncHTTPTransport:
+    transport = httpx2.AsyncHTTPTransport(trust_env=False)
+    transport._pool._network_backend = _PublicNetworkBackend()
     return transport
 
 
@@ -139,11 +162,17 @@ async def validate_mcp_destination(
     hostname = parsed.hostname
     if hostname is None:
         raise McpClientError("Invalid MCP server URL.")
+    return await _resolve_destination(
+        hostname, parsed.port or (80 if parsed.scheme == "http" else 443)
+    )
+
+
+async def _resolve_destination(hostname: str, port: int) -> McpResolvedDestination:
     try:
         addresses = await asyncio.to_thread(
             socket.getaddrinfo,
             hostname,
-            parsed.port or (80 if parsed.scheme == "http" else 443),
+            port,
             type=socket.SOCK_STREAM,
         )
     except OSError as exc:
@@ -153,9 +182,35 @@ async def validate_mcp_destination(
         raise McpClientError("Private MCP server addresses are not allowed.")
     return McpResolvedDestination(
         hostname=hostname.encode("idna").decode("ascii").lower(),
-        port=parsed.port or (80 if parsed.scheme == "http" else 443),
+        port=port,
         addresses=resolved,
     )
+
+
+class _OAuthTransport(httpx2.AsyncBaseTransport):
+    def __init__(self, transport, refresh_token):
+        self.transport = transport
+        self.refresh_token = refresh_token
+        self.replaced_tokens: tuple[str, str] | None = None
+
+    async def aclose(self) -> None:
+        await self.transport.aclose()
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        authorization = request.headers.get("Authorization", "")
+        if self.replaced_tokens and authorization == self.replaced_tokens[0]:
+            authorization = self.replaced_tokens[1]
+            request.headers["Authorization"] = authorization
+        response = await self.transport.handle_async_request(request)
+        if response.status_code != 401 or not authorization.startswith("Bearer "):
+            return response
+        await response.aclose()
+        fresh = await self.refresh_token(authorization.removeprefix("Bearer "))
+        refreshed = f"Bearer {fresh}"
+        original = self.replaced_tokens[0] if self.replaced_tokens else authorization
+        self.replaced_tokens = (original, refreshed)
+        request.headers["Authorization"] = refreshed
+        return await self.transport.handle_async_request(request)
 
 
 @asynccontextmanager
@@ -165,16 +220,18 @@ async def _hardened_http_client_factory(
     auth: httpx2.Auth | None = None,
     timeout: httpx2.Timeout | None = None,
     destination: McpResolvedDestination | None = None,
+    refresh_token=None,
 ) -> AsyncIterator[httpx2.AsyncClient]:
+    transport = _pinned_http_transport(destination) if destination is not None else None
+    if refresh_token is not None:
+        transport = _OAuthTransport(
+            transport or httpx2.AsyncHTTPTransport(trust_env=False), refresh_token
+        )
     async with httpx2.AsyncClient(
         headers=headers,
         auth=auth,
         timeout=timeout,
-        transport=(
-            _pinned_http_transport(destination)
-            if destination is not None
-            else None
-        ),
+        transport=transport,
         follow_redirects=False,
         trust_env=False,
     ) as client:
@@ -220,6 +277,7 @@ async def _open_remote_client(
                             headers=headers,
                             timeout=timeout_seconds,
                             destination=destination,
+                            refresh_token=connection.refresh_token,
                         )
                     )
                     transport = streamable_http_client(
@@ -235,6 +293,7 @@ async def _open_remote_client(
                         httpx_client_factory=partial(
                             _hardened_http_client_factory,
                             destination=destination,
+                            refresh_token=connection.refresh_token,
                         ),
                     )
                 client = await stack.enter_async_context(

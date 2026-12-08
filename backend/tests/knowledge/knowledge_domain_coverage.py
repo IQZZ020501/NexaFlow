@@ -1484,7 +1484,7 @@ async def run_direct_domain_tests(
     # ---- cleanup workspace: model validation ----
     bad_embedding_model = create_model(
         client,
-        research_token,
+        admin_token,
         cleanup_workspace_id,
         "Disabled Embedding",
         "EMBEDDING",
@@ -1499,7 +1499,7 @@ async def run_direct_domain_tests(
 
     llm_model = create_model(
         client,
-        research_token,
+        admin_token,
         cleanup_workspace_id,
         "Chat Model",
         "LLM",
@@ -2034,7 +2034,7 @@ async def run_direct_domain_tests(
     # ---- task runner direct tests ----
     runner_embedding_model_id = create_model(
         client,
-        research_token,
+        admin_token,
         cleanup_workspace_id,
         "Runner Embedding",
         "EMBEDDING",
@@ -4710,12 +4710,11 @@ async def run_direct_shareddomain_tests(
         }
         await knowledge_repository.save_knowledge_document(db, doc_entity)
         await db.commit()
-        await lifecycle_service.delete_knowledge_document(
+        cleanup_id = await lifecycle_service.delete_knowledge_document(
             db,
             direct_kb,
             doc_entity,
             alice,
-            settings,
         )
         after_delete = await knowledge_repository.get_knowledge_document_by_id(
             db,
@@ -4723,6 +4722,17 @@ async def run_direct_shareddomain_tests(
         )
         assert after_delete is not None
         assert after_delete.status == DOCUMENT_DELETED_STATUS
+        assert cleanup_id is not None
+        assert normalized_path.exists()
+        assert cleanup_id not in await cleanup_service.list_due_knowledge_storage_cleanup_ids()
+        assert cleanup_id in await cleanup_service.list_due_knowledge_storage_cleanup_ids(
+            document=True
+        )
+        with patch.object(cleanup_service, "delete_vectors") as drop_vectors:
+            await cleanup_service.run_knowledge_storage_cleanup(
+                cleanup_id, settings, document=True
+            )
+        drop_vectors.assert_called_once_with(settings, direct_kb.id, ["vector-1"])
         assert not normalized_path.exists()
         assert (
             await knowledge_repository.list_document_chunks(
@@ -4748,7 +4758,6 @@ async def run_direct_shareddomain_tests(
                 ghost,
                 doc_entity,
                 alice,
-                settings,
             )
         except HTTPException as exc:
             assert exc.status_code == 404
@@ -4775,7 +4784,6 @@ async def run_direct_shareddomain_tests(
                 archived_kb2,
                 doc_entity,
                 alice,
-                settings,
             )
         except HTTPException as exc:
             assert exc.status_code == 403

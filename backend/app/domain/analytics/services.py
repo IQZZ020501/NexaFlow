@@ -1,25 +1,26 @@
 import re
-from collections import Counter, defaultdict
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any
 
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.agents.models import agent_run_display_status
 from app.domain.audit.services import record_audit_log
-from app.domain.tools.runtime import (
-    TOOL_INVOCATION_FAILED,
-    TOOL_INVOCATION_SUCCEEDED,
-    TOOL_INVOCATION_UNCERTAIN,
+from app.entities.analytics import (
+    WorkspaceAnalyticsApplicationUsage,
+    WorkspaceAnalyticsInventory,
+    WorkspaceAnalyticsMemberDay,
+    WorkspaceAnalyticsQuestionGroup,
+    WorkspaceAnalyticsRunBreakdown,
+    WorkspaceAnalyticsTeamUsage,
+    WorkspaceAnalyticsTimeBucket,
+    WorkspaceAnalyticsToolCallSummary,
 )
 from app.entities.analytics import (
-    WorkspaceAnalyticsInventory,
-    WorkspaceAnalyticsRun,
-    WorkspaceAnalyticsTeamMember,
-    WorkspaceAnalyticsToolCall,
-    WorkspaceAnalyticsToolCallSummary,
+    WorkspaceAnalyticsToolUsage as ToolUsageTotals,
 )
 from app.entities.defaults import APP_TIMEZONE, APP_TIMEZONE_NAME, utc_now
 from app.entities.identity.user import User
@@ -60,7 +61,7 @@ FREQUENT_QUESTION_MIN_COUNT = 3
 FREQUENT_QUESTION_LIMIT = 20
 TOOL_RANKING_LIMIT = 8
 FREQUENT_QUESTION_MAX_LENGTH = 200
-TERMINAL_RUN_STATUSES = {"succeeded", "failed", "cancelled"}
+MEMBER_TREND_LIMIT = 20
 
 
 @dataclass(frozen=True)
@@ -89,16 +90,13 @@ class AnalyticsPeriod:
         ).astimezone(UTC)
 
 
-@dataclass(frozen=True)
-class _PeriodSummary:
-    active_users: int
-    runs: int
-    input_tokens: int
-    output_tokens: int
-    total_tokens: int
-    unreported_runs: int
-    success_rate: float | None
-    average_duration_ms: float | None
+@dataclass
+class _MemberUsage:
+    user_id: str
+    name: str
+    runs: int = 0
+    total_tokens: int = 0
+    daily: dict[date, WorkspaceAnalyticsMemberDay] = field(default_factory=dict)
 
 
 def resolve_analytics_period(
@@ -151,71 +149,8 @@ def _utc(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
-def _analytics_time(value: datetime) -> datetime:
-    return _utc(value).astimezone(APP_TIMEZONE)
-
-
-def _number(value: Any) -> int:
-    if isinstance(value, bool):
-        return 0
-    if isinstance(value, int):
-        return max(0, value)
-    if isinstance(value, float) and value.is_integer():
-        return max(0, int(value))
-    if isinstance(value, str) and value.strip().isdigit():
-        return int(value.strip())
-    return 0
-
-
-def _run_usage(run: WorkspaceAnalyticsRun) -> tuple[int, int, int, bool]:
-    input_tokens = _number(run.model_usage.get("input_tokens"))
-    output_tokens = _number(run.model_usage.get("output_tokens"))
-    total_tokens = (
-        max(0, run.workflow_token_usage)
-        if run.workflow_token_usage is not None
-        else _number(run.model_usage.get("total_tokens"))
-    )
-    model_calls = _number(run.model_usage.get("model_calls"))
-    reported_model_calls = _number(run.model_usage.get("reported_model_calls"))
-    return (
-        input_tokens,
-        output_tokens,
-        total_tokens,
-        model_calls > reported_model_calls,
-    )
-
-
-def _summarize_period(runs: list[WorkspaceAnalyticsRun]) -> _PeriodSummary:
-    active_user_ids: set[str] = set()
-    input_tokens = output_tokens = total_tokens = unreported_runs = 0
-    succeeded = terminal = 0
-    durations: list[float] = []
-    for run in runs:
-        if run.access_source in {"console", "automation"} and run.requested_by_user_id:
-            active_user_ids.add(run.requested_by_user_id)
-        run_input, run_output, run_total, unreported = _run_usage(run)
-        input_tokens += run_input
-        output_tokens += run_output
-        total_tokens += run_total
-        unreported_runs += int(unreported)
-        display_status = agent_run_display_status(run.status)
-        if display_status in TERMINAL_RUN_STATUSES:
-            terminal += 1
-            succeeded += int(display_status == "succeeded")
-            if run.started_at is not None and run.finished_at is not None:
-                duration = (_utc(run.finished_at) - _utc(run.started_at)).total_seconds()
-                if duration >= 0:
-                    durations.append(duration * 1000)
-    return _PeriodSummary(
-        active_users=len(active_user_ids),
-        runs=len(runs),
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        total_tokens=total_tokens,
-        unreported_runs=unreported_runs,
-        success_rate=succeeded / terminal if terminal else None,
-        average_duration_ms=(sum(durations) / len(durations)) if durations else None,
-    )
+def _success_rate(succeeded: int, terminal: int) -> float | None:
+    return succeeded / terminal if terminal else None
 
 
 def _change_percent(current: float | None, previous: float | None) -> float | None:
@@ -252,268 +187,143 @@ def _distribution(counter: Counter[str]) -> list[WorkspaceAnalyticsDistributionI
     ]
 
 
-def _build_trends(
-    runs: list[WorkspaceAnalyticsRun],
+def _build_time_trends(
+    buckets: list[WorkspaceAnalyticsTimeBucket],
     period: AnalyticsPeriod,
-) -> list[WorkspaceAnalyticsTrendPoint]:
-    """
-    Build daily run and token usage trends for an analytics period.
-    
-    Parameters:
-        runs (list[WorkspaceAnalyticsRun]): Runs to aggregate by their local creation date.
-        period (AnalyticsPeriod): Date range for the trend.
-
-    Returns:
-        list[WorkspaceAnalyticsTrendPoint]: One trend point per day in the period, including run count and token totals.
-    """
-    days = (period.to_date - period.from_date).days
-    values = {
-        period.from_date + timedelta(days=index): {
-            "runs": 0,
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "application_tokens": 0,
-            "total_tokens": 0,
-        }
-        for index in range(days)
+) -> tuple[list[WorkspaceAnalyticsTrendPoint], list[WorkspaceAnalyticsHourlyPoint]]:
+    daily = {
+        period.from_date + timedelta(days=index): WorkspaceAnalyticsTrendPoint(
+            date=period.from_date + timedelta(days=index),
+            runs=0,
+            input_tokens=0,
+            output_tokens=0,
+            application_tokens=0,
+            total_tokens=0,
+        )
+        for index in range((period.to_date - period.from_date).days)
     }
-    for run in runs:
-        if run.created_at is None:
-            continue
-        day = _analytics_time(run.created_at).date()
-        if day not in values:
-            continue
-        run_input, run_output, run_total, _ = _run_usage(run)
-        values[day]["runs"] += 1
-        values[day]["input_tokens"] += run_input
-        values[day]["output_tokens"] += run_output
-        values[day]["application_tokens"] += run_total
-        values[day]["total_tokens"] += run_total
-    return [
-        WorkspaceAnalyticsTrendPoint(date=day, **day_values)
-        for day, day_values in values.items()
-    ]
-
-
-def _build_hourly_runs(
-    runs: list[WorkspaceAnalyticsRun],
-) -> list[WorkspaceAnalyticsHourlyPoint]:
-    """Count runs by local hour across a full 24-hour day.
-    
-    Parameters:
-        runs (list[WorkspaceAnalyticsRun]): Runs to include in the hourly counts.
-
-    Returns:
-        list[WorkspaceAnalyticsHourlyPoint]: One point for each local hour, including hours with no runs.
-    """
-    values = [0] * 24
-    for run in runs:
-        if run.created_at is not None:
-            values[_analytics_time(run.created_at).hour] += 1
-    return [
+    hourly = [0] * 24
+    for bucket in buckets:
+        point = daily[bucket.day]
+        point.runs += bucket.runs
+        point.input_tokens += bucket.input_tokens
+        point.output_tokens += bucket.output_tokens
+        point.application_tokens += bucket.total_tokens
+        point.total_tokens += bucket.total_tokens
+        hourly[bucket.hour] += bucket.runs
+    return list(daily.values()), [
         WorkspaceAnalyticsHourlyPoint(hour=hour, runs=count)
-        for hour, count in enumerate(values)
+        for hour, count in enumerate(hourly)
     ]
 
 
-MEMBER_TREND_LIMIT = 20
+def _collect_member_usage(days: list[WorkspaceAnalyticsMemberDay]) -> list[_MemberUsage]:
+    members: dict[str, _MemberUsage] = {}
+    for day in days:
+        member = members.setdefault(day.user_id, _MemberUsage(day.user_id, day.name))
+        member.runs += day.runs
+        member.total_tokens += day.total_tokens
+        member.daily[day.day] = day
+    return list(members.values())
 
 
 def _build_member_trends(
-    runs: list[WorkspaceAnalyticsRun],
+    members: list[_MemberUsage],
     period: AnalyticsPeriod,
 ) -> list[WorkspaceAnalyticsMemberTrendSeries]:
-    """Build daily run and token trends for the most active workspace members."""
     days = [
         period.from_date + timedelta(days=index)
         for index in range((period.to_date - period.from_date).days)
     ]
-    day_set = set(days)
-    members: dict[str, dict[str, Any]] = {}
-    for run in runs:
-        if (
-            run.access_source not in {"console", "automation"}
-            or not run.requested_by_user_id
-            or run.created_at is None
-        ):
-            continue
-        day = _analytics_time(run.created_at).date()
-        if day not in day_set:
-            continue
-        _, _, run_total, _ = _run_usage(run)
-        user = members.setdefault(
-            run.requested_by_user_id,
-            {
-                "name": (
-                    run.requester_name
-                    or run.requester_username
-                    or run.requested_by_user_id
-                ),
-                "total_runs": 0,
-                "total_tokens": 0,
-                "daily": {
-                    item_day: {"runs": 0, "total_tokens": 0}
-                    for item_day in days
-                },
-            },
-        )
-        user["total_runs"] += 1
-        user["total_tokens"] += run_total
-        user["daily"][day]["runs"] += 1
-        user["daily"][day]["total_tokens"] += run_total
-
     ranked = sorted(
-        members.items(),
-        key=lambda item: (
-            -item[1]["total_runs"],
-            -item[1]["total_tokens"],
-            item[1]["name"].casefold(),
-            item[0],
-        ),
+        members, key=lambda item: (-item.runs, -item.total_tokens, item.name.casefold(), item.user_id)
     )[:MEMBER_TREND_LIMIT]
     return [
         WorkspaceAnalyticsMemberTrendSeries(
-            user_id=user_id,
-            name=values["name"],
-            total_runs=values["total_runs"],
-            total_tokens=values["total_tokens"],
+            user_id=member.user_id,
+            name=member.name,
+            total_runs=member.runs,
+            total_tokens=member.total_tokens,
             daily=[
                 WorkspaceAnalyticsMemberTrendPoint(
                     date=day,
-                    runs=values["daily"][day]["runs"],
-                    total_tokens=values["daily"][day]["total_tokens"],
+                    runs=member.daily[day].runs if day in member.daily else 0,
+                    total_tokens=member.daily[day].total_tokens if day in member.daily else 0,
                 )
                 for day in days
             ],
         )
-        for user_id, values in ranked
+        for member in ranked
     ]
 
 
+def _build_distributions(
+    breakdown: list[WorkspaceAnalyticsRunBreakdown],
+) -> WorkspaceAnalyticsDistributions:
+    kinds: Counter[str] = Counter()
+    sources: Counter[str] = Counter()
+    statuses: Counter[str] = Counter()
+    for item in breakdown:
+        kinds[item.app_type] += item.runs
+        sources[item.access_source] += item.runs
+        statuses[agent_run_display_status(item.status)] += item.runs
+    return WorkspaceAnalyticsDistributions(
+        run_types=_distribution(kinds),
+        access_sources=_distribution(sources),
+        statuses=_distribution(statuses),
+    )
+
+
 def _build_rankings(
-    runs: list[WorkspaceAnalyticsRun],
-    team_members: list[WorkspaceAnalyticsTeamMember],
+    members: list[_MemberUsage],
+    applications: list[WorkspaceAnalyticsApplicationUsage],
+    teams: list[WorkspaceAnalyticsTeamUsage],
+    breakdown: list[WorkspaceAnalyticsRunBreakdown],
 ) -> WorkspaceAnalyticsRankings:
-    """Build top-ten usage rankings for users, applications, and teams.
-    
-    Parameters:
-    	runs (list[WorkspaceAnalyticsRun]): Runs to aggregate into the rankings.
-    	team_members (list[WorkspaceAnalyticsTeamMember]): Team memberships used to attribute console runs to teams.
-    
-    Returns:
-    	WorkspaceAnalyticsRankings: Ranked users, applications, and teams, along with anonymous usage totals.
-    """
-    users: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {"name": "", "run_count": 0, "total_tokens": 0}
-    )
-    applications: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {
-            "name": "",
-            "app_type": "agent",
-            "run_count": 0,
-            "total_tokens": 0,
-            "terminal_count": 0,
-            "succeeded_count": 0,
-        }
-    )
-    teams_by_user: dict[str, list[WorkspaceAnalyticsTeamMember]] = defaultdict(list)
-    for membership in team_members:
-        teams_by_user[membership.user_id].append(membership)
-    team_usage: dict[str, dict[str, Any]] = {}
-    anonymous_runs = anonymous_tokens = 0
-    for run in runs:
-        _, _, total_tokens, _ = _run_usage(run)
-        if run.access_source in {"console", "automation"} and run.requested_by_user_id:
-            user = users[run.requested_by_user_id]
-            user["name"] = (
-                run.requester_name
-                or run.requester_username
-                or run.requested_by_user_id
-            )
-            user["run_count"] += 1
-            user["total_tokens"] += total_tokens
-        elif run.access_source in {"public", "api"}:
-            anonymous_runs += 1
-            anonymous_tokens += total_tokens
-
-        if (
-            run.access_source in {"console", "automation"}
-            and run.requested_by_user_id
-            and run.created_at is not None
-        ):
-            day = _analytics_time(run.created_at).date()
-            for membership in teams_by_user.get(run.requested_by_user_id, []):
-                team = team_usage.setdefault(
-                    membership.team_id,
-                    {
-                        "name": membership.team_name,
-                        "run_count": 0,
-                        "daily_runs": Counter(),
-                    },
-                )
-                team["run_count"] += 1
-                team["daily_runs"][day] += 1
-
-        application = applications[run.agent_id]
-        application["name"] = run.application_name
-        application["app_type"] = run.app_type
-        application["run_count"] += 1
-        application["total_tokens"] += total_tokens
-        display_status = agent_run_display_status(run.status)
-        if display_status in TERMINAL_RUN_STATUSES:
-            application["terminal_count"] += 1
-            application["succeeded_count"] += int(display_status == "succeeded")
-
-    user_items = sorted(
-        (
-            WorkspaceAnalyticsUserRankingItem(
-                user_id=user_id,
-                name=values["name"],
-                run_count=values["run_count"],
-                total_tokens=values["total_tokens"],
-            )
-            for user_id, values in users.items()
-        ),
-        key=lambda item: (-item.total_tokens, -item.run_count, item.name.casefold()),
+    top_members = sorted(
+        members, key=lambda item: (-item.total_tokens, -item.runs, item.name.casefold())
     )[:10]
-    application_items = sorted(
-        (
-            WorkspaceAnalyticsApplicationRankingItem(
-                application_id=application_id,
-                name=values["name"],
-                app_type=values["app_type"],
-                run_count=values["run_count"],
-                total_tokens=values["total_tokens"],
-                success_rate=(
-                    values["succeeded_count"] / values["terminal_count"]
-                    if values["terminal_count"]
-                    else None
-                ),
-            )
-            for application_id, values in applications.items()
-        ),
-        key=lambda item: (-item.total_tokens, -item.run_count, item.name.casefold()),
+    top_applications = sorted(
+        applications, key=lambda item: (-item.total_tokens, -item.runs, item.name.casefold())
     )[:10]
-    team_items = sorted(
-        (
-            WorkspaceAnalyticsTeamRankingItem(
-                team_id=team_id,
-                name=values["name"],
-                peak_daily_runs=max(values["daily_runs"].values()),
-                run_count=values["run_count"],
-            )
-            for team_id, values in team_usage.items()
-        ),
-        key=lambda item: (-item.peak_daily_runs, -item.run_count, item.name.casefold()),
+    top_teams = sorted(
+        teams, key=lambda item: (-item.peak_daily_runs, -item.runs, item.name.casefold())
     )[:10]
+    anonymous = [item for item in breakdown if item.access_source in {"public", "api"}]
     return WorkspaceAnalyticsRankings(
-        users=user_items,
-        applications=application_items,
+        users=[
+            WorkspaceAnalyticsUserRankingItem(
+                user_id=item.user_id,
+                name=item.name,
+                run_count=item.runs,
+                total_tokens=item.total_tokens,
+            )
+            for item in top_members
+        ],
+        applications=[
+            WorkspaceAnalyticsApplicationRankingItem(
+                application_id=item.application_id,
+                name=item.name,
+                app_type=item.app_type,
+                run_count=item.runs,
+                total_tokens=item.total_tokens,
+                success_rate=_success_rate(item.succeeded, item.terminal),
+            )
+            for item in top_applications
+        ],
         anonymous=WorkspaceAnalyticsAnonymousUsage(
-            run_count=anonymous_runs,
-            total_tokens=anonymous_tokens,
+            run_count=sum(item.runs for item in anonymous),
+            total_tokens=sum(item.total_tokens for item in anonymous),
         ),
-        teams=team_items,
+        teams=[
+            WorkspaceAnalyticsTeamRankingItem(
+                team_id=item.team_id,
+                name=item.name,
+                peak_daily_runs=item.peak_daily_runs,
+                run_count=item.runs,
+            )
+            for item in top_teams
+        ],
     )
 
 
@@ -552,114 +362,62 @@ def _inventory_response(
 
 
 def _build_tool_usage(
-    current_calls: list[WorkspaceAnalyticsToolCall],
-    previous_summary: WorkspaceAnalyticsToolCallSummary,
+    tools: list[ToolUsageTotals],
+    previous: WorkspaceAnalyticsToolCallSummary,
 ) -> WorkspaceAnalyticsToolUsage:
-    """Summarize tool invocations for the period and its comparison window.
-
-    Calls that never reached a terminal state stay in the call count but are
-    excluded from the success rate, mirroring how run success rate is derived.
-
-    Parameters:
-        current_calls (list[WorkspaceAnalyticsToolCall]): Invocations of the current period.
-        previous_summary (WorkspaceAnalyticsToolCallSummary): SQL-aggregated invocation counts of the previous period.
-
-    Returns:
-        WorkspaceAnalyticsToolUsage: Call volume comparison, success rate, approval count, and top tools.
-    """
-    current_succeeded = sum(
-        1 for call in current_calls if call.status == TOOL_INVOCATION_SUCCEEDED
-    )
-    current_failed = sum(
-        1
-        for call in current_calls
-        if call.status in {TOOL_INVOCATION_FAILED, TOOL_INVOCATION_UNCERTAIN}
-    )
-    previous_succeeded = previous_summary.succeeded
-    previous_failed = previous_summary.failed
-    current_terminal = current_succeeded + current_failed
-    previous_terminal = previous_succeeded + previous_failed
-
-    grouped: dict[str, dict[str, Any]] = {}
-    for call in current_calls:
-        values = grouped.setdefault(
-            call.tool_id,
-            {
-                "name": call.tool_name,
-                "kind": call.tool_kind,
-                "calls": 0,
-                "failed": 0,
-                "terminal": 0,
-                "succeeded": 0,
-            },
-        )
-        values["calls"] += 1
-        if call.status in {TOOL_INVOCATION_FAILED, TOOL_INVOCATION_UNCERTAIN}:
-            values["failed"] += 1
-        if call.status in {TOOL_INVOCATION_SUCCEEDED, TOOL_INVOCATION_FAILED, TOOL_INVOCATION_UNCERTAIN}:
-            values["terminal"] += 1
-            values["succeeded"] += int(call.status == TOOL_INVOCATION_SUCCEEDED)
-
+    succeeded = sum(item.succeeded for item in tools)
+    failed = sum(item.failed for item in tools)
     top_tools = sorted(
-        (
-            WorkspaceAnalyticsToolRankingItem(
-                tool_id=tool_id,
-                name=values["name"],
-                kind=values["kind"],
-                calls=values["calls"],
-                failed=values["failed"],
-                success_rate=(
-                    values["succeeded"] / values["terminal"]
-                    if values["terminal"]
-                    else None
-                ),
-            )
-            for tool_id, values in grouped.items()
-        ),
-        key=lambda item: (-item.calls, -item.failed, item.name.casefold()),
+        tools, key=lambda item: (-item.total, -item.failed, item.name.casefold())
     )[:TOOL_RANKING_LIMIT]
-
     return WorkspaceAnalyticsToolUsage(
-        calls=_count_comparison(len(current_calls), previous_summary.total),
-        failed=current_failed,
+        calls=_count_comparison(sum(item.total for item in tools), previous.total),
+        failed=failed,
         success_rate=_ratio_comparison(
-            current_succeeded / current_terminal if current_terminal else None,
-            previous_succeeded / previous_terminal if previous_terminal else None,
+            _success_rate(succeeded, succeeded + failed),
+            _success_rate(previous.succeeded, previous.succeeded + previous.failed),
         ),
-        approval_required=sum(1 for call in current_calls if call.approved),
-        top_tools=top_tools,
+        approval_required=sum(item.approved for item in tools),
+        top_tools=[
+            WorkspaceAnalyticsToolRankingItem(
+                tool_id=item.tool_id,
+                name=item.name,
+                kind=item.kind,
+                calls=item.total,
+                failed=item.failed,
+                success_rate=_success_rate(item.succeeded, item.succeeded + item.failed),
+            )
+            for item in top_tools
+        ],
     )
 
 
-def _build_frequent_questions(
-    runs: list[WorkspaceAnalyticsRun],
+async def _build_frequent_questions(
+    groups: AsyncIterator[WorkspaceAnalyticsQuestionGroup],
 ) -> list[WorkspaceAnalyticsFrequentQuestion]:
-    grouped: dict[str, dict[str, Any]] = {}
-    for run in runs:
-        normalized, representative = normalize_frequent_question(run.goal)
-        if not normalized or run.created_at is None:
+    counts: Counter[str] = Counter()
+    latest: dict[str, tuple[datetime, str, str]] = {}
+    async for group in groups:
+        normalized, representative = normalize_frequent_question(group.goal)
+        if not normalized:
             continue
-        created_at = _utc(run.created_at)
-        values = grouped.setdefault(
-            normalized,
-            {"question": representative, "count": 0, "latest_at": created_at},
-        )
-        values["count"] += 1
-        if created_at >= values["latest_at"]:
-            values["question"] = representative
-            values["latest_at"] = created_at
+        counts[normalized] += group.count
+        variant = (_utc(group.latest_at), group.latest_id, representative)
+        if normalized not in latest or variant > latest[normalized]:
+            latest[normalized] = variant
+
     items = [
         WorkspaceAnalyticsFrequentQuestion(
             question=(
-                values["question"]
-                if len(values["question"]) <= FREQUENT_QUESTION_MAX_LENGTH
-                else f"{values['question'][: FREQUENT_QUESTION_MAX_LENGTH - 1]}…"
+                question
+                if len(question) <= FREQUENT_QUESTION_MAX_LENGTH
+                else f"{question[: FREQUENT_QUESTION_MAX_LENGTH - 1]}…"
             ),
-            count=values["count"],
-            latest_at=values["latest_at"],
+            count=counts[normalized],
+            latest_at=latest_at,
         )
-        for values in grouped.values()
-        if values["count"] >= FREQUENT_QUESTION_MIN_COUNT
+        for normalized, (latest_at, _, question) in latest.items()
+        if counts[normalized] >= FREQUENT_QUESTION_MIN_COUNT
     ]
     return sorted(
         items,
@@ -692,40 +450,25 @@ async def get_workspace_analytics(
         db,
         workspace.id,
     )
-    team_members = await analytics_repository.list_workspace_analytics_team_members(
-        db,
-        workspace.id,
+    current_scope = (db, workspace.id, period.start_at, period.end_at)
+    previous_scope = (db, workspace.id, period.previous_start_at, period.start_at)
+    current = await analytics_repository.get_workspace_analytics_period(*current_scope)
+    previous = await analytics_repository.get_workspace_analytics_period(*previous_scope)
+    trends, hourly_runs = _build_time_trends(
+        await analytics_repository.list_workspace_analytics_time_buckets(*current_scope),
+        period,
     )
-    current_runs = await analytics_repository.list_workspace_analytics_runs(
-        db,
-        workspace.id,
-        period.start_at,
-        period.end_at,
+    members = _collect_member_usage(
+        await analytics_repository.list_workspace_analytics_member_days(*current_scope)
     )
-    previous_runs = await analytics_repository.list_workspace_analytics_previous_runs(
-        db,
-        workspace.id,
-        period.previous_start_at,
-        period.start_at,
+    teams = await analytics_repository.list_workspace_analytics_team_usage(*current_scope)
+    applications = await analytics_repository.list_workspace_analytics_application_usage(*current_scope)
+    breakdown = await analytics_repository.list_workspace_analytics_run_breakdown(*current_scope)
+    tools = await analytics_repository.list_workspace_analytics_tool_usage(*current_scope)
+    previous_tools = await analytics_repository.get_workspace_analytics_tool_call_summary(*previous_scope)
+    questions = await _build_frequent_questions(
+        analytics_repository.stream_workspace_analytics_question_groups(*current_scope)
     )
-    current_tool_calls = await analytics_repository.list_workspace_analytics_tool_calls(
-        db,
-        workspace.id,
-        period.start_at,
-        period.end_at,
-    )
-    previous_tool_summary = (
-        await analytics_repository.get_workspace_analytics_tool_call_summary(
-            db,
-            workspace.id,
-            period.previous_start_at,
-            period.start_at,
-        )
-    )
-    current = _summarize_period(current_runs)
-    previous = _summarize_period(previous_runs)
-    current_total = current.total_tokens
-    previous_total = previous.total_tokens
 
     response = WorkspaceAnalyticsResponse(
         summary=WorkspaceAnalyticsSummary(
@@ -743,17 +486,17 @@ async def get_workspace_analytics(
                 input=current.input_tokens,
                 output=current.output_tokens,
                 application_total=current.total_tokens,
-                total=current_total,
+                total=current.total_tokens,
                 unreported_runs=current.unreported_runs,
-                previous_total=previous_total,
+                previous_total=previous.total_tokens,
                 change_percent=_change_percent(
-                    current_total,
-                    previous_total,
+                    current.total_tokens,
+                    previous.total_tokens,
                 ),
             ),
             success_rate=_ratio_comparison(
-                current.success_rate,
-                previous.success_rate,
+                _success_rate(current.succeeded, current.terminal),
+                _success_rate(previous.succeeded, previous.terminal),
             ),
             average_duration_ms=_ratio_comparison(
                 current.average_duration_ms,
@@ -761,21 +504,13 @@ async def get_workspace_analytics(
             ),
         ),
         inventory=_inventory_response(inventory),
-        tool_usage=_build_tool_usage(current_tool_calls, previous_tool_summary),
-        trends=_build_trends(current_runs, period),
-        hourly_runs=_build_hourly_runs(current_runs),
-        member_trends=_build_member_trends(current_runs, period),
-        distributions=WorkspaceAnalyticsDistributions(
-            run_types=_distribution(Counter(run.app_type for run in current_runs)),
-            access_sources=_distribution(
-                Counter(run.access_source for run in current_runs)
-            ),
-            statuses=_distribution(
-                Counter(agent_run_display_status(run.status) for run in current_runs)
-            ),
-        ),
-        rankings=_build_rankings(current_runs, team_members),
-        frequent_questions=_build_frequent_questions(current_runs),
+        tool_usage=_build_tool_usage(tools, previous_tools),
+        trends=trends,
+        hourly_runs=hourly_runs,
+        member_trends=_build_member_trends(members, period),
+        distributions=_build_distributions(breakdown),
+        rankings=_build_rankings(members, applications, teams, breakdown),
+        frequent_questions=questions,
         metadata=WorkspaceAnalyticsMetadata(
             workspace_id=workspace.id,
             timezone=ANALYTICS_TIMEZONE,

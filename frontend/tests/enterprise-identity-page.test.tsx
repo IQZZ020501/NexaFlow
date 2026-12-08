@@ -126,10 +126,10 @@ test("discards stale provider settings after switching workspaces", async () => 
 
   expect(screen.getByDisplayValue("Feishu B")).toBeTruthy()
   expect(screen.queryByDisplayValue("Feishu A")).toBeNull()
-  expect(screen.queryByText("Tenant Key")).toBeNull()
+  expect(screen.getByLabelText("企业 ID")).toBeTruthy()
 })
 
-test("omits the Feishu tenant key when saving", async () => {
+test("saves the configured Feishu tenant key", async () => {
   let savedBody: Record<string, unknown> | undefined
   withFetch((url, init) => {
     if (init?.method === "PUT") {
@@ -147,7 +147,7 @@ test("omits the Feishu tenant key when saving", async () => {
   })
   await waitFor(() => expect(savedBody).toBeDefined())
 
-  expect(savedBody).not.toHaveProperty("tenant_id")
+  expect(savedBody).toHaveProperty("tenant_id", "tenant-ws-1")
 })
 
 test("shows one provider form and switches it from the dropdown", async () => {

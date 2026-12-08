@@ -1,3 +1,4 @@
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import Link from "next/link"
 import {
@@ -91,7 +92,7 @@ type SystemPageViewProps = {
   teams: Team[]
   managedTeams: Team[]
   isTeamsLoading: boolean
-  token: string
+  token: AccessToken
   onNotify: (kind: AppNotification["kind"], message: string) => void
   canCreateTeam: boolean
   canManageWorkspace: boolean

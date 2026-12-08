@@ -8,6 +8,7 @@ from zipfile import BadZipFile, LargeZipFile, ZipFile, is_zipfile
 
 import mammoth
 
+from app.domain.knowledge.documents.encoding import read_import_text
 from app.entities.defaults import new_id
 
 CHUNK_SIZE = 1200
@@ -354,10 +355,8 @@ def extract_document(
     validate_archive(path)
     assets: list[DocumentAssetDraft] = []
     try:
-        if extension in {".md", ".markdown", ".txt", ".json", ".xml"}:
-            extracted_text = path.read_text(encoding="utf-8-sig")
-        elif extension in PLAIN_TEXT_DOCUMENT_EXTENSIONS:
-            extracted_text = path.read_text(encoding="utf-8-sig")
+        if extension in PLAIN_TEXT_DOCUMENT_EXTENSIONS | {".md", ".markdown", ".txt", ".json", ".xml"}:
+            extracted_text = read_import_text(path)
         elif extension == ".docx":
             from markitdown.converters._docx_converter import pre_process_docx
             from markitdown.converters._html_converter import HtmlConverter
@@ -407,6 +406,19 @@ def extract_document(
                     path.read_bytes(),
                 ),
             )
+        elif extension in {".csv", ".html"}:
+            from markitdown import StreamInfo
+
+            stream = BytesIO(read_import_text(path).encode("utf-8"))
+            extracted_text = markitdown_converter().convert_stream(
+                stream,
+                stream_info=StreamInfo(
+                    mimetype=content_type or None,
+                    extension=extension,
+                    filename=filename,
+                    charset="utf-8",
+                ),
+            ).text_content
         else:
             from markitdown import StreamInfo
 

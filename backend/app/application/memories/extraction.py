@@ -5,6 +5,8 @@ import json
 import logging
 from datetime import timedelta
 
+from fastapi import HTTPException
+
 from app.application.memories.service import _project, _run_profile
 from app.domain.agents.service import get_agent_model
 from app.domain.memories.services import MAX_MEMORIES, parse_candidates, timestamp
@@ -13,7 +15,11 @@ from app.entities.memories import UserMemory
 from app.infra.db.repositories import memories as repository
 from app.infra.db.repositories.agents import repository as runs
 from app.infra.db.session import get_session_factory
-from app.ports.llm import build_chat_model, normalize_finish_reason
+from app.ports.llm import (
+    ModelProviderStatusError,
+    build_chat_model,
+    normalize_finish_reason,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -147,76 +153,86 @@ async def extract_memories(job_id, settings):
             candidates = parse_candidates(
                 response.text, sources, automatic=automatic, project_id=project_id
             )
-            async with get_session_factory()() as target:
-                profile = await _run_profile(target, run, lock=True)
-                if not await repository.owns_job(target, job):
-                    return
-                if (
-                    profile is not None
-                    and profile.id == job.profile_id
-                    and profile.epoch == job.epoch
-                ):
-                    if project_id:
-                        await _project(target, profile, project_id)
-                    items = await repository.list_memories(target, profile.id)
-                    for candidate in candidates:
-                        item = next(
-                            (
-                                item
-                                for item in items
-                                if item.key == candidate["key"]
-                                and item.project_id == candidate["project_id"]
-                            ),
-                            None,
+            db.expire_all()
+            profile = await _run_profile(db, run, lock=True)
+            if not await repository.owns_job(db, job):
+                return
+            if (
+                profile is not None
+                and profile.id == job.profile_id
+                and profile.epoch == job.epoch
+            ):
+                if project_id:
+                    await _project(db, profile, project_id, agent_id=run.agent_id)
+                items = await repository.list_memories(db, profile.id)
+                for candidate in candidates:
+                    item = next(
+                        (
+                            item
+                            for item in items
+                            if item.key == candidate["key"]
+                            and item.project_id == candidate["project_id"]
+                        ),
+                        None,
+                    )
+                    if item and (
+                        timestamp(item.source_created_at)
+                        > timestamp(run.created_at)
+                        or (
+                            item.origin == "manual"
+                            and candidate["origin"] != "explicit"
                         )
-                        if item and (
-                            timestamp(item.source_created_at)
-                            > timestamp(run.created_at)
-                            or (
-                                item.origin == "manual"
-                                and candidate["origin"] != "explicit"
+                    ):
+                        continue
+                    if candidate["action"] == "delete":
+                        if item:
+                            await repository.delete_memory(
+                                db, profile.id, item.id
                             )
-                        ):
+                            items.remove(item)
+                        continue
+                    if item is None:
+                        if len(items) >= MAX_MEMORIES:
                             continue
-                        if candidate["action"] == "delete":
-                            if item:
-                                await repository.delete_memory(
-                                    target, profile.id, item.id
-                                )
-                                items.remove(item)
-                            continue
-                        if item is None:
-                            if len(items) >= MAX_MEMORIES:
-                                continue
-                            item = UserMemory(profile_id=profile.id)
-                            items.append(item)
-                        for name in (
-                            "key",
-                            "content",
-                            "category",
-                            "origin",
-                            "project_id",
-                            "source_quote",
-                        ):
-                            setattr(item, name, candidate[name])
-                        item.source_run_id, item.source_created_at = (
-                            run.id,
-                            run.created_at,
-                        )
-                        item.updated_at = utc_now()
-                        item.expires_at = (
-                            utc_now() + timedelta(days=90)
-                            if item.category in {"goal", "project"}
-                            else None
-                        )
-                        await repository.save_memory(target, item)
-                await repository.finish_job(target, job)
-                await target.commit()
+                        item = UserMemory(profile_id=profile.id)
+                        items.append(item)
+                    for name in (
+                        "key",
+                        "content",
+                        "category",
+                        "origin",
+                        "project_id",
+                        "source_quote",
+                    ):
+                        setattr(item, name, candidate[name])
+                    item.source_run_id, item.source_created_at = (
+                        run.id,
+                        run.created_at,
+                    )
+                    item.updated_at = utc_now()
+                    item.expires_at = (
+                        utc_now() + timedelta(days=90)
+                        if item.category in {"goal", "project"}
+                        else None
+                    )
+                    await repository.save_memory(db, item)
+            await repository.finish_job(db, job)
+            await db.commit()
         except Exception as exc:
-            logger.info("Memory extraction deferred (%s).", type(exc).__name__)
-            async with get_session_factory()() as target:
-                await repository.finish_job(target, job, retry=True)
-                await target.commit()
+            await db.rollback()
+            permanent = (
+                isinstance(exc, HTTPException)
+                and exc.status_code in {401, 403, 404, 422}
+                or isinstance(exc, ModelProviderStatusError)
+                and exc.status_code in {401, 403, 404}
+            )
+            logger.info(
+                "Memory extraction %s (%s).",
+                "discarded" if permanent else "deferred",
+                type(exc).__name__,
+            )
+            await repository.finish_job(db, job, retry=not permanent)
+            await db.commit()
 
 
 __all__ = ["extract_memories", "list_due_memory_jobs"]

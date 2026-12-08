@@ -8,6 +8,7 @@ import type {
 } from "@/lib/api/workflows"
 import type { TFunction, TranslationKey } from "@/i18n"
 import { getErrorMessage } from "@/lib/errors"
+import { createUuid } from "@/lib/uuid"
 
 export const WORKFLOW_NODE_TYPES: WorkflowNodeType[] = [
   "reply-node",
@@ -226,7 +227,7 @@ export function defaultNodeConfig(
       return {
         branch: [
           {
-            id: crypto.randomUUID().replaceAll("-", "").slice(0, 12),
+            id: createUuid().replaceAll("-", "").slice(0, 12),
             type: "IF",
             condition: "and",
             conditions: [
@@ -234,7 +235,7 @@ export function defaultNodeConfig(
             ],
           },
           {
-            id: crypto.randomUUID().replaceAll("-", "").slice(0, 12),
+            id: createUuid().replaceAll("-", "").slice(0, 12),
             type: "ELSE IF",
             condition: "and",
             conditions: [
@@ -242,7 +243,7 @@ export function defaultNodeConfig(
             ],
           },
           {
-            id: crypto.randomUUID().replaceAll("-", "").slice(0, 12),
+            id: createUuid().replaceAll("-", "").slice(0, 12),
             type: "ELSE",
             condition: "and",
             conditions: [],
@@ -294,7 +295,7 @@ export function createWorkflowNode(
   startNodeId = "start"
 ): WorkflowNode {
   return {
-    id: `${type}-${crypto.randomUUID().slice(0, 8)}`,
+    id: `${type}-${createUuid().slice(0, 8)}`,
     type: "workflow",
     position: {
       x: 240 + (index % 3) * 260,
@@ -339,7 +340,7 @@ export function ensureConditionElseIfBranches(
       return node
     }
     changed = true
-    const branchId = crypto.randomUUID().replaceAll("-", "").slice(0, 12)
+    const branchId = createUuid().replaceAll("-", "").slice(0, 12)
     const elseBranchId = String((branches[1] as Record<string, unknown>).id)
     edges.push(
       ...graph.edges
@@ -349,7 +350,7 @@ export function ensureConditionElseIfBranches(
         )
         .map((edge) => ({
           ...edge,
-          id: `edge-${crypto.randomUUID().slice(0, 12)}`,
+          id: `edge-${createUuid().slice(0, 12)}`,
           sourceHandle: branchId,
         }))
     )
@@ -398,7 +399,7 @@ export function createWorkflowEdge(
   targetHandle?: string | null
 ): WorkflowEdge {
   return {
-    id: `edge-${crypto.randomUUID().slice(0, 12)}`,
+    id: `edge-${createUuid().slice(0, 12)}`,
     source,
     target,
     ...(sourceHandle ? { sourceHandle } : {}),

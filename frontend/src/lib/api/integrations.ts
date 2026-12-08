@@ -1,4 +1,4 @@
-import { request } from "@/lib/api-client"
+import { request, type AccessToken } from "@/lib/api-client"
 
 export type IntegrationProvider = "dida" | "feishu" | "tencent_meeting"
 export type Integration = {
@@ -22,12 +22,12 @@ function path(workspaceId: string, suffix = "") {
   return `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/integrations${suffix}`
 }
 
-export function listIntegrations(token: string, workspaceId: string) {
+export function listIntegrations(token: AccessToken, workspaceId: string) {
   return request<Integration[]>(path(workspaceId), { token })
 }
 
 export function authorizeIntegration(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   provider: IntegrationProvider
 ) {
@@ -38,7 +38,7 @@ export function authorizeIntegration(
 }
 
 export function completeIntegrationAuthorization(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   provider: IntegrationProvider,
   payload: { state: string; code?: string }
@@ -51,7 +51,7 @@ export function completeIntegrationAuthorization(
 }
 
 export function uninstallIntegration(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   provider: IntegrationProvider
 ) {
@@ -62,7 +62,7 @@ export function uninstallIntegration(
 }
 
 export function syncIntegrationTools(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   provider: IntegrationProvider
 ) {

@@ -21,7 +21,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
-from urllib.error import HTTPError, URLError
 
 from fastapi import HTTPException
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -90,8 +89,6 @@ from app.adapters.mcp.client import (
 from app.api import deps as deps_mod
 from app.application.models import registry as llm_registry
 from app.application.models import service as app_models
-from app.domain.agents.models import Agent as AgentOrm
-from app.domain.agents.models import AgentMcpTool as AgentMcpToolOrm
 from app.domain.models.registered import RegisteredModel
 from app.domain.platform.models import Team as TeamOrm
 from app.domain.platform.models import User as UserOrm
@@ -2890,7 +2887,7 @@ def test_maintenance_dispatches_recoverable_work() -> None:
         patch.object(
             maintenance,
             "list_due_knowledge_storage_cleanup_ids",
-            new=AsyncMock(return_value=["knowledge-cleanup-1"]),
+            new=AsyncMock(side_effect=[["knowledge-cleanup-1"], ["document-cleanup-1"]]),
         ),
         patch.object(
             maintenance,
@@ -2904,6 +2901,7 @@ def test_maintenance_dispatches_recoverable_work() -> None:
     cleanup_artifacts.assert_awaited_once_with()
     assert [item.kwargs for item in storage.call_args_list] == [
         {"args": ("knowledge", "knowledge-cleanup-1")},
+        {"args": ("knowledge-document", "document-cleanup-1")},
         {"args": ("upload", "upload-cleanup-1")},
     ]
 
@@ -2919,6 +2917,7 @@ def test_configure_task_worker() -> None:
 
     original_pid = tasks_module._configured_process_id
     original_configure = tasks_module.configure_database
+    original_initialize = tasks_module.initialize_secret_keys
     calls = []
 
     def fake_configure_database(settings, *, worker_process=False):
@@ -2926,6 +2925,7 @@ def test_configure_task_worker() -> None:
         time.sleep(0.05)
 
     tasks_module.configure_database = fake_configure_database
+    tasks_module.initialize_secret_keys = AsyncMock(return_value={})
     try:
         tasks_module._configured_process_id = None
         tasks_module.configure_task_worker(settings())
@@ -3015,6 +3015,7 @@ def test_configure_task_worker() -> None:
     finally:
         tasks_module._configured_process_id = original_pid
         tasks_module.configure_database = original_configure
+        tasks_module.initialize_secret_keys = original_initialize
 
 
 # ================================================================ api/deps
@@ -3077,12 +3078,15 @@ def test_deps() -> None:
     assert run(path_dependency(context_admin)) is context_admin
     expect_http_error(lambda: run(path_dependency(context_member)), 403)
 
-    user_context = SimpleNamespace(membership_role="member", user=SimpleNamespace(id="u1"))
+    user_context = SimpleNamespace(
+        membership_role="member", user=SimpleNamespace(id="u1"),
+        workspace=SimpleNamespace(id="ws-1"),
+    )
     assert run(deps_mod.require_team_admin_or_workspace_admin("team-1", context_admin, db)) is context_admin
     with patch.object(
         deps_mod.team_repository,
         "get_team_membership",
-        new=AsyncMock(return_value=SimpleNamespace(role="admin")),
+        new=AsyncMock(return_value=SimpleNamespace(role="admin", workspace_id="ws-1")),
     ):
         assert run(deps_mod.require_team_admin_or_workspace_admin("team-1", user_context, db)) is user_context
     with patch.object(deps_mod.team_repository, "get_team_membership", new=AsyncMock(return_value=None)):
@@ -4750,33 +4754,6 @@ async def db_repositories_mcp_tests(workspace_id: str, admin_id: str) -> None:
         assert refreshed is created
         assert created.name == "Renamed Server"
 
-        policy = McpToolPolicy(
-            workspace_id=workspace_id,
-            mcp_server_id=server_id,
-            tool_name="echo",
-            definition_hash="hash-v1",
-            mode="read_only",
-            reviewed_by_user_id=admin_id,
-        )
-        saved_policy = await mcp_repo.save_mcp_tool_policy(db, policy)
-        assert saved_policy.id is not None
-        policy_id = saved_policy.id
-
-        fetched_policy = await mcp_repo.get_mcp_tool_policy(db, workspace_id, server_id, "echo")
-        assert fetched_policy is not None and fetched_policy.mode == "read_only"
-        assert (
-            await mcp_repo.get_mcp_tool_policy(db, workspace_id, server_id, "other-tool")
-            is None
-        )
-        policies = await mcp_repo.list_mcp_tool_policies(db, workspace_id)
-        assert [item.id for item in policies] == [policy_id]
-
-        # update existing policy
-        saved_policy.mode = "disabled"
-        updated_policy = await mcp_repo.save_mcp_tool_policy(db, saved_policy)
-        assert updated_policy.id == policy_id
-        assert updated_policy.mode == "disabled"
-
         # second server for workspace-scoped deletion
         second = McpServer(
             workspace_id=workspace_id,
@@ -4793,82 +4770,15 @@ async def db_repositories_mcp_tests(workspace_id: str, admin_id: str) -> None:
         )
         second_created = await mcp_repo.create_mcp_server(db, second)
         second_id = second_created.id
-
-        # agent link for cascade cleanup on delete
-        model_row = RegisteredModel(
-            workspace_id=workspace_id,
-            name="Repo Model",
-            provider="model_custom_provider",
-            provider_type="openai_compatible",
-            api_base="",
-            model_type="LLM",
-            model_name="m",
-            status="active",
-            created_by_user_id=admin_id,
-        )
-        db.add(model_row)
-        await db.flush()
-        agent = AgentOrm(
-            workspace_id=workspace_id,
-            name="Repo Agent",
-            instructions="",
-            model_id=model_row.id,
-            created_by_user_id=admin_id,
-        )
-        db.add(agent)
-        await db.flush()
-        link = AgentMcpToolOrm(
-            workspace_id=workspace_id,
-            agent_id=agent.id,
-            mcp_server_id=server_id,
-            tool_name="echo",
-        )
-        db.add(link)
         await db.commit()
 
         await mcp_repo.delete_mcp_server(db, created)
         await db.commit()
         assert await mcp_repo.get_mcp_server_by_id(db, server_id) is None
-        remaining_links = await db.scalars(
-            select(AgentMcpToolOrm).where(AgentMcpToolOrm.mcp_server_id == server_id)
-        )
-        assert remaining_links.all() == []
 
         await mcp_repo.delete_workspace_mcp_servers(db, workspace_id)
         await db.commit()
         assert await mcp_repo.get_mcp_server_by_id(db, second_id) is None
-        assert await mcp_repo.list_mcp_tool_policies(db, workspace_id) == []
-
-
-def test_save_mcp_tool_policy_race() -> None:
-    db = AsyncMock()
-    db.scalar.side_effect = [None, None]
-
-    class _RaisingNested:
-        async def __aenter__(self):
-            raise IntegrityError("dup", {}, Exception())
-
-        async def __aexit__(self, *exc_info):
-            return False
-
-    def raising_nested():
-        return _RaisingNested()
-
-    db.begin_nested = raising_nested
-    entity = McpToolPolicy(
-        workspace_id="ws-1",
-        mcp_server_id="srv-1",
-        tool_name="echo",
-        definition_hash="h",
-        mode="approval_required",
-    )
-    try:
-        run(mcp_repo.save_mcp_tool_policy(db, entity))
-    except IntegrityError:
-        pass
-    else:
-        raise AssertionError("expected IntegrityError to propagate")
-    assert db.scalar.await_count == 2
 
 
 async def db_resource_permission_tests() -> None:
@@ -5044,7 +4954,6 @@ def main() -> None:
     test_remove_team_member()
 
     test_mapping_refresh_entity_missing_row()
-    test_save_mcp_tool_policy_race()
 
     with test_client() as client:
         admin_token, workspace_id = activate_admin(client)

@@ -344,7 +344,8 @@ async def regenerate_workflow_run_from_source(
     await enqueue_agent_run(run.id, settings, generation="unified")
     current = await agent_repository.get_agent_run_by_id(db, run.id)
     current_detail = await workflow_repository.get_run_detail(db, run.id)
-    assert current is not None and current_detail is not None
+    if current is None or current_detail is None:
+        raise HTTPException(404, "Workflow run not found.")
     return await workflow_run_response(db, current, current_detail)
 
 
@@ -768,7 +769,8 @@ async def create_workflow_run(
     await enqueue_agent_run(run.id, settings, generation="unified")
     current = await agent_repository.get_agent_run_by_id(db, run.id)
     current_detail = await workflow_repository.get_run_detail(db, run.id)
-    assert current is not None and current_detail is not None
+    if current is None or current_detail is None:
+        raise HTTPException(404, "Workflow run not found.")
     return await workflow_run_response(db, current, current_detail)
 
 
@@ -832,7 +834,8 @@ async def cancel_workflow_run(
     await close_cancelled_execution_sessions(db)
     run = await agent_repository.get_agent_run_by_id(db, run_id)
     detail = await workflow_repository.get_run_detail(db, run_id)
-    assert run is not None and detail is not None
+    if run is None or detail is None:
+        raise HTTPException(404, "Workflow run not found.")
     return await workflow_run_response(db, run, detail)
 
 
@@ -941,11 +944,18 @@ async def list_workflow_runs(
             db, [run.id for run in runs]
         )
     }
+    calls_by_run = {}
+    for call in await tool_repository.list_tool_invocations(
+        db, workspace_id, run_ids=list(details)
+    ):
+        calls_by_run.setdefault(call.run_id, []).append(tool_invocation_to_response(call))
     responses = []
     for run in runs:
         detail = details.get(run.id)
         if detail is not None:
-            responses.append(await workflow_run_response(db, run, detail))
+            response = workflow_run_to_response(run, detail)
+            response.tool_calls = calls_by_run.get(run.id, [])
+            responses.append(response)
     return responses
 
 
@@ -1107,9 +1117,13 @@ async def stream_workflow_run(
                         "run": response.model_dump(mode="json"),
                     }
                     snapshot_sent = True
-                next_database_poll = loop.time() + settings.agent_event_poll_seconds
+                next_database_poll = loop.time() + (
+                    settings.agent_event_poll_seconds if reader.available
+                    else max(2.0, settings.agent_event_poll_seconds)
+                )
                 for row in rows:
-                    assert row.id is not None
+                    if row.id is None:
+                        raise RuntimeError("Persisted Workflow event has no sequence.")
                     cursor = row.id
                     event = {**row.event, "sequence": cursor}
                     if event.get("type") in {

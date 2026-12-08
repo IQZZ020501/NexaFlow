@@ -1,4 +1,4 @@
-import { request, requestPage } from "@/lib/api-client"
+import { request, requestPage, type AccessToken } from "@/lib/api-client"
 import type { AgentRun, AgentToolCall } from "@/lib/api/agents"
 import type { WorkflowRun } from "@/lib/api/workflows"
 
@@ -155,7 +155,7 @@ export type AgentPublicationVersionItem = {
 }
 
 export function listAutomations(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   options: { target_app_id?: string; limit?: number; offset?: number } = {}
 ) {
@@ -177,7 +177,7 @@ export function listAutomations(
 }
 
 export function createAutomation(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   input: AutomationCreateInput
 ) {
@@ -192,7 +192,7 @@ export function createAutomation(
 }
 
 export function getAutomation(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   automationId: string
 ) {
@@ -203,12 +203,12 @@ export function getAutomation(
 }
 
 export function updateAutomation(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   automationId: string,
   input: AutomationUpdateInput
 ) {
-  return request<Automation>(
+  return request<AutomationCreateResponse>(
     `/api/v1/workspaces/${workspaceId}/automations/${automationId}`,
     {
       method: "PATCH",
@@ -219,7 +219,7 @@ export function updateAutomation(
 }
 
 export function pauseAutomation(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   automationId: string
 ) {
@@ -230,7 +230,7 @@ export function pauseAutomation(
 }
 
 export function resumeAutomation(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   automationId: string
 ) {
@@ -241,7 +241,7 @@ export function resumeAutomation(
 }
 
 export function rotateAutomationWebhookSecret(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   automationId: string
 ) {
@@ -252,7 +252,7 @@ export function rotateAutomationWebhookSecret(
 }
 
 export function executeAutomationNow(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   automationId: string,
   requestId?: string
@@ -268,7 +268,7 @@ export function executeAutomationNow(
 }
 
 export function listAutomationExecutions(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   automationId: string,
   options: { limit?: number; offset?: number } = {}
@@ -289,7 +289,7 @@ export function listAutomationExecutions(
 }
 
 export function getAutomationExecution(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   automationId: string,
   executionId: string
@@ -301,7 +301,7 @@ export function getAutomationExecution(
 }
 
 export function cancelAutomationExecution(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   automationId: string,
   executionId: string
@@ -313,7 +313,7 @@ export function cancelAutomationExecution(
 }
 
 export function approveAutomationToolCall(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   automationId: string,
   executionId: string,
@@ -331,7 +331,7 @@ export function approveAutomationToolCall(
 }
 
 export function submitAutomationWorkflowForm(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   automationId: string,
   executionId: string,
@@ -351,7 +351,7 @@ export function submitAutomationWorkflowForm(
 }
 
 export function listAgentPublicationVersions(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string
 ) {

@@ -5,6 +5,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from app.infra.config.settings import Settings
+from app.infra.redis_pool import pooled_redis
 
 _SCRIPT = """
 local count = redis.call('INCR', KEYS[1])
@@ -27,21 +28,14 @@ class EnterpriseLoginRateLimitUnavailable(Exception):
 async def enforce_enterprise_login_rate_limit(
     settings: Settings, source_ip: str | None
 ) -> None:
-    global _client
-    if _client is None:
-        _client = Redis.from_url(
-            settings.celery_broker_url,
-            decode_responses=True,
-            socket_connect_timeout=1,
-            socket_timeout=1,
-        )
+    client = _client if _client is not None else pooled_redis(settings.celery_broker_url)
     window_seconds = 60
     window = int(time.time()) // window_seconds
     source = hashlib.sha256((source_ip or "unknown").encode()).hexdigest()
     try:
         count, retry_after = map(
             int,
-            await _client.eval(
+            await client.eval(
                 _SCRIPT,
                 1,
                 f"nexaflow:enterprise-login-rate:{source}:{window}",

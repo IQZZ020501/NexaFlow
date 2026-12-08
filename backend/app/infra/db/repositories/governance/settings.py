@@ -74,3 +74,9 @@ async def save(
             setattr(row, field, getattr(entity, field))
     await db.flush()
     return mapping.to_entity(WorkspaceGovernance, row)
+async def list_retention_workspace_ids(db: AsyncSession) -> list[str]:
+    return list(await db.scalars(
+        select(WorkspaceGovernanceOrm.workspace_id)
+        .where(WorkspaceGovernanceOrm.retention_days.is_not(None))
+        .order_by(WorkspaceGovernanceOrm.workspace_id)
+    ))

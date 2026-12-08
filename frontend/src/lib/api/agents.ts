@@ -1,6 +1,6 @@
 import { agentUploadForm } from "@/lib/agent-upload"
 import { requestRun } from "@/lib/api/run-request"
-import { apiUrl, listQuery, request } from "@/lib/api-client"
+import { MAX_LIST_PAGES, fetchApi, listQuery, request, type AccessToken } from "@/lib/api-client"
 import { observeNdjsonStream } from "@/lib/api/run-stream"
 import type { User } from "@/lib/api/auth"
 import type { ToolRef } from "@/lib/api/tools"
@@ -282,7 +282,7 @@ export type AgentApiCredential = {
 
 export type AgentApiCredentialSecret = {
   credential: AgentApiCredential
-  token: string
+  token: AccessToken
 }
 
 export type AgentApiDocumentation = {
@@ -351,7 +351,7 @@ function agentsPath(workspaceId: string, suffix = "") {
 }
 
 export function listAgents(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   options: { limit?: number; offset?: number } = {}
 ) {
@@ -362,11 +362,11 @@ export function listAgents(
 
 const AGENT_SELECTION_PAGE_SIZE = 200
 
-export async function listAllAgents(token: string, workspaceId: string) {
+export async function listAllAgents(token: AccessToken, workspaceId: string) {
   const agents: Agent[] = []
   let offset = 0
 
-  while (true) {
+  for (let pageIndex = 0; pageIndex < MAX_LIST_PAGES; pageIndex++) {
     const page = await listAgents(token, workspaceId, {
       limit: AGENT_SELECTION_PAGE_SIZE,
       offset,
@@ -375,14 +375,15 @@ export async function listAllAgents(token: string, workspaceId: string) {
     if (page.length < AGENT_SELECTION_PAGE_SIZE) return agents
     offset += page.length
   }
+  throw new Error("The list exceeds the supported page limit.")
 }
 
-export function getAgent(token: string, workspaceId: string, agentId: string) {
+export function getAgent(token: AccessToken, workspaceId: string, agentId: string) {
   return request<Agent>(agentsPath(workspaceId, `/${agentId}`), { token })
 }
 
 export function createAgent(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   payload: AgentPayload
 ) {
@@ -394,7 +395,7 @@ export function createAgent(
 }
 
 export function updateAgent(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   payload: Partial<AgentPayload>
@@ -407,7 +408,7 @@ export function updateAgent(
 }
 
 export function generateAgentInstructions(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   modelId: string,
@@ -424,7 +425,7 @@ export function generateAgentInstructions(
 }
 
 export function deleteAgent(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string
 ) {
@@ -435,7 +436,7 @@ export function deleteAgent(
 }
 
 export function listAgentPermissions(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string
 ) {
@@ -446,7 +447,7 @@ export function listAgentPermissions(
 }
 
 export function grantAgentPermission(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   userId: string
@@ -462,7 +463,7 @@ export function grantAgentPermission(
 }
 
 export function revokeAgentPermission(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   userId: string
@@ -474,7 +475,7 @@ export function revokeAgentPermission(
 }
 
 export function listAgentApiCredentials(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string
 ) {
@@ -485,7 +486,7 @@ export function listAgentApiCredentials(
 }
 
 export function createAgentApiCredential(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   name: string
@@ -497,7 +498,7 @@ export function createAgentApiCredential(
 }
 
 export function rotateAgentApiCredential(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   credentialId: string
@@ -512,7 +513,7 @@ export function rotateAgentApiCredential(
 }
 
 export function revokeAgentApiCredential(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   credentialId: string
@@ -532,7 +533,7 @@ export function getAgentApiDocumentation(agentId: string, apiKey: string) {
 
 export function getAuthenticatedAgentApiDocumentation(
   agentId: string,
-  token: string
+  token: AccessToken
 ) {
   return request<AgentApiDocumentation>(
     `/api/v1/public/agents/${agentId}/documentation`,
@@ -541,7 +542,7 @@ export function getAuthenticatedAgentApiDocumentation(
 }
 
 export function listAgentLogs(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   options: { limit?: number; offset?: number } = {}
@@ -553,7 +554,7 @@ export function listAgentLogs(
 }
 
 export function listAgentConversationUsers(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   options: { limit?: number; offset?: number } = {}
@@ -568,7 +569,7 @@ export function listAgentConversationUsers(
 }
 
 export function getAgentMonitoring(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   days: 7 | 30 | 90
@@ -580,7 +581,7 @@ export function getAgentMonitoring(
 }
 
 export function listAgentRuns(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   conversationId?: string | null
@@ -597,7 +598,7 @@ export function listAgentRuns(
 }
 
 export function createAgentRun(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   goal: string,
@@ -621,7 +622,7 @@ export function createAgentRun(
 }
 
 export function uploadAgentFiles(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   files: File[]
@@ -647,7 +648,7 @@ export function uploadAgentFiles(
  * @returns The requested agent run
  */
 export function getAgentRun(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   runId: string
@@ -665,7 +666,7 @@ export function getAgentRun(
  * @returns The regenerated agent run
  */
 export function regenerateAgentRun(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   runId: string,
@@ -686,7 +687,7 @@ export function regenerateAgentRun(
  * @returns The updated agent run
  */
 export function setAgentRunFeedback(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   runId: string,
@@ -705,7 +706,7 @@ export function setAgentRunFeedback(
  * @returns The run's tool calls
  */
 export function listAgentRunToolCalls(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   runId: string
@@ -717,7 +718,7 @@ export function listAgentRunToolCalls(
 }
 
 export function resolveAgentToolCall(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   runId: string,
@@ -745,7 +746,7 @@ export function compareLiveStreamIds(left: string, right: string) {
 }
 
 export async function observeAgentRun(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   runId: string,
@@ -756,16 +757,13 @@ export async function observeAgentRun(
 ) {
   return observeNdjsonStream<AgentRunStreamEvent>(
     (cursor, liveCursor, streamSignal) =>
-      fetch(
-        apiUrl(
-          agentsPath(
-            workspaceId,
-            `/${agentId}/runs/${runId}/stream?after=${cursor}&live_after=${encodeURIComponent(liveCursor)}`
-          )
+      fetchApi(
+        agentsPath(
+          workspaceId,
+          `/${agentId}/runs/${runId}/stream?after=${cursor}&live_after=${encodeURIComponent(liveCursor)}`
         ),
         {
-          headers: { Authorization: `Bearer ${token}` },
-          credentials: "include",
+          token,
           signal: streamSignal,
         }
       ),
@@ -775,7 +773,7 @@ export async function observeAgentRun(
 }
 
 export async function cancelAgentRun(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   runId: string
@@ -798,7 +796,7 @@ export type AgentSessionInput = {
 }
 
 export async function sendAgentSessionInput(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   runId: string,
@@ -811,7 +809,7 @@ export async function sendAgentSessionInput(
 }
 
 export async function streamAgentRun(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   agentId: string,
   goal: string,

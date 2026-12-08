@@ -1,5 +1,6 @@
 "use client"
 
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import {
   KeyRoundIcon,
@@ -436,7 +437,7 @@ export function McpSourceDialog({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  token: string
+  token: AccessToken
   workspaceId: string
   canUsePrivileged: boolean
   returnFocusRef?: React.RefObject<HTMLElement | null>

@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from . import job
+from . import job, mcp_bridge
 from .artifact_tests import ArtifactQualityTests  # noqa: F401
 from .command_tests import CommandTests  # noqa: F401
 from .documents_tests import DocumentInspectionTests  # noqa: F401
@@ -35,6 +35,41 @@ class JobTests(unittest.TestCase):
 
     def test_runtime_behaviors_and_fixed_renderers(self):
         check_execution()
+
+    def test_mcp_health_checks_modern_child_and_propagates_timeout(self):
+        tool_client = SimpleNamespace(list_tools=AsyncMock(), call_tool=AsyncMock())
+
+        async def verify():
+            tool_client.list_tools.reset_mock()
+            tool_client.call_tool.reset_mock()
+            with (
+                patch.object(mcp_bridge, "Client") as client,
+                patch.object(mcp_bridge, "Server") as server,
+                patch.object(mcp_bridge.uvicorn, "Server") as uvicorn_server,
+            ):
+                client.return_value.__aenter__.return_value = tool_client
+                uvicorn_server.return_value.serve = AsyncMock()
+                await mcp_bridge.serve({
+                    "config": {"command": "fixture"},
+                    "token": "local-fixture-token-for-mcp-bridge",
+                    "timeout_seconds": 4.5,
+                })
+                self.assertEqual(client.call_args.kwargs["read_timeout_seconds"], 4.5)
+                route = server.return_value.streamable_http_app.call_args.kwargs[
+                    "custom_starlette_routes"
+                ][0]
+                self.assertEqual((await route.endpoint(None)).status_code, 200)
+                tool_client.list_tools.assert_awaited_once_with(cache_mode="reload")
+                tool_client.list_tools.side_effect = RuntimeError("child exited")
+                self.assertEqual((await route.endpoint(None)).status_code, 503)
+
+                call_tool = server.call_args.kwargs["on_call_tool"]
+                await call_tool(None, SimpleNamespace(name="echo", arguments={}, meta=None))
+                tool_client.call_tool.assert_awaited_once_with(
+                    "echo", {}, meta=None, read_timeout_seconds=4.5
+                )
+
+        asyncio.run(verify())
 
     def test_nonzero_exit_and_large_stdin(self):
         failed = job.execute({"code": "raise ValueError('program failed')"})

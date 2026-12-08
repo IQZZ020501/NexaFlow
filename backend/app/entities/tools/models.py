@@ -3,7 +3,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from math import isfinite
-from typing import Any, Literal, Self
+from typing import Any, Literal, Never, Self
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
@@ -34,7 +34,7 @@ class FrozenJsonDict(dict[str, Any]):
     def __deepcopy__(self, _memo: dict[int, Any]) -> "FrozenJsonDict":
         return self
 
-    def _immutable(self, *_args: Any, **_kwargs: Any) -> None:
+    def _immutable(*_args: Any, **_kwargs: Any) -> Never:
         raise TypeError("Frozen JSON cannot be modified.")
 
     __setitem__ = _immutable
@@ -64,7 +64,7 @@ class FrozenJsonList(list[Any]):
     def __deepcopy__(self, _memo: dict[int, Any]) -> "FrozenJsonList":
         return self
 
-    def _immutable(self, *_args: Any, **_kwargs: Any) -> None:
+    def _immutable(*_args: Any, **_kwargs: Any) -> Never:
         raise TypeError("Frozen JSON cannot be modified.")
 
     __setitem__ = _immutable

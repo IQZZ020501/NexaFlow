@@ -119,7 +119,7 @@ async def list_managed_user_sessions(
 async def revoke_managed_user_session(
     user_id: str,
     session_id: str,
-    _: Annotated[User, Depends(require_global_admin)],
+    actor: Annotated[User, Depends(require_global_admin)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> Response:
     """Revoke a specific session belonging to a managed user.
@@ -129,14 +129,14 @@ async def revoke_managed_user_session(
         session_id (str): Identifier of the session to revoke.
     """
     user = await get_user(db, user_id)
-    await revoke_user_session(db, user.id, session_id)
+    await revoke_user_session(db, user.id, session_id, actor=actor)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.delete("/{user_id}/sessions", status_code=status.HTTP_204_NO_CONTENT)
 async def revoke_managed_user_sessions(
     user_id: str,
-    _: Annotated[User, Depends(require_global_admin)],
+    actor: Annotated[User, Depends(require_global_admin)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> Response:
     """Revoke all active sessions for a managed user.
@@ -145,7 +145,7 @@ async def revoke_managed_user_sessions(
     	user_id (str): Identifier of the user whose sessions are revoked.
     """
     user = await get_user(db, user_id)
-    await revoke_all_user_sessions(db, user.id)
+    await revoke_all_user_sessions(db, user.id, actor=actor)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

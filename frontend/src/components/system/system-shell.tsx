@@ -1,3 +1,6 @@
+"use client"
+
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import {
   Building2Icon,
@@ -97,6 +100,7 @@ export type SystemTab =
  */
 export function SystemShell({ activeTab }: { activeTab: SystemTab }) {
   const session = useSession()
+  const token = session.isAuthenticated ? session.getToken : null
   const router = useRouter()
   const [currentTab, setCurrentTab] = React.useState(activeTab)
 
@@ -132,7 +136,7 @@ export function SystemShell({ activeTab }: { activeTab: SystemTab }) {
     }
   }, [canAccessTab, router, session.isSessionLoading, session.me])
 
-  if (!session.me || !session.token || !canAccessTab) {
+  if (!session.me || !token || !canAccessTab) {
     return null
   }
 
@@ -141,7 +145,7 @@ export function SystemShell({ activeTab }: { activeTab: SystemTab }) {
       key={session.me.user.id}
       activeTab={currentTab}
       me={session.me}
-      token={session.token}
+      token={token}
       workspaces={session.workspaces}
       teams={session.teams}
       selectedWorkspaceId={session.selectedWorkspaceId}
@@ -191,7 +195,7 @@ function SystemPageContent({
   onNotify,
 }: {
   me: MeResponse
-  token: string
+  token: AccessToken
   workspaces: Workspace[]
   teams: Team[]
   selectedWorkspaceId: string | null

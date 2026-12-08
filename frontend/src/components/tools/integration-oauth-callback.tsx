@@ -14,7 +14,8 @@ import { getErrorMessage } from "@/lib/errors"
 
 export function IntegrationOAuthCallbackPage() {
   const { t } = useLanguage()
-  const { token, me, selectWorkspace } = useSession()
+  const { getToken, isAuthenticated, me, selectWorkspace } = useSession()
+  const token = isAuthenticated ? getToken : null
   const query = useSearchParams()
   const originalQuery = React.useRef(query.toString())
   const pending = React.useRef<Promise<string> | null>(null)

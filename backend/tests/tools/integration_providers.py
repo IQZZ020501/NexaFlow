@@ -4,14 +4,13 @@ import base64
 import hashlib
 import json
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 import httpx2
 
 from app.adapters.integrations import client
 from app.ports.integrations import IntegrationProviderError
-from app.ports.mcp import McpClientError
 
 
 class ProviderContracts(unittest.IsolatedAsyncioTestCase):
@@ -25,20 +24,14 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
                 raise self.response
             return self.response
 
-        def factory(**_kwargs):
-            return httpx2.AsyncClient(
-                transport=httpx2.MockTransport(handler),
-                follow_redirects=False,
-                trust_env=False,
-            )
-
-        self.destination = patch.object(
-            client, "validate_mcp_destination", AsyncMock(return_value=object())
+        http = httpx2.AsyncClient(
+            transport=httpx2.MockTransport(handler),
+            follow_redirects=False,
+            trust_env=False,
         )
-        self.transport = patch.object(client, "_hardened_http_client_factory", factory)
-        self.destination.start()
+        self.addAsyncCleanup(http.aclose)
+        self.transport = patch.object(client, "_integration_http_client", return_value=http)
         self.transport.start()
-        self.addCleanup(self.destination.stop)
         self.addCleanup(self.transport.stop)
 
     async def test_dida_registers_a_public_client_for_the_web_callback(self):
@@ -115,6 +108,19 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
                 "redirect_uri": ["https://nexaflow.example/callback"],
             },
         )
+
+    async def test_dida_refreshes_public_grant_without_pkce_or_client_secret(self):
+        self.response = httpx2.Response(200, json={"access_token": "refreshed"})
+        result = await client.exchange_tokens(
+            "dida", "public-client", "", grant_type="refresh_token",
+            refresh_token="old-refresh",
+        )
+        self.assertEqual(result, {"access_token": "refreshed"})
+        self.assertEqual(parse_qs(self.requests[0].content.decode()), {
+            "grant_type": ["refresh_token"],
+            "refresh_token": ["old-refresh"],
+            "client_id": ["public-client"],
+        })
         query = parse_qs(
             urlparse(
                 client.authorization_url(
@@ -282,8 +288,8 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
     async def test_disallowed_destination_is_a_confirmed_failure_before_http(self):
         with patch.object(
             client,
-            "validate_mcp_destination",
-            AsyncMock(side_effect=McpClientError("disallowed")),
+            "_integration_http_client",
+            side_effect=httpx2.ConnectError("disallowed"),
         ):
             with self.assertRaises(IntegrationProviderError) as error:
                 await client._request("POST", "https://api.dida365.com/open/v1/task")

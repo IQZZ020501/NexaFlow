@@ -309,7 +309,9 @@ def exercise_direct_endpoint_calls(
         )
         try:
             async with get_session_factory()() as db:
-                knowledge_base = await db.get(KnowledgeBase, knowledge_base_id)
+                knowledge_base = await knowledge_repository.get_knowledge_base_by_id(
+                    db, knowledge_base_id
+                )
                 assert knowledge_base is not None
 
                 # GET "" — list knowledge bases.
@@ -964,7 +966,7 @@ def test_query_application_vector_only_branch() -> None:
             new=AsyncMock(return_value=[]),
         ):
             hits = await knowledge_application.query_knowledge_base(
-                object(),  # type: ignore[arg-type]
+                SimpleNamespace(rollback=AsyncMock()),  # type: ignore[arg-type]
                 SimpleNamespace(  # type: ignore[arg-type]
                     id="base-1",
                     reranker_model_id=None,
@@ -1159,6 +1161,9 @@ def test_vector_store_edge_paths() -> None:
             def create_collection(self, *_args, **_kwargs) -> bool:
                 return True
 
+            def create_payload_index(self, *_args, **_kwargs) -> None:
+                pass
+
             def upsert(self, *_args, **_kwargs) -> None:
                 raise RuntimeError("upsert boom")
 
@@ -1278,7 +1283,7 @@ def test_embedding_pipeline_edge_paths() -> None:
     missing_convert_path.write_bytes(b"content")
     original_converter = pipeline.markitdown_converter
     pipeline.markitdown_converter = lambda: SimpleNamespace(
-        convert_local=lambda *_args, **_kwargs: (_ for _ in ()).throw(
+        convert_stream=lambda *_args, **_kwargs: (_ for _ in ()).throw(
             RuntimeError("boom")
         )
     )
@@ -1302,7 +1307,7 @@ def test_embedding_pipeline_edge_paths() -> None:
     blank_path.write_bytes(b"content")
     original_converter = pipeline.markitdown_converter
     pipeline.markitdown_converter = lambda: SimpleNamespace(
-        convert_local=lambda *_args, **_kwargs: SimpleNamespace(
+        convert_stream=lambda *_args, **_kwargs: SimpleNamespace(
             text_content="   \n  "
         )
     )
@@ -2036,7 +2041,9 @@ def test_knowledge_api_flow() -> None:
                 )
                 try:
                     async with get_session_factory()() as db:
-                        knowledge_base = await db.get(KnowledgeBase, knowledge_base_id)
+                        knowledge_base = await knowledge_repository.get_knowledge_base_by_id(
+                            db, knowledge_base_id
+                        )
                         assert knowledge_base is not None
 
                         def fake_query_vectors(*_args) -> list[VectorHit]:

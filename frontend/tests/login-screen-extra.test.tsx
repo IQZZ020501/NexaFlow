@@ -82,20 +82,17 @@ describe("LoginScreen submission", () => {
         next="/app/agents"
         enterpriseConnections={[
           {
-            id: "connection-1",
             provider: "feishu",
             name: "公司飞书",
             start_url:
               "http://127.0.0.1:3000/api/v1/auth/enterprise/connection-1/start",
           },
           {
-            id: "connection-2",
             provider: "dingtalk",
             name: "公司钉钉",
             start_url: "/api/v1/auth/enterprise/connection-2/start",
           },
           {
-            id: "connection-3",
             provider: "wecom",
             name: "公司企微",
             start_url: "/api/v1/auth/enterprise/connection-3/start",
@@ -137,11 +134,8 @@ describe("LoginScreen submission", () => {
     withFetch((url) => {
       requestedUrls.push(url)
       return jsonResponse({
-        workspace_id: null,
-        workspace_name: null,
         connections: [
           {
-            id: "connection-1",
             provider: "feishu",
             name: "公司飞书",
             start_url:

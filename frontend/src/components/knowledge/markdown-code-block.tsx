@@ -52,7 +52,12 @@ async function createExtraHighlighter() {
 }
 
 function getExtraHighlighter() {
-  extraHighlighterPromise ??= createExtraHighlighter()
+  if (!extraHighlighterPromise) {
+    extraHighlighterPromise = createExtraHighlighter().catch((error) => {
+      extraHighlighterPromise = null
+      throw error
+    })
+  }
   return extraHighlighterPromise
 }
 

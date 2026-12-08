@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { createUuid } from "@/lib/uuid"
 import { useAutoFollowScroll } from "@/lib/use-auto-follow-scroll"
 import { PublicChatHistory as ConversationHistory } from "@/components/agents/public-chat-history"
 import {
@@ -1406,7 +1407,8 @@ export function PublicAgentChat({
   const router = useRouter()
   const { t } = useLanguage()
   const [confirm, confirmDialog] = useConfirmDialog()
-  const { token, isSessionRestored, notify } = useSession()
+  const { getToken, isAuthenticated, isSessionRestored, notify } = useSession()
+  const token = isAuthenticated ? getToken : null
   const viewportStyle = useVisualViewportShellStyle()
   const [profile, setProfile] = React.useState<PublicAgentProfile | null>(() =>
     initialProfile?.id === agentId ? initialProfile : null
@@ -2090,6 +2092,7 @@ export function PublicAgentChat({
           controller.signal
         )
           .catch((error: unknown) => {
+            if (controller.signal.aborted) return
             const message = getErrorMessage(error, t)
             setSendError(message)
           })
@@ -2308,7 +2311,7 @@ export function PublicAgentChat({
     const input =
       previous?.content === content
         ? previous
-        : { input_id: crypto.randomUUID(), mode: "follow_up" as const, content }
+        : { input_id: createUuid(), mode: "follow_up" as const, content }
     sessionInputRef.current = input
     sessionInputBusyRef.current = true
     setSendError(null)

@@ -30,7 +30,8 @@ async def append_session_input(
     except ValueError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     await db.commit()
-    assert stored.id is not None
+    if stored.id is None:
+        raise RuntimeError("Persisted session input has no sequence.")
     consumed_input = next(
         (
             item

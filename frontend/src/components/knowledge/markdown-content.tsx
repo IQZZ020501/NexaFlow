@@ -43,7 +43,7 @@ function omitMarkdownNode<T extends { node?: unknown }>(props: T) {
  * Renders a Markdown image or a localized placeholder for unsupported image sources.
  *
  * @param props - Image attributes parsed from the Markdown content.
- * @returns An image element for allowed sources, or placeholder text for empty, data, custom asset, or blob sources.
+ * @returns A same-origin image or a localized placeholder.
  */
 function MarkdownImage(
   props: React.ImgHTMLAttributes<HTMLImageElement> & { node?: unknown },
@@ -53,10 +53,10 @@ function MarkdownImage(
   const src = String(props.src ?? "")
   const imageLabel = props.alt || t("图片")
   if (
-    !src ||
-    src.startsWith("data:") ||
-    src.startsWith("nexaflow-asset:") ||
-    src.startsWith("blob:")
+    !src.startsWith("/") ||
+    src.startsWith("//") ||
+    src.includes("\\") ||
+    Array.from(src).some((char) => char.charCodeAt(0) <= 32)
   ) {
     return (
       <span className="text-xs text-muted-foreground">{t("图片")}</span>
@@ -64,7 +64,6 @@ function MarkdownImage(
   }
   const { className, ...restProps } = omitMarkdownNode(props)
   const image = (
-    // Markdown may contain arbitrary external URLs that are not configured for next/image.
     // eslint-disable-next-line @next/next/no-img-element
     <img
       className={cn(
@@ -200,7 +199,7 @@ export function ArtifactDownloadLink({
       const blob = await requestBlob(
         stable ? href : "/api/v1/artifacts/download",
         {
-          ...(stable ? { token: session?.token ?? undefined } : {}),
+          token: stable && session?.isAuthenticated ? session.getToken : undefined,
           method: stable ? "GET" : "POST",
           headers: { "Content-Type": "application/json" },
           body: stable ? undefined : JSON.stringify({ token }),

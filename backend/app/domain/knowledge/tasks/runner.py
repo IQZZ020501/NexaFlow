@@ -19,6 +19,10 @@ from app.domain.knowledge.service import (
     RESOURCE_TYPE,
     knowledge_object_storage,
 )
+from app.domain.knowledge.storage.cleanup import (
+    create_document_cleanup,
+    run_knowledge_storage_cleanup,
+)
 from app.domain.knowledge.tasks.orchestration import (
     TASK_STOPPED_MESSAGE,
     chunk_search_text,
@@ -68,7 +72,6 @@ from app.infra.observability.logger import get_logger, log_event
 from app.ports.llm import ModelProviderStatusError
 from app.ports.vector_store import (
     VectorChunk,
-    delete_vectors,
     upsert_vectors,
 )
 
@@ -240,21 +243,20 @@ async def run_parse_task(
     ensure_knowledge_task_lease(lease_lost)
     storage = knowledge_object_storage(settings)
     try:
+        cleanup_id = await create_document_cleanup(
+            db, knowledge_base, stale_object_keys, vector_ids
+        )
         await db.commit()
     except Exception:
         await db.rollback()
         for object_key in written_object_keys:
             await asyncio.to_thread(storage.delete, object_key)
         raise
-    for object_key in stale_object_keys:
-        await asyncio.to_thread(storage.delete, object_key)
-    ensure_knowledge_task_lease(lease_lost)
-    await asyncio.to_thread(
-        delete_vectors,
-        settings,
-        knowledge_base.id,
-        vector_ids,
-    )
+    if cleanup_id and settings.celery_task_always_eager:
+        try:
+            await run_knowledge_storage_cleanup(cleanup_id, settings, document=True)
+        except Exception as exc:
+            log_error(logger, "Document cleanup deferred to recovery.", exc)
 
 
 async def run_index_task(
@@ -354,6 +356,7 @@ async def run_index_task(
         )
         for chunk in chunks
     ]
+    chunks_by_id = {chunk.id: chunk for chunk in chunks}
     remaining_wait = EMBEDDING_RATE_LIMIT_WAIT_BUDGET
     for vector_batch in batches(
         vector_chunks, EMBED_BATCH_SIZE, max_bytes=EMBED_BATCH_MAX_BYTES
@@ -406,15 +409,22 @@ async def run_index_task(
                 await wait_for_embedding_retry(delay, lease_lost)
                 remaining_wait -= delay
         ensure_knowledge_task_lease(lease_lost)
+        batch_ids = [item.id for item in vector_batch]
+        await knowledge_base_repository.mark_knowledge_document_chunks_indexed(
+            db,
+            knowledge_base,
+            batch_ids,
+        )
+        for chunk_id in batch_ids:
+            indexed_chunk = chunks_by_id.get(chunk_id)
+            if indexed_chunk is not None:
+                indexed_chunk.status = CHUNK_INDEXED_STATUS
+                indexed_chunk.vector_id = indexed_chunk.id
         task.processed_items += len(vector_batch)
         await persist_owned_knowledge_task_progress(db, task)
         await db.commit()
 
     ensure_knowledge_task_lease(lease_lost)
-    for chunk in chunks:
-        chunk.status = CHUNK_INDEXED_STATUS
-        chunk.vector_id = chunk.id
-        await knowledge_base_repository.save_knowledge_document_chunk(db, chunk)
     if task.task_type != TASK_REBUILD_INDEX:
         for chunk_document in documents.values():
             chunk_document.status = DOCUMENT_INDEXED_STATUS
@@ -667,7 +677,8 @@ async def run_knowledge_task(
 
         try:
             task = await knowledge_base_repository.get_knowledge_task_by_id(db, task_id)
-            assert task is not None
+            if task is None:
+                raise KnowledgePipelineError("Knowledge task no longer exists.")
             knowledge_base, actor, document = await get_task_scope(db, task)
             log_event(
                 logger,
@@ -680,7 +691,8 @@ async def run_knowledge_task(
                 worker_task_id=worker_task_id,
             )
             if task.task_type == TASK_PARSE:
-                assert document is not None
+                if document is None:
+                    raise KnowledgePipelineError("Knowledge task document no longer exists.")
                 await run_parse_task(
                     db,
                     task,
@@ -773,7 +785,8 @@ async def run_knowledge_task(
                         task_id=task.id,
                     )
                     await db.rollback()
-                    assert document is not None
+                    if document is None:
+                        raise KnowledgePipelineError("Knowledge task document no longer exists.") from exc
                     document.last_error = task_error_message(exc)
                     await knowledge_base_repository.save_knowledge_document(
                         db,

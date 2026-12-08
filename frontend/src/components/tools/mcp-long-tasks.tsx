@@ -1,5 +1,6 @@
 "use client"
 
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import { useLanguage } from "@/contexts/language-provider"
 import { Button } from "@/components/ui/button"
@@ -35,7 +36,7 @@ export function McpLongTasksDialog({
   onChanged,
   onMessage,
 }: {
-  token: string
+  token: AccessToken
   workspaceId: string
   serverId: string
   onClose: () => void

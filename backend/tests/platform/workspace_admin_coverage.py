@@ -1132,8 +1132,9 @@ async def exercise_direct_identity_edges() -> None:
         assert auth_session is not None and auth_session.user_id == token_holder.id
 
         # refresh_access_token: valid token, invalid token, inactive user.
-        valid = await refresh_access_token(db, refresh_token, settings())
+        valid, replacement = await refresh_access_token(db, refresh_token, settings())
         assert valid.access_token
+        assert replacement != refresh_token
         try:
             await refresh_access_token(db, "garbage-token", settings())
         except HTTPException as exc:
@@ -1144,7 +1145,7 @@ async def exercise_direct_identity_edges() -> None:
             identity_service.user_repository.get_active_refresh_session
         )
 
-        async def fake_get_session(db, token_hash, now):
+        async def fake_get_session(db, token_hash, now, *, lock=False):
             return RefreshSession(
                 user_id=inactive_user.id,
                 token_hash=token_hash,

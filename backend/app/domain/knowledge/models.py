@@ -423,7 +423,9 @@ class KnowledgeEvaluationCase(Base):
     )
     knowledge_base_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     question: Mapped[str] = mapped_column(Text, nullable=False)
-    answer_points: Mapped[list[str]] = mapped_column(
+    # Leave the physical column readable by older images on rollback.
+    _legacy_answer_points: Mapped[list[str]] = mapped_column(
+        "answer_points",
         JSON,
         nullable=False,
         server_default="[]",
@@ -561,4 +563,25 @@ class KnowledgeStorageCleanup(Base):
         DateTime(timezone=True),
         default=utc_now,
         onupdate=utc_now,
+    )
+
+
+class KnowledgeDocumentCleanup(Base):
+    # Separate from whole-base cleanup so an older worker cannot mistake
+    # this record for permission to drop a collection and storage prefix.
+    __tablename__ = "knowledge_document_cleanups"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    workspace_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    knowledge_base_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    object_keys: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    vector_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
     )

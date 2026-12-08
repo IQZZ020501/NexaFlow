@@ -1,3 +1,4 @@
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import { LoaderCircleIcon } from "lucide-react"
 import { useLanguage } from "@/contexts/language-provider"
@@ -50,7 +51,7 @@ export function ChangePasswordDialog({
   onChanged,
 }: {
   open: boolean
-  token?: string
+  token?: AccessToken
   title?: string
   description?: string
   canDismiss?: boolean

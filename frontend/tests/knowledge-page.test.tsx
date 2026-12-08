@@ -139,6 +139,7 @@ class FakeIntersectionObserver {
 function resetSession() {
   session.selectedWorkspaceId = WS
   session.token = "test-token"
+  session.getToken = () => session.token
   session.me = {
     user: adminUser,
     memberships: [{ workspace_id: WS, role: "admin" }],
@@ -829,14 +830,17 @@ describe("KnowledgeBasePage list view", () => {
 
   test("does not resurrect a deleted card when an older list snapshot arrives", async () => {
     let listRequests = 0
+    let holdListResponse = false
+    let bearer = "test-token"
+    session.getToken = () => bearer
     const late = Promise.withResolvers<Response>()
     fetchHandler = (url, init) => {
       if (init?.method === "DELETE") return new Response(null, { status: 204 })
       if (url.includes("/models")) return jsonResponse(models)
-      if (url.includes("/knowledge-bases?"))
-        return ++listRequests === 2
-          ? late.promise
-          : jsonResponse([makeKnowledgeBase()])
+      if (url.includes("/knowledge-bases?")) {
+        listRequests += 1
+        return holdListResponse ? late.promise : jsonResponse([makeKnowledgeBase()])
+      }
       return jsonResponse([])
     }
     const page = renderPage(<KnowledgeBasePage />)
@@ -844,13 +848,28 @@ describe("KnowledgeBasePage list view", () => {
     openMenu(within(cardElement("KB Alpha")).getByTitle("更多"))
     fireEvent.click(await screen.findByText("永久删除知识库"))
     await screen.findByRole("dialog", { name: "确认操作" })
-    session.token = "refreshed-token"
+    const requestsBeforeRefresh = listRequests
+    bearer = "refreshed-token"
     page.rerender(
       <LanguageProvider defaultLanguage="zh-Hans">
         <KnowledgeBasePage />
       </LanguageProvider>
     )
-    await waitFor(() => expect(listRequests).toBe(2))
+    expect(listRequests).toBe(requestsBeforeRefresh)
+    routeParams.id = KB_ID
+    page.rerender(
+      <LanguageProvider defaultLanguage="zh-Hans">
+        <KnowledgeBasePage />
+      </LanguageProvider>
+    )
+    holdListResponse = true
+    delete routeParams.id
+    page.rerender(
+      <LanguageProvider defaultLanguage="zh-Hans">
+        <KnowledgeBasePage />
+      </LanguageProvider>
+    )
+    await waitFor(() => expect(listRequests).toBeGreaterThan(requestsBeforeRefresh))
     await respondToConfirm("删除")
     await waitFor(() =>
       expect(notifications.some(([, msg]) => msg === "知识库已删除")).toBe(true)

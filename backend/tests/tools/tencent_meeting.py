@@ -2,7 +2,7 @@
 
 import json
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 from urllib.parse import parse_qs
 
 import httpx2
@@ -211,16 +211,10 @@ class TencentContracts(unittest.IsolatedAsyncioTestCase):
                 raise self.response
             return self.response
 
-        def factory(**_kwargs):
-            return httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-
-        destination = patch.object(
-            client, "validate_mcp_destination", AsyncMock(return_value=object())
-        )
-        transport = patch.object(client, "_hardened_http_client_factory", factory)
-        destination.start()
+        http = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        self.addAsyncCleanup(http.aclose)
+        transport = patch.object(client, "_integration_http_client", return_value=http)
         transport.start()
-        self.addCleanup(destination.stop)
         self.addCleanup(transport.stop)
 
     async def call(self, operation, arguments):

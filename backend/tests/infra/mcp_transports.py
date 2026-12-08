@@ -222,12 +222,118 @@ async def assert_execution_cancellation() -> None:
     await assert_failure_and_cancellation_cleanup()
 
 
+async def assert_session_pool_concurrency_and_cleanup() -> None:
+    from contextlib import asynccontextmanager
+    from unittest.mock import patch
+
+    from app.adapters.mcp import sessions
+    from app.adapters.mcp.sessions import SessionKey, SessionPool
+
+    pool = SessionPool()
+
+    # 1. Failed open cleans up both _sessions and _locks.
+    bad_key = SessionKey("run-fail", "https://example.test/mcp", "tok", "deployment", "ws-1")
+
+    @asynccontextmanager
+    async def failing_opener():
+        raise RuntimeError("boom")
+        yield  # pragma: no cover
+
+    try:
+        await pool.call(bad_key, failing_opener, lambda _client: asyncio.sleep(0))
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("failing opener must propagate error")
+    await asyncio.sleep(0)
+    assert not pool._sessions
+    assert not pool._locks
+
+    # 2. Cancelling one waiter during open does not retire a shared waiter's session.
+    shared_key = SessionKey("run-shared", "https://example.test/mcp", "tok", "deployment", "ws-1")
+    open_started = asyncio.Event()
+    allow_open = asyncio.Event()
+    closed = False
+    open_calls = 0
+
+    @asynccontextmanager
+    async def slow_opener():
+        nonlocal closed, open_calls
+        open_calls += 1
+        open_started.set()
+        await allow_open.wait()
+        try:
+            yield "client-1"
+        finally:
+            closed = True
+
+    task1 = asyncio.create_task(
+        pool.call(shared_key, slow_opener, lambda c: asyncio.sleep(0, result=c))
+    )
+    await open_started.wait()
+    task2 = asyncio.create_task(
+        pool.call(shared_key, slow_opener, lambda c: asyncio.sleep(0, result=c))
+    )
+    await asyncio.sleep(0)
+    task1.cancel()
+    try:
+        await task1
+    except asyncio.CancelledError:
+        pass
+    allow_open.set()
+    assert await task2 == "client-1"
+    assert open_calls == 1
+    assert not closed
+    await pool.close_run("run-shared")
+    assert closed
+    assert not pool._sessions
+    assert not pool._locks
+
+    # 3. close_run does not tear down an in-flight call waiting to start, and
+    # force-cancels stuck cleanup tasks past CLOSE_WAIT_SECONDS.
+    race_key = SessionKey("run-race", "https://example.test/mcp", "tok", "deployment", "ws-1")
+    in_op = asyncio.Event()
+    release_op = asyncio.Event()
+    op_saw_closed = None
+    hang_on_exit = asyncio.Event()
+
+    @asynccontextmanager
+    async def sticky_opener():
+        nonlocal op_saw_closed
+        client_state = {"closed": False}
+        try:
+            yield client_state
+        finally:
+            client_state["closed"] = True
+            await hang_on_exit.wait()
+
+    async def op(state):
+        nonlocal op_saw_closed
+        in_op.set()
+        await release_op.wait()
+        op_saw_closed = state["closed"]
+        return "done"
+
+    call_task = asyncio.create_task(pool.call(race_key, sticky_opener, op))
+    await in_op.wait()
+    with patch.object(sessions, "CLOSE_WAIT_SECONDS", 0.05):
+        close_task = asyncio.create_task(pool.close_run("run-race"))
+        await asyncio.sleep(0.02)
+        release_op.set()
+        assert await call_task == "done"
+        assert op_saw_closed is False
+        await close_task
+    assert not pool._sessions
+    assert not pool._locks
+
+
 async def run_suite() -> None:
     await assert_remote_transport("streamable-http")
     await assert_remote_transport("sse")
     await assert_run_session_reuse()
     await assert_stdio_transport()
     await assert_execution_cancellation()
+    await assert_session_pool_concurrency_and_cleanup()
 
 
 def main() -> None:

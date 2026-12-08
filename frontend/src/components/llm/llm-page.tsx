@@ -1,22 +1,6 @@
 import * as React from "react"
-import ModelIcon from "@lobehub/icons/es/features/ModelIcon"
-import Anthropic from "@lobehub/icons/es/Anthropic"
-import Azure from "@lobehub/icons/es/Azure"
-import Bailian from "@lobehub/icons/es/Bailian"
-import Bedrock from "@lobehub/icons/es/Bedrock"
-import DeepSeek from "@lobehub/icons/es/DeepSeek"
-import Gemini from "@lobehub/icons/es/Gemini"
-import IFlyTekCloud from "@lobehub/icons/es/IFlyTekCloud"
-import Moonshot from "@lobehub/icons/es/Moonshot"
-import Ollama from "@lobehub/icons/es/Ollama"
-import OpenAI from "@lobehub/icons/es/OpenAI"
-import Tencent from "@lobehub/icons/es/Tencent"
-import TencentCloud from "@lobehub/icons/es/TencentCloud"
-import Vllm from "@lobehub/icons/es/Vllm"
-import Volcengine from "@lobehub/icons/es/Volcengine"
-import Wenxin from "@lobehub/icons/es/Wenxin"
-import Xinference from "@lobehub/icons/es/Xinference"
-import Zhipu from "@lobehub/icons/es/Zhipu"
+import dynamic from "next/dynamic"
+import { LazyModelIcon } from "./lazy-model-icon"
 import {
   BrainCircuitIcon,
   ChevronDownIcon,
@@ -145,47 +129,31 @@ const PROVIDER_DISPLAY_ORDER = [
   "model_custom_provider",
 ]
 
-type ProviderBrandIcon = {
-  Render: React.ComponentType<{ size?: number | string; className?: string }>
-  Color?: React.ComponentType<{ size?: number | string; className?: string }>
-  className?: string
-}
+// Brand icons from @lobehub/icons live in a separate dynamic chunk so the
+// models page keeps its initial bundle lean and free of eager sprite loads.
+const PROVIDER_BRAND_ICON_IDS = new Set([
+  "aliyun_bai_lian_model_provider",
+  "model_anthropic_provider",
+  "model_aws_bedrock_provider",
+  "model_azure_provider",
+  "model_deepseek_provider",
+  "model_gemini_provider",
+  "model_kimi_provider",
+  "model_ollama_provider",
+  "model_openai_provider",
+  "model_tencent_cloud_provider",
+  "model_tencent_provider",
+  "model_vllm_provider",
+  "model_volcanic_engine_provider",
+  "model_wenxin_provider",
+  "model_xf_provider",
+  "model_xinference_provider",
+  "model_zhipu_provider",
+])
 
-// Brand icons from @lobehub/icons, keyed by the catalog provider id.
-// Providers without a brand icon in the package keep the static icon
-// (`provider.icon`) or the initials fallback.
-const PROVIDER_BRAND_ICONS: Record<string, ProviderBrandIcon> = {
-  aliyun_bai_lian_model_provider: { Render: Bailian, Color: Bailian.Color },
-  model_anthropic_provider: {
-    Render: Anthropic,
-    className: "text-[#cc9b7a]",
-  },
-  model_aws_bedrock_provider: { Render: Bedrock, Color: Bedrock.Color },
-  model_azure_provider: { Render: Azure, Color: Azure.Color },
-  model_deepseek_provider: { Render: DeepSeek, Color: DeepSeek.Color },
-  model_gemini_provider: { Render: Gemini, Color: Gemini.Color },
-  model_kimi_provider: { Render: Moonshot, className: "text-[#007aff]" },
-  model_ollama_provider: { Render: Ollama, className: "text-[#7c3aed]" },
-  // OpenAI's official mark is monochrome; the frame keeps a white surface.
-  model_openai_provider: { Render: OpenAI, className: "text-black" },
-  model_tencent_cloud_provider: {
-    Render: TencentCloud,
-    Color: TencentCloud.Color,
-  },
-  model_tencent_provider: { Render: Tencent, Color: Tencent.Color },
-  model_vllm_provider: { Render: Vllm, Color: Vllm.Color },
-  model_volcanic_engine_provider: {
-    Render: Volcengine,
-    Color: Volcengine.Color,
-  },
-  model_wenxin_provider: { Render: Wenxin, Color: Wenxin.Color },
-  model_xf_provider: { Render: IFlyTekCloud, Color: IFlyTekCloud.Color },
-  model_xinference_provider: {
-    Render: Xinference,
-    Color: Xinference.Color,
-  },
-  model_zhipu_provider: { Render: Zhipu, Color: Zhipu.Color },
-}
+const LazyProviderBrandIcon = dynamic(() => import("./provider-brand-icon"), {
+  ssr: false,
+})
 
 type ModelForm = {
   visibility: ModelVisibility
@@ -198,6 +166,8 @@ type ModelForm = {
   credential: Record<string, string>
   credential_hints: Record<string, string>
   request_params_json: string
+  rpm: string
+  tpm: string
   status: string
 }
 
@@ -216,6 +186,8 @@ const EMPTY_MODEL_FORM: ModelForm = {
   credential: {},
   credential_hints: {},
   request_params_json: DEFAULT_LLM_REQUEST_PARAMS,
+  rpm: "",
+  tpm: "",
   status: "active",
 }
 
@@ -224,7 +196,8 @@ const EMPTY_MODEL_FORM: ModelForm = {
  */
 export function LlmPage() {
   const { language, t } = useLanguage()
-  const { token, me, selectedWorkspaceId, notify } = useSession()
+  const { getToken, isAuthenticated, me, selectedWorkspaceId, notify } = useSession()
+  const token = isAuthenticated ? getToken : null
   const resourceFolders = useResourceFolders("model")
   const { isInSelectedFolder } = resourceFolders
   const [confirmAction, confirmDialog] = useConfirmDialog()
@@ -580,6 +553,8 @@ export function LlmPage() {
       credential: {},
       credential_hints: {},
       request_params_json: JSON.stringify(model.request_params ?? {}, null, 2),
+      rpm: model.rate_limits?.rpm?.toString() ?? "",
+      tpm: model.rate_limits?.tpm?.toString() ?? "",
       status: model.status,
     })
     setCredentialFields([])
@@ -665,6 +640,12 @@ export function LlmPage() {
       status: modelForm.status,
       meta: {},
       request_params: requestParams,
+      ...(modelForm.model_type === "LLM" ? {
+        rate_limits: {
+          rpm: modelForm.rpm ? Number(modelForm.rpm) : null,
+          tpm: modelForm.tpm ? Number(modelForm.tpm) : null,
+        },
+      } : {}),
     }
 
     setIsSaving(true)
@@ -967,7 +948,7 @@ export function LlmPage() {
                                 {providerLabel(providerCatalog, model.provider)}
                               </span>
                               <span className="shrink-0">·</span>
-                              <ModelIcon
+                              <LazyModelIcon
                                 model={model.model_name}
                                 size={14}
                                 type="color"
@@ -1285,10 +1266,7 @@ function ProviderIcon({
   frameClassName: string
   imageClassName: string
 }) {
-  const brand = provider ? PROVIDER_BRAND_ICONS[provider.provider] : undefined
-
-  if (brand) {
-    const Brand = brand.Color ?? brand.Render
+  if (provider && PROVIDER_BRAND_ICON_IDS.has(provider.provider)) {
     return (
       <span
         className={cn(
@@ -1296,10 +1274,7 @@ function ProviderIcon({
           frameClassName
         )}
       >
-        <Brand
-          size={24}
-          className={`object-contain ${brand.className ?? ""}`}
-        />
+        <LazyProviderBrandIcon provider={provider.provider} />
       </span>
     )
   }
@@ -1719,6 +1694,35 @@ function ModelDialog({
                   )}
                 </FieldDescription>
               </Field>
+            ) : null}
+
+            {form.model_type === "LLM" ? (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="model-rpm">{t("每分钟请求上限")}</FieldLabel>
+                  <Input
+                    id="model-rpm"
+                    type="number"
+                    min={1}
+                    max={1_000_000}
+                    value={form.rpm}
+                    placeholder={t("不限制")}
+                    onChange={(event) => onFormChange({ ...form, rpm: event.target.value })}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="model-tpm">{t("每分钟 Token 上限")}</FieldLabel>
+                  <Input
+                    id="model-tpm"
+                    type="number"
+                    min={1}
+                    max={1_000_000_000_000}
+                    value={form.tpm}
+                    placeholder={t("不限制")}
+                    onChange={(event) => onFormChange({ ...form, tpm: event.target.value })}
+                  />
+                </Field>
+              </div>
             ) : null}
 
             {isEditing ? (

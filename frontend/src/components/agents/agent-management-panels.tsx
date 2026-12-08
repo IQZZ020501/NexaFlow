@@ -1,5 +1,6 @@
 "use client"
 
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import {
   ClipboardIcon,
@@ -51,7 +52,7 @@ import { PHONE_LIST_QUERY, useMediaQuery } from "@/lib/use-media-query"
 
 type PanelProps = {
   agent: Agent
-  token: string
+  token: AccessToken
   workspaceId: string
   t: TFunction
   notify: (kind: "success" | "error", message: string) => void

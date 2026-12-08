@@ -286,7 +286,7 @@ class ModelNetworkTests(unittest.TestCase):
             async with public_async_client() as client:
                 self.assertFalse(client.follow_redirects)
                 self.assertIsInstance(
-                    client._transport._pool._network_backend, PublicAsyncBackend
+                    client._transport.create()._pool._network_backend, PublicAsyncBackend
                 )
                 with self.assertRaises(ModelProviderError):
                     await client.get("http://127.0.0.1:9")
@@ -295,10 +295,39 @@ class ModelNetworkTests(unittest.TestCase):
         with public_client() as client:
             self.assertFalse(client.follow_redirects)
             self.assertIsInstance(
-                client._transport._pool._network_backend, PublicSyncBackend
+                client._transport.create()._pool._network_backend, PublicSyncBackend
             )
             with self.assertRaises(ModelProviderError):
                 client.get("http://127.0.0.1:9")
+
+    def test_borrowed_http_transport_reuses_pool_until_lifecycle_shutdown(self):
+        from app.infra.http_clients import (
+            BorrowedAsyncHTTPTransport,
+            close_http_clients,
+        )
+
+        async def run():
+            responses = []
+
+            def respond(request):
+                responses.append(request.url.path)
+                return httpx.Response(200)
+
+            inner = httpx.MockTransport(respond)
+            create = MagicMock(return_value=inner)
+            with patch.object(inner, "aclose", new_callable=AsyncMock) as close:
+                for path in ("/first", "/second"):
+                    async with httpx.AsyncClient(
+                        transport=BorrowedAsyncHTTPTransport("test-borrowed", create)
+                    ) as caller:
+                        await caller.get(f"https://example.com{path}")
+                create.assert_called_once()
+                close.assert_not_awaited()
+                await close_http_clients()
+                close.assert_awaited_once()
+            self.assertEqual(responses, ["/first", "/second"])
+
+        asyncio.run(run())
 
     def test_every_supported_sdk_uses_hardened_transports(self):
         credentials = {
@@ -315,34 +344,34 @@ class ModelNetworkTests(unittest.TestCase):
         ):
             model = build_chat_model(provider, credentials, name)
             self.assertIsInstance(
-                model.http_client._transport._pool._network_backend, PublicSyncBackend
+                model.http_client._transport.create()._pool._network_backend, PublicSyncBackend
             )
             self.assertIsInstance(
-                model.http_async_client._transport._pool._network_backend,
+                model.http_async_client._transport.create()._pool._network_backend,
                 PublicAsyncBackend,
             )
             model.http_client.close()
             asyncio.run(model.http_async_client.aclose())
         anthropic = build_chat_model("anthropic", credentials, "claude-test")
         self.assertIsInstance(
-            anthropic._client._client._transport._pool._network_backend,
+            anthropic._client._client._transport.create()._pool._network_backend,
             PublicSyncBackend,
         )
         anthropic._client.close()
         asyncio.run(anthropic._async_client.close())
         google = build_chat_model("google_genai", credentials, "gemini-test")
         self.assertIsInstance(
-            google.client._api_client._httpx_client._transport._pool._network_backend,
+            google.client._api_client._httpx_client._transport.create()._pool._network_backend,
             PublicSyncBackend,
         )
         google.client.close()
         asyncio.run(google.client.aio.aclose())
         ollama = build_chat_model("ollama", credentials, "chat")
         self.assertIsInstance(
-            ollama._client._client._transport._pool._network_backend, PublicSyncBackend
+            ollama._client._client._transport.create()._pool._network_backend, PublicSyncBackend
         )
         self.assertIsInstance(
-            ollama._async_client._client._transport._pool._network_backend,
+            ollama._async_client._client._transport.create()._pool._network_backend,
             PublicAsyncBackend,
         )
         ollama._client._client.close()
@@ -356,7 +385,7 @@ class ModelNetworkTests(unittest.TestCase):
             else:
                 client = embedding._client._client
             self.assertIsInstance(
-                client._transport._pool._network_backend, PublicSyncBackend
+                client._transport.create()._pool._network_backend, PublicSyncBackend
             )
             client.close()
         self.assertTrue(

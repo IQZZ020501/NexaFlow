@@ -1,4 +1,4 @@
-import { request, requestPage } from "@/lib/api-client"
+import { request, requestPage, type AccessToken } from "@/lib/api-client"
 
 export type AnnouncementScope = "global" | "workspace"
 export type AnnouncementSeverity = "info" | "warning" | "critical"
@@ -38,7 +38,7 @@ function endpoint(scope: AnnouncementScope, workspaceId: string | null) {
 }
 
 export function listAnnouncements(
-  token: string,
+  token: AccessToken,
   scope: AnnouncementScope,
   workspaceId: string | null,
   options: { limit?: number; offset?: number } = {}
@@ -56,7 +56,7 @@ export function listAnnouncements(
 }
 
 export function createAnnouncement(
-  token: string,
+  token: AccessToken,
   scope: AnnouncementScope,
   workspaceId: string | null,
   payload: AnnouncementPayload
@@ -69,7 +69,7 @@ export function createAnnouncement(
 }
 
 export function updateAnnouncement(
-  token: string,
+  token: AccessToken,
   scope: AnnouncementScope,
   workspaceId: string | null,
   announcementId: string,
@@ -86,7 +86,7 @@ export function updateAnnouncement(
 }
 
 export function publishAnnouncement(
-  token: string,
+  token: AccessToken,
   scope: AnnouncementScope,
   workspaceId: string | null,
   announcementId: string
@@ -98,7 +98,7 @@ export function publishAnnouncement(
 }
 
 export function archiveAnnouncement(
-  token: string,
+  token: AccessToken,
   scope: AnnouncementScope,
   workspaceId: string | null,
   announcementId: string
@@ -110,7 +110,7 @@ export function archiveAnnouncement(
 }
 
 export function deleteAnnouncement(
-  token: string,
+  token: AccessToken,
   scope: AnnouncementScope,
   workspaceId: string | null,
   announcementId: string

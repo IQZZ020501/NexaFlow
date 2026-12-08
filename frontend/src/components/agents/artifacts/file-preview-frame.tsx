@@ -46,10 +46,17 @@ export function FilePreviewFrame({
     [channel]
   )
   const emptyLabel = t("工作表为空")
+  const emptyLabelRef = React.useRef(emptyLabel)
+  const onErrorRef = React.useRef(onError)
+
+  React.useLayoutEffect(() => {
+    emptyLabelRef.current = emptyLabel
+    onErrorRef.current = onError
+  }, [emptyLabel, onError])
 
   React.useEffect(() => {
     let sent = false
-    const timeout = window.setTimeout(onError, 30_000)
+    const timeout = window.setTimeout(() => onErrorRef.current(), 30_000)
     function receive(event: MessageEvent) {
       if (
         event.source !== frame.current?.contentWindow ||
@@ -61,7 +68,13 @@ export function FilePreviewFrame({
         sent = true
         const copy = bytes.slice(0)
         frame.current?.contentWindow?.postMessage(
-          { type: "open", channel, format, bytes: copy, emptyLabel },
+          {
+            type: "open",
+            channel,
+            format,
+            bytes: copy,
+            emptyLabel: emptyLabelRef.current,
+          },
           "*",
           [copy]
         )
@@ -83,7 +96,7 @@ export function FilePreviewFrame({
         setMetadata(next)
       } else if (sent && event.data.type === "failed") {
         window.clearTimeout(timeout)
-        onError()
+        onErrorRef.current()
       }
     }
     window.addEventListener("message", receive)
@@ -91,7 +104,7 @@ export function FilePreviewFrame({
       window.clearTimeout(timeout)
       window.removeEventListener("message", receive)
     }
-  }, [bytes, channel, format, emptyLabel, onError])
+  }, [bytes, channel, format])
 
   React.useEffect(() => {
     frame.current?.contentWindow?.postMessage(

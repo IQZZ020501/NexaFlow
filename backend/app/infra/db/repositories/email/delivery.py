@@ -158,6 +158,10 @@ async def delete_expired_password_reset_tokens(
 ) -> None:
     await db.execute(
         delete(PasswordResetTokenOrm).where(
-            PasswordResetTokenOrm.expires_at <= now
+            PasswordResetTokenOrm.id.in_(
+                select(PasswordResetTokenOrm.id)
+                .where(PasswordResetTokenOrm.expires_at <= now)
+                .order_by(PasswordResetTokenOrm.expires_at).limit(500)
+            )
         )
     )

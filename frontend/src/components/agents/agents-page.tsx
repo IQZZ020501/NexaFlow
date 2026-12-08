@@ -1,12 +1,12 @@
 "use client"
 
+import { mergeAgentRunSnapshot, mergeAgentRunStreamEvent } from "./agent-run-events"
+export { mergeInitialAgentRun, mergeAgentRunSnapshot, mergeAgentRunStreamEvent } from "./agent-run-events"
+
+import { useEventCallback } from "@/lib/use-event-callback"
+
 import * as React from "react"
-import { isStaleRunSnapshot } from "@/lib/run-state"
-import {
-  includesAgentProcessDelta,
-  mergeAgentProcessEvent,
-  mergeAgentProcessSnapshot,
-} from "@/lib/agent-process-stream"
+import { createUuid } from "@/lib/uuid"
 import { LazyModelIcon as ModelIcon } from "@/components/llm/lazy-model-icon"
 import dynamic from "next/dynamic"
 import { useParams, useRouter } from "next/navigation"
@@ -73,7 +73,6 @@ import { Spec } from "@/components/ui/spec"
 import { copyText } from "@/lib/clipboard"
 import {
   mergeAgentSessionInputReceipt,
-  sessionInputsAfterAnswerHandoff,
 } from "@/lib/agent-session-handoff"
 import {
   Dialog,
@@ -89,7 +88,6 @@ import { languageLocales } from "@/i18n"
 import {
   cancelAgentRun,
   sendAgentSessionInput,
-  compareLiveStreamIds,
   createAgent,
   deleteAgent,
   grantAgentPermission,
@@ -249,421 +247,6 @@ export function isAgentListLoading(
   return Boolean(workspaceId && (isLoading || isMissingAgentLoading))
 }
 
-export function mergeInitialAgentRun(pendingRun: AgentRun, liveRun: AgentRun) {
-  if (isStaleRunSnapshot(pendingRun, liveRun)) return pendingRun
-  const keepLiveAnswer = ["queued", "running", "awaiting_approval"].includes(
-    liveRun.status
-  )
-  return {
-    ...liveRun,
-    attachments: liveRun.attachments?.length
-      ? liveRun.attachments
-      : pendingRun.attachments,
-    events: keepLiveAnswer
-      ? mergeAgentProcessSnapshot(
-          pendingRun.events,
-          liveRun.events,
-          (event) =>
-            event.call_id || `${event.type}:${event.turn}:${event.tool_name}`
-        )
-      : liveRun.events.length > 0
-        ? liveRun.events
-        : pendingRun.events,
-    result:
-      keepLiveAnswer && !liveRun.result ? pendingRun.result : liveRun.result,
-    live_stream_epoch: keepLiveAnswer
-      ? pendingRun.live_stream_epoch
-      : undefined,
-    live_stream_cursor: keepLiveAnswer
-      ? pendingRun.live_stream_cursor
-      : undefined,
-  }
-}
-
-export function mergeAgentRunSnapshot(
-  runs: AgentRun[],
-  snapshot: AgentRun,
-  placeholderId?: string
-): AgentRun[] {
-  const replaced = runs.map((run) => {
-    if (placeholderId && run.id === placeholderId) {
-      return mergeInitialAgentRun(run, snapshot)
-    }
-    return run.id === snapshot.id ? mergeInitialAgentRun(run, snapshot) : run
-  })
-  return replaced.some((run) => run.id === snapshot.id)
-    ? replaced
-    : [snapshot, ...replaced]
-}
-
-export function mergeAgentRunStreamEvent(
-  runs: AgentRun[],
-  runId: string,
-  streamEvent: AgentRunStreamEvent,
-  placeholderId?: string
-): AgentRun[] {
-  if (streamEvent.type === "run" || streamEvent.type === "recovering") {
-    return mergeAgentRunSnapshot(runs, streamEvent.run, placeholderId)
-  }
-  if (streamEvent.type === "process") {
-    return runs.map((run) => {
-      if (run.id !== runId) return run
-      const eventIndex = run.events.findIndex((event) =>
-        streamEvent.event.call_id
-          ? event.call_id === streamEvent.event.call_id
-          : !event.call_id &&
-            event.type === streamEvent.event.type &&
-            event.turn === streamEvent.event.turn &&
-            event.tool_name === streamEvent.event.tool_name
-      )
-      if (eventIndex === -1) {
-        return {
-          ...run,
-          events: [
-            ...run.events,
-            { ...streamEvent.event, sequence: streamEvent.sequence },
-          ],
-        }
-      }
-      const currentEvent = run.events[eventIndex]
-      const nextEvent =
-        currentEvent?.summary === "agent.preparing_tool_call" &&
-        streamEvent.event.type === "tool"
-          ? {
-              ...streamEvent.event,
-              input: Object.fromEntries(
-                [
-                  ...new Set([
-                    ...Object.keys(currentEvent.input),
-                    ...Object.keys(streamEvent.event.input),
-                  ]),
-                ].map((field) => {
-                  const currentValue = currentEvent.input[field]
-                  const nextValue = streamEvent.event.input[field]
-                  return [
-                    field,
-                    typeof currentValue === "string" &&
-                    typeof nextValue === "string" &&
-                    currentValue.length > nextValue.length &&
-                    currentValue.startsWith(nextValue)
-                      ? currentValue
-                      : (nextValue ?? currentValue),
-                  ]
-                })
-              ),
-            }
-          : streamEvent.event
-      return {
-        ...run,
-        events: run.events.map((event, index) =>
-          index === eventIndex
-            ? mergeAgentProcessEvent(currentEvent, {
-                ...nextEvent,
-                sequence: streamEvent.sequence,
-              })
-            : event
-        ),
-      }
-    })
-  }
-  if (streamEvent.type === "tool_input_delta") {
-    return runs.map((run) => {
-      if (run.id !== runId) return run
-      const sameStream =
-        !streamEvent.stream_epoch ||
-        streamEvent.stream_epoch === run.live_stream_epoch
-      if (
-        sameStream &&
-        streamEvent.live_sequence &&
-        run.live_stream_cursor &&
-        compareLiveStreamIds(
-          streamEvent.live_sequence,
-          run.live_stream_cursor
-        ) <= 0
-      ) {
-        return run
-      }
-      let found = false
-      const events = run.events.map((event) => {
-        if (event.call_id !== streamEvent.call_id) return event
-        found = true
-        if (
-          event.summary !== "agent.preparing_tool_call" ||
-          includesAgentProcessDelta(event, streamEvent)
-        ) {
-          return event
-        }
-        const sameProcessStream =
-          !streamEvent.stream_epoch ||
-          streamEvent.stream_epoch ===
-            (event.stream_epoch ?? run.live_stream_epoch)
-        const input = sameProcessStream ? event.input : {}
-        const current =
-          typeof input[streamEvent.field] === "string"
-            ? String(input[streamEvent.field])
-            : ""
-        return {
-          ...event,
-          stream_epoch: streamEvent.stream_epoch ?? event.stream_epoch,
-          live_sequence: streamEvent.live_sequence ?? event.live_sequence,
-          tool_name: streamEvent.tool_name || event.tool_name,
-          tool_label: streamEvent.tool_name || event.tool_label,
-          input: {
-            ...input,
-            [streamEvent.field]: streamEvent.replace
-              ? streamEvent.delta
-              : current + streamEvent.delta,
-          },
-        }
-      })
-      if (!found) {
-        events.push({
-          type: "tool",
-          turn: streamEvent.turn,
-          tool_name: streamEvent.tool_name,
-          status: "running",
-          summary: "agent.preparing_tool_call",
-          call_id: streamEvent.call_id,
-          tool_label: streamEvent.tool_name,
-          tool_kind: "unknown",
-          server_name: "",
-          input: { [streamEvent.field]: streamEvent.delta },
-          stream_epoch: streamEvent.stream_epoch,
-          live_sequence: streamEvent.live_sequence,
-          output: null,
-          duration_ms: 0,
-        })
-      }
-      return {
-        ...run,
-        status: run.status === "queued" ? "running" : run.status,
-        events,
-        live_stream_epoch: streamEvent.stream_epoch ?? run.live_stream_epoch,
-        live_stream_cursor: streamEvent.live_sequence ?? run.live_stream_cursor,
-      }
-    })
-  }
-  if (streamEvent.type === "reasoning_delta") {
-    return runs.map((run) =>
-      run.id === runId
-        ? (() => {
-            const sameStream =
-              !streamEvent.stream_epoch ||
-              streamEvent.stream_epoch === run.live_stream_epoch
-            if (
-              sameStream &&
-              streamEvent.live_sequence &&
-              run.live_stream_cursor &&
-              compareLiveStreamIds(
-                streamEvent.live_sequence,
-                run.live_stream_cursor
-              ) <= 0
-            ) {
-              return run
-            }
-            const eventIndex = run.events.findIndex(
-              (event) =>
-                event.type === "thought" &&
-                event.turn === streamEvent.turn &&
-                event.summary !== "agent.analysis_plan"
-            )
-            const events = [...run.events]
-            if (eventIndex === -1) {
-              events.push({
-                type: "thought",
-                turn: streamEvent.turn,
-                tool_name: "",
-                status: "running",
-                summary:
-                  streamEvent.turn === 1
-                    ? "agent.analyzing"
-                    : "agent.reviewing_tool_results",
-                call_id: "",
-                tool_label: "",
-                tool_kind: "unknown",
-                server_name: "",
-                input: {},
-                output: null,
-                duration_ms: 0,
-                reasoning: streamEvent.delta,
-                stream_epoch: streamEvent.stream_epoch,
-                live_sequence: streamEvent.live_sequence,
-              })
-            } else {
-              const current = events[eventIndex]
-              if (
-                current.status !== "running" ||
-                includesAgentProcessDelta(current, streamEvent)
-              ) {
-                return run
-              }
-              const sameProcessStream =
-                !streamEvent.stream_epoch ||
-                streamEvent.stream_epoch ===
-                  (current.stream_epoch ?? run.live_stream_epoch)
-              events[eventIndex] = {
-                ...current,
-                stream_epoch: streamEvent.stream_epoch ?? current.stream_epoch,
-                live_sequence: streamEvent.live_sequence ?? current.live_sequence,
-                reasoning: sameProcessStream
-                  ? (current.reasoning ?? "") + streamEvent.delta
-                  : streamEvent.delta,
-              }
-            }
-            return {
-              ...run,
-              status: run.status === "queued" ? "running" : run.status,
-              result: sameStream ? run.result : "",
-              live_stream_epoch:
-                streamEvent.stream_epoch ?? run.live_stream_epoch,
-              live_stream_cursor:
-                streamEvent.live_sequence ?? run.live_stream_cursor,
-              events,
-            }
-          })()
-        : run
-    )
-  }
-  if (streamEvent.type === "answer_delta") {
-    return runs.map((run) =>
-      run.id === runId
-        ? (() => {
-            const sameStream =
-              !streamEvent.stream_epoch ||
-              streamEvent.stream_epoch === run.live_stream_epoch
-            if (
-              sameStream &&
-              streamEvent.live_sequence &&
-              run.live_stream_cursor &&
-              compareLiveStreamIds(
-                streamEvent.live_sequence,
-                run.live_stream_cursor
-              ) <= 0
-            ) {
-              return run
-            }
-            return {
-              ...run,
-              status: run.status === "queued" ? "running" : run.status,
-              result: sameStream
-                ? run.result + streamEvent.delta
-                : streamEvent.delta,
-              live_stream_epoch:
-                streamEvent.stream_epoch ?? run.live_stream_epoch,
-              live_stream_cursor:
-                streamEvent.live_sequence ?? run.live_stream_cursor,
-            }
-          })()
-        : run
-    )
-  }
-  if (streamEvent.type === "answer_reset") {
-    return runs.map((run) =>
-      run.id === runId
-        ? (() => {
-            const sameStream =
-              !streamEvent.stream_epoch ||
-              streamEvent.stream_epoch === run.live_stream_epoch
-            if (
-              sameStream &&
-              streamEvent.live_sequence &&
-              run.live_stream_cursor &&
-              compareLiveStreamIds(
-                streamEvent.live_sequence,
-                run.live_stream_cursor
-              ) <= 0
-            ) {
-              return run
-            }
-            return {
-              ...run,
-              status: run.status === "queued" ? "running" : run.status,
-              result: "",
-              session_inputs: sessionInputsAfterAnswerHandoff(
-                run,
-                streamEvent.applied_inputs
-              ),
-              live_stream_epoch:
-                streamEvent.stream_epoch ?? run.live_stream_epoch,
-              live_stream_cursor:
-                streamEvent.live_sequence ?? run.live_stream_cursor,
-            }
-          })()
-        : run
-    )
-  }
-  if (streamEvent.type === "approval_required") {
-    return runs.map((run) =>
-      run.id === runId
-        ? {
-            ...run,
-            status: "awaiting_approval" as const,
-            last_error: streamEvent.reason,
-          }
-        : run
-    )
-  }
-  if (streamEvent.type === "approval_resolved") {
-    return runs.map((run) =>
-      run.id === runId
-        ? { ...run, status: "queued" as const, last_error: null }
-        : run
-    )
-  }
-  if (streamEvent.type === "session_input") {
-    return runs.map((run) => {
-      if (run.id !== runId) return run
-      const existing = (run.session_inputs ?? []).find(
-        (input) => input.input_id === streamEvent.input_id
-      )
-      const sessionInput = {
-        input_id: streamEvent.input_id,
-        mode: "follow_up" as const,
-        content: streamEvent.content,
-        sequence: streamEvent.sequence,
-        run_id: runId,
-        status: existing?.status ?? ("queued" as const),
-        previous_answer: existing?.previous_answer ?? null,
-      }
-      return {
-        ...run,
-        session_inputs: existing
-          ? (run.session_inputs ?? []).map((input) =>
-              input.input_id === streamEvent.input_id ? sessionInput : input
-            )
-          : [...(run.session_inputs ?? []), sessionInput],
-      }
-    })
-  }
-  if (streamEvent.type === "complete") {
-    // Terminal events end the loading state even when the embedded run
-    // snapshot is not yet terminal (e.g. an interrupted run the backend
-    // reports as failed while its durable row still says running).
-    return runs.map((run) =>
-      run.id === streamEvent.run.id
-        ? { ...streamEvent.run, status: "succeeded" as const }
-        : run
-    )
-  }
-  if (streamEvent.type === "error") {
-    return runs.map((run) =>
-      run.id === streamEvent.run.id
-        ? {
-            ...streamEvent.run,
-            status:
-              streamEvent.run.status === "cancelled" ||
-              streamEvent.run.status === "failed"
-                ? streamEvent.run.status
-                : ("failed" as const),
-          }
-        : run
-    )
-  }
-  // NDJSON is decoded at runtime, so ignore unknown future events instead of
-  // assuming every unrecognized payload contains a Run snapshot.
-  return runs
-}
-
 export function isAgentFormDirty(form: AgentFormState, agent: Agent) {
   const formTools = form.tools.map(
     (tool) => `${tool.tool_id}:${tool.version_id}`
@@ -715,7 +298,15 @@ export function AgentsPage({
   const params = useParams<{ id?: string }>()
   const selectedAgentId = params.id ?? null
   const { language, t } = useLanguage()
-  const { token, me, selectedWorkspaceId, notify } = useSession()
+  const { getToken, isAuthenticated, me, selectedWorkspaceId, notify } = useSession()
+  const askSuggested = useEventCallback((suggested: string) =>
+    handleAsk(undefined, suggested),
+  )
+  const regenerateRun = useEventCallback(handleRegenerateRun)
+  const submitRunFeedback = useEventCallback(handleRunFeedback)
+  const decideToolCall = useEventCallback(handleToolCallDecision)
+
+  const token = isAuthenticated ? getToken : null
   const resourceFolders = useResourceFolders("application")
   const { isInSelectedFolder } = resourceFolders
   const [confirmAction, confirmDialog] = useConfirmDialog()
@@ -745,7 +336,14 @@ export function AgentsPage({
   )
   const [askAbortController, setAskAbortController] =
     React.useState<AbortController | null>(null)
+  const regenerateAbortRef = React.useRef<AbortController | null>(null)
   const liveRunIdRef = React.useRef<string | null>(null)
+  const tokenRef = React.useRef(token)
+  const hasToken = Boolean(token)
+
+  React.useLayoutEffect(() => {
+    tokenRef.current = token
+  }, [token])
   const sessionInputRef = React.useRef<{
     input_id: string
     mode: "follow_up"
@@ -859,14 +457,17 @@ export function AgentsPage({
 
   const loadToolCatalog = React.useCallback(async () => {
     const requestId = ++toolCatalogRequestRef.current
-    if (!token || !selectedWorkspaceId || !selectedAgentId) return
+    const currentToken = tokenRef.current
+    if (!hasToken || !currentToken || !selectedWorkspaceId || !selectedAgentId) {
+      return
+    }
 
     try {
-      const toolSummaries = await listAllTools(token, selectedWorkspaceId)
+      const toolSummaries = await listAllTools(currentToken, selectedWorkspaceId)
       const toolDetails = await Promise.allSettled(
         toolSummaries
           .filter((tool) => tool.can_view)
-          .map((tool) => getTool(token, selectedWorkspaceId, tool.id))
+          .map((tool) => getTool(currentToken, selectedWorkspaceId, tool.id))
       )
       if (requestId !== toolCatalogRequestRef.current) return
       const failedDetail = toolDetails.find(
@@ -890,7 +491,7 @@ export function AgentsPage({
         error: getErrorMessage(error, t),
       })
     }
-  }, [selectedAgentId, selectedWorkspaceId, t, token])
+  }, [hasToken, selectedAgentId, selectedWorkspaceId, t])
 
   const retryToolCatalog = React.useCallback(() => {
     setToolCatalog(EMPTY_TOOL_CATALOG)
@@ -899,12 +500,13 @@ export function AgentsPage({
 
   const loadWorkflowAgents = React.useCallback(async () => {
     const requestId = ++workflowAgentsRequestRef.current
-    if (!token || !selectedWorkspaceId) {
+    const currentToken = tokenRef.current
+    if (!hasToken || !currentToken || !selectedWorkspaceId) {
       setWorkflowAgents([])
       return
     }
     try {
-      const nextAgents = await listAllAgents(token, selectedWorkspaceId)
+      const nextAgents = await listAllAgents(currentToken, selectedWorkspaceId)
       if (requestId === workflowAgentsRequestRef.current) {
         setWorkflowAgents(nextAgents)
       }
@@ -913,12 +515,14 @@ export function AgentsPage({
       setWorkflowAgents([])
       reportError(error)
     }
-  }, [reportError, selectedWorkspaceId, token])
+  }, [hasToken, reportError, selectedWorkspaceId])
 
   const loadRunToolCalls = React.useCallback(
     async (agentId: string, runId: string, conversationId: string) => {
+      const currentToken = tokenRef.current
       if (
-        !token ||
+        !hasToken ||
+        !currentToken ||
         !selectedWorkspaceId ||
         !isCurrentAgentConversation(
           activeConversationIdRef.current,
@@ -928,7 +532,7 @@ export function AgentsPage({
         return
       }
       const calls = await listAgentRunToolCalls(
-        token,
+        currentToken,
         selectedWorkspaceId,
         agentId,
         runId
@@ -943,7 +547,7 @@ export function AgentsPage({
       }
       setToolCallsByRun((current) => ({ ...current, [runId]: calls }))
     },
-    [selectedWorkspaceId, token]
+    [hasToken, selectedWorkspaceId]
   )
 
   const applyStreamEvents = React.useCallback(
@@ -1002,7 +606,8 @@ export function AgentsPage({
     setAgentPermissions([])
     setIsPermissionsLoading(false)
     setIsPermissionsSaving(false)
-    if (!token || !selectedWorkspaceId) {
+    const currentToken = tokenRef.current
+    if (!hasToken || !currentToken || !selectedWorkspaceId) {
       setAgents([])
       setModels([])
       setKnowledgeBases([])
@@ -1025,14 +630,14 @@ export function AgentsPage({
         nextMcpServers,
         nextAgentSkills,
       ] = await Promise.all([
-        listAgents(token, selectedWorkspaceId, {
+        listAgents(currentToken, selectedWorkspaceId, {
           limit: CARD_BATCH_SIZE,
           offset: 0,
         }),
-        listRegisteredModels(token, selectedWorkspaceId),
-        listKnowledgeBases(token, selectedWorkspaceId),
-        listMcpServers(token, selectedWorkspaceId),
-        listAgentSkills(token, selectedWorkspaceId).catch(() => []),
+        listRegisteredModels(currentToken, selectedWorkspaceId),
+        listKnowledgeBases(currentToken, selectedWorkspaceId),
+        listMcpServers(currentToken, selectedWorkspaceId),
+        listAgentSkills(currentToken, selectedWorkspaceId).catch(() => []),
       ])
       if (requestId !== workspaceDataRequestRef.current) return
       setAgents(listedAgents)
@@ -1057,7 +662,7 @@ export function AgentsPage({
         setHasLoadedWorkspaceData(true)
       }
     }
-  }, [reportError, selectedWorkspaceId, token])
+  }, [hasToken, reportError, selectedWorkspaceId])
 
   const loadMoreAgents = React.useCallback(async () => {
     if (!token || !selectedWorkspaceId) {
@@ -1116,7 +721,6 @@ export function AgentsPage({
       toolCatalogRequestRef.current += 1
       return
     }
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadToolCatalog()
     return () => {
       toolCatalogRequestRef.current += 1
@@ -1155,28 +759,34 @@ export function AgentsPage({
   }, [form.id, selectedAgent])
 
   React.useEffect(
-    () => () => askAbortController?.abort(),
+    () => () => {
+      askAbortController?.abort()
+      regenerateAbortRef.current?.abort()
+      regenerateAbortRef.current = null
+    },
     [askAbortController, selectedAgentId]
   )
 
   React.useEffect(() => {
+    const currentToken = tokenRef.current
     if (
-      !token ||
+      !hasToken ||
+      !currentToken ||
       !selectedWorkspaceId ||
       !selectedAgentId ||
       !hasLoadedWorkspaceData
     ) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setIsMissingAgentLoading(false)
       return
     }
     if (agents.some((agent) => agent.id === selectedAgentId)) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setIsMissingAgentLoading(false)
       return
     }
     let current = true
     setIsMissingAgentLoading(true)
-    getAgent(token, selectedWorkspaceId, selectedAgentId)
+    getAgent(currentToken, selectedWorkspaceId, selectedAgentId)
       .then((agent) => {
         if (!current) return
         setAgents((currentAgents) =>
@@ -1197,10 +807,10 @@ export function AgentsPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     hasLoadedWorkspaceData,
+    hasToken,
     reportError,
     selectedAgentId,
     selectedWorkspaceId,
-    token,
   ])
 
   React.useEffect(() => {
@@ -1239,7 +849,7 @@ export function AgentsPage({
 
   React.useEffect(() => {
     if (
-      token &&
+      hasToken &&
       selectedWorkspaceId &&
       selectedAgentId &&
       hasLoadedWorkspaceData &&
@@ -1251,24 +861,25 @@ export function AgentsPage({
     }
   }, [
     hasLoadedWorkspaceData,
+    hasToken,
     isLoading,
     isMissingAgentLoading,
     router,
     selectedAppType,
     selectedAgentId,
     selectedWorkspaceId,
-    token,
   ])
 
   React.useEffect(() => {
+    const currentToken = tokenRef.current
     if (
-      !token ||
+      !hasToken ||
+      !currentToken ||
       !selectedWorkspaceId ||
       !selectedAgentId ||
       !selectedAppType ||
       selectedAppType === "workflow"
     ) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setRuns([])
       setToolCallsByRun({})
       return
@@ -1279,7 +890,7 @@ export function AgentsPage({
     let isCurrent = true
     const requestedConversationId = activeConversationIdRef.current
     if (!requestedConversationId) {
-      const conversationId = crypto.randomUUID()
+      const conversationId = createUuid()
       activeConversationIdRef.current = conversationId
       setRuns([])
       setIsRunsLoading(false)
@@ -1294,7 +905,7 @@ export function AgentsPage({
     const observers: AbortController[] = []
     setIsRunsLoading(true)
     listAgentRuns(
-      token,
+      currentToken,
       selectedWorkspaceId,
       selectedAgentId,
       requestedConversationId
@@ -1341,6 +952,8 @@ export function AgentsPage({
           ) {
             continue
           }
+          const observerToken = tokenRef.current
+          if (!observerToken) continue
           const controller = new AbortController()
           observers.push(controller)
           const batcher = createStreamEventBatcher<AgentRunStreamEvent>(
@@ -1354,7 +967,7 @@ export function AgentsPage({
             once: true,
           })
           void observeAgentRun(
-            token,
+            observerToken,
             selectedWorkspaceId,
             selectedAgentId,
             run.id,
@@ -1404,13 +1017,13 @@ export function AgentsPage({
     }
   }, [
     applyStreamEvents,
+    hasToken,
     loadRunToolCalls,
     reportError,
     initialConversationId,
     selectedAgentId,
     selectedAppType,
     selectedWorkspaceId,
-    token,
     activeView,
   ])
 
@@ -1751,7 +1364,7 @@ export function AgentsPage({
     const input =
       previous?.content === content
         ? previous
-        : { input_id: crypto.randomUUID(), mode: "follow_up" as const, content }
+        : { input_id: createUuid(), mode: "follow_up" as const, content }
     sessionInputRef.current = input
     sessionInputBusyRef.current = true
     try {
@@ -1811,7 +1424,7 @@ export function AgentsPage({
     const conversationId =
       activeConversationIdRef.current ??
       initialConversationId ??
-      crypto.randomUUID()
+      createUuid()
     activeConversationIdRef.current = conversationId
     window.history.replaceState(
       null,
@@ -1970,6 +1583,8 @@ export function AgentsPage({
     const controller = askAbortController
     const runId = liveRunIdRef.current
     controller?.abort()
+    regenerateAbortRef.current?.abort()
+    regenerateAbortRef.current = null
     liveRunIdRef.current = null
     if (!token || !selectedWorkspaceId || !selectedAgent || !runId) {
       return
@@ -2026,7 +1641,9 @@ export function AgentsPage({
         )
       }
       if (conversationId) {
+        regenerateAbortRef.current?.abort()
         const controller = new AbortController()
+        regenerateAbortRef.current = controller
         const regenerateBatcher = createStreamEventBatcher<AgentRunStreamEvent>(
           (event) =>
             event.type === "answer_delta" ||
@@ -2071,7 +1688,12 @@ export function AgentsPage({
               reportError(error)
             }
           })
-          .finally(() => regenerateBatcher.flushNow())
+          .finally(() => {
+            regenerateBatcher.flushNow()
+            if (regenerateAbortRef.current === controller) {
+              regenerateAbortRef.current = null
+            }
+          })
       }
     } catch (error) {
       if (
@@ -2164,9 +1786,11 @@ export function AgentsPage({
     historyMethod: "pushState" | "replaceState"
   ) {
     if (!selectedAgentId) return
-    const conversationId = crypto.randomUUID()
+    const conversationId = createUuid()
     activeConversationIdRef.current = conversationId
     askAbortController?.abort()
+    regenerateAbortRef.current?.abort()
+    regenerateAbortRef.current = null
     setRuns([])
     setToolCallsByRun({})
     composerApiRef.current?.setDraft("")
@@ -2323,22 +1947,14 @@ export function AgentsPage({
             canManagePublishing={canManagePublishing}
             notify={notify}
             onAsk={(event, draftText) => void handleAsk(event, undefined, draftText)}
-            onAskSuggestedQuestion={(suggested) =>
-              void handleAsk(undefined, suggested)
-            }
+            onAskSuggestedQuestion={askSuggested}
             onCancelAsk={handleCancelAsk}
-            onRegenerateRun={(runId, goal) =>
-              void handleRegenerateRun(runId, goal)
-            }
-            onRunFeedback={(runId, value) =>
-              void handleRunFeedback(runId, value)
-            }
+            onRegenerateRun={regenerateRun}
+            onRunFeedback={submitRunFeedback}
             regeneratingRunId={regeneratingRunId}
             feedbackPendingRunId={feedbackPendingRunId}
             onNewConversation={handleNewConversation}
-            onToolCallDecision={(runId, callId, decision) =>
-              void handleToolCallDecision(runId, callId, decision)
-            }
+            onToolCallDecision={decideToolCall}
             t={t}
           />
         )}

@@ -14,9 +14,11 @@ async def count_team_admins(db: AsyncSession, team_id: str) -> int:
     return await db.scalar(
         select(func.count())
         .select_from(TeamMembershipOrm)
+        .join(UserOrm, UserOrm.id == TeamMembershipOrm.user_id)
         .where(
             TeamMembershipOrm.team_id == team_id,
             TeamMembershipOrm.role == "admin",
+            UserOrm.is_active.is_(True),
         )
     ) or 0
 
@@ -39,6 +41,13 @@ async def list_teams(
 
 async def get_team_by_id(db: AsyncSession, team_id: str) -> Team | None:
     row = await db.get(TeamOrm, team_id)
+    return mapping.to_entity(Team, row) if row is not None else None
+
+
+async def lock_team(db: AsyncSession, team_id: str) -> Team | None:
+    row = await db.scalar(
+        select(TeamOrm).where(TeamOrm.id == team_id).with_for_update()
+    )
     return mapping.to_entity(Team, row) if row is not None else None
 
 

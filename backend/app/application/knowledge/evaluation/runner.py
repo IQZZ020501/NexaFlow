@@ -109,22 +109,22 @@ async def run_evaluation_task(
         )
 
     task.total_items = len(case_ids)
-    task.processed_items = await evaluation_repository.count_results(
-        db,
-        knowledge_base,
-        task.id,
+    results_by_case = {
+        result.case_id: result
+        for result in await evaluation_repository.list_results_for_task(
+            db, knowledge_base, task.id
+        )
+    }
+    task.processed_items = sum(
+        case_id in results_by_case and results_by_case[case_id].error is None
+        for case_id in case_ids
     )
     await _persist_owned_progress(db, task)
     await db.commit()
 
     for case_id in case_ids:
         ensure_knowledge_task_lease(lease_lost)
-        existing = await evaluation_repository.get_result(
-            db,
-            knowledge_base,
-            task.id,
-            case_id,
-        )
+        existing = results_by_case.get(case_id)
         if existing is not None and existing.error is None:
             continue
 
@@ -191,8 +191,7 @@ async def run_evaluation_task(
             result.trace = {}
             result.error = task_error_message(exc)
 
-        if existing is None:
-            task.processed_items += 1
+        task.processed_items += 1
         await _persist_owned_progress(db, task)
         await evaluation_repository.upsert_result(db, result)
         await db.commit()

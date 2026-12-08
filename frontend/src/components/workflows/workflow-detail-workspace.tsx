@@ -1,5 +1,6 @@
 "use client"
 
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import Link from "next/link"
 import { useAutoFollowScroll } from "@/lib/use-auto-follow-scroll"
@@ -144,7 +145,7 @@ type WorkflowDetailWorkspaceProps = {
   isToolsLoading?: boolean
   toolsError?: string | null
   onRetryTools?: () => void
-  token: string
+  token: AccessToken
   workspaceId: string
   canManagePublishing: boolean
   isAppDirty: boolean
@@ -405,10 +406,19 @@ export function WorkflowDetailWorkspace({
     [notify, t]
   )
 
+  const tokenRef = React.useRef(token)
+  const hasToken = Boolean(token)
+
+  React.useLayoutEffect(() => {
+    tokenRef.current = token
+  }, [token])
+
   const loadExecutions = React.useCallback(
     async (runId: string) => {
+      const currentToken = tokenRef.current
+      if (!currentToken) return
       const response = await listWorkflowNodeExecutions(
-        token,
+        currentToken,
         workspaceId,
         agent.id,
         runId
@@ -420,7 +430,7 @@ export function WorkflowDetailWorkspace({
         )
       )
     },
-    [agent.id, token, workspaceId]
+    [agent.id, workspaceId]
   )
 
   const applyRunEvent = React.useCallback(
@@ -479,11 +489,13 @@ export function WorkflowDetailWorkspace({
 
   const observeRun = React.useCallback(
     (run: WorkflowRun, onFailure?: () => void) => {
+      const currentToken = tokenRef.current
+      if (!currentToken) return
       runAbortRef.current?.abort()
       const controller = new AbortController()
       runAbortRef.current = controller
       void observeWorkflowRun(
-        token,
+        currentToken,
         workspaceId,
         agent.id,
         run.id,
@@ -505,7 +517,7 @@ export function WorkflowDetailWorkspace({
         }
       })
     },
-    [agent.id, applyRunEvent, reportError, token, workspaceId]
+    [agent.id, applyRunEvent, reportError, workspaceId]
   )
   const loadExecutionsRef = React.useRef(loadExecutions)
   const observeRunRef = React.useRef(observeRun)
@@ -518,11 +530,13 @@ export function WorkflowDetailWorkspace({
   }, [loadExecutions, observeRun, reportError])
 
   React.useEffect(() => {
+    const currentToken = tokenRef.current
+    if (!hasToken || !currentToken) return
     let active = true
     Promise.all([
-      getWorkflowDefinition(token, workspaceId, agent.id),
-      listWorkflowVersions(token, workspaceId, agent.id),
-      listWorkflowRuns(token, workspaceId, agent.id, { limit: 1 }),
+      getWorkflowDefinition(currentToken, workspaceId, agent.id),
+      listWorkflowVersions(currentToken, workspaceId, agent.id),
+      listWorkflowRuns(currentToken, workspaceId, agent.id, { limit: 1 }),
     ])
       .then(([nextDefinition, nextVersions, runs]) => {
         if (!active) return
@@ -550,7 +564,7 @@ export function WorkflowDetailWorkspace({
       active = false
       runAbortRef.current?.abort()
     }
-  }, [agent.id, token, workspaceId])
+  }, [agent.id, hasToken, workspaceId])
 
   async function saveDraft() {
     if (!definition || !graph || !agent.can_edit) return definition

@@ -180,6 +180,7 @@ async def daily_run_count(db: AsyncSession, workspace_id: str, since: datetime) 
             select(func.count()).select_from(AgentRunOrm).where(
                 AgentRunOrm.workspace_id == workspace_id,
                 AgentRunOrm.created_at >= since,
+                AgentRunOrm.depth == 0,
             )
         )
         or 0

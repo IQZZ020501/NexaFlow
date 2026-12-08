@@ -101,7 +101,7 @@ flowchart LR
 | `web-port` | `宿主端口:容器端口`，默认 `8080:3000`；按需修改左侧端口，并同步网站地址 |
 | `environment` | HTTP 使用 `development`；配置好 HTTPS 反向代理后使用 `production` |
 
-前四项分别生成独立随机值，可在服务器上分别执行 `openssl rand -hex 32`。只修改值，保留 `&postgres-password` 等 YAML anchor；对应服务会自动共用。替换所有 `CHANGE_ME`，妥善保存修改后的文件，避免提交真实凭据；自行设置的密码中的 `$` 按 Compose 规则写成 `$$`。当前仓库 `docker-compose.yml` 中的 `x-images.app` 仍指向已发布的旧镜像 digest，源码中的安全修复需重新构建并发布业务镜像、更新 `x-images.app`（`app` 与 `migrate` 共用）后才会生效；仅拉取现存 digest 不会启用未发布修复。
+前四项分别生成独立随机值，可在服务器上分别执行 `openssl rand -hex 32`。只修改值，保留 `&postgres-password` 等 YAML anchor；对应服务会自动共用。替换所有 `CHANGE_ME`，妥善保存修改后的文件，避免提交真实凭据；自行设置的密码中的 `$` 按 Compose 规则写成 `$$`。当前仓库 `docker-compose.yml` 中的 `x-images.app` 仍指向已发布的旧镜像 digest，源码中的安全修复需重新构建并发布业务镜像、更新 `x-images.app`（`api`、`frontend`、`worker`、`agent-worker` 与 `migrate` 共用）后才会生效；仅拉取现存 digest 不会启用未发布修复。
 
 管理员用户名、邮箱和显示名称可在同一文件的 `x-backend-environment` 中修改 `BOOTSTRAP_ADMIN_USERNAME`、`BOOTSTRAP_ADMIN_EMAIL`、`BOOTSTRAP_ADMIN_NAME`。管理员密码用于创建初始账号；包含修复的新版本通过 `bootstrap_state` 围栏仅对空库引导，重启不会重置已有密码或重新提升角色（当前默认固定的旧镜像尚未包含该围栏保护）；已有账号请在系统中修改密码。完整配置示例、HTTPS、升级凭据退役/本地运维恢复、反向代理 `X-Forwarded-For` 与限流边界见[单机安装](docs/DEPLOYMENT.md#单机安装)。
 
@@ -117,7 +117,7 @@ docker compose up -d --wait
 
 镜像地址和运行默认值直接写在 Compose，定制镜像以不可变 digest 固定，支持 `linux/amd64` 和 `linux/arm64`。`pull` 包含应用、PostgreSQL、执行镜像、OpenSandbox 官方镜像及 Redis/Qdrant，服务器无需构建。
 
-启动时会等待基础服务和 OpenSandbox 健康，执行一次性 Alembic 迁移，再启动 `app`。常驻容器共 **5 个**：`app`、`db`、`redis`、`qdrant`、`opensandbox`；`app` 内分别运行前端、API、后台 Worker 和 Agent Worker。任一业务进程退出会停止其余进程，由 Docker 重启整个 `app`，健康检查同时检查 API 和前端代理。进程管理脚本同样内置在 Compose 中，可直接复用已发布的应用镜像。
+启动时会等待基础服务和 OpenSandbox 健康，执行一次性 Alembic 迁移，再分别启动 `api`、`worker`、`agent-worker` 和 `frontend`。常驻容器共 **8 个**：`api`、`frontend`、`worker`、`agent-worker`、`db`、`redis`、`qdrant`、`opensandbox`；各服务由 Docker 独立管理生命周期、日志与健康检查，无需内联进程监督脚本。
 
 三个 `*-image` 服务只负责预拉取执行及辅助镜像，和 `migrate` 一样以 `Exited (0)` 结束属于正常状态；它们是另外 **4 个一次性容器**。实际执行任务时另有临时沙箱和网络侧车。
 
@@ -131,12 +131,12 @@ HTTP 网站保留 `environment: development`，使登录 Cookie 可通过 HTTP �
 
 ```bash
 docker compose ps -a
-docker compose logs -f app
+docker compose logs -f api frontend worker agent-worker
 ```
 
-日志以 `[api]`、`[frontend]`、`[worker]`、`[agent-worker]` 区分进程。后台 Worker 处理知识库、工具测试、邮件和清理，并内嵌唯一的 Beat；Agent Worker 保持独立线程池，执行 Agent 与工作流对话。`app` 只运行一个实例，不要用 `--scale app=N` 复制其中的定时调度器；重启 `app` 会一起重启四个业务进程。
+后台 Worker（`worker`）处理知识库、工具测试、邮件和清理，并内嵌唯一的 Beat，保持单实例运行（不要使用 `--scale worker=N`）；Agent Worker（`agent-worker`）保持独立线程池执行 Agent 与工作流对话，可直接按需横向扩容（`docker compose up -d --wait --scale agent-worker=N`）。
 
-升级前备份修改后的 Compose、PostgreSQL 和上传目录，按发行说明更新配置，再执行相同的 `pull` / `up -d --wait`。保留自己的密码和网站配置。从独立 `api` / `frontend` / `worker` / `agent-worker` 的旧拓扑升级时，先用旧配置执行 `docker compose down` 再替换文件；若已替换，先执行 `docker compose down --remove-orphans`，防止旧 Worker 和新 `app` 同时消费任务或重复调度。停止服务：
+升级前备份修改后的 Compose、PostgreSQL 和上传目录，按发行说明更新配置，再执行相同的 `pull` / `up -d --wait`。保留自己的密码和网站配置。从先前合并 `app` 容器的旧拓扑升级时，先执行 `docker compose down --remove-orphans` 移除旧容器再启动，防止旧 Worker 与新服务同时消费任务或重复调度。停止服务：
 
 ```bash
 docker compose down

@@ -283,39 +283,6 @@ class AgentKnowledgeBase(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
-class AgentMcpTool(Base):
-    __tablename__ = "agent_mcp_tools"
-    __table_args__ = (
-        ForeignKeyConstraint(
-            ["workspace_id", "agent_id"],
-            ["agents.workspace_id", "agents.id"],
-            name="fk_agent_mcp_tools_agent_workspace",
-            ondelete="CASCADE",
-        ),
-        ForeignKeyConstraint(
-            ["workspace_id", "mcp_server_id"],
-            ["mcp_servers.workspace_id", "mcp_servers.id"],
-            name="fk_agent_mcp_tools_server_workspace",
-            ondelete="CASCADE",
-        ),
-        UniqueConstraint(
-            "agent_id",
-            "mcp_server_id",
-            "tool_name",
-            name="uq_agent_mcp_tools_binding",
-        ),
-    )
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    workspace_id: Mapped[str] = mapped_column(
-        ForeignKey("workspaces.id"), nullable=False, index=True
-    )
-    agent_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
-    mcp_server_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
-    tool_name: Mapped[str] = mapped_column(String(255), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
-
-
 class AgentApiCredential(Base):
     __tablename__ = "agent_api_credentials"
     __table_args__ = (

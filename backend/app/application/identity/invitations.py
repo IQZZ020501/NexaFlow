@@ -75,6 +75,7 @@ def _response(
         role=entity.role,
         expires_at=entity.expires_at,
         accepted_at=entity.accepted_at,
+        revoked_at=entity.revoked_at,
         created_at=entity.created_at,
         token=token,
         invite_url=(
@@ -209,10 +210,14 @@ async def revoke_workspace_invitation(
     Raises:
     	HTTPException: If the invitation does not exist in the workspace.
     """
-    invitation = await invitation_repository.get_by_id(db, workspace_id, invitation_id)
+    invitation = await invitation_repository.get_by_id(
+        db, workspace_id, invitation_id, lock=True
+    )
     if invitation is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Invitation not found.")
-    invitation.accepted_at = utc_now()
+    if invitation.revoked_at is not None or invitation.accepted_at is not None:
+        return
+    invitation.revoked_at = utc_now()
     await invitation_repository.save(db, invitation)
     await cancel_source_emails(db, "workspace_invitation", invitation.id)
     record_audit_log(
@@ -235,7 +240,9 @@ async def delete_workspace_invitation(
     actor: User,
 ) -> None:
     """Delete a workspace invitation and cancel its queued email."""
-    invitation = await invitation_repository.get_by_id(db, workspace_id, invitation_id)
+    invitation = await invitation_repository.get_by_id(
+        db, workspace_id, invitation_id, lock=True
+    )
     if invitation is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Invitation not found.")
     await cancel_source_emails(db, "workspace_invitation", invitation.id)
@@ -267,9 +274,8 @@ async def accept_workspace_invitation(
     Returns:
     	UserResponse: The created user with workspace scope information.
     """
-    invitation = await invitation_repository.get_by_token_hash(
-        db, _hash_token(payload.token), utc_now()
-    )
+    token_hash = _hash_token(payload.token)
+    invitation = await invitation_repository.get_by_token_hash(db, token_hash, utc_now(), lock=False)
     if invitation is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invitation is invalid or expired.")
     is_generic = invitation.username is None
@@ -290,6 +296,11 @@ async def accept_workspace_invitation(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invitation is invalid or expired.")
     if await user_repository.find_users_by_identity(db, username, email):
         raise HTTPException(status.HTTP_409_CONFLICT, "Username or email already exists.")
+    await db.rollback()
+    password_hash = await hash_password_async(payload.password)
+    invitation = await invitation_repository.get_by_token_hash(db, token_hash, utc_now())
+    if invitation is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invitation is invalid or expired.")
     workspace = await workspace_repository.get_workspace_by_id(db, invitation.workspace_id)
     if workspace is None or workspace.status != "active":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Workspace not found.")
@@ -297,7 +308,7 @@ async def accept_workspace_invitation(
         username=username,
         email=email,
         name=name,
-        password_hash=await hash_password_async(payload.password),
+        password_hash=password_hash,
         must_change_password=False,
     )
     delivery_ids: list[str] = []

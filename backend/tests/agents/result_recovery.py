@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from tests.agents.evaluation import ScriptedModel, answer_message, tool_message
 from tests.support import settings
 
-from app.application.agents.runs.executor import DurableToolLedger
+from app.application.agents.runs.legacy_tool_ledger import DurableToolLedger
 from app.application.agents.tools.builder import (
     build_mcp_agent_tool,
     set_agent_tool_idempotency_key,
@@ -344,7 +344,7 @@ async def _assert_legacy_result(
             return_value=factory,
         ),
         patch(
-            "app.application.agents.runs.executor.get_session_factory",
+            "app.application.agents.runs.legacy_tool_ledger.get_session_factory",
             return_value=factory,
         ),
         patch(

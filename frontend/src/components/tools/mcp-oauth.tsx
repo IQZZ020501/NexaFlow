@@ -17,7 +17,7 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog"
-import { ApiError } from "@/lib/api-client"
+import { ApiError, type AccessToken } from "@/lib/api-client"
 import { getErrorMessage } from "@/lib/errors"
 import { isSafeHttpUrl } from "@/lib/safe-url"
 import * as api from "@/lib/api/mcp"
@@ -146,7 +146,7 @@ export function McpOAuthDialog({
   onChanged,
   onMessage,
 }: {
-  token: string
+  token: AccessToken
   workspaceId: string
   serverId: string
   onClose: () => void

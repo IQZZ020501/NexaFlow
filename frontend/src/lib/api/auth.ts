@@ -1,4 +1,4 @@
-import { request } from "@/lib/api-client"
+import { request, type AccessToken } from "@/lib/api-client"
 
 export type User = {
   id: string
@@ -116,8 +116,13 @@ export function login(username: string, password: string) {
  *
  * @returns The refreshed login credentials
  */
-export function refreshAccessToken() {
-  return request<LoginResponse>("/api/v1/auth/refresh", { method: "POST" })
+export function refreshAccessToken(signal?: AbortSignal) {
+  const refresh = () =>
+    request<LoginResponse>("/api/v1/auth/refresh", { method: "POST", signal })
+  const locks = globalThis.navigator?.locks
+  return locks
+    ? locks.request("nexaflow.auth.refresh", { signal }, refresh)
+    : refresh()
 }
 
 /**
@@ -135,7 +140,7 @@ export function logout() {
  * @param currentPassword - Existing password when required
  */
 export function changePassword(
-  token: string,
+  token: AccessToken,
   newPassword: string,
   currentPassword?: string
 ) {
@@ -155,6 +160,6 @@ export function changePassword(
  * @param token - The access token used to authenticate the request
  * @returns The authenticated user's details and memberships
  */
-export function getMe(token: string) {
+export function getMe(token: AccessToken) {
   return request<MeResponse>("/api/v1/auth/me", { token })
 }

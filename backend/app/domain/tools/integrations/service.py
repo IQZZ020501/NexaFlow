@@ -270,8 +270,6 @@ def accept_tokens(connection, response, settings, previous=None):
         raise invalid("token_type")
     token = response.get("access_token")
     refresh = response.get("refresh_token", previous.get("refresh_token"))
-    if connection.provider == "dida":
-        refresh = None
     token_limit = 64 * 1024 if connection.provider == "feishu" else 8000
     for field, value in (("access_token", token), ("refresh_token", refresh)):
         if value is not None and (
@@ -286,6 +284,11 @@ def accept_tokens(connection, response, settings, previous=None):
         "access_token": token,
         **({"refresh_token": refresh} if refresh else {}),
     }
+    if connection.provider == "dida" and refresh:
+        client_id = previous.get("client_id")
+        if not isinstance(client_id, str) or not client_id:
+            raise invalid("client_id")
+        credentials["client_id"] = client_id
     if connection.provider == "feishu":
         for key in ("brand", "client_id", "client_secret"):
             value = previous.get(key)
@@ -323,7 +326,7 @@ def accept_tokens(connection, response, settings, previous=None):
     ):
         raise invalid("expires_in")
     connection.secrets_ciphertext = seal(credentials, settings)
-    connection.refreshable = bool(refresh) and connection.provider != "dida"
+    connection.refreshable = bool(refresh)
     connection.access_expires_at = (
         utc_now() + timedelta(seconds=lifetime) if lifetime else None
     )
@@ -581,7 +584,9 @@ async def uninstall(db, workspace_id, actor, provider):
     return await status(db, workspace_id, actor.id, provider)
 
 
-async def credentials(db, connection_id, workspace_id, user_id, generation, settings):
+async def credentials(
+    db, connection_id, workspace_id, user_id, generation, settings, *, rejected_token=None
+):
     connection = await repository.connection_by_id(db, connection_id, lock=True)
     if (
         not connection
@@ -598,9 +603,10 @@ async def credentials(db, connection_id, workspace_id, user_id, generation, sett
             "Integration application changed. Please install again."
         )
     values = unseal(connection.secrets_ciphertext, settings)
-    if not connection.access_expires_at or utc(
-        connection.access_expires_at
-    ) > utc_now() + timedelta(seconds=60):
+    if values["access_token"] != rejected_token and (
+        not connection.access_expires_at
+        or utc(connection.access_expires_at) > utc_now() + timedelta(seconds=60)
+    ):
         await db.commit()
         return values
     if (
@@ -636,8 +642,16 @@ async def credentials(db, connection_id, workspace_id, user_id, generation, sett
                     for key in ("device_id", "refresh_token", "open_id", "sdk_id")
                 },
             )
-        else:
+        elif connection.provider == "feishu":
             response = await provider_api.feishu_authorization("refresh", values)
+        else:
+            response = await provider_api.exchange_tokens(
+                "dida",
+                values["client_id"],
+                "",
+                grant_type="refresh_token",
+                refresh_token=values["refresh_token"],
+            )
         current = await repository.connection_by_id(db, connection_id, lock=True)
         if (
             not current

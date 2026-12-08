@@ -13,7 +13,8 @@ import { PublicAgentChat } from "@/components/agents/public-agent-chat"
 import type { ChatProject } from "@/lib/api/public-chat-projects"
 import { ApiError } from "@/lib/api-client"
 import { getErrorMessage } from "@/lib/errors"
-import { translate, type TFunction } from "@/i18n"
+import { translate } from "./helpers/translations"
+import {  type TFunction } from "@/i18n"
 import {
   jsonResponse,
   makeSession,

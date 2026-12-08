@@ -4,7 +4,7 @@ import * as React from "react"
 import { useRouter } from "next/navigation"
 
 import { ChangePasswordDialog } from "@/components/auth/change-password-dialog"
-import { OperationNotification } from "@/components/app/operation-notification"
+import { SessionOperationNotification } from "@/components/app/operation-notification"
 import { TopLoadingBar } from "@/components/app/top-progress"
 import { Button } from "@/components/ui/button"
 import {
@@ -27,28 +27,28 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
   const { t } = useLanguage()
   const router = useRouter()
   const {
-    token,
+    getToken,
+    isAuthenticated,
     me,
     isSessionLoading,
     isSessionRestored,
     sessionError,
     mustChangePassword,
-    notification,
     passwordDialogOpen,
     logout,
     notify,
-    dismissNotification,
     closePasswordDialog,
     passwordChanged,
   } = useSession()
+  const token = isAuthenticated ? getToken : null
 
   React.useEffect(() => {
-    if (isSessionRestored && !token) {
+    if (isSessionRestored && !isAuthenticated) {
       router.replace("/login")
     }
-  }, [token, isSessionRestored, router])
+  }, [isAuthenticated, isSessionRestored, router])
 
-  const loadingProgress = isSessionRestored && token ? 65 : 20
+  const loadingProgress = isSessionRestored && isAuthenticated ? 65 : 20
 
   if (!isSessionRestored || (isSessionLoading && !me)) {
     return (
@@ -83,10 +83,7 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
             </CardFooter>
           </Card>
         </main>
-        <OperationNotification
-          notification={notification}
-          onDismiss={dismissNotification}
-        />
+        <SessionOperationNotification />
       </>
     )
   }
@@ -94,10 +91,7 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
   return (
     <>
       {children}
-      <OperationNotification
-        notification={notification}
-        onDismiss={dismissNotification}
-      />
+      <SessionOperationNotification />
       <ChangePasswordDialog
         open={mustChangePassword || passwordDialogOpen}
         token={token}

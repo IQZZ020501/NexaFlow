@@ -114,7 +114,11 @@ async def require_team_admin_or_workspace_admin(
     if context.membership_role == "admin":
         return context
     membership = await team_repository.get_team_membership(db, team_id, context.user.id)
-    if membership is not None and membership.role == "admin":
+    if (
+        membership is not None
+        and membership.workspace_id == context.workspace.id
+        and membership.role == "admin"
+    ):
         return context
     raise HTTPException(status.HTTP_403_FORBIDDEN, "Team admin role required.")
 

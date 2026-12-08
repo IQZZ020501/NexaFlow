@@ -1,39 +1,24 @@
-import FileExcelOutlined from "@ant-design/icons/es/icons/FileExcelOutlined"
-import FileImageOutlined from "@ant-design/icons/es/icons/FileImageOutlined"
-import FileMarkdownOutlined from "@ant-design/icons/es/icons/FileMarkdownOutlined"
-import FilePdfOutlined from "@ant-design/icons/es/icons/FilePdfOutlined"
-import FilePptOutlined from "@ant-design/icons/es/icons/FilePptOutlined"
-import FileTextOutlined from "@ant-design/icons/es/icons/FileTextOutlined"
-import FileUnknownOutlined from "@ant-design/icons/es/icons/FileUnknownOutlined"
-import FileWordOutlined from "@ant-design/icons/es/icons/FileWordOutlined"
-import FileZipOutlined from "@ant-design/icons/es/icons/FileZipOutlined"
-import type { AntdIconProps } from "@ant-design/icons/es/components/AntdIconLight"
-import type { ForwardRefExoticComponent, RefAttributes } from "react"
-
-type DocumentFileIcon = ForwardRefExoticComponent<
-  Omit<AntdIconProps, "ref"> & RefAttributes<HTMLSpanElement>
->
-
-const DOCUMENT_FILE_ICONS: Record<string, DocumentFileIcon> = {
-  ".pdf": FilePdfOutlined,
-  ".docx": FileWordOutlined,
-  ".txt": FileTextOutlined,
-  ".md": FileMarkdownOutlined,
-  ".markdown": FileMarkdownOutlined,
-  ".pptx": FilePptOutlined,
-  ".xlsx": FileExcelOutlined,
-  ".xls": FileExcelOutlined,
-  ".csv": FileExcelOutlined,
-  ".html": FileTextOutlined,
-  ".xml": FileTextOutlined,
-  ".json": FileTextOutlined,
-  ".ipynb": FileTextOutlined,
-  ".epub": FileTextOutlined,
-  ".zip": FileZipOutlined,
-  ".png": FileImageOutlined,
-  ".jpg": FileImageOutlined,
-  ".jpeg": FileImageOutlined,
-  ".webp": FileImageOutlined,
+import { FileSpreadsheetIcon, FileImageIcon, FileCodeIcon, FileBadgeIcon, PresentationIcon, FileTextIcon, FileQuestionMarkIcon, FileTypeIcon, FileArchiveIcon, type LucideIcon } from "lucide-react"
+const DOCUMENT_FILE_ICONS: Record<string, LucideIcon> = {
+  ".pdf": FileBadgeIcon,
+  ".docx": FileTypeIcon,
+  ".txt": FileTextIcon,
+  ".md": FileCodeIcon,
+  ".markdown": FileCodeIcon,
+  ".pptx": PresentationIcon,
+  ".xlsx": FileSpreadsheetIcon,
+  ".xls": FileSpreadsheetIcon,
+  ".csv": FileSpreadsheetIcon,
+  ".html": FileTextIcon,
+  ".xml": FileTextIcon,
+  ".json": FileTextIcon,
+  ".ipynb": FileTextIcon,
+  ".epub": FileTextIcon,
+  ".zip": FileArchiveIcon,
+  ".png": FileImageIcon,
+  ".jpg": FileImageIcon,
+  ".jpeg": FileImageIcon,
+  ".webp": FileImageIcon,
 }
 
 const DOCUMENT_FILE_ICON_COLORS: Record<string, string> = {
@@ -70,9 +55,9 @@ function documentFileExtension(filename: string) {
  * @param filename - The document filename
  * @returns The icon mapped to the filename's extension, or the unknown-file icon when no mapping exists
  */
-export function getDocumentFileIcon(filename: string): DocumentFileIcon {
+export function getDocumentFileIcon(filename: string): LucideIcon {
   const extension = documentFileExtension(filename)
-  return DOCUMENT_FILE_ICONS[extension] ?? FileUnknownOutlined
+  return DOCUMENT_FILE_ICONS[extension] ?? FileQuestionMarkIcon
 }
 
 /**

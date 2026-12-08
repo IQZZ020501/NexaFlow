@@ -9,6 +9,7 @@ from app.application.agents.runs.executor import (
 )
 from app.application.artifacts.service import cleanup_expired_generated_artifacts
 from app.application.audit import cleanup_expired_audit_logs
+from app.application.audit.system_logs import cleanup_expired_system_logs
 from app.application.email.delivery import list_due_email_delivery_ids
 from app.application.memories.extraction import list_due_memory_jobs
 from app.application.tools.runtime.service import (
@@ -19,7 +20,15 @@ from app.domain.knowledge.storage.cleanup import (
 )
 from app.domain.knowledge.tasks.runner import list_recoverable_knowledge_task_ids
 from app.domain.uploads.service import prepare_due_upload_cleanups
+from app.entities.defaults import utc_now
 from app.infra.config.settings import Settings
+from app.infra.db.repositories.email.delivery import (
+    delete_expired_password_reset_tokens,
+)
+from app.infra.db.repositories.governance.model_limits import prune_model_minute_usage
+from app.infra.db.repositories.identity.enterprise import delete_expired_login_states
+from app.infra.db.repositories.identity.users import delete_expired_refresh_sessions
+from app.infra.db.session import get_session_factory
 from app.infra.observability.errors import log_error
 from app.infra.observability.logger import get_logger
 from app.infra.queue.celery import celery_app
@@ -44,7 +53,7 @@ def _recover_knowledge_tasks(settings: Settings) -> None:
 
 
 def _recover_unified_agent_runs(settings: Settings) -> None:
-    run_task_async(reconcile_workflow_agent_children())
+    run_task_async(reconcile_workflow_agent_children(settings))
     run_ids = run_task_async(list_recoverable_unified_agent_run_ids(settings))
     for run_id in run_ids:
         run_agent_job.apply_async(
@@ -82,6 +91,10 @@ def _cleanup_expired_audit_logs(_settings: Settings) -> None:
     run_task_async(cleanup_expired_audit_logs())
 
 
+def _cleanup_expired_system_logs(_settings: Settings) -> None:
+    run_task_async(cleanup_expired_system_logs())
+
+
 def _recover_mcp_revocations(_settings: Settings) -> None:
     recover_mcp_revocations_job.apply_async()
     recover_mcp_tasks_job.apply_async()
@@ -96,6 +109,11 @@ def _recover_knowledge_storage_cleanups(_settings: Settings) -> None:
     cleanup_ids = run_task_async(list_due_knowledge_storage_cleanup_ids())
     for cleanup_id in cleanup_ids:
         run_storage_cleanup_job.apply_async(args=("knowledge", cleanup_id))
+    document_cleanup_ids = run_task_async(
+        list_due_knowledge_storage_cleanup_ids(document=True)
+    )
+    for cleanup_id in document_cleanup_ids:
+        run_storage_cleanup_job.apply_async(args=("knowledge-document", cleanup_id))
 
 
 def _recover_upload_storage_cleanups(_settings: Settings) -> None:
@@ -115,6 +133,16 @@ def _run_automations(settings: Settings) -> None:
     run_task_async(run_automation_maintenance(settings))
 
 
+async def _prune_expired_credentials() -> None:
+    now = utc_now()
+    async with get_session_factory()() as db:
+        await delete_expired_refresh_sessions(db, now)
+        await delete_expired_password_reset_tokens(db, now)
+        await delete_expired_login_states(db, now)
+        await prune_model_minute_usage(db)
+        await db.commit()
+
+
 FREQUENT_MAINTENANCE_STEPS: tuple[MaintenanceStep, ...] = (
     ("recover_user_memories", _recover_user_memories),
     ("recover_knowledge_tasks", _recover_knowledge_tasks),
@@ -126,9 +154,11 @@ FREQUENT_MAINTENANCE_STEPS: tuple[MaintenanceStep, ...] = (
     ("run_automations", _run_automations),
 )
 MINUTELY_MAINTENANCE_STEPS: tuple[MaintenanceStep, ...] = (
+    ("prune_expired_credentials", lambda _settings: run_task_async(_prune_expired_credentials())),
     ("reclaim_execution_sessions", _reclaim_execution_sessions),
     ("cleanup_expired_artifacts", _cleanup_expired_artifacts),
     ("cleanup_expired_audit_logs", _cleanup_expired_audit_logs),
+    ("cleanup_expired_system_logs", _cleanup_expired_system_logs),
     ("recover_knowledge_storage_cleanups", _recover_knowledge_storage_cleanups),
     ("recover_upload_storage_cleanups", _recover_upload_storage_cleanups),
 )

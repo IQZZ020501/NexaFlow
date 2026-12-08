@@ -10,7 +10,12 @@ const { test } = require("node:test")
 // this process so its incoming headers aren't normalized a second time.
 async function fixture(t, trustedProxy = "") {
   const upstream = http.createServer((req, res) => {
-    res.end(JSON.stringify({ client: req.headers["x-forwarded-for"] }))
+    res.end(JSON.stringify({
+      client: req.headers["x-forwarded-for"],
+      protocol: req.headers["x-forwarded-proto"],
+      realIp: req.headers["x-real-ip"],
+      forwarded: req.headers.forwarded,
+    }))
   })
   upstream.listen(0, "127.0.0.1")
   await once(upstream, "listening")
@@ -91,6 +96,20 @@ test("only an explicitly trusted peer can supply one valid address", { timeout: 
   }
   const otherPeer = await request(port, { "x-forwarded-for": "203.0.113.10" }, "::1")
   assert.equal(JSON.parse(otherPeer.data).client, "::1")
+})
+
+test("only the canonical client address reaches the upstream", { timeout: 10000 }, async (t) => {
+  const { port } = await fixture(t, "127.0.0.1")
+  const headers = {
+    "x-forwarded-for": "203.0.113.10",
+    "x-forwarded-proto": "https",
+    "x-real-ip": "198.51.100.20",
+    forwarded: "for=198.51.100.20",
+  }
+  const trusted = await request(port, headers)
+  assert.deepEqual(JSON.parse(trusted.data), { client: "203.0.113.10", protocol: "https" })
+  const direct = await request(port, headers, "::1")
+  assert.deepEqual(JSON.parse(direct.data), { client: "::1", protocol: "http" })
 })
 
 test("upstream failure and subsequent handler error logs omit signed paths and query values", { timeout: 10000 }, async (t) => {

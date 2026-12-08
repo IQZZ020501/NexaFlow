@@ -32,7 +32,7 @@ type PreviewState =
 function ArtifactPreviewBody({ artifact }: { artifact: PreviewArtifact }) {
   const { t } = useLanguage()
   const session = useOptionalSession()
-  const sessionToken = session?.token
+  const sessionToken = session?.isAuthenticated ? session.getToken : undefined
   const [state, setState] = React.useState<PreviewState>({ status: "loading" })
   const [attempt, setAttempt] = React.useState(0)
   const fail = React.useCallback(() => setState({ status: "failed" }), [])

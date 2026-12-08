@@ -1,24 +1,18 @@
-"""Validate the single-file deployment and its real process lifecycle."""
+"""Validate the single-file split-container deployment topology and isolation."""
 
 from __future__ import annotations
 
-import importlib.util
-import io
 import json
-import os
-import signal
 import subprocess
-import sys
 import tempfile
-import time
 import tomllib
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
 
 from deploy.opensandbox.configure import server_config
 
 ROOT = Path(__file__).resolve().parents[1]
+APP_DOCKERFILE = ROOT / "deploy" / "dockerfiles" / "app.Dockerfile"
 
 
 class ComposeTests(unittest.TestCase):
@@ -32,47 +26,102 @@ class ComposeTests(unittest.TestCase):
             text=True,
         )
         cls.config = json.loads(rendered.stdout)
-        cls.source = cls.config["configs"]["app-supervisor"]["content"]
 
-    def setUp(self) -> None:
-        self.temporary = tempfile.TemporaryDirectory(prefix="nexaflow-compose-test-")
-        self.addCleanup(self.temporary.cleanup)
-        self.directory = Path(self.temporary.name)
-        script = self.directory / "app.py"
-        script.write_text(self.source, encoding="utf-8")
-        spec = importlib.util.spec_from_file_location("app_supervisor", script)
-        assert spec is not None and spec.loader is not None
-        self.supervisor = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.supervisor)
+    def test_only_opensandbox_config_remains_inline(self) -> None:
+        self.assertEqual(set(self.config.get("configs", {})), {"opensandbox"})
 
-    def test_five_resident_services_with_isolated_execution_and_migration(self) -> None:
+    def test_eight_resident_and_four_oneshot_services(self) -> None:
         services = self.config["services"]
+        resident = {
+            name for name, service in services.items() if service["restart"] != "no"
+        }
+        oneshot = {
+            name for name, service in services.items() if service["restart"] == "no"
+        }
         self.assertEqual(
-            {name for name, service in services.items() if service["restart"] != "no"},
-            {"app", "db", "redis", "qdrant", "opensandbox"},
+            resident,
+            {
+                "api",
+                "frontend",
+                "worker",
+                "agent-worker",
+                "db",
+                "redis",
+                "qdrant",
+                "opensandbox",
+            },
         )
-        app = services["app"]
         self.assertEqual(
-            app["depends_on"]["migrate"]["condition"], "service_completed_successfully"
+            oneshot,
+            {"execution-image", "execd-image", "egress-image", "migrate"},
         )
-        self.assertEqual(app["cap_drop"], ["ALL"])
-        self.assertIn("no-new-privileges:true", app["security_opt"])
-        self.assertFalse(
-            any("docker.sock" in volume["target"] for volume in app["volumes"])
-        )
-        self.assertEqual(
-            set(app["networks"]["default"]["aliases"]), {"api", "frontend"}
-        )
-        commands = {label: command for label, command, _ in self.supervisor.SERVICES}
-        self.assertEqual(set(commands), {"api", "worker", "agent-worker", "frontend"})
-        self.assertIn("--role=background", commands["worker"])
-        self.assertIn("--role=agents", commands["agent-worker"])
 
-    def test_workers_have_distinct_celery_node_names_on_the_shared_host(self) -> None:
-        commands = {label: command for label, command, _ in self.supervisor.SERVICES}
+    def test_backend_services_dependencies_isolation_and_commands(self) -> None:
+        services = self.config["services"]
+        for name in ("api", "worker", "agent-worker"):
+            with self.subTest(service=name):
+                service = services[name]
+                depends = service["depends_on"]
+                self.assertEqual(
+                    depends["migrate"]["condition"], "service_completed_successfully"
+                )
+                for dep in ("opensandbox", "redis", "qdrant"):
+                    self.assertEqual(depends[dep]["condition"], "service_healthy")
+                self.assertEqual(service["cap_drop"], ["ALL"])
+                self.assertIn("no-new-privileges:true", service["security_opt"])
+                volumes = service.get("volumes", [])
+                self.assertTrue(
+                    any(volume["target"] == "/data/knowledge" for volume in volumes)
+                )
+                self.assertFalse(
+                    any("docker.sock" in volume["target"] for volume in volumes)
+                )
+
+        api = services["api"]
+        self.assertIn(
+            "exec uvicorn app.main:app --host 0.0.0.0 --port 8000 "
+            "--timeout-graceful-shutdown 8",
+            api["command"][-1],
+        )
+        api_health = " ".join(api["healthcheck"]["test"])
+        self.assertIn("http://127.0.0.1:8000/health", api_health)
+
+        worker = services["worker"]
+        self.assertIn("scripts/worker.py", worker["command"])
+        self.assertIn("--role=background", worker["command"])
+        self.assertIn("--autoscale=10,0", worker["command"])
+        self.assertIn("--hostname=background@%h", worker["command"])
+        self.assertEqual(worker["environment"]["AUTOSCALE_KEEPALIVE"], "5")
+        self.assertIn("background@", worker["healthcheck"]["test"][-1])
+
+        agent_worker = services["agent-worker"]
+        self.assertIn("scripts/worker.py", agent_worker["command"])
+        self.assertIn("--role=agents", agent_worker["command"])
+        self.assertIn("--hostname=agents@%h", agent_worker["command"])
+        self.assertIn("agents@", agent_worker["healthcheck"]["test"][-1])
+        self.assertNotIn("--beat", agent_worker["command"])
+        self.assertNotIn("container_name", agent_worker)
+        self.assertNotIn("ports", agent_worker)
+        self.assertNotIn("profiles", agent_worker)
+        self.assertEqual(
+            agent_worker["environment"]["DATABASE_URL"],
+            api["environment"]["DATABASE_URL"],
+        )
+
+    def test_service_images_are_pinned_by_digest(self) -> None:
+        for name, service in self.config["services"].items():
+            with self.subTest(service=name):
+                self.assertRegex(service["image"], r"@sha256:[0-9a-f]{64}$")
+
+    def test_workers_have_distinct_celery_node_names(self) -> None:
+        services = self.config["services"]
         names = [
             next(
-                (value for value in commands[label] if value.startswith("--hostname=")),
+                (
+                    value
+                    for value in services[label]["command"]
+                    if value.startswith("--hostname=")
+                ),
                 None,
             )
             for label in ("worker", "agent-worker")
@@ -80,10 +129,69 @@ class ComposeTests(unittest.TestCase):
         self.assertNotIn(None, names)
         self.assertNotEqual(*names)
 
+    def test_frontend_isolation_proxy_and_healthcheck(self) -> None:
+        frontend = self.config["services"]["frontend"]
+        self.assertEqual(
+            frontend["depends_on"]["api"]["condition"], "service_healthy"
+        )
+        self.assertEqual(frontend["working_dir"], "/opt/frontend")
+        self.assertEqual(frontend["cap_drop"], ["ALL"])
+        self.assertIn("no-new-privileges:true", frontend["security_opt"])
+        self.assertEqual(frontend.get("volumes", []), [])
+        self.assertEqual([port["target"] for port in frontend["ports"]], [3000])
+
+        command_text = " ".join(frontend["command"])
+        self.assertIn("/opt/node/bin/node", command_text)
+        self.assertIn("/opt/frontend/forwarded-peer.cjs", command_text)
+        self.assertIn("exec /opt/node/bin/node", command_text)
+
+        frontend_health = " ".join(frontend["healthcheck"]["test"])
+        self.assertIn("http://127.0.0.1:3000/health", frontend_health)
+
+        env = frontend["environment"]
+        self.assertEqual(env["NEXAFLOW_API_PROXY"], "http://api:8000")
+        self.assertEqual(env["HOSTNAME"], "0.0.0.0")
+        self.assertEqual(env["NODE_ENV"], "production")
+        self.assertEqual(env["NEXT_TELEMETRY_DISABLED"], "1")
+        self.assertEqual(env["TZ"], "Asia/Shanghai")
+        self.assertIn("NEXAFLOW_TRUSTED_PROXY_IP", env)
+
+        for secret in (
+            "POSTGRES_PASSWORD",
+            "OPENSANDBOX_API_KEY",
+            "BOOTSTRAP_ADMIN_PASSWORD",
+            "OBJECT_STORAGE_SECRET_KEY",
+            "DATABASE_URL",
+        ):
+            self.assertNotIn(secret, env)
+
+    def test_api_trusts_exact_frontend_peer_when_sanitizer_is_available(self) -> None:
+        services = self.config["services"]
+        api = services["api"]
+        frontend = services["frontend"]
+        self.assertEqual(api["image"], frontend["image"])
+        self.assertEqual(set(api["networks"]), {"default", "frontend-api"})
+        self.assertEqual(set(frontend["networks"]), {"frontend-api"})
+        peer = frontend["networks"]["frontend-api"]["ipv4_address"]
+        self.assertEqual(api["environment"]["FORWARDED_ALLOW_IPS"], peer)
+        self.assertIn("if [ ! -f /opt/frontend/forwarded-peer.cjs ];", api["command"][-1])
+        self.assertIn("export FORWARDED_ALLOW_IPS=127.0.0.1", api["command"][-1])
+
     def test_services_use_china_standard_time(self) -> None:
-        for name in ("app", "migrate", "db", "redis", "qdrant", "opensandbox"):
-            self.assertEqual(self.config["services"][name]["environment"]["TZ"], "Asia/Shanghai")
-        self.assertEqual(self.supervisor.environment("frontend")["TZ"], "Asia/Shanghai")
+        for name in (
+            "api",
+            "frontend",
+            "worker",
+            "agent-worker",
+            "migrate",
+            "db",
+            "redis",
+            "qdrant",
+            "opensandbox",
+        ):
+            self.assertEqual(
+                self.config["services"][name]["environment"]["TZ"], "Asia/Shanghai"
+            )
         command = self.config["services"]["db"]["command"]
         self.assertIn("timezone=Asia/Shanghai", command)
         self.assertIn("log_timezone=Asia/Shanghai", command)
@@ -93,167 +201,19 @@ class ComposeTests(unittest.TestCase):
         image = self.config["services"]["execd-image"]["image"]
         deployed = tomllib.loads(self.config["configs"]["opensandbox"]["content"])
         self.assertEqual(deployed["runtime"]["execd_image"], image)
-        for development in (True, False):
-            with self.subTest(development=development):
-                generated = tomllib.loads(
-                    server_config(self.directory, "local-test-key", development=development)
-                )
-                self.assertEqual(generated["runtime"]["execd_image"], image)
+        with tempfile.TemporaryDirectory(prefix="nexaflow-compose-test-") as directory:
+            for development in (True, False):
+                with self.subTest(development=development):
+                    generated = tomllib.loads(
+                        server_config(
+                            Path(directory), "local-test-key", development=development
+                        )
+                    )
+                    self.assertEqual(generated["runtime"]["execd_image"], image)
 
-    def test_optional_agents_scale_without_another_beat_or_published_port(self) -> None:
-        rendered = subprocess.run(
-            ["docker", "compose", "--profile", "agent-workers", "config", "--format", "json"],
-            cwd=ROOT, check=True, capture_output=True, text=True,
-        )
-        worker = json.loads(rendered.stdout)["services"]["agent-worker"]
-        self.assertEqual(worker["environment"]["TZ"], "Asia/Shanghai")
-        self.assertIn("--role=agents", worker["command"])
-        self.assertNotIn("--beat", worker["command"])
-        self.assertNotIn("container_name", worker)
-        self.assertNotIn("ports", worker)
-        self.assertEqual(worker["cap_drop"], ["ALL"])
-        self.assertEqual(worker["environment"]["DATABASE_URL"], self.config["services"]["app"]["environment"]["DATABASE_URL"])
-
-    def test_frontend_environment_does_not_receive_backend_credentials(self) -> None:
-        with patch.dict(
-            os.environ,
-            {"POSTGRES_PASSWORD": "fixture", "OPENSANDBOX_API_KEY": "fixture"},
-        ):
-            self.assertNotIn(
-                "POSTGRES_PASSWORD", self.supervisor.environment("frontend")
-            )
-            self.assertNotIn(
-                "OPENSANDBOX_API_KEY", self.supervisor.environment("frontend")
-            )
-            self.assertEqual(
-                self.supervisor.environment("api")["POSTGRES_PASSWORD"], "fixture"
-            )
-            self.assertEqual(
-                self.supervisor.environment("frontend")["NEXAFLOW_API_PROXY"],
-                "http://127.0.0.1:8000",
-            )
-        with (
-            patch.dict(os.environ, {"NEXAFLOW_TRUSTED_PROXY_IP": "198.51.100.2"}),
-            patch.object(self.supervisor.os.path, "isfile", return_value=True),
-        ):
-            frontend = self.supervisor.environment("frontend")
-            self.assertEqual(frontend["NEXAFLOW_TRUSTED_PROXY_IP"], "198.51.100.2")
-            self.assertEqual(
-                frontend["NODE_OPTIONS"],
-                "--require=/opt/frontend/forwarded-peer.cjs",
-            )
-        with patch.object(self.supervisor.os.path, "isfile", return_value=False):
-            self.assertNotIn("NODE_OPTIONS", self.supervisor.environment("frontend"))
-
-    def test_healthcheck_requires_both_api_and_frontend_proxy(self) -> None:
-        with patch.object(self.supervisor.urllib.request, "urlopen") as request:
-            self.supervisor.healthcheck()
-            self.assertEqual(
-                [call.args[0] for call in request.call_args_list],
-                ["http://127.0.0.1:8000/health", "http://127.0.0.1:3000/health"],
-            )
-            request.side_effect = OSError("unavailable")
-            with self.assertRaises(OSError):
-                self.supervisor.healthcheck()
-
-    def test_partial_startup_failure_stops_already_started_process(self) -> None:
-        process = Mock(pid=12345, stdout=io.StringIO())
-        with (
-            patch.object(
-                self.supervisor.subprocess,
-                "Popen",
-                side_effect=[process, OSError("missing executable")],
-            ),
-            patch.object(self.supervisor, "signal_group") as send_signal,
-        ):
-            result = self.supervisor.supervise(
-                [("first", ["first"], "/"), ("missing", ["missing"], "/")]
-            )
-        self.assertEqual(result, 1)
-        self.assertEqual(
-            [call.args[1] for call in send_signal.call_args_list],
-            [signal.SIGTERM, signal.SIGKILL],
-        )
-        process.wait.assert_called()
-
-    def service(self, name: str, *, ignore_term: bool = False) -> tuple:
-        marker = self.directory / name
-        source = (
-            "import os, signal, time\n"
-            "from pathlib import Path\n"
-            f"marker = Path({str(marker)!r})\n"
-            "def stop(signum, frame):\n"
-            " marker.with_suffix('.stopped').write_text('stopped')\n"
-            " raise SystemExit(0)\n"
-            f"signal.signal(signal.SIGTERM, {'signal.SIG_IGN' if ignore_term else 'stop'})\n"
-            "marker.with_suffix('.pid').write_text(str(os.getpid()))\n"
-            "print('ready', flush=True)\n"
-            "while True: time.sleep(0.1)\n"
-        )
-        return name, [sys.executable, "-c", source], str(self.directory)
-
-    def start(self, services: list[tuple]) -> subprocess.Popen:
-        script = self.directory / "app.py"
-        script.write_text(self.source, encoding="utf-8")
-        runner = (
-            "import runpy\n"
-            f"module = runpy.run_path({str(script)!r})\n"
-            "run = module['supervise']\n"
-            "run.__globals__['SHUTDOWN_TIMEOUT'] = 0.5\n"
-            f"raise SystemExit(run({services!r}))\n"
-        )
-        output = (self.directory / "output.log").open("w")
-        self.addCleanup(output.close)
-        process = subprocess.Popen(
-            [sys.executable, "-c", runner], stdout=output, stderr=subprocess.STDOUT
-        )
-
-        def cleanup() -> None:
-            if process.poll() is None:
-                process.terminate()
-                process.wait(timeout=5)
-
-        self.addCleanup(cleanup)
-        return process
-
-    def wait_ready(self, name: str) -> int:
-        path = self.directory / f"{name}.pid"
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            if path.exists() and path.read_text():
-                return int(path.read_text())
-            time.sleep(0.02)
-        self.fail(
-            f"{name} did not start: {(self.directory / 'output.log').read_text()}"
-        )
-
-    def test_sigterm_stops_every_service_and_prefixes_logs(self) -> None:
-        process = self.start([self.service("api"), self.service("worker")])
-        self.wait_ready("api")
-        self.wait_ready("worker")
-        process.terminate()
-        self.assertEqual(process.wait(timeout=5), 0)
-        for name in ("api", "worker"):
-            self.assertTrue((self.directory / f"{name}.stopped").exists())
-            self.assertIn(
-                f"[{name}] ready", (self.directory / "output.log").read_text()
-            )
-
-    def test_even_successful_child_exit_fails_app_and_stops_siblings(self) -> None:
-        process = self.start([self.service("api"), self.service("worker")])
-        api_pid = self.wait_ready("api")
-        self.wait_ready("worker")
-        os.kill(api_pid, signal.SIGTERM)
-        self.assertEqual(process.wait(timeout=5), 1)
-        self.assertTrue((self.directory / "worker.stopped").exists())
-
-    def test_shutdown_kills_service_that_ignores_sigterm(self) -> None:
-        process = self.start([self.service("stubborn", ignore_term=True)])
-        pid = self.wait_ready("stubborn")
-        process.terminate()
-        self.assertEqual(process.wait(timeout=5), 0)
-        with self.assertRaises(ProcessLookupError):
-            os.kill(pid, 0)
+    def test_app_dockerfile_uses_api_service_upstream_for_frontend_build(self) -> None:
+        dockerfile = APP_DOCKERFILE.read_text(encoding="utf-8")
+        self.assertIn("ARG NEXAFLOW_API_PROXY=http://api:8000", dockerfile)
 
 
 if __name__ == "__main__":

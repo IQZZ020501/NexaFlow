@@ -114,6 +114,7 @@ from app.infra.db.repositories.knowledge.documents import (
     list_knowledge_documents,
     list_parent_chunks_by_ids,
     lock_knowledge_attachments,
+    mark_knowledge_document_chunks_indexed,
     query_keyword_chunk_ids,
     refresh_knowledge_attachment,
     refresh_knowledge_document,

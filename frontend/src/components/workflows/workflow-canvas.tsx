@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import "@xyflow/react/dist/style.css"
 import {
   Background,
   BackgroundVariant,
@@ -63,8 +64,8 @@ import {
 import { WorkflowNodeCard } from "./workflow-node"
 import { WorkflowEdgeCard } from "./workflow-edge"
 
-const nodeTypes = { workflow: WorkflowNodeCard }
-const edgeTypes = { workflow: WorkflowEdgeCard }
+const nodeTypes = { workflow: React.memo(WorkflowNodeCard) }
+const edgeTypes = { workflow: React.memo(WorkflowEdgeCard) }
 const reactFlowProOptions = { hideAttribution: true }
 
 /** Matches the phone breakpoint (`max-sm`) used across the mobile adaptation. */

@@ -11,6 +11,7 @@ from redis.exceptions import RedisError
 
 from app.entities.identity.enterprise import EnterpriseIdentityConnection
 from app.infra.config.settings import Settings
+from app.infra.http_clients import shared_async_http_resource, stateless_cookie_jar
 from app.infra.security.keyring import application_secret_key
 from app.infra.security.secrets import decrypt_secret, encrypt_secret
 from app.ports.enterprise_identity import (
@@ -74,20 +75,27 @@ def build_authorization_url(
     raise EnterpriseProviderError("Unsupported enterprise identity provider.")
 
 
-async def _request_json(method: str, url: str, **kwargs: Any) -> dict[str, Any]:
-    try:
-        async with httpx2.AsyncClient(
+def _identity_http_client() -> httpx2.AsyncClient:
+    return shared_async_http_resource(
+        "enterprise-identity",
+        lambda: httpx2.AsyncClient(
             timeout=10.0,
+            cookies=stateless_cookie_jar(),
             follow_redirects=False,
             trust_env=False,
-        ) as client:
-            async with client.stream(method, url, **kwargs) as response:
-                body = bytearray()
-                async for chunk in response.aiter_bytes(chunk_size=8192):
-                    if len(body) + len(chunk) > _MAX_PROVIDER_RESPONSE_BYTES:
-                        raise EnterpriseProviderError("Provider response is too large.")
-                    body.extend(chunk)
-            payload = json.loads(body)
+        ),
+    )
+
+
+async def _request_json(method: str, url: str, **kwargs: Any) -> dict[str, Any]:
+    try:
+        async with _identity_http_client().stream(method, url, **kwargs) as response:
+            body = bytearray()
+            async for chunk in response.aiter_bytes(chunk_size=8192):
+                if len(body) + len(chunk) > _MAX_PROVIDER_RESPONSE_BYTES:
+                    raise EnterpriseProviderError("Provider response is too large.")
+                body.extend(chunk)
+        payload = json.loads(body)
     except EnterpriseProviderError as exc:
         exc.operation = urlsplit(url).path
         raise

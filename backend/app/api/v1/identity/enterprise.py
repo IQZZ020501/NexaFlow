@@ -104,10 +104,12 @@ async def _enforce_rate_limit(request: Request, settings: Settings) -> None:
 
 @public_router.get("/connections", response_model=PublicEnterpriseConnectionsResponse)
 async def read_public_connections(
+    request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
     workspace_id: Annotated[str | None, Query(min_length=1, max_length=36)] = None,
 ) -> PublicEnterpriseConnectionsResponse:
+    await _enforce_rate_limit(request, settings)
     return await list_public_connections(db, workspace_id, settings=settings)
 
 

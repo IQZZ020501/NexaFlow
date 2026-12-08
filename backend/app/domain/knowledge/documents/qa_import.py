@@ -1,12 +1,14 @@
 import csv
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from io import StringIO
 from pathlib import Path
 from zipfile import BadZipFile
 
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
+from app.domain.knowledge.documents.encoding import read_import_text
 from app.domain.knowledge.documents.parsing import (
     KnowledgePipelineError,
     validate_archive,
@@ -139,10 +141,10 @@ def extract_qa_rows(filename: str, path: Path) -> list[QaRow]:
     suffix = Path(filename).suffix.lower()
     if suffix == ".csv":
         try:
-            with path.open("r", encoding="utf-8-sig", newline="") as stream:
+            with StringIO(read_import_text(path), newline="") as stream:
                 return validate_qa_rows(csv.reader(stream))
         except UnicodeDecodeError as exc:
-            raise KnowledgePipelineError("QA CSV must use UTF-8 encoding.") from exc
+            raise KnowledgePipelineError("QA CSV encoding is unsupported.") from exc
     if suffix == ".xlsx":
         validate_archive(path)
         try:

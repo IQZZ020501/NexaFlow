@@ -35,3 +35,18 @@ class ModelUsageReservation:
     reserved_tokens: int = 0
     charged_tokens: int = 0
     created_at: datetime = field(default_factory=utc_now)
+
+
+@dataclass(frozen=True)
+class WorkspaceQuotaAlertPeriod:
+    workspace_id: str
+    metric: str
+    period: str
+
+
+@dataclass(frozen=True)
+class ModelMinuteUsage:
+    model_id: str
+    minute: int
+    requests: int
+    tokens: int

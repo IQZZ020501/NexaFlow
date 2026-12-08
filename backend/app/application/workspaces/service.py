@@ -162,8 +162,10 @@ async def count_workspace_admins(db: AsyncSession, workspace_id: str) -> int:
 async def ensure_not_last_workspace_admin(
     db: AsyncSession,
     membership: WorkspaceMembership,
+    *,
+    user_is_active: bool = True,
 ) -> None:
-    if membership.role != "admin":
+    if membership.role != "admin" or not user_is_active:
         return
     if await count_workspace_admins(db, membership.workspace_id) <= 1:
         raise HTTPException(
@@ -428,11 +430,14 @@ async def update_workspace_member_role(
     actor: User,
 ) -> WorkspaceMemberResponse:
     validate_workspace_member_role(role)
+    await workspace_repository.lock_workspace(db, workspace.id)
     membership, user = await get_workspace_member(db, workspace, user_id)
     if role == "admin" or membership.role == "admin":
         require_global_admin_for_workspace_admin(actor)
     if role != "admin":
-        await ensure_not_last_workspace_admin(db, membership)
+        await ensure_not_last_workspace_admin(
+            db, membership, user_is_active=user.is_active
+        )
     previous_role = membership.role
     membership.role = role
     membership = await workspace_repository.save_workspace_membership(db, membership)
@@ -457,11 +462,14 @@ async def remove_workspace_member(
     user_id: str,
     actor: User,
 ) -> None:
+    await workspace_repository.lock_workspace(db, workspace.id)
     membership, user = await get_workspace_member(db, workspace, user_id)
     if membership.role == "admin":
         require_global_admin_for_workspace_admin(actor)
-    await ensure_not_last_workspace_admin(db, membership)
-    await ensure_member_is_not_last_team_admin(db, workspace.id, user.id)
+    await ensure_not_last_workspace_admin(db, membership, user_is_active=user.is_active)
+    await ensure_member_is_not_last_team_admin(
+        db, workspace.id, user.id, user_is_active=user.is_active
+    )
     record_audit_log(
         db,
         actor,

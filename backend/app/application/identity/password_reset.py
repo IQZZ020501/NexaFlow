@@ -72,7 +72,6 @@ async def request_password_reset(
     if user is not None and user.is_active and user.email == normalized_email:
         now = utc_now()
         expires_at = now + timedelta(minutes=RESET_EXPIRES_MINUTES)
-        await email_repository.delete_expired_password_reset_tokens(db, now)
         await email_repository.invalidate_password_reset_tokens(db, user.id, now)
         await email_repository.delete_password_reset_deliveries(db, user.id)
         raw_token = secrets.token_urlsafe(48)

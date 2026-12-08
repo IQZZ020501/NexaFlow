@@ -44,6 +44,7 @@ import { copyText } from "@/lib/clipboard"
 import { toolDisplayName } from "@/lib/tool-display"
 import { workflowToolDisabledReason } from "@/lib/tool-groups"
 import { cn } from "@/lib/utils"
+import { createUuid } from "@/lib/uuid"
 import {
   WORKFLOW_START_FIELDS,
   WORKFLOW_START_GLOBALS,
@@ -390,7 +391,7 @@ function conditionBranches(
  * @returns A 12-character identifier derived from a random UUID
  */
 function createConditionId() {
-  return crypto.randomUUID().replaceAll("-", "").slice(0, 12)
+  return createUuid().replaceAll("-", "").slice(0, 12)
 }
 
 /**

@@ -37,17 +37,11 @@ class FeishuContracts(unittest.IsolatedAsyncioTestCase):
             self.requests.append(request)
             return self.responses.pop(0)
 
-        def factory(**_kwargs):
-            return httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-
-        for patcher in (
-            patch.object(
-                client, "validate_mcp_destination", AsyncMock(return_value=object())
-            ),
-            patch.object(client, "_hardened_http_client_factory", factory),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        http = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        self.addAsyncCleanup(http.aclose)
+        patcher = patch.object(client, "_integration_http_client", return_value=http)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def response(self, data, status=200):
         self.responses.append(httpx2.Response(status, json=data))

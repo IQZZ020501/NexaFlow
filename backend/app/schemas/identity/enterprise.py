@@ -33,15 +33,12 @@ class EnterpriseConnectionResponse(BaseModel):
 
 
 class PublicEnterpriseConnectionResponse(BaseModel):
-    id: str
     provider: EnterpriseProvider
     name: str
     start_url: str
 
 
 class PublicEnterpriseConnectionsResponse(BaseModel):
-    workspace_id: str | None = None
-    workspace_name: str | None = None
     connections: list[PublicEnterpriseConnectionResponse]
 
 

@@ -52,16 +52,6 @@ class AgentKnowledgeBase:
 
 
 @dataclass
-class AgentMcpTool:
-    id: str = field(default_factory=new_id)
-    workspace_id: str = ""
-    agent_id: str = ""
-    mcp_server_id: str = ""
-    tool_name: str = ""
-    created_at: datetime = field(default_factory=utc_now)
-
-
-@dataclass
 class AgentApiCredential:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -189,15 +179,13 @@ class AgentConsumerStats:
 
 
 @dataclass
-class AgentMonitoringRow:
-    """One Agent run projected for monitoring aggregation."""
-
-    created_at: datetime = field(default_factory=utc_now)
-    access_source: str = ""
-    consumer_id: str = ""
-    conversation_id: str = ""
-    status: str = ""
-    model_usage: dict[str, Any] | None = None
+class AgentMonitoringTotals:
+    active_users: int = 0
+    conversations: int = 0
+    runs: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    total_tokens: int = 0
 
 
 @dataclass
