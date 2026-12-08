@@ -48,7 +48,7 @@ BUILTIN_SKILLS = {
     "spreadsheets": "xlsx",
 }
 BUNDLED_SKILLS = frozenset({*BUILTIN_SKILLS, "pptx", "skill-creator"})
-SKILLS_DIR = Path(__file__).parent / "skills"
+SKILLS_DIR = Path(__file__).resolve().parents[1] / "skills"
 PACKAGE_DIR = Path("/tmp/nexaflow-skill")
 SESSION_DIR = Path("/tmp/nexaflow-session")
 

@@ -12,7 +12,7 @@ from pptx.util import Inches
 
 
 def helper(name):
-    source = Path(__file__).parent / "skills/pptx/scripts" / (name + ".py")
+    source = Path(__file__).parents[1] / "skills/pptx/scripts" / (name + ".py")
     spec = importlib.util.spec_from_file_location("pptx_" + name, source)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

@@ -9,7 +9,7 @@ from zipfile import ZipFile, ZipInfo
 
 
 def validator():
-    source = Path(__file__).parent / "skills/skill-creator/scripts/validate.py"
+    source = Path(__file__).parents[1] / "skills/skill-creator/scripts/validate.py"
     spec = importlib.util.spec_from_file_location("skill_validator", source)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -21,7 +21,7 @@ MARKDOWN = b'---\nname: "example"\ndescription: "Use on supplied metrics."\n---\
 
 class SkillGuideTests(unittest.TestCase):
     def test_every_maintained_guide_passes_import_structure_check(self):
-        root = Path(__file__).parent / "skills"
+        root = Path(__file__).parents[1] / "skills"
         for name in ("documents", "pdf", "pptx", "spreadsheets", "skill-creator"):
             with self.subTest(skill=name):
                 report = validator().validate(root / name)

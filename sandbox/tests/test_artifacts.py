@@ -6,7 +6,7 @@ from io import BytesIO
 from xml.etree import ElementTree
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from .artifact_check import inspect_artifact
+from ..runtime.artifact_check import inspect_artifact
 
 
 class ArtifactQualityTests(unittest.TestCase):

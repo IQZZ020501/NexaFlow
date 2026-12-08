@@ -367,7 +367,10 @@ not trigger unrelated cleanup.
   override `[data-*]` variables in `frontend/src/app/globals.css`; keep a new
   axis on its own variables so two settings cannot silently replace each other.
 - `sandbox/` builds the independent OpenSandbox execution image, not a local
-  service. `job.py` accepts bounded JSON jobs for artifact
+  service. Guest code and in-image checks live under `sandbox/runtime/`,
+  bundled guides under `sandbox/skills/`, and regression suites under
+  `sandbox/tests/`; `python -m sandbox.tests` remains the suite entry point.
+  `runtime/job.py` accepts bounded JSON jobs for artifact
   rendering, pinned Python/JavaScript Skill scripts, bash commands and stdio MCP; it adds
   program/file/output/time limits inside the platform's container/VM boundary.
   The image includes Node.js/npm/npx, python-docx, PyMuPDF, openpyxl,

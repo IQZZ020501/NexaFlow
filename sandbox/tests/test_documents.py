@@ -16,7 +16,7 @@ from docx.table import _Cell
 
 
 def inspector():
-    source = Path(__file__).parent / "skills/documents/scripts/inspect_document.py"
+    source = Path(__file__).parents[1] / "skills/documents/scripts/inspect_document.py"
     spec = importlib.util.spec_from_file_location("document_inventory", source)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

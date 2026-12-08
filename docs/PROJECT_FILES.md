@@ -38,4 +38,4 @@
 
 ## 检查入口
 
-从 `backend/` 运行 `uv run python -m tests.projects.api`、`uv run python -m tests.projects.migration`、`uv run python -m tests.projects.runtime` 和 `uv run python -m tests.projects.chat`，覆盖 ZIP 导入、路径及配额、真实上传/Run 持久化、公开用户隔离、项目生命周期、不可变共享资料、跨 Run 恢复、旧字节保留、失租拒写和删除清理。新约束需应用迁移，执行镜像需包含当前 `sandbox/command.py`；标准 `make dev` 会根据输入变化构建镜像并执行迁移。前端入口与目录路径覆盖在 `frontend/tests/agent-file-picker.test.tsx`、`frontend/tests/public-chat-projects.test.tsx` 及 Agent 对话套件。执行 guest 的文件恢复和工作树导出由 `sandbox/command_tests.py` 覆盖；这些测试不代表 Kata 隔离验收。
+从 `backend/` 运行 `uv run python -m tests.projects.api`、`uv run python -m tests.projects.migration`、`uv run python -m tests.projects.runtime` 和 `uv run python -m tests.projects.chat`，覆盖 ZIP 导入、路径及配额、真实上传/Run 持久化、公开用户隔离、项目生命周期、不可变共享资料、跨 Run 恢复、旧字节保留、失租拒写和删除清理。新约束需应用迁移，执行镜像需包含当前 `sandbox/runtime/command.py`；标准 `make dev` 会根据输入变化构建镜像并执行迁移。前端入口与目录路径覆盖在 `frontend/tests/agent-file-picker.test.tsx`、`frontend/tests/public-chat-projects.test.tsx` 及 Agent 对话套件。执行 guest 的文件恢复和工作树导出由 `sandbox/tests/test_command.py` 覆盖；这些测试不代表 Kata 隔离验收。
