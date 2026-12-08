@@ -223,8 +223,14 @@ jobs:
       - name: Run sandbox unit tests
         working-directory: .
         run: |
-          uv sync --project sandbox --frozen
-          uv run --project sandbox --frozen python -m unittest sandbox.tests
+          # Use the execution UID so per-user process limits are independent of the runner.
+          docker run --rm --network none --read-only --user 65532:65532 \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --memory 512m --pids-limit 96 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 \
+            --mount "type=bind,source=$PWD/sandbox,target=/tests/sandbox,readonly" \
+            --workdir /tests --entrypoint /opt/nexaflow/.venv/bin/python \
+            nexaflow/execution:ci -m unittest sandbox.tests
 
   postgres:
     name: PostgreSQL 17
