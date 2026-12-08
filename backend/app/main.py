@@ -2,9 +2,11 @@ import traceback
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api.v1.api import api_router
 from app.infra.bootstrap.seed import seed_bootstrap_admin
@@ -19,6 +21,108 @@ from app.infra.runtime.timezone import configure_process_timezone
 from app.infra.security.keyring import initialize_secret_keys
 
 logger = get_logger(__name__)
+
+
+class RecordUnhandledErrorsMiddleware:
+    """ASGI middleware that logs unhandled 500s without buffering streams."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        response_started = False
+
+        async def send_wrapper(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        except Exception as exc:
+            route_path = getattr(scope.get("route"), "path", None) or "<unmatched>"
+            method = str(scope.get("method") or "")
+            exception_type = exc.__class__.__name__
+            source = classify_error(exc)
+            # Exception messages (including SQL parameters) may repeat bearer
+            # URLs or submitted credentials. Retain frames without their values.
+            stack_trace = "".join(traceback.format_tb(exc.__traceback__))
+            log_error(
+                logger,
+                "Unhandled request error.",
+                source=source,
+                exception_type=exception_type,
+                stack_trace=stack_trace,
+                path=route_path,
+                method=method,
+                status_code=500,
+            )
+            client = scope.get("client")
+            ip_address = client[0] if client else None
+
+            try:
+                async with get_session_factory()() as db:
+                    record_system_log(
+                        db,
+                        level="error",
+                        event="request.unhandled_exception",
+                        message=f"Unhandled {exception_type}.",
+                        path=route_path,
+                        method=method or None,
+                        status_code=500,
+                        ip_address=ip_address or None,
+                        details={
+                            "exception_type": exception_type,
+                            "source": source,
+                        },
+                        stack_trace=stack_trace,
+                    )
+                    await db.commit()
+            except Exception as log_exc:
+                log_error(
+                    logger,
+                    "Failed to record system log.",
+                    exception_type=type(log_exc).__name__,
+                )
+            if response_started:
+                raise
+            await JSONResponse(
+                status_code=500,
+                content={"detail": "Internal Server Error"},
+            )(scope, receive, send)
+
+
+class ApiSecurityHeadersMiddleware:
+    """ASGI middleware setting default cache-control and security headers."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+
+        async def send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                # API responses are authenticated and tenant-scoped: they must
+                # never be stored by browsers or shared caches, while streaming
+                # endpoints opting into `Cache-Control: no-cache` stay intact.
+                if path.startswith("/api/") and "cache-control" not in headers:
+                    headers["Cache-Control"] = "no-store"
+                headers.setdefault("X-Content-Type-Options", "nosniff")
+                headers.setdefault("Referrer-Policy", "no-referrer")
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -46,6 +150,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.add_middleware(RequestBodyLimitMiddleware)
+    app.add_middleware(RecordUnhandledErrorsMiddleware)
 
     if settings.cors_origins:
         app.add_middleware(
@@ -57,67 +162,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             expose_headers=["X-Total-Count"],
         )
 
-    @app.middleware("http")
-    async def record_unhandled_errors(request: Request, call_next):
-        try:
-            return await call_next(request)
-        except Exception as exc:
-            route_path = getattr(request.scope.get("route"), "path", None) or "<unmatched>"
-            exception_type = exc.__class__.__name__
-            source = classify_error(exc)
-            # Exception messages (including SQL parameters) may repeat bearer
-            # URLs or submitted credentials. Retain frames without their values.
-            stack_trace = "".join(traceback.format_tb(exc.__traceback__))
-            log_error(
-                logger,
-                "Unhandled request error.",
-                source=source,
-                exception_type=exception_type,
-                stack_trace=stack_trace,
-                path=route_path,
-                method=request.method,
-                status_code=500,
-            )
-            ip_address = request.client.host if request.client else None
-
-            try:
-                async with get_session_factory()() as db:
-                    record_system_log(
-                        db,
-                        level="error",
-                        event="request.unhandled_exception",
-                        message=f"Unhandled {exception_type}.",
-                        path=route_path,
-                        method=request.method,
-                        status_code=500,
-                        ip_address=ip_address or None,
-                        details={
-                            "exception_type": exception_type,
-                            "source": source,
-                        },
-                        stack_trace=stack_trace,
-                    )
-                    await db.commit()
-            except Exception as log_exc:
-                log_error(logger, "Failed to record system log.", exception_type=type(log_exc).__name__)
-            return JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
-
-    @app.middleware("http")
-    async def prevent_api_caching(request: Request, call_next):
-        # API responses are authenticated and tenant-scoped: they must never
-        # be stored by browsers or shared caches (RFC 9111 heuristic caching
-        # would otherwise apply to GET responses without Cache-Control).
-        # Endpoints that opt into their own policy (e.g. the agent NDJSON
-        # stream sets `Cache-Control: no-cache`) are left untouched.
-        response = await call_next(request)
-        if (
-            request.url.path.startswith("/api/")
-            and "cache-control" not in response.headers
-        ):
-            response.headers["Cache-Control"] = "no-store"
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
-        return response
+    app.add_middleware(ApiSecurityHeadersMiddleware)
 
     @app.get("/health")
     async def health() -> dict[str, str]:

@@ -204,8 +204,10 @@ def require_manages_team_admins(can_manage: bool) -> None:
 async def ensure_not_last_team_admin(
     db: AsyncSession,
     membership: TeamMembership,
+    *,
+    user_is_active: bool = True,
 ) -> None:
-    if membership.role != "admin":
+    if membership.role != "admin" or not user_is_active:
         return
     if await team_repository.count_team_admins(db, membership.team_id) <= 1:
         raise HTTPException(
@@ -218,6 +220,8 @@ async def ensure_member_is_not_last_team_admin(
     db: AsyncSession,
     workspace_id: str,
     user_id: str,
+    *,
+    user_is_active: bool = True,
 ) -> None:
     """Removing a workspace member must not strand one of its teams.
 
@@ -225,12 +229,14 @@ async def ensure_member_is_not_last_team_admin(
     memberships through a different path than the team routes, so the
     last-team-admin invariant has to be re-checked here as well.
     """
+    if not user_is_active:
+        return
     for membership in await team_repository.list_team_admin_memberships_for_user(
         db,
         workspace_id,
         user_id,
     ):
-        await ensure_not_last_team_admin(db, membership)
+        await ensure_not_last_team_admin(db, membership, user_is_active=True)
 
 
 async def list_team_members(
@@ -314,6 +320,7 @@ async def update_team_member_role(
     actor: User,
 ) -> TeamMemberResponse:
     validate_team_member_role(role)
+    await team_repository.lock_team(db, team.id)
     membership = await team_repository.get_team_membership(db, team.id, user_id)
     if membership is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Team member not found.")
@@ -321,8 +328,6 @@ async def update_team_member_role(
         require_manages_team_admins(
             await actor_manages_team_admins(db, team.workspace_id, actor),
         )
-    if role != "admin":
-        await ensure_not_last_team_admin(db, membership)
     user = await team_repository.get_active_workspace_user(
         db,
         team.workspace_id,
@@ -337,6 +342,8 @@ async def update_team_member_role(
             status.HTTP_403_FORBIDDEN,
             "Workspace admin required to manage system administrators in teams.",
         )
+    if role != "admin":
+        await ensure_not_last_team_admin(db, membership, user_is_active=user.is_active)
 
     previous_role = membership.role
     membership.role = role
@@ -361,6 +368,7 @@ async def remove_team_member(
     user_id: str,
     actor: User,
 ) -> None:
+    await team_repository.lock_team(db, team.id)
     user = await team_repository.get_active_workspace_user(
         db,
         team.workspace_id,
@@ -373,7 +381,16 @@ async def remove_team_member(
         require_manages_team_admins(
             await actor_manages_team_admins(db, team.workspace_id, actor),
         )
-    await ensure_not_last_team_admin(db, membership)
+    if user is not None and user.is_global_admin and not await actor_manages_team_admins(
+        db, team.workspace_id, actor
+    ):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Workspace admin required to manage system administrators in teams.",
+        )
+    await ensure_not_last_team_admin(
+        db, membership, user_is_active=user is not None and user.is_active
+    )
     await team_repository.delete_team_membership(
         db,
         team.id,

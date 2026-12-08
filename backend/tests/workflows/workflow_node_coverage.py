@@ -859,6 +859,41 @@ def test_nodes_llm_tool_call_and_loop_branches() -> None:
             else:
                 raise AssertionError("Invalid model Tool call was accepted.")
 
+        skill_node = _node(
+            "llm",
+            {
+                "prompt": "use skill",
+                "skills": [{"skill_id": "skill-1", "version_id": "v1"}],
+            },
+        )
+        skill_tool = SimpleNamespace(name="load_skill", ainvoke=AsyncMock())
+        fake_registry = SimpleNamespace(
+            tools=[skill_tool],
+            skills={"skill-1": SimpleNamespace(id="skill-1", name="demo", description="d")},
+            snapshot=lambda: {},
+            restore=lambda _state: None,
+        )
+        skill_model = _FakeLlmModel([_FakeLlmMessage("skill-done")])
+        with (
+            patch(
+                "app.application.workflows.nodes.executor.workflow_skill_catalog",
+                return_value=fake_registry,
+            ),
+            patch(
+                "app.application.workflows.nodes.executor.skill_execution_context",
+                return_value="use load_skill",
+            ),
+            patch(
+                "app.application.workflows.nodes.executor.build_chat_model",
+                return_value=skill_model,
+            ),
+        ):
+            skill_result = await execute_workflow_node(
+                _node_scope(), skill_node, _context()
+            )
+        assert skill_result.outputs == {"text": "skill-done"}
+        assert skill_model.bound_tools == [skill_tool]
+
         unavailable = _FakeLlmModel(
             [
                 _FakeLlmMessage(

@@ -659,7 +659,7 @@ async def execute_workflow_node(
             await scope.output_delta(node.id, delta)
 
         on_delta = emit_output_delta if parsed.is_result and scope.output_delta else None
-        if tools:
+        if tools or registry:
             content, usage, reasoning = await _model_tool_loop(
                 scope,
                 node,

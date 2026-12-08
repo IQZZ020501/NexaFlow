@@ -283,6 +283,7 @@ async def change_current_password(
     Returns:
         Response: An HTTP 204 response with the replacement refresh-token cookie.
     """
+    await _enforce_auth_ip_limit(request, settings, "change-password", 20)
     refresh_token = await change_password(
         db,
         user,

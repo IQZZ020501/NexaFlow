@@ -2,8 +2,44 @@
 // backend. Set NEXT_PUBLIC_API_BASE_URL to point at the API for split hosting.
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? ""
 
-export type RequestOptions = RequestInit & {
-  token?: string
+export type AccessToken = string | (() => string)
+
+export type RequestOptions = RequestInit & { token?: AccessToken }
+
+type ApiSession = {
+  getToken: () => string
+  refresh: () => Promise<void>
+}
+
+let apiSession: ApiSession | undefined
+
+/** Registers the browser session and shares one refresh with all its callers. */
+export function bindApiSession(
+  getToken: () => string,
+  renew: (signal: AbortSignal) => Promise<void>
+) {
+  const controller = new AbortController()
+  let pending: Promise<void> | undefined
+  const session: ApiSession = {
+    getToken,
+    refresh: () =>
+      (pending ??= Promise.resolve()
+        .then(() => {
+          controller.signal.throwIfAborted()
+          return renew(controller.signal)
+        })
+        .finally(() => {
+          pending = undefined
+        })),
+  }
+  apiSession = session
+  return {
+    refresh: session.refresh,
+    dispose() {
+      if (apiSession === session) apiSession = undefined
+      controller.abort()
+    },
+  }
 }
 
 export type ApiValidationIssue = { loc: Array<string | number>; msg: string }
@@ -56,6 +92,59 @@ function responseError(status: number, payload: unknown, fallback: string) {
  */
 export function apiUrl(path: string) {
   return `${API_BASE_URL}${path}`
+}
+
+/** Reads the credential at dispatch and retries a session 401 at most once. */
+export async function fetchApi(path: string, options: RequestOptions = {}) {
+  const { token, ...init } = options
+  const accessToken = typeof token === "function" ? token() : token
+  const headers = new Headers(init.headers)
+  const session = apiSession
+  const sessionCredential =
+    typeof token === "function"
+      ? token === session?.getToken
+      : accessToken === session?.getToken()
+  const requestUrl = apiUrl(path)
+  const send = (bearer?: string) => {
+    const requestHeaders = new Headers(headers)
+    if (bearer) requestHeaders.set("Authorization", `Bearer ${bearer}`)
+    return fetch(requestUrl, {
+      ...init,
+      credentials: init.credentials ?? "include",
+      headers: requestHeaders,
+    })
+  }
+  // A reader retained by an old view must not fall back to cookie-only access.
+  if (typeof token === "function" && !accessToken) {
+    throw new ApiError(401, "Authentication required.")
+  }
+  const response = await send(accessToken)
+  if (
+    response.status !== 401 ||
+    !accessToken ||
+    !session ||
+    apiSession !== session ||
+    !sessionCredential ||
+    init.body instanceof ReadableStream ||
+    init.signal?.aborted
+  ) {
+    return response
+  }
+
+  // A concurrent request may have completed the refresh before this 401 arrived.
+  if (session.getToken() === accessToken) {
+    try {
+      await session.refresh()
+    } catch {
+      init.signal?.throwIfAborted()
+      return response
+    }
+  }
+  init.signal?.throwIfAborted()
+  const refreshedToken = session.getToken()
+  if (apiSession !== session || !refreshedToken) return response
+  void response.body?.cancel().catch(() => undefined)
+  return send(refreshedToken)
 }
 
 /**
@@ -129,15 +218,7 @@ export async function request<T>(path: string, options: RequestOptions = {}) {
     headers.set("Content-Type", "application/json")
   }
 
-  if (options.token) {
-    headers.set("Authorization", `Bearer ${options.token}`)
-  }
-
-  const response = await fetch(apiUrl(path), {
-    ...options,
-    credentials: options.credentials ?? "include",
-    headers,
-  })
+  const response = await fetchApi(path, { ...options, headers })
 
   if (response.status === 204) {
     if (!response.ok) {
@@ -163,13 +244,7 @@ export async function request<T>(path: string, options: RequestOptions = {}) {
 }
 
 export async function requestPage<T>(path: string, options: RequestOptions = {}) {
-  const response = await fetch(apiUrl(path), {
-    ...options,
-    credentials: options.credentials ?? "include",
-    headers: options.token
-      ? new Headers({ ...Object.fromEntries(new Headers(options.headers)), Authorization: `Bearer ${options.token}` })
-      : options.headers,
-  })
+  const response = await fetchApi(path, options)
   if (!response.ok) {
     const text = await response.text()
     let payload: unknown = text
@@ -194,15 +269,7 @@ export async function requestBlob(
   path: string,
   options: RequestOptions = {},
 ) {
-  const headers = new Headers(options.headers)
-  if (options.token) {
-    headers.set("Authorization", `Bearer ${options.token}`)
-  }
-  const response = await fetch(apiUrl(path), {
-    ...options,
-    credentials: options.credentials ?? "include",
-    headers,
-  })
+  const response = await fetchApi(path, options)
   if (!response.ok) {
     const text = await response.text()
     let payload: unknown = text
@@ -230,15 +297,7 @@ export async function requestText(
   path: string,
   options: RequestOptions = {},
 ) {
-  const headers = new Headers(options.headers)
-  if (options.token) {
-    headers.set("Authorization", `Bearer ${options.token}`)
-  }
-  const response = await fetch(apiUrl(path), {
-    ...options,
-    credentials: options.credentials ?? "include",
-    headers,
-  })
+  const response = await fetchApi(path, options)
   if (!response.ok) {
     const text = await response.text()
     let payload: unknown = text

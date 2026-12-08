@@ -45,8 +45,15 @@ export function makeSession(overrides: Record<string, unknown> = {}) {
     user,
     memberships: [{ workspace_id: "ws-1", role: "admin" }],
   }
-  return {
+  const session = {
     token: "test-token",
+    getToken: (): string => session.token ?? "",
+    get isAuthenticated(): boolean {
+      return Boolean(this.token)
+    },
+    set isAuthenticated(value: boolean) {
+      if (!value) this.token = ""
+    },
     me,
     workspaces: [workspace],
     teams: [] as Team[],
@@ -56,14 +63,14 @@ export function makeSession(overrides: Record<string, unknown> = {}) {
     isSessionRestored: true,
     isTeamsLoading: false,
     sessionError: null,
-    notification: null,
     currentWorkspace: workspace,
     workspaceOptions: [workspace],
     passwordDialogOpen: false,
     login: () => undefined,
     logout: () => undefined,
-    notify: () => undefined,
+    notification: null,
     dismissNotification: () => undefined,
+    notify: () => undefined,
     openPasswordDialog: () => undefined,
     closePasswordDialog: () => undefined,
     selectWorkspace: () => undefined,
@@ -79,6 +86,7 @@ export function makeSession(overrides: Record<string, unknown> = {}) {
     passwordChanged: async () => undefined,
     ...overrides,
   }
+  return session
 }
 
 export function mockUseSession(session = makeSession()) {

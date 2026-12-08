@@ -775,6 +775,21 @@ def main() -> None:
         events = asyncio.run(get_system_log_events())
         assert "auth.login_failed" in events
 
+        with patch(
+            "app.api.v1.identity.auth.enforce_auth_ip_rate_limit",
+            new=AsyncMock(side_effect=agent_rate_limit.AuthRateLimitExceeded(15)),
+        ):
+            limited_pw = client.post(
+                "/api/v1/auth/change-password",
+                headers=auth_headers(admin_token),
+                json={
+                    "current_password": ADMIN_PASSWORD,
+                    "new_password": "Another@12345.",
+                },
+            )
+            assert limited_pw.status_code == 429, limited_pw.text
+            assert limited_pw.headers.get("retry-after") == "15"
+
 
 if __name__ == "__main__":
     main()

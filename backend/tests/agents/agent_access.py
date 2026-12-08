@@ -22,8 +22,9 @@ from threading import Thread
 from types import SimpleNamespace
 
 from fastapi import HTTPException
-from sqlalchemy import delete, select, update
+from sqlalchemy import JSON, delete, literal, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 # Must be the first app-adjacent import: sets test env before app modules load.
 from tests.support import (
@@ -66,6 +67,7 @@ from app.domain.agents.models import (
 )
 from app.entities.defaults import utc_now
 from app.infra.db.repositories.agents import repository as agent_repository
+from app.infra.db.repositories.analytics.expressions import usage_count
 from app.infra.db.repositories.identity import users as user_repository
 from app.infra.db.session import get_session_factory
 from app.infra.security import agent_rate_limit as rate_limit_module
@@ -702,13 +704,17 @@ async def assert_sanitize_external_agent_stream() -> None:
     assert error["run"]["error"] == "Agent run was cancelled."
 
 
-def assert_usage_total_tokens() -> None:
-    assert agent_access._usage_total_tokens(None) == 0
-    assert agent_access._usage_total_tokens({}) == 0
-    assert agent_access._usage_total_tokens({"total_tokens": 5}) == 5
-    assert agent_access._usage_total_tokens({"total_tokens": "x"}) == 0
-    assert agent_access._usage_total_tokens({"total_tokens": -1}) == 0
-    assert agent_access._usage_total_tokens({"total_tokens": 0}) == 0
+async def assert_usage_total_tokens(db: AsyncSession) -> None:
+    values = [None, {}, *({"total_tokens": item} for item in (5, "5", 5.0, -1, 0, True))]
+    totals = await db.execute(
+        select(
+            *(
+                usage_count(db, literal(value, JSON), "total_tokens", monitoring=True)
+                for value in values
+            )
+        )
+    )
+    assert tuple(totals.one()) == (0, 0, 5, 0, 0, 0, 0, 1)
 
 
 async def assert_rate_limit_module() -> None:
@@ -802,6 +808,7 @@ async def assert_direct_access_units(
 ) -> None:
     settings = test_settings()
     async with get_session_factory()() as db:
+        await assert_usage_total_tokens(db)
         actor = await user_repository.get_active_user_by_username(db, "admin")
         assert actor is not None
         agent = await agent_repository.get_agent_by_id(db, agent_id)
@@ -1194,7 +1201,7 @@ async def assert_direct_access_units(
                 await agent_repository.save_agent(db, locked_agent)
                 await db.commit()
             direct_run_response = await agent_access.create_external_agent_run(
-                db, live_context, "public", "direct-consumer", "Direct question",
+                db, live_context, "public", actor.id, "Direct question",
                 settings,
             )
             assert direct_run_response.id
@@ -1202,7 +1209,7 @@ async def assert_direct_access_units(
 
             # --- get_external_agent_run: success (815-816, 823) + wrong consumer (822) ---
             run = await agent_access.get_external_agent_run(
-                db, agent_id, direct_run_id, "public", "direct-consumer"
+                db, agent_id, direct_run_id, "public", actor.id
             )
             assert run.id == direct_run_id
             await _expect_http(
@@ -1314,14 +1321,14 @@ async def assert_direct_access_units(
 
         # --- list_external_agent_runs (873-882) ---
         listed_runs = await agent_access.list_external_agent_runs(
-            db, agent_id, "public", "direct-consumer", 10, 0
+            db, agent_id, "public", actor.id, 10, 0
         )
         assert listed_runs.total >= 1
         assert listed_runs.items
 
         # --- list_public_agent_conversations (902-906) ---
         conversations = await agent_access.list_public_agent_conversations(
-            db, agent_id, "direct-consumer"
+            db, agent_id, actor.id
         )
         assert conversations.items
 
@@ -1680,9 +1687,6 @@ async def seed_runs_for_logs_and_monitoring(
         succeeded, _ = await agent_runs.prepare_agent_run(
             db, workspace_id, agent_id, "Monitor success", actor, "admin"
         )
-        failed, _ = await agent_runs.prepare_agent_run(
-            db, workspace_id, agent_id, "Monitor failure", actor, "admin"
-        )
         old, _ = await agent_runs.prepare_agent_run(
             db, workspace_id, agent_id, "Old console run", actor, "admin"
         )
@@ -1703,10 +1707,24 @@ async def seed_runs_for_logs_and_monitoring(
                 feedback_updated_at=utc_now(),
             )
         )
+        failed, _ = await agent_runs.prepare_agent_run(
+            db,
+            workspace_id,
+            agent_id,
+            "Monitor failure",
+            actor,
+            "admin",
+            conversation_id=succeeded.conversation_id,
+        )
         await db.execute(
             update(AgentRunState)
             .where(AgentRunState.run_id == failed.id)
             .values(status="failed", model_usage={"total_tokens": 7})
+        )
+        await db.execute(
+            update(AgentRunOrm)
+            .where(AgentRunOrm.id == failed.id)
+            .values(created_at=utc_now() - timedelta(days=1))
         )
         await db.execute(
             update(AgentRunOrm)
@@ -2247,10 +2265,15 @@ def assert_http_external_access() -> None:
             )
             assert monitoring.status_code == 200, monitoring.text
             summary = monitoring.json()["summary"]
+            daily = monitoring.json()["daily"]
             assert summary["succeeded"] >= 1
             assert summary["failed"] >= 1
-            assert summary["total_tokens"] >= 100
-            assert len(monitoring.json()["daily"]) == 7
+            assert summary["total_tokens"] >= 127
+            assert len(daily) == 7
+            assert daily[-2]["failed"] == 1
+            assert summary["runs"] == sum(day["runs"] for day in daily)
+            assert summary["active_users"] < sum(day["active_users"] for day in daily)
+            assert summary["conversations"] < sum(day["conversations"] for day in daily)
 
             # ---- unpublish → 404 for public + api; republish ----
             unpublished = client.patch(
@@ -2345,7 +2368,6 @@ def main() -> None:
     assert_external_progress_events()
     assert_external_run_to_response()
     asyncio.run(assert_sanitize_external_agent_stream())
-    assert_usage_total_tokens()
     asyncio.run(assert_rate_limit_module())
     assert_http_external_access()
     print("OK: agent_access coverage suite passed")

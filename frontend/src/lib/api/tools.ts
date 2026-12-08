@@ -1,4 +1,4 @@
-import { listQuery, request } from "@/lib/api-client"
+import { listQuery, request, type AccessToken } from "@/lib/api-client"
 import type { User } from "@/lib/api/auth"
 import type { McpOAuthConfiguration } from "@/lib/api/mcp"
 
@@ -124,7 +124,7 @@ function toolSourcesPath(workspaceId: string, suffix = "") {
  * @returns The requested page of tool summaries.
  */
 export function listTools(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   options: { limit?: number; offset?: number } = {}
 ) {
@@ -141,7 +141,7 @@ const TOOL_PAGE_SIZE = 200
  *
  * @returns The complete list of tools in the workspace
  */
-export async function listAllTools(token: string, workspaceId: string) {
+export async function listAllTools(token: AccessToken, workspaceId: string) {
   const tools: ToolSummary[] = []
   let offset = 0
 
@@ -164,7 +164,7 @@ export async function listAllTools(token: string, workspaceId: string) {
  * @param toolId - The identifier of the tool to retrieve
  * @returns The tool details
  */
-export function getTool(token: string, workspaceId: string, toolId: string) {
+export function getTool(token: AccessToken, workspaceId: string, toolId: string) {
   return request<ToolDetail>(toolsPath(workspaceId, `/${toolId}`), { token })
 }
 
@@ -177,7 +177,7 @@ export function getTool(token: string, workspaceId: string, toolId: string) {
  * @returns The matching tool source details.
  */
 export function listToolSources(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   options: { limit?: number; offset?: number } = {}
 ) {
@@ -192,7 +192,7 @@ export function listToolSources(
  *
  * @returns The complete list of tool source details.
  */
-export async function listAllToolSources(token: string, workspaceId: string) {
+export async function listAllToolSources(token: AccessToken, workspaceId: string) {
   const sources: ToolSourceDetail[] = []
   let offset = 0
 
@@ -214,7 +214,7 @@ export async function listAllToolSources(token: string, workspaceId: string) {
  * @returns Details of the created MCP tool source.
  */
 export function createMcpSource(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   payload: McpSourceCreatePayload
 ) {
@@ -232,7 +232,7 @@ export function createMcpSource(
  * @returns The refreshed tool source details
  */
 export function refreshToolSource(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   sourceId: string
 ) {
@@ -250,7 +250,7 @@ export function refreshToolSource(
  * @returns The updated tool source details
  */
 export function setToolSourceEnabled(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   sourceId: string,
   enabled: boolean
@@ -272,7 +272,7 @@ export function setToolSourceEnabled(
  * @param sourceId - Identifier of the tool source to delete
  */
 export function deleteToolSource(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   sourceId: string
 ) {
@@ -290,7 +290,7 @@ export function deleteToolSource(
  * @returns The tool's user permissions
  */
 export function listToolPermissions(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   toolId: string,
   options: { limit?: number; offset?: number } = {}
@@ -308,7 +308,7 @@ export function listToolPermissions(
  * @returns The complete list of user permissions for the tool
  */
 export async function listAllToolPermissions(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   toolId: string
 ) {
@@ -333,7 +333,7 @@ export async function listAllToolPermissions(
  * @returns The assigned tool permission
  */
 export function setToolPermission(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   toolId: string,
   userId: string,
@@ -355,7 +355,7 @@ export function setToolPermission(
  * @param userId - The user whose tool permission is removed
  */
 export function revokeToolPermission(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   toolId: string,
   userId: string

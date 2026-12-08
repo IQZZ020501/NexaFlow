@@ -175,7 +175,7 @@ export function SystemGovernancePage({ section }: Props) {
     }
   }, [canAccess, canManageWorkspace, router, section, session.me])
 
-  if (!session.me || !session.token || !canAccess) return null
+  if (!session.me || !session.isAuthenticated || !canAccess) return null
   if (
     (section === "operations" ||
       section === "email" ||
@@ -298,6 +298,7 @@ function SystemGovernanceNav({
 function useGovernanceContext() {
   const { t } = useLanguage()
   const session = useSession()
+  const token = session.isAuthenticated ? session.getToken : null
   const activeWorkspaces = session.workspaces.filter(
     (workspace) => workspace.status === "active"
   )
@@ -326,6 +327,7 @@ function useGovernanceContext() {
   )
   return {
     session,
+    token,
     activeWorkspaces,
     manageableWorkspaces,
     selectedWorkspaceId,
@@ -349,7 +351,7 @@ const healthComponents = [
  */
 function OperationsPanel() {
   const { t, language } = useLanguage()
-  const { session, reportError } = useGovernanceContext()
+  const { token, reportError } = useGovernanceContext()
   const [health, setHealth] = React.useState<AdminHealth | null>(null)
   const [logs, setLogs] = React.useState<SystemLog[]>([])
   const [level, setLevel] = React.useState("")
@@ -364,10 +366,10 @@ function OperationsPanel() {
   const logsRequestRef = React.useRef(0)
   const loadHealth = React.useCallback(
     async (reportFailure: boolean) => {
-      if (!session.token) return
+      if (!token) return
       const requestId = ++healthRequestRef.current
       try {
-        const nextHealth = await getAdminHealth(session.token)
+        const nextHealth = await getAdminHealth(token)
         if (requestId === healthRequestRef.current) setHealth(nextHealth)
       } catch (error) {
         if (requestId !== healthRequestRef.current) return
@@ -375,15 +377,15 @@ function OperationsPanel() {
         if (reportFailure) reportError(error)
       }
     },
-    [reportError, session.token]
+    [reportError, token]
   )
 
   const loadLogs = React.useCallback(
     async (offset = logsOffset, pageSize = logsPageSize) => {
-      if (!session.token) return
+      if (!token) return
       const requestId = ++logsRequestRef.current
       try {
-        const page = await listSystemLogsPage(session.token, {
+        const page = await listSystemLogsPage(token, {
           limit: pageSize,
           offset,
           level: level || undefined,
@@ -399,7 +401,7 @@ function OperationsPanel() {
         reportError(error)
       }
     },
-    [event, level, logsOffset, logsPageSize, reportError, search, session.token]
+    [event, level, logsOffset, logsPageSize, reportError, search, token]
   )
 
   const load = React.useCallback(async () => {
@@ -432,8 +434,8 @@ function OperationsPanel() {
   }, [loadHealth])
 
   async function exportLogs() {
-    if (!session.token) return
-    const allLogs = await listAllSystemLogs(session.token, {
+    if (!token) return
+    const allLogs = await listAllSystemLogs(token, {
       level: level || undefined,
       event: event || undefined,
       search: search || undefined,
@@ -635,6 +637,7 @@ function GovernancePanel() {
   const { t, language } = useLanguage()
   const {
     session,
+    token,
     manageableWorkspaces,
     selectedWorkspaceId,
     selectedWorkspace,
@@ -665,14 +668,14 @@ function GovernancePanel() {
   const [loading, setLoading] = React.useState(false)
 
   const load = React.useCallback(async () => {
-    if (!session.token || !selectedWorkspaceId) return
+    if (!token || !selectedWorkspaceId) return
     setLoading(true)
     try {
       const [nextInventory, nextGovernance, nextInvitations] =
         await Promise.all([
-          getWorkspaceInventory(session.token, selectedWorkspaceId),
-          getWorkspaceGovernance(session.token, selectedWorkspaceId),
-          listWorkspaceInvitations(session.token, selectedWorkspaceId),
+          getWorkspaceInventory(token, selectedWorkspaceId),
+          getWorkspaceGovernance(token, selectedWorkspaceId),
+          listWorkspaceInvitations(token, selectedWorkspaceId),
         ])
       setInventory(nextInventory)
       setInvitations(nextInvitations)
@@ -687,7 +690,7 @@ function GovernancePanel() {
     } finally {
       setLoading(false)
     }
-  }, [reportError, selectedWorkspaceId, session.token])
+  }, [reportError, selectedWorkspaceId, token])
 
   React.useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -696,9 +699,9 @@ function GovernancePanel() {
 
   async function saveGovernance(event: React.FormEvent) {
     event.preventDefault()
-    if (!session.token || !selectedWorkspaceId) return
+    if (!token || !selectedWorkspaceId) return
     try {
-      await updateWorkspaceGovernance(session.token, selectedWorkspaceId, {
+      await updateWorkspaceGovernance(token, selectedWorkspaceId, {
         daily_run_limit: form.daily ? Number(form.daily) : null,
         monthly_token_limit: form.monthly ? Number(form.monthly) : null,
         alert_threshold_percent: Number(form.threshold),
@@ -713,10 +716,10 @@ function GovernancePanel() {
 
   async function createInvite(event: React.FormEvent) {
     event.preventDefault()
-    if (!session.token || !selectedWorkspaceId) return
+    if (!token || !selectedWorkspaceId) return
     try {
       const created = await createWorkspaceInvitation(
-        session.token,
+        token,
         selectedWorkspaceId,
         invite.kind === "generic"
           ? { kind: "generic", role: invite.role }
@@ -748,7 +751,7 @@ function GovernancePanel() {
   }
 
   async function revokeInvite(id: string) {
-    if (!session.token || !selectedWorkspaceId) return
+    if (!token || !selectedWorkspaceId) return
     if (
       !(await confirmAction({
         description: t("确认撤销邀请"),
@@ -758,7 +761,7 @@ function GovernancePanel() {
     )
       return
     try {
-      await revokeWorkspaceInvitation(session.token, selectedWorkspaceId, id)
+      await revokeWorkspaceInvitation(token, selectedWorkspaceId, id)
       setInvitations((current) =>
         current.map((item) =>
           item.id === id
@@ -773,7 +776,7 @@ function GovernancePanel() {
   }
 
   async function deleteInvite(id: string) {
-    if (!session.token || !selectedWorkspaceId) return
+    if (!token || !selectedWorkspaceId) return
     if (
       !(await confirmAction({
         description: t("确认删除邀请"),
@@ -783,7 +786,7 @@ function GovernancePanel() {
     )
       return
     try {
-      await deleteWorkspaceInvitation(session.token, selectedWorkspaceId, id)
+      await deleteWorkspaceInvitation(token, selectedWorkspaceId, id)
       setInvitations((current) => current.filter((item) => item.id !== id))
       setInviteResult((current) => (current?.id === id ? null : current))
       session.notify("success", t("邀请已删除"))
@@ -1134,7 +1137,7 @@ function GovernancePanel() {
  */
 function SecurityPanel() {
   const { t, language } = useLanguage()
-  const { session, reportError } = useGovernanceContext()
+  const { session, token, reportError } = useGovernanceContext()
   const [confirmAction, confirmDialog] = useConfirmDialog()
   const [sessions, setSessions] = React.useState<RefreshSession[]>([])
   const [users, setUsers] = React.useState<User[]>([])
@@ -1151,24 +1154,24 @@ function SecurityPanel() {
   const visibleSessions = sessions.slice((page - 1) * pageSize, page * pageSize)
 
   const load = React.useCallback(async () => {
-    if (!session.token) return
+    if (!token) return
     setLoading(true)
     try {
       setPage(1)
       if (isGlobal) {
         const [nextUsers, nextSessions] = await Promise.all([
-          listUsers(session.token),
-          listUserSessions(session.token, targetUserId || currentUserId),
+          listUsers(token),
+          listUserSessions(token, targetUserId || currentUserId),
         ])
         setUsers(nextUsers)
         setSessions(nextSessions)
-      } else setSessions(await listSessions(session.token))
+      } else setSessions(await listSessions(token))
     } catch (error) {
       reportError(error)
     } finally {
       setLoading(false)
     }
-  }, [currentUserId, isGlobal, reportError, session.token, targetUserId])
+  }, [currentUserId, isGlobal, reportError, token, targetUserId])
 
   React.useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -1176,7 +1179,7 @@ function SecurityPanel() {
   }, [load])
 
   async function revoke(item: RefreshSession) {
-    if (!session.token) return
+    if (!token) return
     if (
       !(await confirmAction({
         description: t("确认撤销会话"),
@@ -1187,8 +1190,8 @@ function SecurityPanel() {
       return
     try {
       if (isGlobal && targetUserId !== session.me?.user.id)
-        await revokeUserSession(session.token, targetUserId, item.id)
-      else await revokeSession(session.token, item.id)
+        await revokeUserSession(token, targetUserId, item.id)
+      else await revokeSession(token, item.id)
       setSessions((current) =>
         current.filter((candidate) => candidate.id !== item.id)
       )
@@ -1202,7 +1205,7 @@ function SecurityPanel() {
     Boolean(isGlobal) && targetUserId !== session.me?.user.id
 
   async function revokeAll() {
-    if (!session.token) return
+    if (!token) return
     if (
       !(await confirmAction({
         description: revokesAnotherUser
@@ -1215,8 +1218,8 @@ function SecurityPanel() {
       return
     try {
       if (revokesAnotherUser)
-        await revokeAllUserSessions(session.token, targetUserId)
-      else await revokeOtherSessions(session.token)
+        await revokeAllUserSessions(token, targetUserId)
+      else await revokeOtherSessions(token)
       await load()
       session.notify(
         "success",

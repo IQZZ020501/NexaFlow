@@ -1,4 +1,4 @@
-import { apiUrl, request, requestPage, type ApiError } from "@/lib/api-client"
+import { ApiError, fetchApi, request, requestPage, type AccessToken } from "@/lib/api-client"
 
 export type MessageSeverity = "info" | "warning" | "critical"
 export type NotificationEventType =
@@ -78,7 +78,7 @@ function workspaceQuery(workspaceId: string | null) {
 }
 
 export function listMessages(
-  token: string,
+  token: AccessToken,
   workspaceId: string | null,
   options: { limit?: number; offset?: number } = {}
 ) {
@@ -93,7 +93,7 @@ export function listMessages(
 }
 
 export function getUnreadMessageCount(
-  token: string,
+  token: AccessToken,
   workspaceId: string | null
 ) {
   return request<MessageUnreadSummary>(
@@ -103,7 +103,7 @@ export function getUnreadMessageCount(
 }
 
 export function markMessageRead(
-  token: string,
+  token: AccessToken,
   messageId: string,
   workspaceId: string | null
 ) {
@@ -113,7 +113,7 @@ export function markMessageRead(
   )
 }
 
-export function markAllMessagesRead(token: string, workspaceId: string | null) {
+export function markAllMessagesRead(token: AccessToken, workspaceId: string | null) {
   return request<void>(
     `/api/v1/messages/read-all${workspaceQuery(workspaceId)}`,
     {
@@ -143,15 +143,15 @@ function waitForReconnect(delayMs: number, signal: AbortSignal) {
       reject(signal.reason ?? new DOMException("Aborted", "AbortError"))
       return
     }
-    const timer = window.setTimeout(resolve, delayMs)
-    signal.addEventListener(
-      "abort",
-      () => {
-        window.clearTimeout(timer)
-        reject(signal.reason ?? new DOMException("Aborted", "AbortError"))
-      },
-      { once: true }
-    )
+    const onAbort = () => {
+      window.clearTimeout(timer)
+      reject(signal.reason ?? new DOMException("Aborted", "AbortError"))
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener("abort", onAbort)
+      resolve()
+    }, delayMs)
+    signal.addEventListener("abort", onAbort, { once: true })
   })
 }
 
@@ -186,7 +186,14 @@ async function consumeMessageStream(
       eventId = ""
       return
     }
-    const event = JSON.parse(raw) as MessageStreamEvent
+    let event: MessageStreamEvent
+    try {
+      event = JSON.parse(raw) as MessageStreamEvent
+    } catch {
+      eventName = ""
+      eventId = ""
+      return
+    }
     if (eventId.startsWith("global:")) {
       cursors.globalAfter = eventId.slice("global:".length)
     } else if (eventId.startsWith("workspace:")) {
@@ -199,7 +206,8 @@ async function consumeMessageStream(
     eventId = ""
   }
 
-  const consumeLine = (line: string) => {
+  const consumeLine = (rawLine: string) => {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine
     if (!line) {
       dispatch()
       return
@@ -209,21 +217,26 @@ async function consumeMessageStream(
     else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart())
   }
 
-  while (!signal.aborted) {
-    const { done, value } = await reader.read()
-    buffer += decoder.decode(value, { stream: !done })
-    const lines = buffer.split("\n")
-    buffer = lines.pop() ?? ""
-    lines.forEach(consumeLine)
-    if (done) break
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read()
+      buffer += decoder.decode(value, { stream: !done })
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      lines.forEach(consumeLine)
+      if (done) break
+    }
+    if (buffer) consumeLine(buffer)
+    dispatch()
+    return unavailable
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
-  if (buffer) consumeLine(buffer)
-  dispatch()
-  return unavailable
 }
 
 export async function observeMessageStream(
-  token: string,
+  token: AccessToken,
   workspaceId: string | null,
   signal: AbortSignal,
   onEvent: (event: MessageStreamEvent) => void,
@@ -238,30 +251,23 @@ export async function observeMessageStream(
 
   while (!signal.aborted) {
     try {
-      const response = await fetch(
-        apiUrl(
-          `/api/v1/messages/stream${streamQuery(
-            workspaceId,
-            cursors.globalAfter,
-            cursors.workspaceAfter,
-            cursors.notificationAfter
-          )}`
-        ),
+      const response = await fetchApi(
+        `/api/v1/messages/stream${streamQuery(
+          workspaceId,
+          cursors.globalAfter,
+          cursors.workspaceAfter,
+          cursors.notificationAfter
+        )}`,
         {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            Accept: "text/event-stream",
-          },
-          credentials: "include",
+          headers: { Accept: "text/event-stream" },
+          token,
           signal,
         }
       )
       if (!response.ok) {
         onConnectionChange?.(false)
         const message = `Message stream failed with status ${response.status}.`
-        const error = Object.assign(new Error(message), {
-          status: response.status,
-        }) as ApiError
+        const error = new ApiError(response.status, message)
         if (response.status < 500 && response.status !== 429) throw error
         await waitForReconnect(reconnectDelay, signal)
         reconnectDelay = Math.min(reconnectDelay * 2, 5000)

@@ -1,10 +1,8 @@
-"use client"
+import { redirect } from "next/navigation"
 
-import { redirect, useParams } from "next/navigation"
+import { SystemShell, type SystemTab } from "@/components/system/system-shell"
 
-import { SystemShell } from "@/components/system/system-shell"
-
-const SYSTEM_TABS = [
+const SYSTEM_TABS: readonly string[] = [
   "workspaces",
   "teams",
   "team-members",
@@ -12,20 +10,21 @@ const SYSTEM_TABS = [
   "users",
   "audit",
   "permissions",
-] as const
-
-export type SystemTab = (typeof SYSTEM_TABS)[number]
+]
 
 /**
  * Renders the system page for the requested tab.
  *
  * Invalid tab values redirect to the workspaces tab.
  */
-export default function SystemTabPage() {
-  const params = useParams<{ tab: string }>()
-  const tab = params.tab
+export default async function SystemTabPage({
+  params,
+}: {
+  params: Promise<{ tab: string }>
+}) {
+  const { tab } = await params
 
-  if (!SYSTEM_TABS.includes(tab as SystemTab)) {
+  if (!SYSTEM_TABS.includes(tab)) {
     redirect("/system/workspaces")
   }
 

@@ -1285,11 +1285,20 @@ async def _execute_claimed_agent_run(
         return RUN_FINISHED
     finally:
         if terminal:
-            try:
-                from app.ports.execution import close_execution_session
-                from app.ports.mcp import close_mcp_run_sessions
+            from app.ports.execution import close_execution_session
+            from app.ports.mcp import close_mcp_run_sessions
 
+            try:
                 await close_mcp_run_sessions(run.id)
+            except Exception as exc:
+                log_error(
+                    logger,
+                    "Failed to close Agent MCP session.",
+                    exc,
+                    agent_run_id=run.id,
+                    workspace_id=run.workspace_id,
+                )
+            try:
                 await close_execution_session(settings, run.workspace_id, run.id)
             except Exception as exc:
                 log_error(
@@ -1305,8 +1314,7 @@ async def _execute_claimed_agent_run(
 async def _current_run(run_id: str) -> AgentRun:
     async with get_session_factory()() as db:
         run = await agent_repository.get_agent_run_by_id(db, run_id)
-    if run is None:
-        raise AgentRunnerError("Agent run no longer exists.")
+    assert run is not None
     return run
 
 

@@ -3,7 +3,7 @@
 import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 from sqlalchemy import select
 from tests.support import activate_admin, auth_headers, create_active_user, test_client
@@ -147,7 +147,7 @@ def main():
             patch(
                 "app.domain.knowledge.tasks.batch.knowledge_base_repository.set_knowledge_base_embedding_model_id",
                 new=AsyncMock(),
-            ),
+            ) as set_pin,
             patch(
                 "app.api.v1.knowledge.routes.dispatch_knowledge_tasks", new=AsyncMock()
             ) as dispatch,
@@ -173,6 +173,8 @@ def main():
             assert response.status_code == 202, response.text
             assert response.json() == {"queued_count": 125}
             assert len(dispatch.await_args.args[0]) == 125
+            assert set_pin.await_count == 2
+            set_pin.assert_awaited_with(ANY, kb, "embedding-model")
             asyncio.run(assert_queued(125))
 
             # A second click skips every already-queued/running document.
@@ -231,6 +233,126 @@ def main():
             )
         assert publish.await_count == 2
         asyncio.run(assert_queued(126))
+
+        # Per-batch vector_id/status persistence prevents orphan vectors if a later batch fails.
+        from app.domain.knowledge.tasks import runner as task_runner
+        from app.entities.knowledge import (
+            CHUNK_INDEXED_STATUS,
+            CHUNK_PREVIEW_STATUS,
+            DOCUMENT_PARSED_STATUS,
+        )
+        from app.infra.db.repositories.identity import users as user_repository
+        from app.infra.db.repositories.knowledge import repository as kb_repository
+        from app.ports.llm import ModelProviderStatusError
+
+        async def verify_partial_batch_chunk_persistence() -> None:
+            async with get_session_factory()() as db:
+                kb_entity = await kb_repository.get_knowledge_base_by_id(db, other)
+                assert kb_entity is not None
+                actor_entity = await user_repository.get_user_by_id(db, actor)
+                assert actor_entity is not None
+                partial_doc = KnowledgeDocument(
+                    id="partial-doc",
+                    workspace_id=workspace,
+                    knowledge_base_id=other,
+                    filename="partial.md",
+                    size_bytes=20,
+                    storage_path="partial-doc",
+                    content_type="text/markdown",
+                    status=DOCUMENT_PARSED_STATUS,
+                    meta={},
+                    created_by_user_id=actor,
+                )
+                db.add(partial_doc)
+                await db.flush()
+                chunk_0 = KnowledgeDocumentChunk(
+                    id="partial-chunk-0",
+                    workspace_id=workspace,
+                    knowledge_base_id=other,
+                    document_id="partial-doc",
+                    content="Batch one provision.",
+                    char_count=20,
+                    token_count=4,
+                    chunk_index=0,
+                    status=CHUNK_PREVIEW_STATUS,
+                )
+                chunk_1 = KnowledgeDocumentChunk(
+                    id="partial-chunk-1",
+                    workspace_id=workspace,
+                    knowledge_base_id=other,
+                    document_id="partial-doc",
+                    content="Batch two provision.",
+                    char_count=20,
+                    token_count=4,
+                    chunk_index=1,
+                    status=CHUNK_PREVIEW_STATUS,
+                )
+                partial_task = KnowledgeTask(
+                    id="partial-task",
+                    workspace_id=workspace,
+                    knowledge_base_id=other,
+                    document_id="partial-doc",
+                    task_type="index",
+                    status="running",
+                    worker_task_id="worker-partial",
+                    created_by_user_id=actor,
+                )
+                db.add_all([chunk_0, chunk_1, partial_task])
+                await db.commit()
+
+            async with get_session_factory()() as db:
+                kb_entity = await kb_repository.get_knowledge_base_by_id(db, other)
+                doc_entity = await kb_repository.get_knowledge_document_by_id(
+                    db, "partial-doc"
+                )
+                task_entity = await kb_repository.get_knowledge_task_by_id(
+                    db, "partial-task"
+                )
+                actor_entity = await user_repository.get_user_by_id(db, actor)
+                assert kb_entity and doc_entity and task_entity and actor_entity
+                with (
+                    patch.object(
+                        task_runner,
+                        "resolve_embedding_model",
+                        AsyncMock(return_value=SimpleNamespace(id="embedding-model")),
+                    ),
+                    patch.object(
+                        task_runner.knowledge_base_repository,
+                        "set_knowledge_base_embedding_model_id",
+                        AsyncMock(),
+                    ),
+                    patch.object(task_runner, "EMBED_BATCH_SIZE", 1),
+                    patch.object(
+                        task_runner,
+                        "upsert_vectors",
+                        side_effect=[None, ModelProviderStatusError(500, "boom")],
+                    ),
+                ):
+                    try:
+                        await task_runner.run_index_task(
+                            db,
+                            task_entity,
+                            kb_entity,
+                            doc_entity,
+                            actor_entity,
+                            test_settings(),
+                            asyncio.Event(),
+                        )
+                    except ModelProviderStatusError:
+                        pass
+                    else:
+                        raise AssertionError("batch 2 error must propagate")
+
+            async with get_session_factory()() as db:
+                saved_0 = await db.get(KnowledgeDocumentChunk, "partial-chunk-0")
+                saved_1 = await db.get(KnowledgeDocumentChunk, "partial-chunk-1")
+                assert saved_0 is not None and saved_1 is not None
+                assert saved_0.status == CHUNK_INDEXED_STATUS
+                assert saved_0.vector_id == "partial-chunk-0"
+                assert saved_1.status == CHUNK_PREVIEW_STATUS
+                assert saved_1.vector_id is None
+
+        asyncio.run(verify_partial_batch_chunk_persistence())
     print("KNOWLEDGE_BATCH_INDEXING_OK")
 
 

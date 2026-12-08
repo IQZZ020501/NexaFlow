@@ -1,11 +1,15 @@
 from datetime import datetime
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.entities.audit.system_logs import SystemLog as SystemLogEntity
 from app.infra.db.mapping import to_entity
 from app.infra.observability.system_log import SystemLog
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _system_log_filter_clauses(
@@ -28,13 +32,13 @@ def _system_log_filter_clauses(
     if user_id:
         clauses.append(SystemLog.user_id == user_id)
     if search:
-        pattern = f"%{search}%"
+        pattern = f"%{_escape_like(search)}%"
         clauses.append(
             or_(
-                SystemLog.event.ilike(pattern),
-                SystemLog.message.ilike(pattern),
-                SystemLog.path.ilike(pattern),
-                SystemLog.username.ilike(pattern),
+                SystemLog.event.ilike(pattern, escape="\\"),
+                SystemLog.message.ilike(pattern, escape="\\"),
+                SystemLog.path.ilike(pattern, escape="\\"),
+                SystemLog.username.ilike(pattern, escape="\\"),
             )
         )
     if from_date:
@@ -118,3 +122,26 @@ async def count_system_logs(
         )
     )
     return int(await db.scalar(statement) or 0)
+
+
+async def delete_system_logs_before(
+    db: AsyncSession,
+    cutoff: datetime,
+    *,
+    batch_size: int = 1000,
+) -> int:
+    """Delete up to ``batch_size`` system logs strictly older than ``cutoff``."""
+    ids = list(
+        (
+            await db.scalars(
+                select(SystemLog.id)
+                .where(SystemLog.created_at < cutoff)
+                .order_by(SystemLog.created_at.asc(), SystemLog.id.asc())
+                .limit(batch_size)
+            )
+        ).all()
+    )
+    if not ids:
+        return 0
+    result = await db.execute(delete(SystemLog).where(SystemLog.id.in_(ids)))
+    return int(result.rowcount or len(ids))

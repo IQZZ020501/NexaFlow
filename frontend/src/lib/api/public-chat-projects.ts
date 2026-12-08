@@ -1,5 +1,5 @@
 import { agentUploadForm } from "@/lib/agent-upload"
-import { request } from "@/lib/api-client"
+import { request, type AccessToken } from "@/lib/api-client"
 
 export type ChatProject = {
   id: string
@@ -34,7 +34,7 @@ export function publicChatUrl(
 
 export function listChatProjects(
   agentId: string,
-  token: string,
+  token: AccessToken,
   signal?: AbortSignal
 ) {
   return request<{ items: ChatProject[] }>(path(agentId), { token, signal })
@@ -42,7 +42,7 @@ export function listChatProjects(
 
 export function createChatProject(
   agentId: string,
-  token: string,
+  token: AccessToken,
   name: string
 ) {
   return request<ChatProject>(path(agentId), {
@@ -54,7 +54,7 @@ export function createChatProject(
 
 export function updateChatProject(
   agentId: string,
-  token: string,
+  token: AccessToken,
   project: ChatProject
 ) {
   return request<ChatProject>(path(agentId, `/${project.id}`), {
@@ -70,7 +70,7 @@ export function updateChatProject(
 
 export function dissolveChatProject(
   agentId: string,
-  token: string,
+  token: AccessToken,
   projectId: string
 ) {
   return request<void>(path(agentId, `/${projectId}`), {
@@ -81,7 +81,7 @@ export function dissolveChatProject(
 
 export function createProjectConversation(
   agentId: string,
-  token: string,
+  token: AccessToken,
   projectId: string
 ) {
   return request<{ conversation_id: string; project_id: string }>(
@@ -92,7 +92,7 @@ export function createProjectConversation(
 
 export function moveChatConversation(
   agentId: string,
-  token: string,
+  token: AccessToken,
   conversationId: string,
   projectId: string | null
 ) {
@@ -104,7 +104,7 @@ export function moveChatConversation(
 
 export function listChatProjectFiles(
   agentId: string,
-  token: string,
+  token: AccessToken,
   projectId: string,
   signal?: AbortSignal
 ) {
@@ -116,7 +116,7 @@ export function listChatProjectFiles(
 
 export function uploadChatProjectFiles(
   agentId: string,
-  token: string,
+  token: AccessToken,
   projectId: string,
   files: File[]
 ) {
@@ -128,7 +128,7 @@ export function uploadChatProjectFiles(
 
 export function deleteChatProjectFile(
   agentId: string,
-  token: string,
+  token: AccessToken,
   projectId: string,
   fileId: string
 ) {

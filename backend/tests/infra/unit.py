@@ -309,6 +309,36 @@ def test_windows_event_loop_policy_is_selector_based() -> None:
         asyncio.set_event_loop_policy(original_policy)
 
 
+def test_recover_unified_agent_runs_passes_settings() -> None:
+    from unittest.mock import patch
+
+    from tests.support import settings as test_settings
+
+    from app.tasks.maintenance import jobs
+
+    runtime_settings = test_settings()
+    seen: list[object] = []
+
+    async def fake_reconcile(passed_settings=None):
+        seen.append(passed_settings)
+        return []
+
+    async def fake_list_recoverable(_passed_settings=None) -> list[str]:
+        return []
+
+    with (
+        patch.object(jobs, "reconcile_workflow_agent_children", fake_reconcile),
+        patch.object(
+            jobs,
+            "list_recoverable_unified_agent_run_ids",
+            fake_list_recoverable,
+        ),
+    ):
+        jobs._recover_unified_agent_runs(runtime_settings)
+
+    assert seen == [runtime_settings]
+
+
 def main() -> None:
     test_coverage_runner_times_out_suites()
     test_celery_worker_pool_is_fork_safe_without_prefork()
@@ -321,6 +351,7 @@ def main() -> None:
     test_worker_database_rejects_in_memory_sqlite()
     test_worker_execution_profile_matches_test_client()
     test_windows_event_loop_policy_is_selector_based()
+    test_recover_unified_agent_runs_passes_settings()
     print("INFRA_UNIT_OK")
 
 

@@ -27,28 +27,30 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
   const { t } = useLanguage()
   const router = useRouter()
   const {
-    token,
+    getToken,
+    isAuthenticated,
     me,
     isSessionLoading,
     isSessionRestored,
     sessionError,
     mustChangePassword,
-    notification,
     passwordDialogOpen,
     logout,
     notify,
-    dismissNotification,
     closePasswordDialog,
     passwordChanged,
+    notification,
+    dismissNotification,
   } = useSession()
+  const token = isAuthenticated ? getToken : null
 
   React.useEffect(() => {
-    if (isSessionRestored && !token) {
+    if (isSessionRestored && !isAuthenticated) {
       router.replace("/login")
     }
-  }, [token, isSessionRestored, router])
+  }, [isAuthenticated, isSessionRestored, router])
 
-  const loadingProgress = isSessionRestored && token ? 65 : 20
+  const loadingProgress = isSessionRestored && isAuthenticated ? 65 : 20
 
   if (!isSessionRestored || (isSessionLoading && !me)) {
     return (
@@ -83,10 +85,7 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
             </CardFooter>
           </Card>
         </main>
-        <OperationNotification
-          notification={notification}
-          onDismiss={dismissNotification}
-        />
+        <OperationNotification notification={notification} onDismiss={dismissNotification} />
       </>
     )
   }
@@ -94,10 +93,7 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
   return (
     <>
       {children}
-      <OperationNotification
-        notification={notification}
-        onDismiss={dismissNotification}
-      />
+      <OperationNotification notification={notification} onDismiss={dismissNotification} />
       <ChangePasswordDialog
         open={mustChangePassword || passwordDialogOpen}
         token={token}

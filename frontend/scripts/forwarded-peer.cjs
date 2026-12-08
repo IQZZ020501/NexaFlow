@@ -14,15 +14,22 @@ function canonicalAddress(value) {
 const trustedProxy = canonicalAddress(process.env.NEXAFLOW_TRUSTED_PROXY_IP)
 
 channel("http.server.request.start").subscribe(({ request, socket }) => {
+  delete request.headers["x-real-ip"]
+  delete request.headers.forwarded
   const peer = canonicalAddress(socket.remoteAddress)
+  const isTrusted = Boolean(peer && peer === trustedProxy)
   // An explicitly trusted ingress must overwrite X-Forwarded-For with a
   // single address. Ignore lists, duplicates and invalid values.
   const reported = canonicalAddress(request.headers["x-forwarded-for"])
   if (peer) {
     request.headers["x-forwarded-for"] =
-      trustedProxy === peer && reported ? reported : peer
+      isTrusted && reported ? reported : peer
   } else {
     delete request.headers["x-forwarded-for"]
+  }
+  const protocol = request.headers["x-forwarded-proto"]
+  if (!isTrusted || (protocol !== "https" && protocol !== "http")) {
+    request.headers["x-forwarded-proto"] = socket.encrypted ? "https" : "http"
   }
 })
 

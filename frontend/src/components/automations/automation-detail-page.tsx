@@ -24,7 +24,7 @@ import { useLanguage } from "@/contexts/language-provider"
 import { useOptionalMessageCenter } from "@/contexts/message-center-context"
 import { useSession } from "@/contexts/session-context"
 import { languageLocales } from "@/i18n"
-import { apiUrl } from "@/lib/api-client"
+import { fetchApi } from "@/lib/api-client"
 import {
   approveAutomationToolCall,
   cancelAutomationExecution,
@@ -68,7 +68,8 @@ function AutomationDetailContent({
   const params = useParams<{ id?: string }>()
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { token, selectedWorkspaceId, notify } = useSession()
+  const { getToken, isAuthenticated, selectedWorkspaceId, notify } = useSession()
+  const token = isAuthenticated ? getToken : null
   const { language, t } = useLanguage()
   const messageCenter = useOptionalMessageCenter()
   const [confirm, confirmDialog] = useConfirmDialog()
@@ -388,9 +389,7 @@ function AutomationDetailContent({
     if (!token || downloadingArtifactId) return
     setDownloadingArtifactId(artifact.artifact_id)
     try {
-      const response = await fetch(apiUrl(artifact.download_url), {
-        headers: { Authorization: `Bearer ${token}` },
-      })
+      const response = await fetchApi(artifact.download_url, { token })
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`)
       }

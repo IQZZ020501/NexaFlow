@@ -13,5 +13,6 @@ export default async function InvitationRoute({
   searchParams: Promise<{ mode?: string | string[] }>
 }) {
   const [{ token }, { mode }] = await Promise.all([params, searchParams])
-  return <InvitationPage token={token} generic={mode === "generic"} />
+  const firstMode = Array.isArray(mode) ? mode[0] : mode
+  return <InvitationPage token={token} generic={firstMode === "generic"} />
 }

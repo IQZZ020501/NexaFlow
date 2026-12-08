@@ -1,4 +1,4 @@
-import { request } from "@/lib/api-client"
+import { request, type AccessToken } from "@/lib/api-client"
 
 export type EnterpriseProvider = "feishu" | "dingtalk" | "wecom"
 
@@ -55,7 +55,7 @@ export function listPublicEnterpriseConnections(workspaceId?: string) {
   )
 }
 
-export function listEnterpriseConnections(token: string, workspaceId: string) {
+export function listEnterpriseConnections(token: AccessToken, workspaceId: string) {
   return request<EnterpriseConnection[]>(
     `/api/v1/admin/enterprise-identity/workspaces/${workspaceId}/connections`,
     { token }
@@ -63,7 +63,7 @@ export function listEnterpriseConnections(token: string, workspaceId: string) {
 }
 
 export function saveEnterpriseConnection(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   provider: EnterpriseProvider,
   payload: {
@@ -81,7 +81,7 @@ export function saveEnterpriseConnection(
   )
 }
 
-export function listEnterpriseIdentities(token: string, workspaceId: string) {
+export function listEnterpriseIdentities(token: AccessToken, workspaceId: string) {
   return request<EnterpriseIdentity[]>(
     `/api/v1/admin/enterprise-identity/workspaces/${workspaceId}/identities`,
     { token }
@@ -89,7 +89,7 @@ export function listEnterpriseIdentities(token: string, workspaceId: string) {
 }
 
 export function bindEnterpriseIdentity(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   identityId: string,
   userId: string | null

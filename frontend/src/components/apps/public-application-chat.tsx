@@ -35,8 +35,9 @@ export function PublicApplicationChat({
 }) {
   const router = useRouter()
   const { t } = useLanguage()
-  const { token, isSessionRestored, notification, dismissNotification } =
+  const { getToken, isAuthenticated, isSessionRestored, notification, dismissNotification } =
     useSession()
+  const token = isAuthenticated ? getToken : null
   const requestKey = `${applicationId}:${initialProjectId ?? ""}`
   const [attempt, setAttempt] = React.useState(0)
   const [resolution, setResolution] = React.useState<{
@@ -109,10 +110,7 @@ export function PublicApplicationChat({
           initialProjectId={initialProjectId}
           initialProfile={agentProfile}
         />
-        <OperationNotification
-          notification={notification}
-          onDismiss={dismissNotification}
-        />
+        <OperationNotification notification={notification} onDismiss={dismissNotification} />
       </>
     )
   }
@@ -123,10 +121,7 @@ export function PublicApplicationChat({
           workflowId={applicationId}
           initialConversationId={initialConversationId}
         />
-        <OperationNotification
-          notification={notification}
-          onDismiss={dismissNotification}
-        />
+        <OperationNotification notification={notification} onDismiss={dismissNotification} />
       </>
     )
   }

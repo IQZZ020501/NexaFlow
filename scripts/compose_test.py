@@ -78,18 +78,10 @@ class ComposeTests(unittest.TestCase):
                 )
 
         api = services["api"]
-        self.assertEqual(
-            api["command"],
-            [
-                "uvicorn",
-                "app.main:app",
-                "--host",
-                "0.0.0.0",
-                "--port",
-                "8000",
-                "--timeout-graceful-shutdown",
-                "8",
-            ],
+        self.assertIn(
+            "exec uvicorn app.main:app --host 0.0.0.0 --port 8000 "
+            "--timeout-graceful-shutdown 8",
+            api["command"][-1],
         )
         api_health = " ".join(api["healthcheck"]["test"])
         self.assertIn("http://127.0.0.1:8000/health", api_health)
@@ -165,6 +157,18 @@ class ComposeTests(unittest.TestCase):
             "DATABASE_URL",
         ):
             self.assertNotIn(secret, env)
+
+    def test_api_trusts_exact_frontend_peer_when_sanitizer_is_available(self) -> None:
+        services = self.config["services"]
+        api = services["api"]
+        frontend = services["frontend"]
+        self.assertEqual(api["image"], frontend["image"])
+        self.assertEqual(set(api["networks"]), {"default", "frontend-api"})
+        self.assertEqual(set(frontend["networks"]), {"frontend-api"})
+        peer = frontend["networks"]["frontend-api"]["ipv4_address"]
+        self.assertEqual(api["environment"]["FORWARDED_ALLOW_IPS"], peer)
+        self.assertIn("if [ ! -f /opt/frontend/forwarded-peer.cjs ];", api["command"][-1])
+        self.assertIn("export FORWARDED_ALLOW_IPS=127.0.0.1", api["command"][-1])
 
     def test_services_use_china_standard_time(self) -> None:
         for name in (

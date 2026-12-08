@@ -1,3 +1,4 @@
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import {
   AlertCircleIcon,
@@ -146,7 +147,7 @@ export function KnowledgeUploadFlow({
   onDone,
   onNotify,
 }: {
-  token: string
+  token: AccessToken
   workspaceId: string
   knowledgeBase: KnowledgeBase
   step: KnowledgeUploadStep
@@ -1767,7 +1768,7 @@ function PreviewPane({
 }: {
   document: UploadedDocument
   isLoading: boolean
-  token: string
+  token: AccessToken
   workspaceId: string
   knowledgeBaseId: string
 }) {

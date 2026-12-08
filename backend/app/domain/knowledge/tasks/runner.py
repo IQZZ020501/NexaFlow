@@ -354,6 +354,7 @@ async def run_index_task(
         )
         for chunk in chunks
     ]
+    chunks_by_id = {chunk.id: chunk for chunk in chunks}
     remaining_wait = EMBEDDING_RATE_LIMIT_WAIT_BUDGET
     for vector_batch in batches(
         vector_chunks, EMBED_BATCH_SIZE, max_bytes=EMBED_BATCH_MAX_BYTES
@@ -406,15 +407,22 @@ async def run_index_task(
                 await wait_for_embedding_retry(delay, lease_lost)
                 remaining_wait -= delay
         ensure_knowledge_task_lease(lease_lost)
+        batch_ids = [item.id for item in vector_batch]
+        await knowledge_base_repository.mark_knowledge_document_chunks_indexed(
+            db,
+            knowledge_base,
+            batch_ids,
+        )
+        for chunk_id in batch_ids:
+            indexed_chunk = chunks_by_id.get(chunk_id)
+            if indexed_chunk is not None:
+                indexed_chunk.status = CHUNK_INDEXED_STATUS
+                indexed_chunk.vector_id = indexed_chunk.id
         task.processed_items += len(vector_batch)
         await persist_owned_knowledge_task_progress(db, task)
         await db.commit()
 
     ensure_knowledge_task_lease(lease_lost)
-    for chunk in chunks:
-        chunk.status = CHUNK_INDEXED_STATUS
-        chunk.vector_id = chunk.id
-        await knowledge_base_repository.save_knowledge_document_chunk(db, chunk)
     if task.task_type != TASK_REBUILD_INDEX:
         for chunk_document in documents.values():
             chunk_document.status = DOCUMENT_INDEXED_STATUS

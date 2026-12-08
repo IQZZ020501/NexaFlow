@@ -159,6 +159,7 @@ function AnnouncementSelector({
 export function AnnouncementAdminPage() {
   const { language, t } = useLanguage()
   const session = useSession()
+  const token = session.isAuthenticated ? session.getToken : null
   const router = useRouter()
   const [confirmAction, confirmDialog] = useConfirmDialog()
   const titleInputRef = React.useRef<HTMLInputElement>(null)
@@ -230,7 +231,7 @@ export function AnnouncementAdminPage() {
   const loadAnnouncements = React.useCallback(async () => {
     const canManageScope = scope === "global" ? isGlobalAdmin : isWorkspaceAdmin
     if (
-      !session.token ||
+      !token ||
       !canManageScope ||
       (scope === "workspace" && !effectiveWorkspaceId)
     ) {
@@ -243,7 +244,7 @@ export function AnnouncementAdminPage() {
     setError(null)
     try {
       const result = await listAnnouncements(
-        session.token,
+        token,
         scope,
         effectiveWorkspaceId,
         {
@@ -265,7 +266,7 @@ export function AnnouncementAdminPage() {
     page,
     pageSize,
     scope,
-    session.token,
+    token,
     t,
   ])
 
@@ -324,7 +325,7 @@ export function AnnouncementAdminPage() {
 
   const handleSave = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!session.token) return
+    if (!token) return
     if (scope === "workspace" && !effectiveWorkspaceId) {
       session.notify("error", t("请先选择工作空间"))
       return
@@ -342,7 +343,7 @@ export function AnnouncementAdminPage() {
       }
       if (editingId) {
         await updateAnnouncement(
-          session.token,
+          token,
           scope,
           effectiveWorkspaceId,
           editingId,
@@ -351,7 +352,7 @@ export function AnnouncementAdminPage() {
         session.notify("success", t("公告已更新"))
       } else {
         await createAnnouncement(
-          session.token,
+          token,
           scope,
           effectiveWorkspaceId,
           payload
@@ -371,11 +372,11 @@ export function AnnouncementAdminPage() {
     action: "publish" | "archive",
     item: Announcement
   ) => {
-    if (!session.token) return
+    if (!token) return
     try {
       if (action === "publish") {
         await publishAnnouncement(
-          session.token,
+          token,
           scope,
           effectiveWorkspaceId,
           item.id
@@ -383,7 +384,7 @@ export function AnnouncementAdminPage() {
         session.notify("success", t("公告已发布"))
       } else {
         await archiveAnnouncement(
-          session.token,
+          token,
           scope,
           effectiveWorkspaceId,
           item.id
@@ -397,7 +398,7 @@ export function AnnouncementAdminPage() {
   }
 
   const handleDelete = async (item: Announcement) => {
-    if (!session.token || item.status !== "archived") return
+    if (!token || item.status !== "archived") return
     if (
       !(await confirmAction({
         description: t("确定删除公告“{title}”？此操作不可恢复。", {
@@ -413,7 +414,7 @@ export function AnnouncementAdminPage() {
     setDeletingId(item.id)
     try {
       await deleteAnnouncement(
-        session.token,
+        token,
         scope,
         effectiveWorkspaceId,
         item.id
@@ -430,7 +431,7 @@ export function AnnouncementAdminPage() {
     }
   }
 
-  if (!session.me || !session.token || (!isGlobalAdmin && !isWorkspaceAdmin)) {
+  if (!session.me || !token || (!isGlobalAdmin && !isWorkspaceAdmin)) {
     return null
   }
 

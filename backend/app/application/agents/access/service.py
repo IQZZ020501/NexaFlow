@@ -2,7 +2,7 @@ import hashlib
 import json
 import secrets
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, time, timedelta
 from itertools import islice
 from typing import Any, Literal
@@ -52,6 +52,7 @@ from app.domain.audit.services import record_audit_log
 from app.entities.agents import (
     Agent,
     AgentApiCredential,
+    AgentMonitoringTotals,
 )
 from app.entities.defaults import APP_TIMEZONE, utc_now
 from app.entities.identity.user import User
@@ -1350,7 +1351,7 @@ async def list_agent_logs(
                 requested_by_user_id=run.requested_by_user_id,
                 execution_user_id=run.execution_user_id,
                 question=run.goal,
-                status=run.status,
+                status=agent_run_display_status(run.status),
                 result=clean_model_text(str(run.result or "")),
                 last_error=run.last_error,
                 model_usage=run.model_usage,
@@ -1403,11 +1404,6 @@ async def list_agent_conversation_users(
     )
 
 
-def _usage_total_tokens(usage: dict[str, Any] | None) -> int:
-    value = (usage or {}).get("total_tokens", 0)
-    return value if isinstance(value, int) and value > 0 else 0
-
-
 async def get_agent_monitoring(
     db: AsyncSession,
     workspace_id: str,
@@ -1428,68 +1424,21 @@ async def get_agent_monitoring(
     since = datetime.combine(
         first_day, time.min, tzinfo=APP_TIMEZONE
     ).astimezone(UTC)
-    rows = await agent_repository.list_agent_monitoring_rows(
-        db, workspace_id, agent_id, since
+    until = datetime.combine(
+        today + timedelta(days=1), time.min, tzinfo=APP_TIMEZONE
+    ).astimezone(UTC)
+    summary, daily = await agent_repository.get_agent_monitoring_totals(
+        db, workspace_id, agent_id, since, until
     )
-    daily_values: dict[Any, dict[str, Any]] = {
-        first_day + timedelta(days=index): {
-            "users": set(),
-            "conversations": set(),
-            "runs": 0,
-            "succeeded": 0,
-            "failed": 0,
-            "total_tokens": 0,
-        }
-        for index in range(days)
-    }
-    all_users: set[tuple[str, str]] = set()
-    all_conversations: set[tuple[str, str, str]] = set()
-    succeeded = failed = total_tokens = 0
-    for row in rows:
-        created_at = row.created_at
-        if created_at.tzinfo is None:
-            created_at = created_at.replace(tzinfo=UTC)
-        day = created_at.astimezone(APP_TIMEZONE).date()
-        if day not in daily_values:
-            continue
-        user_key = (row.access_source, row.consumer_id)
-        conversation_key = (*user_key, row.conversation_id)
-        values = daily_values[day]
-        values["users"].add(user_key)
-        values["conversations"].add(conversation_key)
-        values["runs"] += 1
-        all_users.add(user_key)
-        all_conversations.add(conversation_key)
-        if row.status == "succeeded":
-            succeeded += 1
-            values["succeeded"] += 1
-        elif row.status == "failed":
-            failed += 1
-            values["failed"] += 1
-        tokens = _usage_total_tokens(row.model_usage)
-        total_tokens += tokens
-        values["total_tokens"] += tokens
-    daily = [
-        AgentMonitoringDailyResponse(
-            date=day,
-            active_users=len(values["users"]),
-            conversations=len(values["conversations"]),
-            runs=values["runs"],
-            succeeded=values["succeeded"],
-            failed=values["failed"],
-            total_tokens=values["total_tokens"],
-        )
-        for day, values in daily_values.items()
-    ]
+    empty = AgentMonitoringTotals()
+    days_in_period = (first_day + timedelta(days=index) for index in range(days))
     return AgentMonitoringResponse(
         days=days,
-        summary=AgentMonitoringValues(
-            active_users=len(all_users),
-            conversations=len(all_conversations),
-            runs=len(rows),
-            succeeded=succeeded,
-            failed=failed,
-            total_tokens=total_tokens,
-        ),
-        daily=daily,
+        summary=AgentMonitoringValues(**asdict(summary)),
+        daily=[
+            AgentMonitoringDailyResponse(
+                date=day, **asdict(daily.get(day, empty))
+            )
+            for day in days_in_period
+        ],
     )

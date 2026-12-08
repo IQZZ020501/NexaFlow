@@ -96,6 +96,7 @@ class SessionPool:
     def __init__(self) -> None:
         self._sessions: dict[SessionKey, _Session] = {}
         self._locks: dict[SessionKey, asyncio.Lock] = {}
+        self._lock_waiters: dict[SessionKey, int] = {}
 
     async def call(
         self,
@@ -104,7 +105,6 @@ class SessionPool:
         operation: Callable[[Any], Awaitable[_T]],
     ) -> _T:
         session = await self._acquire(key, opener)
-        session.active += 1
         try:
             return await operation(session.client)
         except BaseException:
@@ -125,7 +125,18 @@ class SessionPool:
             self._retire(key, session)
         tasks = [session.task for _, session in closing]
         if tasks:
-            await asyncio.wait(tasks, timeout=CLOSE_WAIT_SECONDS)
+            _, pending = await asyncio.wait(tasks, timeout=CLOSE_WAIT_SECONDS)
+            if pending:
+                for task in pending:
+                    task.cancel()
+                await asyncio.wait(pending, timeout=1.0)
+
+    def _cleanup_lock(self, key: SessionKey) -> None:
+        if key in self._sessions or self._lock_waiters.get(key, 0) > 0:
+            return
+        lock = self._locks.get(key)
+        if lock is not None and not lock.locked():
+            del self._locks[key]
 
     async def _acquire(
         self,
@@ -133,14 +144,31 @@ class SessionPool:
         opener: Callable[[], AbstractAsyncContextManager[Any]],
     ) -> _Session:
         lock = self._locks.setdefault(key, asyncio.Lock())
-        async with lock:
-            session = self._sessions.get(key)
-            if session is None or session.retired:
-                session = _Session(opener, lambda closed: self._forget(key, closed))
-                self._sessions[key] = session
+        self._lock_waiters[key] = self._lock_waiters.get(key, 0) + 1
+        try:
+            async with lock:
+                session = self._sessions.get(key)
+                if session is None or session.retired:
+                    session = _Session(opener, lambda closed: self._forget(key, closed))
+                    self._sessions[key] = session
+                # Hold an active reference before releasing the lock so close_run
+                # cannot close the session while a waiter is awaiting readiness.
+                session.active += 1
+        finally:
+            remaining = self._lock_waiters.get(key, 1) - 1
+            if remaining <= 0:
+                self._lock_waiters.pop(key, None)
+            else:
+                self._lock_waiters[key] = remaining
+            self._cleanup_lock(key)
         try:
             await session.ready()
+        except asyncio.CancelledError:
+            session.active -= 1
+            session.touch()
+            raise
         except BaseException:
+            session.active -= 1
             self._retire(key, session)
             raise
         return session
@@ -152,9 +180,7 @@ class SessionPool:
     def _forget(self, key: SessionKey, session: _Session) -> None:
         if self._sessions.get(key) is session:
             del self._sessions[key]
-            lock = self._locks.get(key)
-            if lock is not None and not lock.locked():
-                del self._locks[key]
+        self._cleanup_lock(key)
 
 
 _pools: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, SessionPool]" = (

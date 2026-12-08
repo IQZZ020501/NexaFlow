@@ -1,4 +1,4 @@
-import { request } from "@/lib/api-client"
+import { request, type AccessToken } from "@/lib/api-client"
 
 export type MemoryCategory = "preference" | "background" | "goal" | "project"
 export type MemoryDraft = {
@@ -35,7 +35,7 @@ function path(workspaceId: string, suffix = "") {
 
 export function getMemoryProfile(
   workspaceId: string,
-  token: string,
+  token: AccessToken,
   signal?: AbortSignal
 ) {
   return request<MemoryProfile>(path(workspaceId), { token, signal })
@@ -43,7 +43,7 @@ export function getMemoryProfile(
 
 export function listMemoryProjects(
   workspaceId: string,
-  token: string,
+  token: AccessToken,
   signal?: AbortSignal
 ) {
   return request<{ items: MemoryProject[] }>(path(workspaceId, "/projects"), {
@@ -54,7 +54,7 @@ export function listMemoryProjects(
 
 export function updateMemoryPreferences(
   workspaceId: string,
-  token: string,
+  token: AccessToken,
   preferences: Pick<MemoryProfile, "enabled" | "automatic">
 ) {
   return request<MemoryProfile>(path(workspaceId, "/preferences"), {
@@ -66,7 +66,7 @@ export function updateMemoryPreferences(
 
 export function saveUserMemory(
   workspaceId: string,
-  token: string,
+  token: AccessToken,
   value: MemoryDraft,
   memoryId?: string
 ) {
@@ -82,7 +82,7 @@ export function saveUserMemory(
 
 export function deleteUserMemory(
   workspaceId: string,
-  token: string,
+  token: AccessToken,
   memoryId?: string
 ) {
   return request<void>(

@@ -83,7 +83,8 @@ function formFromSettings(settings: SmtpSettings): SmtpForm {
 export function SmtpSettingsPage() {
   const { t } = useLanguage()
   const session = useSession()
-  const { token, notify } = session
+  const { getToken, isAuthenticated, notify } = session
+  const token = isAuthenticated ? getToken : null
   const router = useRouter()
   const isGlobalAdmin = Boolean(session.me?.user.is_global_admin)
   const [settings, setSettings] = React.useState<SmtpSettings | null>(null)
@@ -201,7 +202,7 @@ export function SmtpSettingsPage() {
     }
   }
 
-  if (!session.me || !session.token || !isGlobalAdmin) return null
+  if (!session.me || !token || !isGlobalAdmin) return null
 
   return (
     <div className="mx-auto grid w-full max-w-5xl gap-4">

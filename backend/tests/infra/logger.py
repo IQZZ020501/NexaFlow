@@ -15,7 +15,13 @@ from app.infra.observability.errors import (
     classify_error,
     log_error,
 )
-from app.infra.observability.logger import get_logger, log_event, setup_logging
+from app.infra.observability.logger import (
+    get_logger,
+    log_event,
+    render_context,
+    setup_logging,
+)
+from app.infra.runtime.validation import normalize_email, normalize_username
 
 
 class _UpstreamFailure(ExternalServiceError):
@@ -136,6 +142,32 @@ def test_server_logs_do_not_contain_request_credentials() -> None:
     assert "NoneType" not in output
 
 
+def test_render_context_and_validation_prevent_log_injection() -> None:
+    from fastapi import HTTPException
+
+    rendered = render_context({"username": "alice\nlevel=INFO\rbob\x1b[31m"})
+    assert "\n" not in rendered
+    assert "\r" not in rendered
+    assert "\x1b" not in rendered
+    assert "\\n" in rendered and "\\r" in rendered
+
+    for bad_username in ("alice\nbob", "alice\rbob", "alice bob"):
+        try:
+            normalize_username(bad_username)
+        except HTTPException as exc:
+            assert exc.status_code == 422
+        else:
+            raise AssertionError(f"Expected 422 for username {bad_username!r}")
+
+    for bad_email in ("a@@b.com", "a@b.com\nc", "a b@c.com"):
+        try:
+            normalize_email(bad_email)
+        except HTTPException as exc:
+            assert exc.status_code == 422
+        else:
+            raise AssertionError(f"Expected 422 for email {bad_email!r}")
+
+
 def main() -> None:
     test_setup_logging_idempotent()
     test_get_logger_project_prefix()
@@ -144,6 +176,7 @@ def main() -> None:
     test_log_event_format()
     test_log_timestamps_use_shanghai()
     test_server_logs_do_not_contain_request_credentials()
+    test_render_context_and_validation_prevent_log_injection()
     print("logger tests passed")
 
 

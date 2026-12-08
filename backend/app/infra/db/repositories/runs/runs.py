@@ -33,7 +33,6 @@ from app.domain.agents.models import (
     Agent,
     AgentApiCredential,
     AgentKnowledgeBase,
-    AgentMcpTool,
     AgentPublicationVersion,
     AgentRun,
     AgentRunEvent,

@@ -3102,7 +3102,7 @@ describe("AgentsPage run flows", () => {
       ],
     })
 
-    const exchange = screen.getByText("First question").closest("article")!
+    const exchange = (await screen.findByText("First question")).closest("article")!
     const processes = within(exchange)
       .getAllByText("执行过程")
       .map((heading) => heading.closest("details")!)

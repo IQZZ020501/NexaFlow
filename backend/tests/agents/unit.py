@@ -1962,75 +1962,6 @@ def test_external_progress_events_ignore_retired_grounding_stage() -> None:
     )
     assert skipped == []
 
-def test_mcp_policy_concurrent_first_write_reloads_existing() -> None:
-    from sqlalchemy.exc import IntegrityError
-
-    from app.domain.tools.models import McpToolPolicy as McpToolPolicyOrm
-    from app.entities.defaults import utc_now
-    from app.entities.tools import McpToolPolicy
-    from app.infra.db.repositories.tools import mcp as mcp_repository
-
-    now = utc_now()
-    existing = McpToolPolicyOrm(
-        id="policy-existing",
-        workspace_id="ws-1",
-        mcp_server_id="server-1",
-        tool_name="search",
-        definition_hash="old-definition",
-        mode="approval_required",
-        reviewed_by_user_id="user-old",
-        reviewed_at=now,
-        created_at=now,
-        updated_at=now,
-    )
-
-    class FakeSavepoint:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, traceback):
-            return False
-
-    class FakeSession:
-        def __init__(self) -> None:
-            self.scalar_calls = 0
-            self.flush_calls = 0
-
-        async def scalar(self, _statement):
-            self.scalar_calls += 1
-            return None if self.scalar_calls == 1 else existing
-
-        def begin_nested(self):
-            return FakeSavepoint()
-
-        def add(self, _row):
-            return None
-
-        async def flush(self):
-            self.flush_calls += 1
-            if self.flush_calls == 1:
-                raise IntegrityError("insert", {}, Exception("unique"))
-
-    async def save_policy() -> McpToolPolicy:
-        return await mcp_repository.save_mcp_tool_policy(
-            FakeSession(),  # type: ignore[arg-type]
-            McpToolPolicy(
-                workspace_id="ws-1",
-                mcp_server_id="server-1",
-                tool_name="search",
-                definition_hash="current-definition",
-                mode="read_only",
-                reviewed_by_user_id="user-new",
-                reviewed_at=now,
-            ),
-        )
-
-    saved = asyncio.run(save_policy())
-    assert saved.id == "policy-existing"
-    assert saved.definition_hash == "current-definition"
-    assert saved.mode == "read_only"
-    assert saved.reviewed_by_user_id == "user-new"
-    assert saved.created_at == now
 
 def test_mcp_function_name_is_stable_and_sanitized() -> None:
     import hashlib
@@ -3922,7 +3853,70 @@ def test_related_question_generation() -> None:
     asyncio.run(check())
 
 
+def test_maintain_agent_run_lease_retries_transient_errors() -> None:
+    from contextlib import asynccontextmanager
+
+    from app.application.runs import leases
+
+    async def check() -> None:
+        @asynccontextmanager
+        async def fake_session():
+            yield SimpleNamespace(commit=AsyncMock())
+
+        runtime_settings = SimpleNamespace(
+            agent_executor_heartbeat_seconds=0.0,
+            agent_executor_lease_seconds=90,
+        )
+
+        # 1. Transient errors recover when a subsequent renewal succeeds;
+        # `False` triggers immediate lease loss.
+        outcomes = [RuntimeError("db blip"), RuntimeError("db blip"), True, False]
+        observed: list[bool] = []
+
+        async def renew_transient(*_args, **_kwargs) -> bool:
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            observed.append(lease_lost.is_set())
+            return outcome
+
+        lease_lost = asyncio.Event()
+        with (
+            patch.object(leases, "get_session_factory", return_value=fake_session),
+            patch.object(
+                leases.agent_repository, "renew_agent_run_lease", side_effect=renew_transient
+            ),
+        ):
+            await leases.maintain_agent_run_lease("run-1", "w-1", runtime_settings, lease_lost)
+        assert observed == [False, False]
+        assert lease_lost.is_set()
+
+        # 2. MAX_CONSECUTIVE_HEARTBEAT_ERRORS consecutive exceptions abort the heartbeat.
+        attempts = 0
+
+        async def renew_always_fail(*_args, **_kwargs) -> bool:
+            nonlocal attempts
+            attempts += 1
+            raise RuntimeError("persistent db failure")
+
+        lease_lost = asyncio.Event()
+        with (
+            patch.object(leases, "get_session_factory", return_value=fake_session),
+            patch.object(
+                leases.agent_repository,
+                "renew_agent_run_lease",
+                side_effect=renew_always_fail,
+            ),
+        ):
+            await leases.maintain_agent_run_lease("run-2", "w-1", runtime_settings, lease_lost)
+        assert attempts == leases.MAX_CONSECUTIVE_HEARTBEAT_ERRORS
+        assert lease_lost.is_set()
+
+    asyncio.run(check())
+
+
 def main() -> None:
+    test_maintain_agent_run_lease_retries_transient_errors()
     test_related_question_generation()
     test_context_summary_keeps_tool_result_declaration_context()
     test_context_memory_keeps_latest_repeated_requirement()
@@ -3964,7 +3958,6 @@ def main() -> None:
     test_external_progress_events_bound_tool_inputs_and_pass_output()
     test_external_progress_events_knowledge_failure_has_no_hits()
     test_external_progress_events_ignore_retired_grounding_stage()
-    test_mcp_policy_concurrent_first_write_reloads_existing()
     test_mcp_function_name_is_stable_and_sanitized()
     test_run_to_response_maps_run_fields()
     test_run_response_normalizes_legacy_source_links()

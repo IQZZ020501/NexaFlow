@@ -48,8 +48,73 @@ async def check_streaming_request_body_limit() -> None:
     assert sent[0]["status"] == 413
 
 
+def check_unhandled_500_includes_cors_headers() -> None:
+    from dataclasses import replace
+
+    cors_app = create_app(
+        replace(testing_settings(), cors_origins=("https://app.example",))
+    )
+
+    @cors_app.get("/boom-cors")
+    async def boom_cors() -> None:
+        raise RuntimeError("cors 500 check")
+
+    async def create_schema() -> None:
+        async with get_engine().begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+    asyncio.run(create_schema())
+    with TestClient(cors_app, raise_server_exceptions=False) as client:
+        response = client.get(
+            "/boom-cors",
+            headers={"Origin": "https://app.example"},
+        )
+        assert response.status_code == 500, response.text
+        assert response.headers.get("access-control-allow-origin") == "https://app.example"
+
+
+def check_api_security_headers_preserve_streaming_cache_control() -> None:
+    from fastapi.responses import StreamingResponse
+
+    header_app = create_app(testing_settings())
+
+    @header_app.get("/api/v1/plain-test")
+    async def plain_endpoint() -> dict[str, str]:
+        return {"ok": "1"}
+
+    @header_app.get("/api/v1/stream-test")
+    async def stream_endpoint() -> StreamingResponse:
+        async def body():
+            yield b"data: ok\n\n"
+
+        return StreamingResponse(
+            body(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    async def create_schema() -> None:
+        async with get_engine().begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+    asyncio.run(create_schema())
+    with TestClient(header_app) as client:
+        plain = client.get("/api/v1/plain-test")
+        assert plain.status_code == 200
+        assert plain.headers.get("cache-control") == "no-store"
+        assert plain.headers.get("x-content-type-options") == "nosniff"
+        assert plain.headers.get("referrer-policy") == "no-referrer"
+
+        stream = client.get("/api/v1/stream-test")
+        assert stream.status_code == 200
+        assert stream.headers.get("cache-control") == "no-cache"
+        assert stream.headers.get("x-content-type-options") == "nosniff"
+
+
 def main() -> None:
     asyncio.run(check_streaming_request_body_limit())
+    check_unhandled_500_includes_cors_headers()
+    check_api_security_headers_preserve_streaming_cache_control()
     app = create_app(testing_settings())
 
     @app.get("/boom/{token}")

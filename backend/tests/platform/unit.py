@@ -31,9 +31,14 @@ from app.application.resource_folders.service import (
 from app.domain.analytics.services import (
     MEMBER_TREND_LIMIT,
     AnalyticsPeriod,
+    _build_frequent_questions,
     _build_member_trends,
+    _collect_member_usage,
 )
-from app.entities.analytics import WorkspaceAnalyticsRun
+from app.entities.analytics import (
+    WorkspaceAnalyticsMemberDay,
+    WorkspaceAnalyticsQuestionGroup,
+)
 from app.entities.resource_folders.models import ResourceFolder
 from app.schemas.resource_folders.contracts import ResourceFolderMoveRequest
 
@@ -188,91 +193,17 @@ def test_workspace_analytics_member_trends() -> None:
         previous_to_date=date(2026, 8, 1),
     )
 
-    def make_run(
-        run_id: str,
-        user_id: str | None,
-        name: str | None,
-        created_at: datetime,
-        *,
-        access_source: str = "console",
-        total_tokens: int = 10,
-        workflow_token_usage: int | None = None,
-    ) -> WorkspaceAnalyticsRun:
-        return WorkspaceAnalyticsRun(
-            id=run_id,
-            agent_id="agent-1",
-            application_name="Agent 1",
-            app_type="workflow" if workflow_token_usage is not None else "agent",
-            requested_by_user_id=user_id,
-            requester_username=user_id,
-            requester_name=name,
-            access_source=access_source,
-            status="succeeded",
-            goal="test",
-            model_usage={"total_tokens": total_tokens},
-            workflow_token_usage=workflow_token_usage,
-            started_at=created_at,
-            finished_at=created_at,
-            created_at=created_at,
-        )
-
-    # 2026-07-31T16:30:00Z is 2026-08-01 00:30+08:00 in Asia/Shanghai.
-    runs = [
-        make_run(
-            "r-shanghai",
-            "u-1",
-            "Alice",
-            datetime(2026, 7, 31, 16, 30, tzinfo=UTC),
-            total_tokens=100,
-        ),
-        make_run(
-            "r-workflow",
-            "u-1",
-            "Alice",
-            datetime(2026, 8, 2, 10, 0, tzinfo=UTC),
-            total_tokens=999,
-            workflow_token_usage=250,
-        ),
-        # Excluded: public/api and missing requested_by_user_id
-        make_run(
-            "r-public",
-            "u-public",
-            "PublicUser",
-            datetime(2026, 8, 2, 10, 0, tzinfo=UTC),
-            access_source="public",
-            total_tokens=500,
-        ),
-        make_run(
-            "r-api",
-            "u-api",
-            "ApiUser",
-            datetime(2026, 8, 2, 10, 0, tzinfo=UTC),
-            access_source="api",
-            total_tokens=500,
-        ),
-        make_run(
-            "r-anon",
-            None,
-            None,
-            datetime(2026, 8, 2, 10, 0, tzinfo=UTC),
-            access_source="console",
-            total_tokens=500,
-        ),
+    days = [
+        WorkspaceAnalyticsMemberDay(date(2026, 8, 1), "u-1", "Alice", 1, 100),
+        WorkspaceAnalyticsMemberDay(date(2026, 8, 2), "u-1", "Alice", 1, 250),
     ]
-    # Add 21 more users with 1 run each to verify MEMBER_TREND_LIMIT truncation and tie-breaking.
-    for index in range(21):
-        runs.append(
-            make_run(
-                f"r-extra-{index}",
-                f"u-extra-{index:02d}",
-                f"User {index:02d}",
-                datetime(2026, 8, 2, 12, 0, tzinfo=UTC),
-                access_source="automation" if index % 2 == 0 else "console",
-                total_tokens=100 - index,
-            )
+    days.extend(
+        WorkspaceAnalyticsMemberDay(
+            date(2026, 8, 2), f"u-extra-{index:02d}", f"User {index:02d}", 1, 100 - index
         )
-
-    series = _build_member_trends(runs, period)
+        for index in range(21)
+    )
+    series = _build_member_trends(_collect_member_usage(days), period)
     assert len(series) == MEMBER_TREND_LIMIT
     assert series[0].user_id == "u-1"
     assert series[0].name == "Alice"
@@ -286,6 +217,21 @@ def test_workspace_analytics_member_trends() -> None:
     assert series[1].user_id == "u-extra-00"
     assert series[-1].user_id == "u-extra-18"
     assert all(item.user_id not in {"u-public", "u-api"} for item in series)
+
+
+async def test_workspace_analytics_question_groups() -> None:
+    latest_at = datetime(2026, 8, 2, tzinfo=UTC)
+
+    async def groups():
+        yield WorkspaceAnalyticsQuestionGroup(" STRASSE\t Status ", 2, latest_at, "r-1")
+        yield WorkspaceAnalyticsQuestionGroup("Straße Status", 1, latest_at, "r-2")
+        yield WorkspaceAnalyticsQuestionGroup("Another question", 2, latest_at, "r-3")
+        yield WorkspaceAnalyticsQuestionGroup("\u3000\t", 10, latest_at, "r-4")
+
+    questions = await _build_frequent_questions(groups())
+    assert [(item.question, item.count, item.latest_at) for item in questions] == [
+        ("Straße Status", 3, latest_at)
+    ]
 
 
 def test_audit_retention_policy_and_cleanup() -> None:
@@ -395,6 +341,120 @@ def test_audit_retention_policy_and_cleanup() -> None:
     asyncio.run(exercise())
 
 
+def test_audit_and_system_log_search_escape_wildcards_and_cleanup_system_logs() -> None:
+    from datetime import datetime, timedelta, timezone
+    from unittest.mock import AsyncMock, patch
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.application.audit.system_logs import cleanup_expired_system_logs
+    from app.domain.audit.models import AuditLog
+    from app.infra.db.repositories.audit import repository as audit_repo
+    from app.infra.db.repositories.audit import system_logs as system_log_repo
+    from app.infra.observability.system_log import SystemLog
+
+    async def exercise() -> None:
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with engine.begin() as conn:
+            await conn.run_sync(AuditLog.__table__.create)
+            await conn.run_sync(SystemLog.__table__.create)
+        session_factory = async_sessionmaker(engine, expire_on_commit=False)
+
+        now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+        old_time = now - timedelta(days=120)
+        recent_time = now - timedelta(days=5)
+
+        async with session_factory() as db:
+            db.add_all(
+                [
+                    AuditLog(
+                        id="a-literal",
+                        actor_user_id="u-literal",
+                        actor_username="100%_ops",
+                        actor_name="Ops % User",
+                        action="secret_key.rotate",
+                        resource_type="key",
+                        resource_id="k1",
+                        resource_name="100% key",
+                        details={},
+                        created_at=recent_time,
+                    ),
+                    AuditLog(
+                        id="a-other",
+                        actor_user_id="u-other",
+                        actor_username="100xops",
+                        actor_name="Normal User",
+                        action="user.login",
+                        resource_type="user",
+                        resource_id="u1",
+                        resource_name="plain",
+                        details={},
+                        created_at=recent_time,
+                    ),
+                    SystemLog(
+                        id="s-old",
+                        level="error",
+                        event="old_event",
+                        message="100% disk",
+                        path="/api/v1/old",
+                        username="u_1",
+                        details={},
+                        created_at=old_time,
+                    ),
+                    SystemLog(
+                        id="s-recent-literal",
+                        level="error",
+                        event="recent_50%_err",
+                        message="match % literal",
+                        path="/api/v1/x_y",
+                        username="u_1",
+                        details={},
+                        created_at=recent_time,
+                    ),
+                    SystemLog(
+                        id="s-recent-other",
+                        level="error",
+                        event="recent_other",
+                        message="ordinary message",
+                        path="/api/v1/xy",
+                        username="u1",
+                        details={},
+                        created_at=recent_time,
+                    ),
+                ]
+            )
+            await db.commit()
+
+            percent_audit = await audit_repo.list_audit_logs(db, 20, search="100%")
+            assert [row.id for row in percent_audit] == ["a-literal"]
+            underscore_actor = await audit_repo.list_audit_logs(db, 20, actor="100%_")
+            assert [row.id for row in underscore_actor] == ["a-literal"]
+
+            percent_sys = await system_log_repo.list_system_logs(db, 20, search="50%")
+            assert [row.id for row in percent_sys] == ["s-recent-literal"]
+            underscore_sys = await system_log_repo.list_system_logs(db, 20, search="x_y")
+            assert [row.id for row in underscore_sys] == ["s-recent-literal"]
+
+            with patch("app.application.audit.system_logs.utc_now", return_value=now):
+                deleted = await cleanup_expired_system_logs(
+                    db, retention_days=90, batch_size=10
+                )
+            assert deleted == 1
+            remaining = await system_log_repo.list_system_logs(db, 20)
+            assert {row.id for row in remaining} == {"s-recent-literal", "s-recent-other"}
+
+        # Bounded loop with AsyncMock session
+        mock_db = SimpleNamespace(commit=AsyncMock())
+        with patch.object(
+            system_log_repo, "delete_system_logs_before", new=AsyncMock(return_value=0)
+        ):
+            assert await cleanup_expired_system_logs(mock_db) == 0
+            mock_db.commit.assert_not_awaited()
+        await engine.dispose()
+
+    asyncio.run(exercise())
+
+
 def main() -> None:
     test_resource_folder_descendants_cover_nested_children()
     test_resource_folder_rejects_moving_builtin_tools()
@@ -402,7 +462,9 @@ def main() -> None:
     test_workspace_daily_quota_uses_shanghai_day_boundary()
     test_message_stream_releases_reader_at_lifetime_limit()
     test_workspace_analytics_member_trends()
+    asyncio.run(test_workspace_analytics_question_groups())
     test_audit_retention_policy_and_cleanup()
+    test_audit_and_system_log_search_escape_wildcards_and_cleanup_system_logs()
     print("PLATFORM_UNIT_OK")
 
 

@@ -515,6 +515,31 @@ async def save_knowledge_document_chunk(
 ) -> None:
     await save(db, KnowledgeDocumentChunkORM, entity)
 
+
+async def mark_knowledge_document_chunks_indexed(
+    db: AsyncSession,
+    knowledge_base: KnowledgeBase,
+    chunk_ids: list[str],
+) -> None:
+    """Mark a batch of chunks indexed with their vector ids in one SQL update per slice."""
+    if not chunk_ids:
+        return
+    for start in range(0, len(chunk_ids), 500):
+        batch_ids = chunk_ids[start : start + 500]
+        await db.execute(
+            update(KnowledgeDocumentChunkORM)
+            .where(
+                KnowledgeDocumentChunkORM.workspace_id == knowledge_base.workspace_id,
+                KnowledgeDocumentChunkORM.knowledge_base_id == knowledge_base.id,
+                KnowledgeDocumentChunkORM.id.in_(batch_ids),
+            )
+            .values(
+                status=CHUNK_INDEXED_STATUS,
+                vector_id=KnowledgeDocumentChunkORM.id,
+            )
+        )
+    await db.flush()
+
 async def replace_document_chunks(
     db: AsyncSession,
     knowledge_base: KnowledgeBase,

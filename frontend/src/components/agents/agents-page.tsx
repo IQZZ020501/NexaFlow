@@ -716,7 +716,8 @@ export function AgentsPage({
   const params = useParams<{ id?: string }>()
   const selectedAgentId = params.id ?? null
   const { language, t } = useLanguage()
-  const { token, me, selectedWorkspaceId, notify } = useSession()
+  const { getToken, isAuthenticated, me, selectedWorkspaceId, notify } = useSession()
+  const token = isAuthenticated ? getToken : null
   const resourceFolders = useResourceFolders("application")
   const { isInSelectedFolder } = resourceFolders
   const [confirmAction, confirmDialog] = useConfirmDialog()
@@ -746,7 +747,14 @@ export function AgentsPage({
   )
   const [askAbortController, setAskAbortController] =
     React.useState<AbortController | null>(null)
+  const regenerateAbortRef = React.useRef<AbortController | null>(null)
   const liveRunIdRef = React.useRef<string | null>(null)
+  const tokenRef = React.useRef(token)
+  const hasToken = Boolean(token)
+
+  React.useLayoutEffect(() => {
+    tokenRef.current = token
+  }, [token])
   const sessionInputRef = React.useRef<{
     input_id: string
     mode: "follow_up"
@@ -860,14 +868,17 @@ export function AgentsPage({
 
   const loadToolCatalog = React.useCallback(async () => {
     const requestId = ++toolCatalogRequestRef.current
-    if (!token || !selectedWorkspaceId || !selectedAgentId) return
+    const currentToken = tokenRef.current
+    if (!hasToken || !currentToken || !selectedWorkspaceId || !selectedAgentId) {
+      return
+    }
 
     try {
-      const toolSummaries = await listAllTools(token, selectedWorkspaceId)
+      const toolSummaries = await listAllTools(currentToken, selectedWorkspaceId)
       const toolDetails = await Promise.allSettled(
         toolSummaries
           .filter((tool) => tool.can_view)
-          .map((tool) => getTool(token, selectedWorkspaceId, tool.id))
+          .map((tool) => getTool(currentToken, selectedWorkspaceId, tool.id))
       )
       if (requestId !== toolCatalogRequestRef.current) return
       const failedDetail = toolDetails.find(
@@ -891,7 +902,7 @@ export function AgentsPage({
         error: getErrorMessage(error, t),
       })
     }
-  }, [selectedAgentId, selectedWorkspaceId, t, token])
+  }, [hasToken, selectedAgentId, selectedWorkspaceId, t])
 
   const retryToolCatalog = React.useCallback(() => {
     setToolCatalog(EMPTY_TOOL_CATALOG)
@@ -900,12 +911,13 @@ export function AgentsPage({
 
   const loadWorkflowAgents = React.useCallback(async () => {
     const requestId = ++workflowAgentsRequestRef.current
-    if (!token || !selectedWorkspaceId) {
+    const currentToken = tokenRef.current
+    if (!hasToken || !currentToken || !selectedWorkspaceId) {
       setWorkflowAgents([])
       return
     }
     try {
-      const nextAgents = await listAllAgents(token, selectedWorkspaceId)
+      const nextAgents = await listAllAgents(currentToken, selectedWorkspaceId)
       if (requestId === workflowAgentsRequestRef.current) {
         setWorkflowAgents(nextAgents)
       }
@@ -914,12 +926,14 @@ export function AgentsPage({
       setWorkflowAgents([])
       reportError(error)
     }
-  }, [reportError, selectedWorkspaceId, token])
+  }, [hasToken, reportError, selectedWorkspaceId])
 
   const loadRunToolCalls = React.useCallback(
     async (agentId: string, runId: string, conversationId: string) => {
+      const currentToken = tokenRef.current
       if (
-        !token ||
+        !hasToken ||
+        !currentToken ||
         !selectedWorkspaceId ||
         !isCurrentAgentConversation(
           activeConversationIdRef.current,
@@ -929,7 +943,7 @@ export function AgentsPage({
         return
       }
       const calls = await listAgentRunToolCalls(
-        token,
+        currentToken,
         selectedWorkspaceId,
         agentId,
         runId
@@ -944,7 +958,7 @@ export function AgentsPage({
       }
       setToolCallsByRun((current) => ({ ...current, [runId]: calls }))
     },
-    [selectedWorkspaceId, token]
+    [hasToken, selectedWorkspaceId]
   )
 
   const applyStreamEvents = React.useCallback(
@@ -1003,7 +1017,8 @@ export function AgentsPage({
     setAgentPermissions([])
     setIsPermissionsLoading(false)
     setIsPermissionsSaving(false)
-    if (!token || !selectedWorkspaceId) {
+    const currentToken = tokenRef.current
+    if (!hasToken || !currentToken || !selectedWorkspaceId) {
       setAgents([])
       setModels([])
       setKnowledgeBases([])
@@ -1026,14 +1041,14 @@ export function AgentsPage({
         nextMcpServers,
         nextAgentSkills,
       ] = await Promise.all([
-        listAgents(token, selectedWorkspaceId, {
+        listAgents(currentToken, selectedWorkspaceId, {
           limit: CARD_BATCH_SIZE,
           offset: 0,
         }),
-        listRegisteredModels(token, selectedWorkspaceId),
-        listKnowledgeBases(token, selectedWorkspaceId),
-        listMcpServers(token, selectedWorkspaceId),
-        listAgentSkills(token, selectedWorkspaceId).catch(() => []),
+        listRegisteredModels(currentToken, selectedWorkspaceId),
+        listKnowledgeBases(currentToken, selectedWorkspaceId),
+        listMcpServers(currentToken, selectedWorkspaceId),
+        listAgentSkills(currentToken, selectedWorkspaceId).catch(() => []),
       ])
       if (requestId !== workspaceDataRequestRef.current) return
       setAgents(listedAgents)
@@ -1058,7 +1073,7 @@ export function AgentsPage({
         setHasLoadedWorkspaceData(true)
       }
     }
-  }, [reportError, selectedWorkspaceId, token])
+  }, [hasToken, reportError, selectedWorkspaceId])
 
   const loadMoreAgents = React.useCallback(async () => {
     if (!token || !selectedWorkspaceId) {
@@ -1117,7 +1132,6 @@ export function AgentsPage({
       toolCatalogRequestRef.current += 1
       return
     }
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadToolCatalog()
     return () => {
       toolCatalogRequestRef.current += 1
@@ -1156,28 +1170,34 @@ export function AgentsPage({
   }, [form.id, selectedAgent])
 
   React.useEffect(
-    () => () => askAbortController?.abort(),
+    () => () => {
+      askAbortController?.abort()
+      regenerateAbortRef.current?.abort()
+      regenerateAbortRef.current = null
+    },
     [askAbortController, selectedAgentId]
   )
 
   React.useEffect(() => {
+    const currentToken = tokenRef.current
     if (
-      !token ||
+      !hasToken ||
+      !currentToken ||
       !selectedWorkspaceId ||
       !selectedAgentId ||
       !hasLoadedWorkspaceData
     ) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setIsMissingAgentLoading(false)
       return
     }
     if (agents.some((agent) => agent.id === selectedAgentId)) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setIsMissingAgentLoading(false)
       return
     }
     let current = true
     setIsMissingAgentLoading(true)
-    getAgent(token, selectedWorkspaceId, selectedAgentId)
+    getAgent(currentToken, selectedWorkspaceId, selectedAgentId)
       .then((agent) => {
         if (!current) return
         setAgents((currentAgents) =>
@@ -1198,10 +1218,10 @@ export function AgentsPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     hasLoadedWorkspaceData,
+    hasToken,
     reportError,
     selectedAgentId,
     selectedWorkspaceId,
-    token,
   ])
 
   React.useEffect(() => {
@@ -1240,7 +1260,7 @@ export function AgentsPage({
 
   React.useEffect(() => {
     if (
-      token &&
+      hasToken &&
       selectedWorkspaceId &&
       selectedAgentId &&
       hasLoadedWorkspaceData &&
@@ -1252,24 +1272,25 @@ export function AgentsPage({
     }
   }, [
     hasLoadedWorkspaceData,
+    hasToken,
     isLoading,
     isMissingAgentLoading,
     router,
     selectedAppType,
     selectedAgentId,
     selectedWorkspaceId,
-    token,
   ])
 
   React.useEffect(() => {
+    const currentToken = tokenRef.current
     if (
-      !token ||
+      !hasToken ||
+      !currentToken ||
       !selectedWorkspaceId ||
       !selectedAgentId ||
       !selectedAppType ||
       selectedAppType === "workflow"
     ) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setRuns([])
       setToolCallsByRun({})
       return
@@ -1295,7 +1316,7 @@ export function AgentsPage({
     const observers: AbortController[] = []
     setIsRunsLoading(true)
     listAgentRuns(
-      token,
+      currentToken,
       selectedWorkspaceId,
       selectedAgentId,
       requestedConversationId
@@ -1342,6 +1363,8 @@ export function AgentsPage({
           ) {
             continue
           }
+          const observerToken = tokenRef.current
+          if (!observerToken) continue
           const controller = new AbortController()
           observers.push(controller)
           const batcher = createStreamEventBatcher<AgentRunStreamEvent>(
@@ -1355,7 +1378,7 @@ export function AgentsPage({
             once: true,
           })
           void observeAgentRun(
-            token,
+            observerToken,
             selectedWorkspaceId,
             selectedAgentId,
             run.id,
@@ -1405,13 +1428,13 @@ export function AgentsPage({
     }
   }, [
     applyStreamEvents,
+    hasToken,
     loadRunToolCalls,
     reportError,
     initialConversationId,
     selectedAgentId,
     selectedAppType,
     selectedWorkspaceId,
-    token,
     activeView,
   ])
 
@@ -1971,6 +1994,8 @@ export function AgentsPage({
     const controller = askAbortController
     const runId = liveRunIdRef.current
     controller?.abort()
+    regenerateAbortRef.current?.abort()
+    regenerateAbortRef.current = null
     liveRunIdRef.current = null
     if (!token || !selectedWorkspaceId || !selectedAgent || !runId) {
       return
@@ -2027,7 +2052,9 @@ export function AgentsPage({
         )
       }
       if (conversationId) {
+        regenerateAbortRef.current?.abort()
         const controller = new AbortController()
+        regenerateAbortRef.current = controller
         const regenerateBatcher = createStreamEventBatcher<AgentRunStreamEvent>(
           (event) =>
             event.type === "answer_delta" ||
@@ -2072,7 +2099,12 @@ export function AgentsPage({
               reportError(error)
             }
           })
-          .finally(() => regenerateBatcher.flushNow())
+          .finally(() => {
+            regenerateBatcher.flushNow()
+            if (regenerateAbortRef.current === controller) {
+              regenerateAbortRef.current = null
+            }
+          })
       }
     } catch (error) {
       if (
@@ -2168,6 +2200,8 @@ export function AgentsPage({
     const conversationId = createUuid()
     activeConversationIdRef.current = conversationId
     askAbortController?.abort()
+    regenerateAbortRef.current?.abort()
+    regenerateAbortRef.current = null
     setRuns([])
     setToolCallsByRun({})
     composerApiRef.current?.setDraft("")

@@ -33,8 +33,8 @@ export function useAutoFollowScroll({
   const lastScrollTopRef = React.useRef(0)
   const resetKeyRef = React.useRef(resetKey)
 
-  const followOutput = React.useCallback(() => {
-    shouldFollowRef.current = true
+  const followContent = React.useCallback(() => {
+    if (!shouldFollowRef.current) return
     const container = scrollRef.current
     const host = container && scrollHost(container, pageFallback)
     if (host) {
@@ -43,72 +43,116 @@ export function useAutoFollowScroll({
     }
   }, [pageFallback])
 
+  const followOutput = React.useCallback(() => {
+    shouldFollowRef.current = true
+    followContent()
+  }, [followContent])
+
+  const attachedElRef = React.useRef<HTMLDivElement | null>(null)
+  const attachedPageFallbackRef = React.useRef(pageFallback)
+  const attachedFollowRef = React.useRef(followContent)
+  const cleanupRef = React.useRef<(() => void) | null>(null)
+  const observerRef = React.useRef<ResizeObserver | null>(null)
+  const observedChildrenRef = React.useRef(new WeakSet<Element>())
+
+  React.useLayoutEffect(
+    () => () => {
+      cleanupRef.current?.()
+      cleanupRef.current = null
+      attachedElRef.current = null
+      observerRef.current = null
+      observedChildrenRef.current = new WeakSet<Element>()
+    },
+    []
+  )
+
   React.useLayoutEffect(() => {
     if (resetKeyRef.current !== resetKey) {
       shouldFollowRef.current = true
       resetKeyRef.current = resetKey
     }
-    const container = scrollRef.current
-    const view = container?.ownerDocument.defaultView
-    if (!enabled || !container || !view) return
+    const container = enabled ? scrollRef.current : null
+    if (
+      container !== attachedElRef.current ||
+      attachedPageFallbackRef.current !== pageFallback ||
+      attachedFollowRef.current !== followContent
+    ) {
+      cleanupRef.current?.()
+      cleanupRef.current = null
+      attachedElRef.current = null
+      observerRef.current = null
+      observedChildrenRef.current = new WeakSet<Element>()
 
-    const onScroll = (event: Event) => {
-      const host = scrollHost(container, pageFallback)
-      if (!host || (host === container && event.target !== container)) return
-      shouldFollowRef.current =
-        host.scrollTop >= lastScrollTopRef.current && isNearScrollBottom(host)
-      lastScrollTopRef.current = host.scrollTop
-    }
-    const onWheel = (event: WheelEvent) => {
-      if (event.deltaY < 0) shouldFollowRef.current = false
-    }
-    let touchY: number | undefined
-    const onTouchStart = (event: TouchEvent) => {
-      touchY = event.touches[0]?.clientY
-    }
-    const onTouchMove = (event: TouchEvent) => {
-      const nextY = event.touches[0]?.clientY
-      if (nextY !== undefined && touchY !== undefined && nextY > touchY) {
-        shouldFollowRef.current = false
+      const view = container?.ownerDocument.defaultView
+      if (container && view) {
+        const onScroll = (event: Event) => {
+          const host = scrollHost(container, pageFallback)
+          if (!host || (host === container && event.target !== container)) return
+          shouldFollowRef.current =
+            host.scrollTop >= lastScrollTopRef.current &&
+            isNearScrollBottom(host)
+          lastScrollTopRef.current = host.scrollTop
+        }
+        const onWheel = (event: WheelEvent) => {
+          if (event.deltaY < 0) shouldFollowRef.current = false
+        }
+        let touchY: number | undefined
+        const onTouchStart = (event: TouchEvent) => {
+          touchY = event.touches[0]?.clientY
+        }
+        const onTouchMove = (event: TouchEvent) => {
+          const nextY = event.touches[0]?.clientY
+          if (nextY !== undefined && touchY !== undefined && nextY > touchY) {
+            shouldFollowRef.current = false
+          }
+          touchY = nextY
+        }
+        const onKeyDown = (event: KeyboardEvent) => {
+          if (["ArrowUp", "PageUp", "Home"].includes(event.key)) {
+            shouldFollowRef.current = false
+          }
+        }
+        container.addEventListener("scroll", onScroll, { passive: true })
+        container.addEventListener("wheel", onWheel, { passive: true })
+        container.addEventListener("touchstart", onTouchStart, { passive: true })
+        container.addEventListener("touchmove", onTouchMove, { passive: true })
+        container.addEventListener("keydown", onKeyDown)
+        if (pageFallback) {
+          view.addEventListener("scroll", onScroll, { passive: true })
+        }
+        const observer = new ResizeObserver(followContent)
+        observer.observe(container)
+        attachedElRef.current = container
+        attachedPageFallbackRef.current = pageFallback
+        attachedFollowRef.current = followContent
+        observerRef.current = observer
+        cleanupRef.current = () => {
+          observer.disconnect()
+          container.removeEventListener("scroll", onScroll)
+          container.removeEventListener("wheel", onWheel)
+          container.removeEventListener("touchstart", onTouchStart)
+          container.removeEventListener("touchmove", onTouchMove)
+          container.removeEventListener("keydown", onKeyDown)
+          if (pageFallback) view.removeEventListener("scroll", onScroll)
+        }
       }
-      touchY = nextY
     }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (["ArrowUp", "PageUp", "Home"].includes(event.key)) {
-        shouldFollowRef.current = false
+
+    if (!container) return
+
+    const observer = observerRef.current
+    if (observer) {
+      for (const child of container.children) {
+        if (!observedChildrenRef.current.has(child)) {
+          observedChildrenRef.current.add(child)
+          observer.observe(child)
+        }
       }
     }
-    const followContent = () => {
-      if (!shouldFollowRef.current) return
-      const host = scrollHost(container, pageFallback)
-      if (host) {
-        host.scrollTop = host.scrollHeight
-        lastScrollTopRef.current = host.scrollTop
-      }
-    }
-    container.addEventListener("scroll", onScroll, { passive: true })
-    container.addEventListener("wheel", onWheel, { passive: true })
-    container.addEventListener("touchstart", onTouchStart, { passive: true })
-    container.addEventListener("touchmove", onTouchMove, { passive: true })
-    container.addEventListener("keydown", onKeyDown)
-    if (pageFallback)
-      view.addEventListener("scroll", onScroll, { passive: true })
     followContent()
     const frame = requestAnimationFrame(followContent)
-    const observer = new ResizeObserver(followContent)
-    observer.observe(container)
-    for (const child of container.children) observer.observe(child)
-    return () => {
-      cancelAnimationFrame(frame)
-      observer.disconnect()
-      container.removeEventListener("scroll", onScroll)
-      container.removeEventListener("wheel", onWheel)
-      container.removeEventListener("touchstart", onTouchStart)
-      container.removeEventListener("touchmove", onTouchMove)
-      container.removeEventListener("keydown", onKeyDown)
-      if (pageFallback) view.removeEventListener("scroll", onScroll)
-    }
-  }, [content, resetKey, enabled, pageFallback])
+    return () => cancelAnimationFrame(frame)
+  }, [content, resetKey, enabled, pageFallback, followContent])
 
   return { scrollRef, followOutput }
 }

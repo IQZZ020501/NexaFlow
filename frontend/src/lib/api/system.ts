@@ -1,4 +1,4 @@
-import { request, requestPage } from "@/lib/api-client"
+import { request, requestPage, type AccessToken } from "@/lib/api-client"
 import type {
   User,
   UserPasswordResetResponse,
@@ -268,7 +268,7 @@ export type UserRoleFilter =
  *
  * @returns The available users
  */
-export function listUsers(token: string) {
+export function listUsers(token: AccessToken) {
   return request<User[]>("/api/v1/admin/users", { token })
 }
 
@@ -279,7 +279,7 @@ export function listUsers(token: string) {
  * @returns The user-creation response containing the created user and initial password
  */
 export function createUser(
-  token: string,
+  token: AccessToken,
   payload: {
     username: string
     email: string
@@ -304,7 +304,7 @@ export function createUser(
  * @returns The updated user
  */
 export function updateUser(
-  token: string,
+  token: AccessToken,
   userId: string,
   payload: {
     username?: string
@@ -329,7 +329,7 @@ export function updateUser(
  * @returns The updated user
  */
 export function changeUserPassword(
-  token: string,
+  token: AccessToken,
   userId: string,
   newPassword: string
 ) {
@@ -347,7 +347,7 @@ export function changeUserPassword(
  *
  * @param userId - The ID of the user to delete
  */
-export function deleteUser(token: string, userId: string) {
+export function deleteUser(token: AccessToken, userId: string) {
   return request<void>(`/api/v1/admin/users/${userId}`, {
     method: "DELETE",
     token,
@@ -359,7 +359,7 @@ export function deleteUser(token: string, userId: string) {
  *
  * @returns The available workspaces
  */
-export function listWorkspaces(token: string) {
+export function listWorkspaces(token: AccessToken) {
   return request<Workspace[]>("/api/v1/workspaces", { token })
 }
 
@@ -370,7 +370,7 @@ export function listWorkspaces(token: string) {
  * @returns The created workspace details.
  */
 export function createWorkspace(
-  token: string,
+  token: AccessToken,
   payload: {
     name: string
     description: string
@@ -392,7 +392,7 @@ export function createWorkspace(
  * @returns The updated workspace
  */
 export function updateWorkspace(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   payload: {
     name?: string
@@ -412,7 +412,7 @@ export function updateWorkspace(
  *
  * @param workspaceId - The identifier of the workspace to delete
  */
-export function deleteWorkspace(token: string, workspaceId: string) {
+export function deleteWorkspace(token: AccessToken, workspaceId: string) {
   return request<void>(`/api/v1/workspaces/${workspaceId}`, {
     method: "DELETE",
     token,
@@ -428,7 +428,7 @@ export function deleteWorkspace(token: string, workspaceId: string) {
  * @returns The workspace members matching the requested page
  */
 export function listWorkspaceMembers(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   limit = 200,
   offset = 0
@@ -448,7 +448,7 @@ const WORKSPACE_MEMBER_PAGE_SIZE = 200
  * @returns The complete list of workspace members
  */
 export async function listAllWorkspaceMembers(
-  token: string,
+  token: AccessToken,
   workspaceId: string
 ) {
   const members: WorkspaceMember[] = []
@@ -475,7 +475,7 @@ export async function listAllWorkspaceMembers(
  * @returns The created workspace membership
  */
 export function addWorkspaceMember(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   payload: {
     user_id: string
@@ -497,7 +497,7 @@ export function addWorkspaceMember(
  * @returns The user-creation response containing the created user and initial password
  */
 export function createWorkspaceUser(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   payload: {
     username: string
@@ -525,7 +525,7 @@ export function createWorkspaceUser(
  * @returns The updated workspace member
  */
 export function updateWorkspaceMember(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   userId: string,
   payload: {
@@ -549,7 +549,7 @@ export function updateWorkspaceMember(
  * @param userId - The user to remove from the workspace
  */
 export function removeWorkspaceMember(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   userId: string
 ) {
@@ -565,7 +565,7 @@ export function removeWorkspaceMember(
  * @param workspaceId - The workspace whose teams to retrieve
  * @returns The workspace's teams
  */
-export function listTeams(token: string, workspaceId: string) {
+export function listTeams(token: AccessToken, workspaceId: string) {
   return request<Team[]>(`/api/v1/workspaces/${workspaceId}/teams`, { token })
 }
 
@@ -577,7 +577,7 @@ export function listTeams(token: string, workspaceId: string) {
  * @returns The created team
  */
 export function createTeam(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   payload: {
     name: string
@@ -601,7 +601,7 @@ export function createTeam(
  * @returns The updated team
  */
 export function updateTeam(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   teamId: string,
   payload: {
@@ -623,7 +623,7 @@ export function updateTeam(
  * @param workspaceId - The workspace containing the team
  * @param teamId - The team to delete
  */
-export function deleteTeam(token: string, workspaceId: string, teamId: string) {
+export function deleteTeam(token: AccessToken, workspaceId: string, teamId: string) {
   return request<void>(`/api/v1/workspaces/${workspaceId}/teams/${teamId}`, {
     method: "DELETE",
     token,
@@ -638,7 +638,7 @@ export function deleteTeam(token: string, workspaceId: string, teamId: string) {
  * @returns The team's members
  */
 export function listTeamMembers(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   teamId: string,
   limit = 200,
@@ -659,7 +659,7 @@ export function listTeamMembers(
  * @returns The created team membership
  */
 export function addTeamMember(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   teamId: string,
   payload: { user_id: string; role?: string }
@@ -684,7 +684,7 @@ export function addTeamMember(
  * @returns The updated team member
  */
 export function updateTeamMember(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   teamId: string,
   userId: string,
@@ -708,7 +708,7 @@ export function updateTeamMember(
  * @param userId - The user to remove
  */
 export function removeTeamMember(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   teamId: string,
   userId: string
@@ -722,18 +722,18 @@ export function removeTeamMember(
   )
 }
 
-export function listAuditLogsPage(token: string, filters: AuditFilters = {}) {
+export function listAuditLogsPage(token: AccessToken, filters: AuditFilters = {}) {
   return requestPage<AuditLog>(`/api/v1/admin/audit-logs${filtersQuery(filters)}`, { token })
 }
 
 /** Retrieves the global audit log retention policy (global administrators only). */
-export function getAuditRetentionPolicy(token: string) {
+export function getAuditRetentionPolicy(token: AccessToken) {
   return request<AuditRetentionPolicy>("/api/v1/admin/audit-logs/retention", { token })
 }
 
 /** Updates the global audit log retention policy (global administrators only). */
 export function updateAuditRetentionPolicy(
-  token: string,
+  token: AccessToken,
   retentionDays: number | null
 ) {
   return request<AuditRetentionPolicy>("/api/v1/admin/audit-logs/retention", {
@@ -752,7 +752,7 @@ export function updateAuditRetentionPolicy(
  * @returns All matching audit logs across pages
  */
 export async function listAllAuditLogs(
-  token: string,
+  token: AccessToken,
   filters: AuditFilters = {}
 ) {
   const items: AuditLog[] = []
@@ -771,7 +771,7 @@ export async function listAllAuditLogs(
   }
 }
 
-export function listWorkspaceAuditLogsPage(token: string, workspaceId: string, filters: AuditFilters = {}) {
+export function listWorkspaceAuditLogsPage(token: AccessToken, workspaceId: string, filters: AuditFilters = {}) {
   return requestPage<AuditLog>(`/api/v1/workspaces/${workspaceId}/audit-logs${filtersQuery(filters)}`, { token })
 }
 
@@ -785,7 +785,7 @@ export function listWorkspaceAuditLogsPage(token: string, workspaceId: string, f
  * @returns All matching audit logs across pages
  */
 export async function listAllWorkspaceAuditLogs(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   filters: AuditFilters = {}
 ) {
@@ -805,7 +805,7 @@ export async function listAllWorkspaceAuditLogs(
   }
 }
 
-export function listSystemLogsPage(token: string, filters: AuditFilters & {
+export function listSystemLogsPage(token: AccessToken, filters: AuditFilters & {
   level?: string
   event?: string
   status_code?: number
@@ -824,7 +824,7 @@ export function listSystemLogsPage(token: string, filters: AuditFilters & {
  * @returns All matching system logs across pages
  */
 export async function listAllSystemLogs(
-  token: string,
+  token: AccessToken,
   filters: Parameters<typeof listSystemLogsPage>[1] = {}
 ) {
   const items: SystemLog[] = []
@@ -848,18 +848,18 @@ export async function listAllSystemLogs(
  *
  * @returns The current administrator health information.
  */
-export function getAdminHealth(token: string) {
+export function getAdminHealth(token: AccessToken) {
   return request<AdminHealth>("/api/v1/admin/governance/health", { token })
 }
 
 /** Retrieves the global SMTP delivery configuration. */
-export function getSmtpSettings(token: string) {
+export function getSmtpSettings(token: AccessToken) {
   return request<SmtpSettings>("/api/v1/admin/smtp", { token })
 }
 
 /** Updates the global SMTP delivery configuration without returning secrets. */
 export function updateSmtpSettings(
-  token: string,
+  token: AccessToken,
   payload: SmtpSettingsUpdate
 ) {
   return request<SmtpSettings>("/api/v1/admin/smtp", {
@@ -870,7 +870,7 @@ export function updateSmtpSettings(
 }
 
 /** Sends a one-off SMTP test message to an administrator-provided address. */
-export function sendSmtpTest(token: string, toEmail: string) {
+export function sendSmtpTest(token: AccessToken, toEmail: string) {
   return request<{ success: boolean }>("/api/v1/admin/smtp/test", {
     method: "POST",
     token,
@@ -884,7 +884,7 @@ export function sendSmtpTest(token: string, toEmail: string) {
  * @param workspaceId - The workspace identifier
  * @returns The workspace inventory
  */
-export function getWorkspaceInventory(token: string, workspaceId: string) {
+export function getWorkspaceInventory(token: AccessToken, workspaceId: string) {
   return request<WorkspaceInventory>(
     `/api/v1/workspaces/${workspaceId}/inventory`,
     { token }
@@ -897,7 +897,7 @@ export function getWorkspaceInventory(token: string, workspaceId: string) {
  * @param workspaceId - The identifier of the workspace
  * @returns The workspace governance settings
  */
-export function getWorkspaceGovernance(token: string, workspaceId: string) {
+export function getWorkspaceGovernance(token: AccessToken, workspaceId: string) {
   return request<WorkspaceGovernance>(
     `/api/v1/workspaces/${workspaceId}/governance`,
     { token }
@@ -912,7 +912,7 @@ export function getWorkspaceGovernance(token: string, workspaceId: string) {
  * @returns The updated workspace governance settings
  */
 export function updateWorkspaceGovernance(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   payload: {
     daily_run_limit: number | null
@@ -934,7 +934,7 @@ export function updateWorkspaceGovernance(
  * @param workspaceId - The workspace whose invitations to retrieve
  * @returns The workspace invitations
  */
-export function listWorkspaceInvitations(token: string, workspaceId: string) {
+export function listWorkspaceInvitations(token: AccessToken, workspaceId: string) {
   return request<WorkspaceInvitation[]>(
     `/api/v1/workspaces/${workspaceId}/invitations`,
     { token }
@@ -949,7 +949,7 @@ export function listWorkspaceInvitations(token: string, workspaceId: string) {
  * @returns The created workspace invitation
  */
 export function createWorkspaceInvitation(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   payload:
     | { kind: "personal"; username: string; email: string; name: string; role: string }
@@ -969,7 +969,7 @@ export function createWorkspaceInvitation(
  * @param invitationId - The invitation to revoke
  */
 export function revokeWorkspaceInvitation(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   invitationId: string
 ) {
@@ -987,7 +987,7 @@ export function revokeWorkspaceInvitation(
  * @param invitationId - The invitation to delete
  */
 export function deleteWorkspaceInvitation(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   invitationId: string
 ) {
@@ -1002,7 +1002,7 @@ export function deleteWorkspaceInvitation(
  *
  * @returns The user's active sessions
  */
-export function listSessions(token: string) {
+export function listSessions(token: AccessToken) {
   return request<RefreshSession[]>("/api/v1/auth/sessions", { token })
 }
 
@@ -1010,7 +1010,7 @@ export function listSessions(token: string) {
 
  * @param sessionId - The identifier of the session to revoke
  */
-export function revokeSession(token: string, sessionId: string) {
+export function revokeSession(token: AccessToken, sessionId: string) {
   return request<void>(`/api/v1/auth/sessions/${sessionId}`, {
     method: "DELETE",
     token,
@@ -1020,7 +1020,7 @@ export function revokeSession(token: string, sessionId: string) {
 /**
  * Revokes all sessions associated with the authenticated user except the current session.
  */
-export function revokeOtherSessions(token: string) {
+export function revokeOtherSessions(token: AccessToken) {
   return request<void>("/api/v1/auth/sessions/revoke-others", {
     method: "POST",
     token,
@@ -1033,7 +1033,7 @@ export function revokeOtherSessions(token: string) {
  * @param userId - The identifier of the user whose sessions to retrieve
  * @returns The user's active sessions
  */
-export function listUserSessions(token: string, userId: string) {
+export function listUserSessions(token: AccessToken, userId: string) {
   return request<RefreshSession[]>(`/api/v1/admin/users/${userId}/sessions`, {
     token,
   })
@@ -1046,7 +1046,7 @@ export function listUserSessions(token: string, userId: string) {
  * @param sessionId - The identifier of the session to revoke
  */
 export function revokeUserSession(
-  token: string,
+  token: AccessToken,
   userId: string,
   sessionId: string
 ) {
@@ -1062,7 +1062,7 @@ export function revokeUserSession(
  * @param token - Authentication token for the request
  * @param userId - Identifier of the user whose sessions are revoked
  */
-export function revokeAllUserSessions(token: string, userId: string) {
+export function revokeAllUserSessions(token: AccessToken, userId: string) {
   return request<void>(`/api/v1/admin/users/${userId}/sessions`, {
     method: "DELETE",
     token,

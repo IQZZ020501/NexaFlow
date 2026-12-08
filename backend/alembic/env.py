@@ -12,7 +12,6 @@ from app.domain.agents.models import (  # noqa: F401
     Agent,
     AgentApiCredential,
     AgentKnowledgeBase,
-    AgentMcpTool,
     AgentPublicationVersion,
     AgentRun,
     AgentRunEvent,
@@ -97,7 +96,6 @@ from app.domain.tools.mcp.task_models import McpRemoteTask  # noqa: F401
 from app.domain.tools.models import (  # noqa: F401
     ApplicationToolBinding,
     McpServer,
-    McpToolPolicy,
     Tool,
     ToolInvocation,
     ToolPolicy,

@@ -181,7 +181,8 @@ export function ResourcePermissionsPage({
   // callbacks must depend on the stable fields they use; depending on the
   // object itself makes each provider render (including a notification)
   // refetch every table.
-  const { notify, token } = session
+  const { notify, getToken, isAuthenticated } = session
+  const token = isAuthenticated ? getToken : null
   const router = useRouter()
   const config = PAGE_CONFIG[type]
   const ResourceIcon = config.icon

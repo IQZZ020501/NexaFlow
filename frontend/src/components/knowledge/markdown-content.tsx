@@ -200,7 +200,7 @@ export function ArtifactDownloadLink({
       const blob = await requestBlob(
         stable ? href : "/api/v1/artifacts/download",
         {
-          ...(stable ? { token: session?.token ?? undefined } : {}),
+          token: stable && session?.isAuthenticated ? session.getToken : undefined,
           method: stable ? "GET" : "POST",
           headers: { "Content-Type": "application/json" },
           body: stable ? undefined : JSON.stringify({ token }),

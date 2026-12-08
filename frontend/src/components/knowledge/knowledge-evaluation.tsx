@@ -1,5 +1,6 @@
 "use client"
 
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import {
   CircleAlertIcon,
@@ -46,7 +47,7 @@ import { KnowledgeHitTest } from "@/components/knowledge/knowledge-hit-test"
 import { PHONE_LIST_QUERY, useMediaQuery } from "@/lib/use-media-query"
 
 type KnowledgeEvaluationProps = {
-  token: string
+  token: AccessToken
   workspaceId: string
   knowledgeBaseId: string
   documents: KnowledgeDocumentOption[]

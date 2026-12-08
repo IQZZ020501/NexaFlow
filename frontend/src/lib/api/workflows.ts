@@ -1,4 +1,4 @@
-import { apiUrl, listQuery, request } from "@/lib/api-client"
+import { fetchApi, listQuery, request, type AccessToken } from "@/lib/api-client"
 import { observeNdjsonStream } from "@/lib/api/run-stream"
 import type { Agent, AgentToolCall } from "@/lib/api/agents"
 import type { AgentSkill } from "@/lib/api/agent-skills"
@@ -229,7 +229,7 @@ function workflowPath(workspaceId: string, suffix = "") {
 }
 
 export function resolveWorkflowToolApproval(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   workflowId: string,
   runId: string,
@@ -258,7 +258,7 @@ export function resolveWorkflowToolApproval(
  * @returns The workflow definition
  */
 export function getWorkflowDefinition(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   workflowId: string
 ) {
@@ -276,7 +276,7 @@ export function getWorkflowDefinition(
  * @returns The updated workflow definition.
  */
 export function updateWorkflowDefinition(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   workflowId: string,
   expectedRevision: number,
@@ -299,7 +299,7 @@ export function updateWorkflowDefinition(
  * @returns An object confirming validity and containing the graph hash
  */
 export function validateWorkflowDefinition(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   workflowId: string,
   graph: WorkflowGraph
@@ -316,7 +316,7 @@ export function validateWorkflowDefinition(
  * @returns The published workflow version.
  */
 export function publishWorkflow(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   workflowId: string
 ) {
@@ -335,7 +335,7 @@ export function publishWorkflow(
  * @returns An object containing the workflow versions
  */
 export function listWorkflowVersions(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   workflowId: string
 ) {
@@ -353,7 +353,7 @@ export function listWorkflowVersions(
  * @returns The restored workflow definition
  */
 export function restoreWorkflowVersion(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   workflowId: string,
   versionNumber: number,
@@ -382,7 +382,7 @@ export function restoreWorkflowVersion(
  * @returns The created workflow run
  */
 export function createWorkflowRun(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   workflowId: string,
   question: string,
@@ -412,7 +412,7 @@ export function createWorkflowRun(
  * @returns The uploaded file metadata.
  */
 export function uploadWorkflowFiles(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   workflowId: string,
   files: File[]
@@ -437,7 +437,7 @@ export function uploadWorkflowFiles(
  * @returns The updated workflow run
  */
 export function submitWorkflowForm(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   workflowId: string,
   runId: string,
@@ -467,7 +467,7 @@ export function submitWorkflowForm(
  * @returns The regenerated workflow run
  */
 export function regenerateWorkflowRun(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   workflowId: string,
   runId: string
@@ -485,7 +485,7 @@ export function regenerateWorkflowRun(
  * @returns The updated workflow run
  */
 export function setWorkflowRunFeedback(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   workflowId: string,
   runId: string,
@@ -504,7 +504,7 @@ export function setWorkflowRunFeedback(
  * @returns The workflow runs matching the requested pagination settings.
  */
 export function listWorkflowRuns(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   workflowId: string,
   options: { limit?: number; offset?: number } = {}
@@ -524,7 +524,7 @@ export function listWorkflowRuns(
  * @returns An object containing the workflow node executions
  */
 export function listWorkflowNodeExecutions(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   workflowId: string,
   runId: string
@@ -543,7 +543,7 @@ export function listWorkflowNodeExecutions(
  * @returns Completion of stream observation
  */
 export function observeWorkflowRun(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   workflowId: string,
   runId: string,
@@ -553,16 +553,13 @@ export function observeWorkflowRun(
 ) {
   return observeNdjsonStream<WorkflowRunStreamEvent>(
     (cursor, liveCursor, streamSignal) =>
-      fetch(
-        apiUrl(
-          workflowPath(
-            workspaceId,
-            `/${workflowId}/runs/${runId}/stream?after=${cursor}&live_after=${encodeURIComponent(liveCursor)}`
-          )
+      fetchApi(
+        workflowPath(
+          workspaceId,
+          `/${workflowId}/runs/${runId}/stream?after=${cursor}&live_after=${encodeURIComponent(liveCursor)}`
         ),
         {
-          headers: { Authorization: `Bearer ${token}` },
-          credentials: "include",
+          token,
           signal: streamSignal,
         }
       ),

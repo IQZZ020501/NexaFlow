@@ -66,7 +66,8 @@ function emptyForm(label: string): ConnectionForm {
 export function EnterpriseIdentityPage() {
   const { t } = useLanguage()
   const session = useSession()
-  const { notify, selectWorkspace, selectedWorkspaceId, token } = session
+  const { notify, selectWorkspace, selectedWorkspaceId, getToken, isAuthenticated } = session
+  const token = isAuthenticated ? getToken : null
   const workspaces = session.workspaces.filter(
     (item) => item.status === "active"
   )

@@ -16,7 +16,6 @@ from tests.support import (
 from app.domain.agents.models import (
     Agent,
     AgentKnowledgeBase,
-    AgentMcpTool,
     AgentRunSnapshot,
     AgentRunState,
 )
@@ -268,7 +267,7 @@ async def assert_workspace_cascade_deleted(
         assert await db.get(AgentRunState, agent_run_id) is None
         assert await db.get(AgentRunSnapshot, agent_run_id) is None
         assert await db.get(McpServer, mcp_server_id) is None
-        for model in (AgentKnowledgeBase, AgentMcpTool, ToolSource):
+        for model in (AgentKnowledgeBase, ToolSource):
             rows = await db.scalars(
                 select(model).where(model.workspace_id == workspace_id)
             )
@@ -368,12 +367,6 @@ async def seed_workspace_dependencies(
                     workspace_id=workspace_id,
                     agent_id=agent.id,
                     knowledge_base_id=knowledge_base_id,
-                ),
-                AgentMcpTool(
-                    workspace_id=workspace_id,
-                    agent_id=agent.id,
-                    mcp_server_id=mcp_server.id,
-                    tool_name="lookup",
                 ),
                 task,
             ]
@@ -674,6 +667,7 @@ async def seed_workspace_analytics(
             instructions="",
             model_id=model.id,
             model_name=model.name,
+            conversation_id=first.conversation_id,
             status="succeeded",
             model_usage={"total_tokens": 1000},
             started_at=current_start + timedelta(days=2, hours=23),
@@ -874,7 +868,30 @@ async def seed_workspace_analytics(
             status="active",
             created_by_user_id=global_admin_id,
         )
-        db.add(knowledge_document)
+        deleted_document = KnowledgeDocument(
+            id="analytics-deleted-document",
+            workspace_id=workspace_id,
+            knowledge_base_id=analytics_knowledge.id,
+            filename="deleted.md",
+            size_bytes=64,
+            storage_path="analytics/deleted.md",
+            status="deleted",
+            is_active=True,
+            created_by_user_id=global_admin_id,
+        )
+        staged_document = KnowledgeDocument(
+            id="analytics-staged-document",
+            workspace_id=workspace_id,
+            knowledge_base_id=analytics_knowledge.id,
+            filename="staged.md",
+            size_bytes=64,
+            storage_path="analytics/staged.md",
+            status="uploaded",
+            is_active=True,
+            meta={"staged": True},
+            created_by_user_id=global_admin_id,
+        )
+        db.add_all([knowledge_document, deleted_document, staged_document])
         await db.flush()
         db.add_all(
             [
@@ -1152,6 +1169,32 @@ def exercise_workspace_analytics() -> None:
         response = client.get(analytics_url, headers=auth_headers(admin_token))
         assert response.status_code == 200, response.text
         payload = response.json()
+        analytics_agent_id = next(
+            item["application_id"]
+            for item in payload["rankings"]["applications"]
+            if item["app_type"] == "agent"
+        )
+        with patch(
+            "app.application.agents.access.service.utc_now",
+            return_value=datetime(2026, 8, 7, 12, tzinfo=UTC),
+        ):
+            monitoring = client.get(
+                f"/api/v1/workspaces/{workspace_id}/agents/{analytics_agent_id}/monitoring?days=7",
+                headers=auth_headers(admin_token),
+            )
+        assert monitoring.status_code == 200, monitoring.text
+        monitor_payload = monitoring.json()
+        assert monitor_payload["summary"] == {
+            "active_users": 3,
+            "conversations": 3,
+            "runs": 5,
+            "succeeded": 3,
+            "failed": 1,
+            "total_tokens": 1200,
+        }
+        days = monitor_payload["daily"]
+        assert [day["runs"] for day in days] == [0, 1, 1, 2, 0, 0, 0]
+        assert sum(day["active_users"] for day in days) == 4
         summary = payload["summary"]
         assert summary["members"] == {"total": 5, "active": 4}
         assert summary["active_teams"] == 1
@@ -1637,6 +1680,44 @@ def main() -> None:
             headers=auth_headers(research_token),
         )
         assert super_left.status_code == 204, super_left.text
+
+        # Inactive workspace admins must not satisfy the last-admin check.
+        inactive_admin_res = client.post(
+            "/api/v1/admin/users",
+            headers=auth_headers(admin_token),
+            json={
+                "username": "inactive-ws-admin",
+                "email": "inactive-ws-admin@example.com",
+                "name": "Inactive WS Admin",
+            },
+        )
+        assert inactive_admin_res.status_code == 201, inactive_admin_res.text
+        inactive_admin_id = inactive_admin_res.json()["user"]["id"]
+        added_inactive_admin = client.post(
+            members_url(research_workspace_id),
+            headers=auth_headers(admin_token),
+            json={"user_id": inactive_admin_id, "role": "admin"},
+        )
+        assert added_inactive_admin.status_code == 201, added_inactive_admin.text
+        assert (
+            client.patch(
+                f"/api/v1/admin/users/{inactive_admin_id}",
+                headers=auth_headers(admin_token),
+                json={"is_active": False},
+            ).status_code
+            == 200
+        )
+        demote_only_active_admin = client.patch(
+            members_url(research_workspace_id, f"/{research_admin_id}"),
+            headers=auth_headers(admin_token),
+            json={"role": "member"},
+        )
+        assert demote_only_active_admin.status_code == 400, demote_only_active_admin.text
+        removed_inactive_admin = client.delete(
+            members_url(research_workspace_id, f"/{inactive_admin_id}"),
+            headers=auth_headers(admin_token),
+        )
+        assert removed_inactive_admin.status_code == 204, removed_inactive_admin.text
 
         disable_last_admin = client.patch(
             f"/api/v1/admin/users/{research_admin_id}",

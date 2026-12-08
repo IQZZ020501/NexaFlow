@@ -1,4 +1,4 @@
-import { request } from "@/lib/api-client"
+import { request, type AccessToken } from "@/lib/api-client"
 
 export type ResourceFolder = {
   id: string
@@ -18,7 +18,7 @@ function foldersPath(workspaceId: string, suffix = "") {
 }
 
 export function listResourceFolders(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   resourceType: FolderResourceType
 ) {
@@ -29,7 +29,7 @@ export function listResourceFolders(
 }
 
 export function createResourceFolder(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   payload: {
     name: string
@@ -45,7 +45,7 @@ export function createResourceFolder(
 }
 
 export function updateResourceFolder(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   folderId: string,
   payload: { name?: string; parent_id?: string | null }
@@ -58,7 +58,7 @@ export function updateResourceFolder(
 }
 
 export function deleteResourceFolder(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   folderId: string
 ) {
@@ -69,7 +69,7 @@ export function deleteResourceFolder(
 }
 
 export function moveResourceToFolder(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   payload: {
     resource_type: FolderResourceType
@@ -85,7 +85,7 @@ export function moveResourceToFolder(
 }
 
 export function moveResourcesToFolder(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   payload: {
     resource_type: FolderResourceType

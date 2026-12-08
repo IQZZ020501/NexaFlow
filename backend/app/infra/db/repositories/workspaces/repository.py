@@ -20,9 +20,11 @@ async def count_workspace_admins(db: AsyncSession, workspace_id: str) -> int:
     return await db.scalar(
         select(func.count())
         .select_from(WorkspaceMembershipOrm)
+        .join(UserOrm, UserOrm.id == WorkspaceMembershipOrm.user_id)
         .where(
             WorkspaceMembershipOrm.workspace_id == workspace_id,
             WorkspaceMembershipOrm.role == WORKSPACE_ADMIN_ROLE,
+            UserOrm.is_active.is_(True),
         )
     ) or 0
 

@@ -182,3 +182,64 @@ test("closed output panes stay still and release their observers", () => {
     ResizeObserverStub.instances.every((observer) => observer.disconnected)
   ).toBe(true)
 })
+
+test("streaming content updates reuse a single ResizeObserver without rebinding listeners", () => {
+  const view = render(<Harness content="chunk-1" />)
+  const host = screen.getByTestId("output")
+  const scroll = metrics(host)
+  expect(ResizeObserverStub.instances).toHaveLength(1)
+
+  scroll.grow()
+  view.rerender(<Harness content="chunk-2" />)
+  scroll.grow()
+  view.rerender(<Harness content="chunk-3" />)
+
+  expect(ResizeObserverStub.instances).toHaveLength(1)
+  expect(ResizeObserverStub.instances[0]?.disconnected).toBe(false)
+  expect(scroll.top()).toBe(1000)
+
+  view.unmount()
+  expect(ResizeObserverStub.instances[0]?.disconnected).toBe(true)
+})
+
+test("attaches listeners when a conditional scroll host mounts after loading", () => {
+  function ConditionalHarness({
+    ready,
+    content,
+  }: {
+    ready: boolean
+    content: string
+  }) {
+    const { scrollRef } = useAutoFollowScroll({
+      content,
+      resetKey: "conv-conditional",
+    })
+    return ready ? (
+      <div ref={scrollRef} data-testid="conditional-output">
+        <div>{content}</div>
+      </div>
+    ) : (
+      <div>loading...</div>
+    )
+  }
+
+  const view = render(<ConditionalHarness ready={false} content="init" />)
+  expect(ResizeObserverStub.instances).toHaveLength(0)
+
+  view.rerender(<ConditionalHarness ready content="chunk-1" />)
+  const host = screen.getByTestId("conditional-output")
+  const scroll = metrics(host)
+  fireEvent.scroll(host)
+  expect(ResizeObserverStub.instances).toHaveLength(1)
+
+  fireEvent.wheel(host, { deltaY: -20 })
+  host.scrollTop = 760
+  fireEvent.scroll(host)
+  scroll.grow()
+  view.rerender(<ConditionalHarness ready content="chunk-2" />)
+  expect(scroll.top()).toBe(760)
+  expect(ResizeObserverStub.instances).toHaveLength(1)
+
+  view.unmount()
+  expect(ResizeObserverStub.instances[0]?.disconnected).toBe(true)
+})

@@ -1,5 +1,6 @@
 "use client"
 
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import { LoaderCircleIcon, UploadIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -36,7 +37,7 @@ export function SkillDialog({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  token: string
+  token: AccessToken
   workspaceId: string
   skill?: AgentSkill
   onSaved: () => void

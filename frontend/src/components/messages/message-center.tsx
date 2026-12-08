@@ -363,7 +363,8 @@ export function MessageCenter() {
 export function MessagesPage() {
   const { t } = useLanguage()
   const router = useRouter()
-  const { token, selectedWorkspaceId, mustChangePassword } = useSession()
+  const { getToken, isAuthenticated, selectedWorkspaceId, mustChangePassword } = useSession()
+  const token = isAuthenticated ? getToken : null
   const [selectedMessage, setSelectedMessage] =
     React.useState<MessageItem | null>(null)
   const [pageMessages, setPageMessages] = React.useState<MessageItem[]>([])

@@ -347,6 +347,7 @@ const HourlyTrendChart = React.memo(function HourlyTrendChart({
 export function WorkspaceAnalyticsPage() {
   const router = useRouter()
   const session = useSession()
+  const token = session.isAuthenticated ? session.getToken : null
   const { language, t } = useLanguage()
   const locale = languageLocales[language]
   const [preset, setPreset] = React.useState<RangePreset>(30)
@@ -360,6 +361,7 @@ export function WorkspaceAnalyticsPage() {
   const cacheRef = React.useRef<
     Map<string, { data: WorkspaceAnalytics; cachedAt: number }>
   >(new Map())
+  const previousTokenRef = React.useRef<typeof token>(null)
   const previousWorkspaceIdRef = React.useRef<string | null>(null)
   const previousReloadKeyRef = React.useRef(0)
 
@@ -387,19 +389,22 @@ export function WorkspaceAnalyticsPage() {
   }, [canAccess, router, session.me])
 
   React.useEffect(() => {
-    if (!canAccess || !session.token || !workspaceId) return
+    if (!canAccess || !token || !workspaceId) return
 
+    const sessionChanged = previousTokenRef.current !== token
     const workspaceChanged = previousWorkspaceIdRef.current !== workspaceId
+    previousTokenRef.current = token
     const forceReload = previousReloadKeyRef.current !== reloadKey
     previousWorkspaceIdRef.current = workspaceId
     previousReloadKeyRef.current = reloadKey
 
-    if (workspaceChanged) {
+    if (sessionChanged) cacheRef.current.clear()
+    if (sessionChanged || workspaceChanged) {
       // Clear the previous tenant's data before starting the next scoped request.
       setData(null)
     }
 
-    const cacheKey = `${session.token}:${workspaceId}:${range.from}:${range.to}`
+    const cacheKey = `${workspaceId}:${range.from}:${range.to}`
     if (!forceReload) {
       const cached = cacheRef.current.get(cacheKey)
       if (cached && Date.now() - cached.cachedAt < ANALYTICS_CACHE_TTL_MS) {
@@ -414,7 +419,7 @@ export function WorkspaceAnalyticsPage() {
     const controller = new AbortController()
     setError(null)
     setLoading(true)
-    getWorkspaceAnalytics(session.token, workspaceId, range, controller.signal)
+    getWorkspaceAnalytics(token, workspaceId, range, controller.signal)
       .then((payload) => {
         if (!current) return
         if (cacheRef.current.size >= ANALYTICS_CACHE_MAX_ENTRIES) {
@@ -446,7 +451,7 @@ export function WorkspaceAnalyticsPage() {
       current = false
       controller.abort()
     }
-  }, [canAccess, range, reloadKey, session.token, t, workspaceId])
+  }, [canAccess, range, reloadKey, token, t, workspaceId])
 
   if (!session.me || !canAccess) return null
   const hasActivity =

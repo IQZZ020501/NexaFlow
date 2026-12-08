@@ -606,15 +606,6 @@ async def _execute_claimed_workflow_run(
                 if not (saved and checkpoint_saved and detail_saved) or event is None:
                     lease_lost.set()
                     raise WorkflowEngineError("Workflow run lease was lost.")
-                if transition.result.child_request is not None:
-                    paused = await agent_repository.pause_agent_run_for_child(
-                        db,
-                        run.id,
-                        worker_task_id,
-                    )
-                    if not paused:
-                        lease_lost.set()
-                        raise WorkflowEngineError("Workflow run lease was lost.")
                 node_executions[transition.node.id] = item
                 await db.commit()
 
@@ -688,6 +679,16 @@ async def _execute_claimed_workflow_run(
             child_id = child.id if child is not None else None
         if child_id is None:
             raise WorkflowEngineError("Workflow Agent child was not persisted.")
+        async with get_session_factory()() as db:
+            paused = await agent_repository.pause_agent_run_for_child(
+                db,
+                run.id,
+                worker_task_id,
+            )
+            await db.commit()
+        if not paused:
+            lease_lost.set()
+            raise WorkflowEngineError("Workflow run lease was lost.")
         from app.application.agents.integration import enqueue_prepared_agent_run
 
         await enqueue_prepared_agent_run(child_id, settings, unified=True)
@@ -851,13 +852,17 @@ async def run_durable_workflow_run(
             else RUN_FINISHED
         )
 
+    async with get_session_factory()() as db:
+        current = await agent_repository.get_agent_run_by_id(db, run_id)
+    if current is None:
+        return RUN_FINISHED
     lease_lost = asyncio.Event()
     heartbeat = asyncio.create_task(
         maintain_agent_run_lease(run_id, worker_task_id, settings, lease_lost)
     )
-    async with get_session_factory()() as db:
-        current = await agent_repository.get_agent_run_by_id(db, run_id)
-    token = execution_scope.set(ExecutionScope(current.workspace_id, worker_task_id, run_id, worker_task_id))
+    token = execution_scope.set(
+        ExecutionScope(current.workspace_id, worker_task_id, run_id, worker_task_id)
+    )
     try:
         try:
             return await _execute_claimed_workflow_run(
@@ -875,6 +880,9 @@ async def run_durable_workflow_run(
         if current and current.status in {"succeeded", "failed", "cancelled"}:
             try:
                 await close_mcp_run_sessions(run_id)
+            except Exception:
+                logger.warning("Workflow MCP cleanup will be retried", exc_info=True)
+            try:
                 await close_execution_session(settings, current.workspace_id, run_id)
             except Exception:
                 logger.warning("Workflow sandbox cleanup will be retried", exc_info=True)

@@ -32,7 +32,7 @@ export function LoginPageContent({
   const { t } = useLanguage()
   const router = useRouter()
   const {
-    token,
+    isAuthenticated,
     isSessionRestored,
     login,
     notify,
@@ -72,10 +72,10 @@ export function LoginPageContent({
   }, [error, notify, t])
 
   React.useEffect(() => {
-    if (isSessionRestored && token) {
+    if (isSessionRestored && isAuthenticated) {
       router.replace(destination)
     }
-  }, [destination, isSessionRestored, router, token])
+  }, [destination, isAuthenticated, isSessionRestored, router])
 
   return (
     <>
@@ -88,10 +88,7 @@ export function LoginPageContent({
         enterpriseConnections={enterpriseConnections}
         next={next ? destination : undefined}
       />
-      <OperationNotification
-        notification={notification}
-        onDismiss={dismissNotification}
-      />
+      <OperationNotification notification={notification} onDismiss={dismissNotification} />
     </>
   )
 }

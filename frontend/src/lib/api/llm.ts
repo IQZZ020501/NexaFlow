@@ -1,4 +1,4 @@
-import { listQuery, request } from "@/lib/api-client"
+import { listQuery, request, type AccessToken } from "@/lib/api-client"
 
 export type ModelProviderCatalog = {
   provider: string
@@ -83,7 +83,7 @@ export type RegisteredModelPayload = {
  * @param modelType - The model type used to filter the provider catalog.
  * @returns The matching model provider catalog entries.
  */
-export function listModelProviderCatalog(token: string, modelType?: string) {
+export function listModelProviderCatalog(token: AccessToken, modelType?: string) {
   const query = modelType ? `?model_type=${encodeURIComponent(modelType)}` : ""
   return request<ModelProviderCatalog[]>(`/api/v1/model-providers${query}`, {
     token,
@@ -99,7 +99,7 @@ export function listModelProviderCatalog(token: string, modelType?: string) {
  * @returns The provider's available base model options
  */
 export function listModelProviderBaseModels(
-  token: string,
+  token: AccessToken,
   provider: string,
   modelType: string
 ) {
@@ -116,7 +116,7 @@ export function listModelProviderBaseModels(
  * @param provider - The provider whose credential fields to retrieve
  * @returns The provider's credential form field definitions
  */
-export function getModelProviderForm(token: string, provider: string) {
+export function getModelProviderForm(token: AccessToken, provider: string) {
   return request<ModelCredentialField[]>(
     `/api/v1/model-providers/credential-form?provider=${encodeURIComponent(provider)}`,
     { token }
@@ -132,7 +132,7 @@ export function getModelProviderForm(token: string, provider: string) {
  * @returns The workspace's registered models
  */
 export function listRegisteredModels(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   options: {
     limit?: number
@@ -170,7 +170,7 @@ export function listRegisteredModels(
  * @returns The created registered model
  */
 export function createRegisteredModel(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   payload: RegisteredModelPayload
 ) {
@@ -191,7 +191,7 @@ export function createRegisteredModel(
  * @returns The updated registered model
  */
 export function updateRegisteredModel(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   modelId: string,
   payload: Partial<RegisteredModelPayload>
@@ -214,7 +214,7 @@ export function updateRegisteredModel(
  * @param modelId - The registered model to delete
  */
 export function deleteRegisteredModel(
-  token: string,
+  token: AccessToken,
   workspaceId: string,
   modelId: string
 ) {

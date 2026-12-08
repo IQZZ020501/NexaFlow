@@ -36,12 +36,14 @@ export function MessageCenterProvider({
   children: React.ReactNode
 }) {
   const {
-    token,
+    getToken,
+    isAuthenticated,
     selectedWorkspaceId,
     mustChangePassword,
     isSessionLoading,
     notify,
   } = useSession()
+  const token = isAuthenticated ? getToken : null
   const { t } = useLanguage()
   const [messages, setMessages] = React.useState<MessageItem[]>([])
   const [unreadCount, setUnreadCount] = React.useState(0)
@@ -150,7 +152,7 @@ export function MessageCenterProvider({
   }, [isSessionLoading, mustChangePassword, refresh, selectedWorkspaceId, token])
 
   React.useEffect(() => {
-    if (!token || mustChangePassword || isSessionLoading) return
+    if (!isAuthenticated || mustChangePassword || isSessionLoading) return
     const revalidate = () => {
       if (
         !isStreamConnectedRef.current &&
@@ -165,7 +167,7 @@ export function MessageCenterProvider({
       window.clearInterval(timer)
       document.removeEventListener("visibilitychange", revalidate)
     }
-  }, [isSessionLoading, mustChangePassword, refresh, token])
+  }, [isAuthenticated, isSessionLoading, mustChangePassword, refresh])
 
   const markRead = React.useCallback(
     async (messageId: string) => {

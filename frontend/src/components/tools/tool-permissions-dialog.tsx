@@ -1,5 +1,6 @@
 "use client"
 
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import {
   LoaderCircleIcon,
@@ -50,7 +51,7 @@ export function ToolPermissionsDialog({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  token: string
+  token: AccessToken
   workspaceId: string
   tool: ToolSummary | null
   onMessage: (kind: "success" | "error", message: string) => void

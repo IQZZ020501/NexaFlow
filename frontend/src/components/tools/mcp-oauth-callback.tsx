@@ -10,7 +10,8 @@ import { getErrorMessage } from "@/lib/errors"
 
 export function McpOAuthCallbackPage() {
   const { t } = useLanguage()
-  const { token } = useSession()
+  const { getToken, isAuthenticated } = useSession()
+  const token = isAuthenticated ? getToken : null
   const query = useSearchParams()
   const originalQuery = React.useRef(query.toString())
   const pending = React.useRef<Promise<"connected" | "refresh_failed"> | null>(

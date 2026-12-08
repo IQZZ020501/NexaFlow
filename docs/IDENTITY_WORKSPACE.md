@@ -34,7 +34,7 @@ admin/{users,audit,governance,smtp,system_logs}/routes.py
 
 #### Tool 目录域（app/domain/tools/）
 
-- `backend/app/domain/tools/models.py` — ORM：ToolSource、Tool、ToolDraft、ToolVersion、ToolPolicy、ApplicationToolBinding、ToolInvocation、McpServer、McpToolPolicy
+- `backend/app/domain/tools/models.py` — ORM：ToolSource、Tool、ToolDraft、ToolVersion、ToolPolicy、ApplicationToolBinding、ToolInvocation、McpServer
 - `backend/app/domain/tools/catalog/service.py` — builtin/MCP 目录与内置 Skill 指南构造（`ensure_workspace_system_catalog`）、stable catalog id、定义 hash、MCP function 命名与目录条目模型
 - `backend/app/domain/tools/mcp/service.py` — MCP Source 生命周期：传输配置解析（bearer/stdio）、server 连接与发现对账、legacy MCP 策略模式兼容
 - `backend/app/domain/tools/access/permissions.py` — 创建者及显式 `view`/`use` 授权计算（管理员治理仅适用于系统 builtin）（`ToolAuthorization`、`evaluate_tool_authorization`）与 view/use/manage 断言、权限值校验

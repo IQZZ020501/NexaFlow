@@ -119,10 +119,10 @@ HTTP 网站使用 `environment: development`，前端仍运行已经构建的镜
 
 **反向代理、`X-Forwarded-For` 与来源限流边界**：
 
-- `frontend` 容器通过 Compose 内网 `NEXAFLOW_API_PROXY=http://api:8000` 转发 `/api/*` 与 `/health` 至 `api` 容器，并在存在 `/opt/frontend/forwarded-peer.cjs`（新发布业务镜像）时于启动前按真实 TCP 对端重写 `X-Forwarded-For`；`api` 容器内的 Uvicorn 默认保持 fail-closed 的 `FORWARDED_ALLOW_IPS`（仅 `127.0.0.1`），直连或经 `frontend` 转发时均不会盲目信任任意客户端伪造的 `X-Forwarded-For`。
-- 若前置了外部反向代理（如 Nginx、Caddy、ALB），反向代理**必须覆写** `X-Forwarded-For` 为真实客户端地址（例如 `proxy_set_header X-Forwarded-For $remote_addr;`，**禁止**使用 `$proxy_add_x_forwarded_for` 追加客户端原值），在 `frontend` 环境显式设置 `NEXAFLOW_TRUSTED_PROXY_IP` 为反向代理连接 `frontend` 时呈现的**单个精确源 IP**；如需让独立 `api` 容器信任经 `frontend`（或前置 Nginx）传入的 `X-Forwarded-For` 来区分客户端限流桶，须在 `api` 环境显式将 `FORWARDED_ALLOW_IPS` 设为精确受信任的代理容器/宿主机 IP。
+- `frontend` 在专用 `frontend-api` 网络中通过 `http://api:8000` 转发 `/api/*` 与 `/health`。`api` 的 `FORWARDED_ALLOW_IPS` 只信任 `frontend-proxy-ip`。前端按 TCP 对端或明确配置的代理重写 `X-Forwarded-For`，并清除 `X-Real-IP` 与 `Forwarded`。若旧版业务镜像缺少 `forwarded-peer.cjs`，API 启动时仅信任 `127.0.0.1`。如专用子网与部署环境冲突，在 `x-settings` 同时调整 `frontend-proxy-subnet` 和 `frontend-proxy-ip`。
+- 若前置了外部反向代理（如 Nginx、Caddy、ALB），反向代理必须覆写 `X-Forwarded-For` 为一个真实客户端地址，例如 `proxy_set_header X-Forwarded-For $remote_addr;`。在 `frontend` 环境将 `NEXAFLOW_TRUSTED_PROXY_IP` 设为该反向代理连接 `frontend` 时呈现的单个精确源 IP。
 - **严禁**将 `NEXAFLOW_TRUSTED_PROXY_IP` 或 `FORWARDED_ALLOW_IPS` 设为所有来源（`*`）、宽泛私网网段或多人共享的 NAT/网关出口地址，否则攻击者可伪造来源绕过限流，或导致所有用户共享同一限流桶而互相阻断。
-- 若使用 `deploy/nginx/default.conf` 由反向代理直接分流 `/api/` 到 `api:8000`，同样须将 `api` 的 `FORWARDED_ALLOW_IPS` 精确设为 Nginx 的源 IP，同时保留访问日志脱敏格式与禁用原始 URI 错误日志，避免下载、邀请或 OAuth 令牌落入代理日志。
+- 容器化 Nginx 使用 `deploy/nginx/default.conf` 直连 `api` 和 `frontend` 时，接入 `frontend-api` 网络，并将 Nginx 的精确源 IP 加入 `api` 的 `FORWARDED_ALLOW_IPS`。保留示例中的访问日志脱敏与错误日志配置，避免下载、邀请或 OAuth 令牌落入代理日志。
 
 云安全组/外部防火墙仅开放网站和必要运维端口。控制面不发布 `8088`，但上游 OpenSandbox 动态映射宿主 `40000–60000` 沙箱端口，须阻止公网访问该范围。普通 Docker 共享宿主内核。需要 VM 隔离时，可将执行平面迁到独立 Kata 主机：先等待当前任务结束，在同一 Compose 文件中移除本地控制面和三个镜像预拉取服务及业务服务对它的依赖，改用外部 HTTPS `OPENSANDBOX_URL` / API Key，并设置 `OPENSANDBOX_ALLOW_INSECURE_HTTP=0`。
 

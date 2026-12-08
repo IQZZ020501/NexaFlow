@@ -59,7 +59,8 @@ export function AutomationsPage() {
 function AutomationsWorkspace() {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { token, selectedWorkspaceId, notify } = useSession()
+  const { getToken, isAuthenticated, selectedWorkspaceId, notify } = useSession()
+  const token = isAuthenticated ? getToken : null
   const { language, t } = useLanguage()
   const messageCenter = useOptionalMessageCenter()
   const locale = languageLocales[language]

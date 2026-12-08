@@ -1,5 +1,6 @@
 "use client"
 
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import { LazyModelIcon as ModelIcon } from "@/components/llm/lazy-model-icon"
 import {
@@ -437,7 +438,8 @@ export function KnowledgeBasePage({
   uploadStep?: KnowledgeUploadStep
   uploadRouteState?: KnowledgeUploadRouteState
 } = {}) {
-  const { token, me, selectedWorkspaceId, notify } = useSession()
+  const { getToken, isAuthenticated, me, selectedWorkspaceId, notify } = useSession()
+  const token = isAuthenticated ? getToken : null
 
   if (!token || !me) {
     return null
@@ -476,7 +478,7 @@ function KnowledgeBasePageContent({
   uploadStep,
   uploadRouteState,
 }: {
-  token: string
+  token: AccessToken
   me: MeResponse
   selectedWorkspaceId: string | null
   notify: (kind: AppNotification["kind"], message: string) => void

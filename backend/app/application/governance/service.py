@@ -193,10 +193,11 @@ async def update_workspace_governance(
     Returns:
         WorkspaceGovernanceResponse: The updated workspace governance settings.
     """
-    entity = await workspace_governance_repository.get(db, workspace.id)
+    entity = await workspace_governance_repository.get(db, workspace.id, lock=True)
     if entity is None:
         entity = WorkspaceGovernance(workspace_id=workspace.id)
-    for key, value in payload.model_dump().items():
+    updates = payload.model_dump(exclude_unset=True)
+    for key, value in updates.items():
         setattr(entity, key, value)
     entity.updated_by_user_id = actor.id
     await workspace_governance_repository.save(db, entity)
@@ -207,7 +208,7 @@ async def update_workspace_governance(
         "workspace",
         workspace.id,
         workspace.name,
-        payload.model_dump(),
+        updates,
         workspace_id=workspace.id,
     )
     await db.commit()

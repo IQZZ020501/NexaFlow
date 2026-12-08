@@ -1,5 +1,6 @@
 "use client"
 
+import type { AccessToken } from "@/lib/api-client"
 import { ModelScopeLabel } from "@/components/llm/model-scope-label"
 
 import * as React from "react"
@@ -61,7 +62,7 @@ type AgentConfigFieldsProps = {
   knowledgeBases: KnowledgeBase[]
   skills?: AgentSkill[]
   tools: ToolSummary[]
-  token: string
+  token: AccessToken
   workspaceId: string
   hasLegacyToolBindings?: boolean
   readOnly: boolean

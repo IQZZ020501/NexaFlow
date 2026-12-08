@@ -183,4 +183,32 @@ describe("MessageCenterProvider", () => {
       expect(notifications).toEqual([["error", "请求失败"]])
     )
   })
+
+  test("does not reconnect message stream or refetch on silent token rotation", async () => {
+    expiresSoon = false
+    let token = "test-token"
+    session.getToken = () => token
+    const view = renderPage(
+      <MessageCenterProvider>
+        <UnreadCount />
+      </MessageCenterProvider>
+    )
+    await waitFor(() => expect(streamCalls).toHaveLength(1))
+    expect(listRequests).toBe(1)
+    expect(unreadRequests).toBe(1)
+
+    token = "refreshed-token-2"
+    view.rerender(
+      <LanguageProvider defaultLanguage="zh-Hans">
+        <MessageCenterProvider>
+          <UnreadCount />
+        </MessageCenterProvider>
+      </LanguageProvider>
+    )
+
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(streamCalls).toEqual([{ workspaceId: "ws-1", aborted: false }])
+    expect(listRequests).toBe(1)
+    expect(unreadRequests).toBe(1)
+  })
 })

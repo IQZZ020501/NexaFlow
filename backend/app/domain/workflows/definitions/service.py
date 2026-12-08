@@ -638,10 +638,9 @@ async def publish_definition(
         actor.id,
     )
     bindings = (await agent_repository.list_binding_map(db, [agent.id]))[agent.id]
-    mcp_bindings = (await agent_repository.list_mcp_binding_map(db, [agent.id]))[agent.id]
     agent.published = True
     agent.published_snapshot = agent_publication_snapshot(
-        agent, bindings, mcp_bindings
+        agent, bindings, []
     )
     agent.published_by_user_id = actor.id
     agent.published_at = utc_now()

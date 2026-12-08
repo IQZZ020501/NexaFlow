@@ -1,5 +1,6 @@
 "use client"
 
+import type { AccessToken } from "@/lib/api-client"
 import { InlineToolApproval } from "@/components/agents/inline-tool-approval"
 import { AgentToolCallRow } from "@/components/agents/agent-tool-call-row"
 
@@ -149,7 +150,7 @@ type AgentDetailWorkspaceProps = {
   isAsking: boolean
   isRunsLoading: boolean
   activeView: AgentDetailView
-  token: string
+  token: AccessToken
   workspaceId: string
   canManagePublishing: boolean
   onBack: () => void

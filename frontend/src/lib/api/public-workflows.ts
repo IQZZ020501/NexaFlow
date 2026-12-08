@@ -1,4 +1,4 @@
-import { apiUrl, listQuery, request } from "@/lib/api-client"
+import { fetchApi, listQuery, request, type AccessToken } from "@/lib/api-client"
 import { observeNdjsonStream } from "@/lib/api/run-stream"
 import type { AgentInteractionConfig, AgentToolCall } from "@/lib/api/agents"
 import type { WorkflowNodeType, WorkflowPendingForm } from "@/lib/api/workflows"
@@ -100,7 +100,7 @@ const path = (workflowId: string, suffix = "") =>
 
 export function resolvePublicWorkflowToolApproval(
   workflowId: string,
-  token: string,
+  token: AccessToken,
   runId: string,
   callId: string,
   approve: boolean
@@ -125,7 +125,7 @@ export function resolvePublicWorkflowToolApproval(
  * @param token - The access token for the workflow
  * @returns The workflow's public profile
  */
-export function getPublicWorkflowProfile(workflowId: string, token: string) {
+export function getPublicWorkflowProfile(workflowId: string, token: AccessToken) {
   return request<PublicWorkflowProfile>(path(workflowId, "/profile"), { token })
 }
 
@@ -138,7 +138,7 @@ export function getPublicWorkflowProfile(workflowId: string, token: string) {
  */
 export async function initializePublicWorkflow(
   workflowId: string,
-  token: string
+  token: AccessToken
 ) {
   const [profile, conversations] = await Promise.all([
     getPublicWorkflowProfile(workflowId, token),
@@ -150,7 +150,7 @@ export async function initializePublicWorkflow(
 /** Lists the conversations available for a public workflow. */
 export function listPublicWorkflowConversations(
   workflowId: string,
-  token: string
+  token: AccessToken
 ) {
   return request<{ items: PublicWorkflowConversation[] }>(
     path(workflowId, "/conversations"),
@@ -162,7 +162,7 @@ export function listPublicWorkflowConversations(
 export function deletePublicWorkflowConversation(
   workflowId: string,
   conversationId: string,
-  token: string
+  token: AccessToken
 ) {
   return request<void>(path(workflowId, `/conversations/${conversationId}`), {
     method: "DELETE",
@@ -181,7 +181,7 @@ export function deletePublicWorkflowConversation(
 export function listPublicWorkflowRuns(
   workflowId: string,
   conversationId: string,
-  token: string,
+  token: AccessToken,
   options: { limit?: number; offset?: number } = {}
 ) {
   const params = new URLSearchParams(
@@ -208,7 +208,7 @@ export function listPublicWorkflowRuns(
  */
 export function createPublicWorkflowRun(
   workflowId: string,
-  token: string,
+  token: AccessToken,
   question: string,
   conversationId?: string | null,
   fileIds: string[] = []
@@ -234,7 +234,7 @@ export function createPublicWorkflowRun(
  */
 export function uploadPublicWorkflowFiles(
   workflowId: string,
-  token: string,
+  token: AccessToken,
   files: File[]
 ) {
   const body = new FormData()
@@ -257,7 +257,7 @@ export function uploadPublicWorkflowFiles(
  */
 export function submitPublicWorkflowForm(
   workflowId: string,
-  token: string,
+  token: AccessToken,
   runId: string,
   runtimeNodeId: string,
   formData: Record<string, unknown>
@@ -282,7 +282,7 @@ export function submitPublicWorkflowForm(
  */
 export function regeneratePublicWorkflowRun(
   workflowId: string,
-  token: string,
+  token: AccessToken,
   runId: string
 ) {
   return request<ExternalWorkflowRun>(
@@ -299,7 +299,7 @@ export function regeneratePublicWorkflowRun(
  */
 export function setPublicWorkflowRunFeedback(
   workflowId: string,
-  token: string,
+  token: AccessToken,
   runId: string,
   value: "positive" | "negative" | null
 ) {
@@ -321,23 +321,20 @@ export function setPublicWorkflowRunFeedback(
  */
 export function observePublicWorkflowRun(
   workflowId: string,
-  token: string,
+  token: AccessToken,
   runId: string,
   onEvent: (event: PublicWorkflowRunStreamEvent) => void,
   signal?: AbortSignal
 ) {
   return observeNdjsonStream<PublicWorkflowRunStreamEvent>(
     (cursor, liveCursor, streamSignal) =>
-      fetch(
-        apiUrl(
-          path(
-            workflowId,
-            `/runs/${runId}/stream?after=${cursor}&live_after=${encodeURIComponent(liveCursor)}`
-          )
+      fetchApi(
+        path(
+          workflowId,
+          `/runs/${runId}/stream?after=${cursor}&live_after=${encodeURIComponent(liveCursor)}`
         ),
         {
-          credentials: "include",
-          headers: { Authorization: `Bearer ${token}` },
+          token,
           signal: streamSignal,
         }
       ),
@@ -382,7 +379,7 @@ export function getWorkflowApiDocumentation(
  */
 export function getAuthenticatedWorkflowApiDocumentation(
   workflowId: string,
-  token: string
+  token: AccessToken
 ) {
   return request<WorkflowApiDocumentation>(
     `/api/v1/public/workflows/${workflowId}/documentation`,

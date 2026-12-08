@@ -10,6 +10,8 @@ x-settings:
   sandbox-api-key: &sandbox-api-key "CHANGE_ME_OpenSandbox_API_Key"
   public-app-url: &public-app-url http://localhost:8080
   web-port: &web-port "8080:3000"
+  frontend-proxy-ip: &frontend-proxy-ip "172.30.250.2"
+  frontend-proxy-subnet: &frontend-proxy-subnet "172.30.250.0/29"
   # With an HTTPS reverse proxy, also set public-app-url to the HTTPS origin.
   environment: &environment development
 
@@ -173,8 +175,21 @@ services:
     init: true
     restart: unless-stopped
     stop_grace_period: 15s
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "8"]
-    environment: *backend-environment
+    # Both services use the same image. Older images lack the header sanitizer.
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        if [ ! -f /opt/frontend/forwarded-peer.cjs ]; then
+          export FORWARDED_ALLOW_IPS=127.0.0.1
+        fi
+        exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 8
+    environment:
+      <<: *backend-environment
+      FORWARDED_ALLOW_IPS: *frontend-proxy-ip
+    networks:
+      default:
+      frontend-api:
     volumes:
       - ./deploy/data/uploads:/data/knowledge
     cap_drop:
@@ -265,6 +280,9 @@ services:
       HOSTNAME: 0.0.0.0
       NEXAFLOW_API_PROXY: http://api:8000
       NEXAFLOW_TRUSTED_PROXY_IP: ""
+    networks:
+      frontend-api:
+        ipv4_address: *frontend-proxy-ip
     cap_drop:
       - ALL
     security_opt:
@@ -282,6 +300,12 @@ services:
         condition: service_healthy
 
 # Docker isolation is explicit. Kata is an optional separate execution host.
+networks:
+  frontend-api:
+    ipam:
+      config:
+        - subnet: *frontend-proxy-subnet
+
 configs:
   opensandbox:
     content: |

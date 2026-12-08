@@ -1,5 +1,6 @@
 "use client"
 
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import Link from "next/link"
 import {
@@ -88,7 +89,7 @@ function Choice({
 }
 
 export type UserMemoryPageState = {
-  token: string | null
+  token: AccessToken | null
   workspaceId: string
   profile: MemoryProfile
   projects: MemoryProject[]
@@ -103,10 +104,10 @@ export function UserMemoryPage({
   cachedState = null,
   onStateChange,
 }: UserMemoryPageProps = {}) {
-  const { token, selectedWorkspaceId } = useSession()
+  const { me, selectedWorkspaceId } = useSession()
   return (
     <MemoryPageContent
-      key={`${selectedWorkspaceId ?? ""}:${token ?? ""}`}
+      key={`${selectedWorkspaceId ?? ""}:${me?.user.id ?? ""}`}
       workspaceId={selectedWorkspaceId}
       cachedState={cachedState}
       onStateChange={onStateChange}
@@ -120,7 +121,8 @@ function MemoryPageContent({
   onStateChange,
 }: UserMemoryPageProps & { workspaceId: string | null }) {
   const { t, language } = useLanguage()
-  const { token, isSessionRestored } = useSession()
+  const { getToken, isAuthenticated, isSessionRestored } = useSession()
+  const token = isAuthenticated ? getToken : null
   const [state, setState] = React.useState<UserMemoryPageState | null>(
     cachedState ?? null
   )

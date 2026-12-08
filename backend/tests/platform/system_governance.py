@@ -234,6 +234,18 @@ def main() -> None:
         assert updated.status_code == 200, updated.text
         assert updated.json()["daily_run_limit"] == 50
 
+        partial_updated = client.patch(
+            f"/api/v1/workspaces/{workspace_id}/governance",
+            headers=admin_headers,
+            json={"daily_run_limit": 75},
+        )
+        assert partial_updated.status_code == 200, partial_updated.text
+        assert partial_updated.json()["daily_run_limit"] == 75
+        assert partial_updated.json()["monthly_token_limit"] == 100_000
+        assert partial_updated.json()["alert_threshold_percent"] == 80
+        assert partial_updated.json()["retention_days"] == 90
+        assert partial_updated.json()["timezone"] == "Asia/Shanghai"
+
         inventory = client.get(
             f"/api/v1/workspaces/{workspace_id}/inventory", headers=admin_headers
         )

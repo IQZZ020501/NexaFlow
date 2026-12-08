@@ -168,7 +168,8 @@ function AutomationFormDialogBody({
   initialAppId?: string | null
   onSaved: (saved: AutomationCreateResponse | Automation) => void
 }) {
-  const { token, selectedWorkspaceId, notify } = useSession()
+  const { getToken, isAuthenticated, selectedWorkspaceId, notify } = useSession()
+  const token = isAuthenticated ? getToken : null
   const { language, t } = useLanguage()
   const isEditing = Boolean(automation)
 

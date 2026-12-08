@@ -34,7 +34,7 @@ api/v1/agents/routes.py + access.py（工作区 CRUD/监控 + 公开/API 访问�
 
 ### domain/agents/（领域层：配置、权限与执行内核）
 
-- `backend/app/domain/agents/models.py` — Agent ORM 模型：`agents`、`agent_publication_versions`、`agent_knowledge_bases`、`agent_mcp_tools`、`agent_api_credentials`，以及 Run 四表 `agent_runs` / `agent_run_states` / `agent_run_snapshots` / `agent_run_events`（身份/谱系、可变状态与租约/checkpoint、创建时冻结快照、只追加事件）。纯 dataclass 实体中 Agent 侧在 `app/entities/agents/models.py`，Run 四表实体在 `app/entities/runs/models.py`（`AgentRun`/`AgentRunEvent`，仓储与用例统一从 `app.entities.runs` 导入），仓储负责 ORM ↔ 实体映射。
+- `backend/app/domain/agents/models.py` — Agent ORM 模型：`agents`、`agent_publication_versions`、`agent_knowledge_bases`、`agent_api_credentials`，以及 Run 四表 `agent_runs` / `agent_run_states` / `agent_run_snapshots` / `agent_run_events`（身份/谱系、可变状态与租约/checkpoint、创建时冻结快照、只追加事件）。纯 dataclass 实体中 Agent 侧在 `app/entities/agents/models.py`，Run 四表实体在 `app/entities/runs/models.py`（`AgentRun`/`AgentRunEvent`，仓储与用例统一从 `app.entities.runs` 导入），仓储负责 ORM ↔ 实体映射。
 - `backend/app/domain/agents/service.py` — Agent 服务层（原 services.py）：CRUD、可用模型/知识库/工具解析（含 legacy MCP 引用兼容）、权限前置校验、发布状态机（应用发布、未发布变更检测）与运行参数编排。
 - `backend/app/domain/agents/evaluation.py` — 无副作用的 Agent 评测数据集契约、单样本断言与发布门禁聚合规则。
 - `backend/app/domain/agents/access/permissions.py` — Agent 资源权限规则：`AGENT_RESOURCE_TYPE`、view/edit 判定与授权/撤销用例。

@@ -1,6 +1,6 @@
 import { agentUploadForm } from "@/lib/agent-upload"
 import { requestRun } from "@/lib/api/run-request"
-import { apiUrl, listQuery, request } from "@/lib/api-client"
+import { fetchApi, listQuery, request, type AccessToken } from "@/lib/api-client"
 import { observeNdjsonStream } from "@/lib/api/run-stream"
 import type {
   AgentApprovalMode,
@@ -181,7 +181,7 @@ function publicAgentPath(agentId: string, suffix = "") {
  * @param token - The authentication token
  * @returns The agent's public profile
  */
-export function getPublicAgentProfile(agentId: string, token: string) {
+export function getPublicAgentProfile(agentId: string, token: AccessToken) {
   return request<PublicAgentProfile>(publicAgentPath(agentId, "/profile"), {
     token,
   })
@@ -194,7 +194,7 @@ export function getPublicAgentProfile(agentId: string, token: string) {
  * @param token - The authentication token
  * @returns The agent's conversations
  */
-export function listPublicAgentConversations(agentId: string, token: string) {
+export function listPublicAgentConversations(agentId: string, token: AccessToken) {
   return request<{ items: PublicAgentConversation[] }>(
     publicAgentPath(agentId, "/conversations"),
     { token }
@@ -205,7 +205,7 @@ export function listPublicAgentConversations(agentId: string, token: string) {
 export function deletePublicAgentConversation(
   agentId: string,
   conversationId: string,
-  token: string
+  token: AccessToken
 ) {
   return request<void>(
     publicAgentPath(agentId, `/conversations/${conversationId}`),
@@ -220,7 +220,7 @@ export function deletePublicAgentConversation(
  * @param token - The authentication token
  * @returns The agent profile and its conversations
  */
-export async function initializePublicAgent(agentId: string, token: string) {
+export async function initializePublicAgent(agentId: string, token: AccessToken) {
   const [profile, conversations] = await Promise.all([
     getPublicAgentProfile(agentId, token),
     listPublicAgentConversations(agentId, token),
@@ -240,7 +240,7 @@ export async function initializePublicAgent(agentId: string, token: string) {
 export function listPublicAgentRuns(
   agentId: string,
   conversationId: string,
-  token: string,
+  token: AccessToken,
   options: { limit?: number; offset?: number } = {}
 ) {
   const params = new URLSearchParams(listQuery(options).slice(1))
@@ -264,7 +264,7 @@ export function listPublicAgentRuns(
  */
 export function createPublicAgentRun(
   agentId: string,
-  token: string,
+  token: AccessToken,
   goal: string,
   conversationId?: string | null,
   signal?: AbortSignal,
@@ -298,7 +298,7 @@ export function createPublicAgentRun(
  */
 export function uploadPublicAgentFiles(
   agentId: string,
-  token: string,
+  token: AccessToken,
   files: File[]
 ) {
   const body = agentUploadForm(files)
@@ -316,7 +316,7 @@ export function uploadPublicAgentFiles(
  */
 export function getPublicAgentRun(
   agentId: string,
-  token: string,
+  token: AccessToken,
   runId: string
 ) {
   return request<ExternalAgentRun>(publicAgentPath(agentId, `/runs/${runId}`), {
@@ -327,7 +327,7 @@ export function getPublicAgentRun(
 /** Cancels a running public agent run. */
 export function cancelPublicAgentRun(
   agentId: string,
-  token: string,
+  token: AccessToken,
   runId: string
 ) {
   return request<ExternalAgentRun>(
@@ -346,7 +346,7 @@ export function cancelPublicAgentRun(
  */
 export function regeneratePublicAgentRun(
   agentId: string,
-  token: string,
+  token: AccessToken,
   runId: string,
   goal?: string,
   requestId?: string
@@ -369,7 +369,7 @@ export function regeneratePublicAgentRun(
  */
 export function setPublicAgentRunFeedback(
   agentId: string,
-  token: string,
+  token: AccessToken,
   runId: string,
   value: "positive" | "negative" | null
 ) {
@@ -389,7 +389,7 @@ export function setPublicAgentRunFeedback(
  */
 export function listPublicAgentRunToolCalls(
   agentId: string,
-  token: string,
+  token: AccessToken,
   runId: string
 ) {
   return request<AgentToolCall[]>(
@@ -406,7 +406,7 @@ export function listPublicAgentRunToolCalls(
  */
 export function resolvePublicAgentRunToolCall(
   agentId: string,
-  token: string,
+  token: AccessToken,
   runId: string,
   callId: string,
   decision: "approve" | "reject"
@@ -423,7 +423,7 @@ export function resolvePublicAgentRunToolCall(
 /** Queues a follow-up on an active public Agent run. */
 export function sendPublicAgentSessionInput(
   agentId: string,
-  token: string,
+  token: AccessToken,
   runId: string,
   input: Pick<AgentSessionInput, "input_id" | "mode" | "content">
 ) {
@@ -443,7 +443,7 @@ export function sendPublicAgentSessionInput(
  */
 export function observePublicAgentRun(
   agentId: string,
-  token: string,
+  token: AccessToken,
   runId: string,
   onEvent: (event: PublicAgentRunStreamEvent) => void,
   signal?: AbortSignal,
@@ -452,16 +452,13 @@ export function observePublicAgentRun(
 ) {
   return observeNdjsonStream<PublicAgentRunStreamEvent>(
     (cursor, liveCursor, streamSignal) =>
-      fetch(
-        apiUrl(
-          publicAgentPath(
-            agentId,
-            `/runs/${runId}/stream?after=${cursor}&live_after=${encodeURIComponent(liveCursor)}`
-          )
+      fetchApi(
+        publicAgentPath(
+          agentId,
+          `/runs/${runId}/stream?after=${cursor}&live_after=${encodeURIComponent(liveCursor)}`
         ),
         {
-          credentials: "include",
-          headers: { Authorization: `Bearer ${token}` },
+          token,
           signal: streamSignal,
         }
       ),
@@ -482,7 +479,7 @@ const TERMINAL_STATUSES = new Set(["succeeded", "failed", "cancelled"])
  */
 export async function streamPublicAgentRun(
   agentId: string,
-  token: string,
+  token: AccessToken,
   goal: string,
   onEvent: (event: PublicAgentRunStreamEvent) => void,
   signal?: AbortSignal,

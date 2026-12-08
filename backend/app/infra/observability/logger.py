@@ -96,9 +96,18 @@ def get_logger(name: str = "") -> logging.Logger:
     return logging.getLogger(f"{PROJECT_NAME}.{name}".rstrip("."))
 
 
+def _sanitize_log_value(value: Any) -> str:
+    text = str(value)
+    text = text.replace("\r", "\\r").replace("\n", "\\n")
+    return "".join(
+        f"\\x{ord(ch):02x}" if ord(ch) < 32 or ord(ch) == 127 else ch
+        for ch in text
+    )
+
+
 def render_context(context: dict[str, Any]) -> str:
     """Render key=value pairs for structured log lines."""
-    parts = [f"{key}={value}" for key, value in context.items()]
+    parts = [f"{key}={_sanitize_log_value(value)}" for key, value in context.items()]
     return f" [{' '.join(parts)}]" if parts else ""
 
 

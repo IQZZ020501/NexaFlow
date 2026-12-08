@@ -347,6 +347,22 @@ def main() -> None:
             json={"user_id": global_admin_id, "role": "member"},
         )
         assert add_global_admin_denied.status_code == 403, add_global_admin_denied.text
+        added_global_admin_team = client.post(
+            teams_url(research_workspace_id, f"/{team_id}/members"),
+            headers=auth_headers(admin_token),
+            json={"user_id": global_admin_id, "role": "member"},
+        )
+        assert added_global_admin_team.status_code == 201, added_global_admin_team.text
+        remove_global_admin_denied = client.delete(
+            teams_url(research_workspace_id, f"/{team_id}/members/{global_admin_id}"),
+            headers=auth_headers(team_member_token),
+        )
+        assert remove_global_admin_denied.status_code == 403, remove_global_admin_denied.text
+        cleanup_global_admin_team = client.delete(
+            teams_url(research_workspace_id, f"/{team_id}/members/{global_admin_id}"),
+            headers=auth_headers(admin_token),
+        )
+        assert cleanup_global_admin_team.status_code == 204, cleanup_global_admin_team.text
         cleanup_global_admin_ws = client.delete(
             members_url(research_workspace_id, f"/{global_admin_id}"),
             headers=auth_headers(admin_token),
@@ -445,12 +461,64 @@ def main() -> None:
         )
         assert removed_sole_member.status_code == 204, removed_sole_member.text
 
+        # Inactive team admins must not satisfy the last-admin check.
+        inactive_team_admin = client.post(
+            "/api/v1/admin/users",
+            headers=auth_headers(admin_token),
+            json={
+                "username": "inactive-team-admin",
+                "email": "inactive-team-admin@example.com",
+                "name": "Inactive Team Admin",
+            },
+        )
+        assert inactive_team_admin.status_code == 201, inactive_team_admin.text
+        inactive_team_admin_id = inactive_team_admin.json()["user"]["id"]
+        assert (
+            client.post(
+                members_url(research_workspace_id),
+                headers=auth_headers(admin_token),
+                json={"user_id": inactive_team_admin_id, "role": "member"},
+            ).status_code
+            == 201
+        )
+        assert (
+            client.post(
+                teams_url(research_workspace_id, f"/{team_id}/members"),
+                headers=auth_headers(admin_token),
+                json={"user_id": inactive_team_admin_id, "role": "admin"},
+            ).status_code
+            == 201
+        )
+        assert (
+            client.patch(
+                f"/api/v1/admin/users/{inactive_team_admin_id}",
+                headers=auth_headers(admin_token),
+                json={"is_active": False},
+            ).status_code
+            == 200
+        )
         demote_last_team_admin = client.patch(
             teams_url(research_workspace_id, f"/{team_id}/members/{research_admin_id}"),
             headers=auth_headers(research_token),
             json={"role": "member"},
         )
         assert demote_last_team_admin.status_code == 400, demote_last_team_admin.text
+        assert (
+            client.delete(
+                teams_url(
+                    research_workspace_id, f"/{team_id}/members/{inactive_team_admin_id}"
+                ),
+                headers=auth_headers(admin_token),
+            ).status_code
+            == 204
+        )
+        assert (
+            client.delete(
+                members_url(research_workspace_id, f"/{inactive_team_admin_id}"),
+                headers=auth_headers(admin_token),
+            ).status_code
+            == 204
+        )
 
         remove_last_team_admin = client.delete(
             teams_url(research_workspace_id, f"/{team_id}/members/{research_admin_id}"),

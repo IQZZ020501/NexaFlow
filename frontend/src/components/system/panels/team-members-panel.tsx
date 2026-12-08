@@ -1,3 +1,4 @@
+import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import {
   ChevronDownIcon,
@@ -53,7 +54,7 @@ import { cn } from "@/lib/utils"
 
 type TeamMembersPanelProps = {
   me: MeResponse
-  token: string
+  token: AccessToken
   selectedWorkspace: Workspace | null
   managedTeams: Team[]
   isTeamsLoading: boolean

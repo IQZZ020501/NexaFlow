@@ -1847,6 +1847,7 @@ def index_task_scope(*, contents=None, outcomes=None, wait_effect=None, cooldown
             refresh_knowledge_document=AsyncMock(return_value=document),
             save_knowledge_document=AsyncMock(),
             save_knowledge_document_chunk=AsyncMock(),
+            mark_knowledge_document_chunks_indexed=AsyncMock(),
             save_knowledge_task=AsyncMock(
                 side_effect=lambda _db, current: progress.append(
                     current.processed_items
