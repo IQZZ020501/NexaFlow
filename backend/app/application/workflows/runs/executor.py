@@ -16,7 +16,11 @@ from app.application.agents.integration import (
     ensure_workflow_agent_child,
     preflight_workflow_agent_snapshots,
 )
-from app.application.runs.leases import maintain_agent_run_lease
+from app.application.runs.leases import (
+    RunLeaseLost,
+    maintain_agent_run_lease,
+    run_with_lease,
+)
 from app.application.workflows.nodes.executor import (
     WorkflowNodeScope,
     execute_workflow_node,
@@ -610,6 +614,7 @@ async def _execute_claimed_workflow_run(
                 await db.commit()
 
     try:
+        await live_stream.start()
         result = await engine.run(
             detail.inputs,
             execute,
@@ -865,9 +870,12 @@ async def run_durable_workflow_run(
     )
     try:
         try:
-            return await _execute_claimed_workflow_run(
-                run_id, worker_task_id, settings, lease_lost
+            return await run_with_lease(
+                _execute_claimed_workflow_run(run_id, worker_task_id, settings, lease_lost),
+                lease_lost,
             )
+        except RunLeaseLost:
+            return RUN_LEASED
         except Exception as exc:
             return await _fail_claimed_workflow_run(run_id, worker_task_id, exc)
     finally:

@@ -3915,7 +3915,36 @@ def test_maintain_agent_run_lease_retries_transient_errors() -> None:
     asyncio.run(check())
 
 
+def test_lease_loss_cancels_in_flight_operation() -> None:
+    from app.application.runs.leases import RunLeaseLost, run_with_lease
+
+    async def check():
+        lease_lost = asyncio.Event()
+        running = asyncio.Event()
+        cleaned = asyncio.Event()
+
+        async def provider_call():
+            try:
+                running.set()
+                await asyncio.Future()
+            finally:
+                cleaned.set()
+
+        operation = asyncio.create_task(run_with_lease(provider_call(), lease_lost))
+        await running.wait()
+        lease_lost.set()
+        try:
+            await asyncio.wait_for(operation, timeout=1)
+        except RunLeaseLost:
+            assert cleaned.is_set()
+        else:
+            raise AssertionError("Lease loss should cancel the provider call.")
+
+    asyncio.run(check())
+
+
 def main() -> None:
+    test_lease_loss_cancels_in_flight_operation()
     test_maintain_agent_run_lease_retries_transient_errors()
     test_related_question_generation()
     test_context_summary_keeps_tool_result_declaration_context()

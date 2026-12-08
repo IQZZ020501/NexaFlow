@@ -11,10 +11,10 @@ async def enqueue_agent_run(
     settings: "Settings",
     *,
     generation: str = "legacy",
-) -> None:
+) -> bool:
     from app.bootstrap.runs import enqueue_agent_run as dispatch
 
-    await dispatch(run_id, settings, generation=generation)
+    return await dispatch(run_id, settings, generation=generation)
 
 
 __all__ = [

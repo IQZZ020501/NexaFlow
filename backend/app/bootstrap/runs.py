@@ -48,7 +48,7 @@ async def enqueue_agent_run(
     settings: Settings,
     *,
     generation: str = "legacy",
-) -> None:
+) -> bool:
     """Publish an agent run by stable task name; eager mode runs it inline."""
     import logging
     import os
@@ -60,7 +60,7 @@ async def enqueue_agent_run(
             settings,
             generation=generation,
         )
-        return
+        return True
 
     try:
         await publish_task(
@@ -77,6 +77,7 @@ async def enqueue_agent_run(
             agent_run_id=run_id,
             worker_pid=os.getpid(),
         )
+        return False
     else:
         log_event(
             logger,
@@ -84,3 +85,4 @@ async def enqueue_agent_run(
             "Agent run queued.",
             agent_run_id=run_id,
         )
+        return True

@@ -23,6 +23,8 @@ x-images:
   server: &server-image sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/server@sha256:ae8dfbb277f40a39ff01ef35e5e1c10675acfe0fa9db15259b8f323e5efab778
   execd: &execd-image sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd@sha256:6cf7dba2f21f0b536e100563d841ac58a9f31c2b0a081b7ac76796a24d6f47e2
   egress: &egress-image sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress@sha256:db7345d567b0970f384b8e3fa7a93a71b7f43d4b16bb2009de34096e9a87b3b5
+  redis: &redis-image redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+  qdrant: &qdrant-image qdrant/qdrant:v1.19.0@sha256:057ee3a8da769fe7310dd3537b4dc7583bf87a95ce8ac43c0af5a46bc580d1fc
 
 x-app-image: &app-image
   image: *application-image
@@ -131,7 +133,7 @@ services:
       retries: 20
 
   redis:
-    image: redis:7-alpine
+    image: *redis-image
     restart: unless-stopped
     environment:
       TZ: Asia/Shanghai
@@ -144,7 +146,7 @@ services:
       retries: 20
 
   qdrant:
-    image: qdrant/qdrant:v1.19.0
+    image: *qdrant-image
     restart: unless-stopped
     environment:
       TZ: Asia/Shanghai
@@ -228,6 +230,14 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - celery -A app.infra.queue.celery:celery_app inspect --timeout 3 --destination "background@$$(hostname)" ping
+      interval: 30s
+      timeout: 8s
+      start_period: 30s
+      retries: 5
     depends_on:
       opensandbox:
         condition: service_healthy
@@ -253,6 +263,14 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - celery -A app.infra.queue.celery:celery_app inspect --timeout 3 --destination "agents@$$(hostname)" ping
+      interval: 30s
+      timeout: 8s
+      start_period: 30s
+      retries: 5
     depends_on:
       opensandbox:
         condition: service_healthy

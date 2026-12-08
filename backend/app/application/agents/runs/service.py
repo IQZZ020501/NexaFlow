@@ -107,10 +107,10 @@ async def enqueue_prepared_agent_run(
     settings: Settings,
     *,
     unified: bool = True,
-) -> None:
+) -> bool:
     from app.ports.runs import enqueue_agent_run
 
-    await enqueue_agent_run(
+    return await enqueue_agent_run(
         run_id,
         settings,
         generation="unified" if unified else "legacy",

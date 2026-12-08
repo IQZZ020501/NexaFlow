@@ -187,7 +187,7 @@ export function KnowledgeEvaluation({
         if (cancelled) return
         setActiveTask(task)
         setRuns((current) => [task, ...current.filter((item) => item.id !== task.id)])
-        if (["succeeded", "failed"].includes(task.status)) {
+        if (["succeeded", "failed", "cancelled"].includes(task.status)) {
           setSummary(
             await getKnowledgeEvaluationSummary(
               token,
@@ -492,7 +492,7 @@ export function KnowledgeEvaluation({
                   <span className="block font-medium">{taskStatusLabel(task.status, t)}</span>
                   <span className="mt-1 block text-xs text-muted-foreground">{formatDateTime(task.created_at, locale)}</span>
                 </button>
-                {canEdit && ["succeeded", "failed"].includes(task.status) ? (
+                {canEdit && ["succeeded", "failed", "cancelled"].includes(task.status) ? (
                   <Button
                     type="button"
                     size="icon-sm"

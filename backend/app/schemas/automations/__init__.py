@@ -14,6 +14,7 @@ from app.schemas.automations.contracts import (
     AutomationResponse,
     AutomationToolApprovalRequest,
     AutomationUpdateRequest,
+    AutomationUpdateResponse,
     AutomationWebhookReceiptResponse,
     AutomationWebhookSecretRotateResponse,
 )
@@ -32,6 +33,7 @@ __all__ = [
     "AutomationResponse",
     "AutomationToolApprovalRequest",
     "AutomationUpdateRequest",
+    "AutomationUpdateResponse",
     "AutomationWebhookReceiptResponse",
     "AutomationWebhookSecretRotateResponse",
 ]

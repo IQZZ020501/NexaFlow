@@ -1090,8 +1090,10 @@ async def assert_execution_deadline_covers_pre_dispatch_waits():
     adapter.OpenSandboxExecution, "_fetch_policy", new=AsyncMock(return_value=policy_state())
 )
 async def assert_timed_out_session_cleanup_stays_pending():
+    finish_destroy = asyncio.Event()
+
     async def blocked():
-        await asyncio.Event().wait()
+        await finish_destroy.wait()
 
     guest = sandbox(run=AsyncMock(side_effect=TimeoutError("reply lost")))
     guest.id = "pending-cleanup"
@@ -1117,8 +1119,12 @@ async def assert_timed_out_session_cleanup_stays_pending():
                 raise AssertionError("An unconfirmed command became safe to retry")
         record = (await platform.store.for_run("pending-cleanup", "run-cleanup"))[0]
         assert record.state == "closing"
-        assert platform._capacity_slots[guest.id] == "pending-slot"
+        assert guest.id not in platform._capacity_slots
         platform.capacity.release.assert_not_awaited()
+        finish_destroy.set()
+        await asyncio.sleep(0)
+        platform.capacity.release.assert_awaited_once()
+        assert platform.capacity.release.await_args.args[0] == "pending-slot"
     finally:
         execution_scope.reset(scope)
 

@@ -11,11 +11,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlparse
 
+import httpx2
 from fastapi import HTTPException
 from sqlalchemy import func, select
 from tests import support
 from tests.support import activate_admin, auth_headers, create_active_user, test_client
 
+from app.adapters.mcp.client import _OAuthTransport
 from app.domain.tools.mcp import oauth
 from app.domain.tools.mcp.oauth_models import McpOAuthRevocation
 from app.entities.defaults import utc_now
@@ -24,6 +26,7 @@ from app.infra.db.repositories.tools import mcp as mcp_repository
 from app.infra.db.repositories.tools import oauth as repository
 from app.infra.db.session import get_session_factory
 from app.ports.mcp import McpClientError, McpDiscovery
+from app.ports.oauth import OAuthExchangeError
 from app.schemas.tools.oauth import McpOAuthCallback
 
 
@@ -71,7 +74,32 @@ async def expire_access(server_id):
         await db.commit()
 
 
+async def check_mcp_unauthorized_retries_the_same_request_once():
+    requests = []
+    refresh = AsyncMock(return_value="new-access")
+
+    async def provider(request):
+        requests.append((request.headers["Authorization"], request.content))
+        return httpx2.Response(401)
+
+    async with httpx2.AsyncClient(
+        transport=_OAuthTransport(httpx2.MockTransport(provider), refresh)
+    ) as http:
+        response = await http.post(
+            "https://mcp.example/rpc",
+            headers={"Authorization": "Bearer old-access"},
+            content=b"request-content",
+        )
+    assert response.status_code == 401
+    refresh.assert_awaited_once_with("old-access")
+    assert requests == [
+        ("Bearer old-access", b"request-content"),
+        ("Bearer new-access", b"request-content"),
+    ]
+
+
 def main():
+    asyncio.run(check_mcp_unauthorized_retries_the_same_request_once())
     Provider.records = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -242,6 +270,18 @@ def main():
                 assert refreshed.status_code == 200, refreshed.text
                 assert discovery.await_args.args[0].bearer_token == "test-access-2"
             client.portal.call(expire_access, server_id)
+            with patch.object(
+                oauth,
+                "oauth_post",
+                new=AsyncMock(side_effect=OAuthExchangeError("offline", retryable=True)),
+            ):
+                try:
+                    client.portal.call(oauth.access_token, entity, settings)
+                except McpClientError as exc:
+                    assert not exc.request_sent
+                else:
+                    raise AssertionError("Unavailable refresh endpoint did not fail.")
+            assert client.get(base + "/oauth", headers=headers).json()["status"] == "connected"
             Provider.fail_refresh = True
             try:
                 client.portal.call(oauth.access_token, entity, settings)

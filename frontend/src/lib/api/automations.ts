@@ -208,7 +208,7 @@ export function updateAutomation(
   automationId: string,
   input: AutomationUpdateInput
 ) {
-  return request<Automation>(
+  return request<AutomationCreateResponse>(
     `/api/v1/workspaces/${workspaceId}/automations/${automationId}`,
     {
       method: "PATCH",

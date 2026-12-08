@@ -22,12 +22,8 @@ from app.domain.agent_skills.contracts import (
     validate_agent_skill_version,
 )
 from app.domain.agent_skills.packages import canonical_skill_files
+from app.domain.agent_skills.service import validate_skill_definition_resources
 from app.domain.audit.services import record_audit_log
-from app.domain.knowledge.service import (
-    get_knowledge_base,
-    require_knowledge_base_permission,
-)
-from app.domain.tools.access.bindings import resolve_tool_refs_for_actor
 from app.entities.agent_skills import (
     AgentSkill,
     AgentSkillBinding,
@@ -37,7 +33,6 @@ from app.entities.agent_skills import (
 )
 from app.entities.defaults import new_id
 from app.entities.identity.user import User
-from app.entities.tools import ToolRef
 from app.entities.workspaces.resource_permissions import ResourcePermission
 from app.infra.db.repositories.agent_skills import repository
 from app.infra.db.repositories.identity import users as user_repository
@@ -341,47 +336,6 @@ async def delete_agent_skill(
     await db.commit()
 
 
-async def _validate_definition_resources(
-    db: AsyncSession,
-    workspace_id: str,
-    definition: AgentSkillDefinition,
-    actor: User,
-    workspace_role: str | None,
-) -> None:
-    for knowledge_base_id in definition.knowledge_base_ids:
-        knowledge_base = await get_knowledge_base(db, workspace_id, knowledge_base_id)
-        await require_knowledge_base_permission(db, knowledge_base, actor, {"view", "edit"})
-        if knowledge_base.status != "active":
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_CONTENT,
-                "Agent Skill knowledge base is not active.",
-            )
-    snapshots = await resolve_tool_refs_for_actor(
-        db,
-        workspace_id,
-        [ToolRef(tool_id=item.tool_id, version_id=item.version_id) for item in definition.tools],
-        actor,
-        workspace_role,
-    )
-    for snapshot in snapshots:
-        if snapshot.effect == "external_read" and not definition.guardrails.allow_external_reads:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_CONTENT,
-                "Agent Skill guardrails do not allow an external-read Tool.",
-            )
-        if snapshot.effect in {"external_write", "unknown"}:
-            if not definition.guardrails.allow_external_writes:
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    "Agent Skill guardrails do not allow a write-capable Tool.",
-                )
-            if snapshot.approval != "each_call":
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    "Write-capable Agent Skill Tools must require approval for each call.",
-                )
-
-
 async def publish_agent_skill(
     db: AsyncSession,
     workspace_id: str,
@@ -399,7 +353,7 @@ async def publish_agent_skill(
             status.HTTP_409_CONFLICT, "Disabled Agent Skills cannot be published."
         )
     definition = AgentSkillDefinition.model_validate(skill.draft_definition)
-    await _validate_definition_resources(
+    await validate_skill_definition_resources(
         db, workspace_id, definition, actor, workspace_role
     )
     definition_payload = definition.model_dump(mode="json")

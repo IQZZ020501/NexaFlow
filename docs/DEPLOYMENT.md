@@ -182,6 +182,10 @@ Worker 数量不增加沙箱容量，必须共享同一数据库、Redis、对�
 本机 local 存储可共享现有上传卷；跨机器 Worker 应先完成下述存储迁移。
 各服务复用 `x-images.app`；发布此改动后须使用包含新代码的应用 digest。
 
+两个 Worker 各自使用本容器的 Celery 节点名检查 broker 往返。更新应用、数据库或执行镜像时，在 `x-images` 记录已发布的多架构 manifest digest，并用 `python -m unittest scripts.compose_test` 校验引用与拓扑。
+
+已有大表加减索引时，用独立 Alembic revision。在 PostgreSQL 分支内通过 `op.get_context().autocommit_block()` 执行带 `postgresql_concurrently=True` 的 `op.create_index` 和对应的 `op.drop_index`。兼容测试数据库的分支用普通索引操作。上线验证检查 `pg_index.indisvalid`，失败留下无效索引时先查明失败原因，再通过 `DROP INDEX CONCURRENTLY` 清理后重试。
+
 ### 私有对象存储与迁移
 
 默认 `OBJECT_STORAGE_BACKEND=local` 保留单机持久卷。多业务节点可选择共享文件系统，
@@ -245,6 +249,7 @@ docker compose run --rm --no-deps api python -m scripts.migrate_object_storage -
 `JWT_SECRET_KEY` 与 `MODEL_SECRET_KEY` 是唯一由应用创建并持久化的密钥：API 与
 Worker 启动时先查 `platform_secrets`，缺失才创建（用环境变量中的值作为初始值，
 否则随机生成），已存在时永远使用库中的值；`.env.example` 因此不再列出这两个变量。
+各 Celery 执行进程从同一张表读取密钥并保存在内存，启动脚本会从子进程环境移除这两个键。
 密钥不可变，环境变量只对空库生效，所以重写或改错 `.env` 不会让会话失效或让已保存
 的密文无法解密。
 

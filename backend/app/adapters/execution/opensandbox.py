@@ -986,7 +986,12 @@ class OpenSandboxExecution:
                     WriteEntry(
                         path="/tmp/nexaflow-mcp-bridge.json",
                         data=json.dumps(
-                            {"config": config, "token": token}, ensure_ascii=False
+                            {
+                                "config": config,
+                                "token": token,
+                                "timeout_seconds": self.settings.mcp_request_timeout_seconds,
+                            },
+                            ensure_ascii=False,
                         ).encode(),
                         mode=400,
                         owner="nexaflow",
@@ -1014,24 +1019,29 @@ class OpenSandboxExecution:
                         raise ExecutionBusy("MCP host lease was lost.")
                     try:
                         ready = await client.get(f"{base}/health", headers=headers, timeout=3)
-                        if (
-                            ready.status_code == 200
-                            and ready.json().get("ready") is True
-                        ):
+                        payload = ready.json() if ready.status_code == 200 else None
+                        if isinstance(payload, dict) and payload.get("ready") is True:
                             break
                     except (httpx.HTTPError, ValueError):
                         pass
                     await asyncio.sleep(0.2)
             owner = asyncio.current_task()
+            if owner is None:
+                raise ExecutionNotStarted("MCP host has no owning task.")
 
             async def watch():
-                try:
-                    while True:
-                        await asyncio.sleep(2)
+                errors = 0
+                while True:
+                    await asyncio.sleep(2)
+                    try:
                         if not await self.store.current(record, scope):
                             break
-                except Exception:
-                    pass
+                    except Exception:
+                        errors += 1
+                        if errors >= 3:
+                            break
+                    else:
+                        errors = 0
                 owner.cancel()
 
             watcher = asyncio.create_task(watch())
@@ -1040,19 +1050,32 @@ class OpenSandboxExecution:
             if watcher:
                 watcher.cancel()
                 await asyncio.gather(watcher, return_exceptions=True)
-            if sandbox is not None:
-                await self._close_record(record, owned=True)
-            await self.store.release(record)
+            try:
+                if sandbox is not None:
+                    await self._close_record(record, owned=True)
+            finally:
+                await self.store.release(record)
 
     async def reclaim_sessions(self) -> None:
         if not self.settings.opensandbox_api_key:
             return
         for record in await self.store.reclaimable(self.settings.opensandbox_host_id):
-            await self._close_record(record)
+            try:
+                await self._close_record(record)
+            except Exception:
+                logger.warning("OpenSandbox session cleanup deferred", extra={"session_id": record.id})
         for admission in await self.store.due_admissions(self.settings.opensandbox_host_id):
             if admission.host_id == self.settings.opensandbox_host_id:
-                require_host(self.settings, admission)
-                await self.capacity.release_reservation(admission.id, CapacityScope(workspace_key=admission.workspace_id, consumer_key=admission.consumer_key))
+                try:
+                    require_host(self.settings, admission)
+                    await self.capacity.release_reservation(
+                        admission.id,
+                        CapacityScope(workspace_key=admission.workspace_id, consumer_key=admission.consumer_key),
+                    )
+                except Exception:
+                    logger.warning(
+                        "OpenSandbox quota cleanup deferred", extra={"admission_id": admission.id}
+                    )
         tracked = await self.store.tracked(self.settings.opensandbox_host_id)
         manager = await SandboxManager.create(
             connection_config=self._connection_config(10)
@@ -1100,7 +1123,12 @@ class OpenSandboxExecution:
                 if sandbox_id not in tracked.values() and not (
                     session_id in tracked and tracked[session_id] is None
                 ):
-                    await manager.kill_sandbox(sandbox_id)
+                    try:
+                        await manager.kill_sandbox(sandbox_id)
+                    except Exception:
+                        logger.warning(
+                            "OpenSandbox orphan cleanup deferred", extra={"sandbox_id": sandbox_id}
+                        )
         finally:
             await manager.close()
 
@@ -1173,10 +1201,7 @@ class OpenSandboxExecution:
                 )
             )
         except Exception as exc:
-            status = getattr(exc, "status_code", None) or getattr(
-                getattr(exc, "response", None), "status_code", None
-            )
-            if status == 404:
+            if _sandbox_is_missing(exc):
                 await self.capacity.release(
                     record.capacity_token, self._record_scope(record)
                 )
@@ -1203,9 +1228,21 @@ class OpenSandboxExecution:
             )
 
     async def _destroy_sandbox(self, sandbox, *, deadline=None) -> bool:
-        slot = self._capacity_slots.get(self._sandbox_key(sandbox.id))
-        scope = self._scope_slots.get(self._sandbox_key(sandbox.id))
-        cleanup = asyncio.create_task(sandbox.destroy())
+        key = self._sandbox_key(sandbox.id)
+        slot = self._capacity_slots.get(key)
+        scope = self._scope_slots.get(key)
+
+        async def destroy() -> None:
+            try:
+                await sandbox.destroy()
+            except Exception as exc:
+                if not _sandbox_is_missing(exc):
+                    raise
+            if scope and scope.reservation.get("ephemeral"):
+                await self.store.release_admission(scope.reservation["id"])
+            await self.capacity.release(slot, scope)
+
+        cleanup = asyncio.create_task(destroy())
         try:
             remaining = CLEANUP_TIMEOUT_SECONDS
             if deadline is not None:
@@ -1215,18 +1252,17 @@ class OpenSandboxExecution:
             cleanup.add_done_callback(_consume_cleanup)
             raise
         except Exception:
-            # The sandbox may live until its native expiry, and its slot with it.
+            # A late successful destruction releases the slot in destroy().
+            # Otherwise retain the distributed reservation until TTL or recovery.
             logger.warning(
                 "OpenSandbox cleanup deferred to native TTL",
                 extra={"sandbox_id": sandbox.id},
             )
             cleanup.add_done_callback(_consume_cleanup)
             return False
-        if scope and scope.reservation.get("ephemeral"):
-            await self.store.release_admission(scope.reservation["id"])
-        await self.capacity.release(slot, scope)
-        self._capacity_slots.pop(self._sandbox_key(sandbox.id), None)
-        self._scope_slots.pop(self._sandbox_key(sandbox.id), None)
+        finally:
+            self._capacity_slots.pop(key, None)
+            self._scope_slots.pop(key, None)
         return True
 
     async def _read_policy(self, sandbox) -> tuple[dict, dict, set, set]:
@@ -1308,6 +1344,17 @@ class OpenSandboxExecution:
             raise ExecutionNotStarted(str(exc)) from exc
         except Exception as exc:
             raise ExecutionNotStarted(_UNAVAILABLE) from exc
+
+
+def _sandbox_is_missing(exc: BaseException) -> bool:
+    while exc is not None:
+        if (
+            getattr(exc, "status_code", None) == 404
+            or getattr(getattr(exc, "response", None), "status_code", None) == 404
+        ):
+            return True
+        exc = exc.__cause__
+    return False
 
 
 def _consume_cleanup(task):

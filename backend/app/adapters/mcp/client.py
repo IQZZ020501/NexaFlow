@@ -186,6 +186,32 @@ async def _resolve_destination(hostname: str, port: int) -> McpResolvedDestinati
     )
 
 
+class _OAuthTransport(httpx2.AsyncBaseTransport):
+    def __init__(self, transport, refresh_token):
+        self.transport = transport
+        self.refresh_token = refresh_token
+        self.replaced_tokens: tuple[str, str] | None = None
+
+    async def aclose(self) -> None:
+        await self.transport.aclose()
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        authorization = request.headers.get("Authorization", "")
+        if self.replaced_tokens and authorization == self.replaced_tokens[0]:
+            authorization = self.replaced_tokens[1]
+            request.headers["Authorization"] = authorization
+        response = await self.transport.handle_async_request(request)
+        if response.status_code != 401 or not authorization.startswith("Bearer "):
+            return response
+        await response.aclose()
+        fresh = await self.refresh_token(authorization.removeprefix("Bearer "))
+        refreshed = f"Bearer {fresh}"
+        original = self.replaced_tokens[0] if self.replaced_tokens else authorization
+        self.replaced_tokens = (original, refreshed)
+        request.headers["Authorization"] = refreshed
+        return await self.transport.handle_async_request(request)
+
+
 @asynccontextmanager
 async def _hardened_http_client_factory(
     *,
@@ -193,16 +219,18 @@ async def _hardened_http_client_factory(
     auth: httpx2.Auth | None = None,
     timeout: httpx2.Timeout | None = None,
     destination: McpResolvedDestination | None = None,
+    refresh_token=None,
 ) -> AsyncIterator[httpx2.AsyncClient]:
+    transport = _pinned_http_transport(destination) if destination is not None else None
+    if refresh_token is not None:
+        transport = _OAuthTransport(
+            transport or httpx2.AsyncHTTPTransport(trust_env=False), refresh_token
+        )
     async with httpx2.AsyncClient(
         headers=headers,
         auth=auth,
         timeout=timeout,
-        transport=(
-            _pinned_http_transport(destination)
-            if destination is not None
-            else None
-        ),
+        transport=transport,
         follow_redirects=False,
         trust_env=False,
     ) as client:
@@ -248,6 +276,7 @@ async def _open_remote_client(
                             headers=headers,
                             timeout=timeout_seconds,
                             destination=destination,
+                            refresh_token=connection.refresh_token,
                         )
                     )
                     transport = streamable_http_client(
@@ -263,6 +292,7 @@ async def _open_remote_client(
                         httpx_client_factory=partial(
                             _hardened_http_client_factory,
                             destination=destination,
+                            refresh_token=connection.refresh_token,
                         ),
                     )
                 client = await stack.enter_async_context(

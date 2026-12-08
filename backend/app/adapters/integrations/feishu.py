@@ -264,7 +264,7 @@ def _path_value(value):
 async def call_integration(operation, arguments, credentials, request_id, request):
     definitions = await asyncio.to_thread(catalog)
     if operation == "list_operations":
-        query = arguments.get("query", "").casefold()
+        query = (arguments.get("query") or "").casefold()
         domain = arguments.get("domain")
         offset, limit = arguments.get("offset", 0), arguments.get("limit", 30)
         if (

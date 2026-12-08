@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal, cast
 
@@ -194,6 +195,7 @@ def mcp_server_connection(
     settings: Settings,
     *,
     oauth_token: str | None = None,
+    refresh_token: Callable[[str], Awaitable[str]] | None = None,
 ) -> McpConnection:
     if getattr(server, "auth_mode", "bearer") == "oauth" and not oauth_token:
         raise McpClientError(
@@ -211,6 +213,7 @@ def mcp_server_connection(
             Literal["public_only", "deployment"],
             server.network_policy,
         ),
+        refresh_token=refresh_token,
     )
 
 
@@ -218,8 +221,14 @@ async def resolved_mcp_server_connection(server, settings):
     if getattr(server, "auth_mode", "bearer") == "oauth":
         from app.domain.tools.mcp.oauth import access_token
 
+        async def refresh(rejected_token: str) -> str:
+            return await access_token(server, settings, rejected_token=rejected_token)
+
         return mcp_server_connection(
-            server, settings, oauth_token=await access_token(server, settings)
+            server,
+            settings,
+            oauth_token=await access_token(server, settings),
+            refresh_token=refresh,
         )
     return mcp_server_connection(server, settings)
 

@@ -925,11 +925,11 @@ def _test_model_connection(
     budget: ResponseBudget,
 ) -> dict[str, bool]:
     if model_type in {"LLM", "VISION"}:
-        output_limit = (
-            {"num_predict": 1}
-            if provider_type == "ollama"
-            else {"max_tokens": 1}
-        )
+        output_parameter = {
+            "ollama": "num_predict",
+            "google_genai": "max_output_tokens",
+        }.get(provider_type, "max_tokens")
+        output_limit = {output_parameter: 1}
 
         def chat(*, stream_usage: bool = False) -> Any:
             return build_chat_model(

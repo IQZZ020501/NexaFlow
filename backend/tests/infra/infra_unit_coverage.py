@@ -2917,6 +2917,7 @@ def test_configure_task_worker() -> None:
 
     original_pid = tasks_module._configured_process_id
     original_configure = tasks_module.configure_database
+    original_initialize = tasks_module.initialize_secret_keys
     calls = []
 
     def fake_configure_database(settings, *, worker_process=False):
@@ -2924,6 +2925,7 @@ def test_configure_task_worker() -> None:
         time.sleep(0.05)
 
     tasks_module.configure_database = fake_configure_database
+    tasks_module.initialize_secret_keys = AsyncMock(return_value={})
     try:
         tasks_module._configured_process_id = None
         tasks_module.configure_task_worker(settings())
@@ -3013,6 +3015,7 @@ def test_configure_task_worker() -> None:
     finally:
         tasks_module._configured_process_id = original_pid
         tasks_module.configure_database = original_configure
+        tasks_module.initialize_secret_keys = original_initialize
 
 
 # ================================================================ api/deps

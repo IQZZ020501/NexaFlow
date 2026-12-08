@@ -2,7 +2,12 @@
 
 
 class OAuthExchangeError(RuntimeError):
-    pass
+    def __init__(
+        self, message: str, *, code: str | None = None, retryable: bool = False
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.retryable = retryable
 
 
 async def validate_oauth_endpoint(url, *, allow_private=False):

@@ -363,6 +363,7 @@ def test_frozen_config_and_recovery() -> None:
 
         async def enqueue(run_id, *_args, **_kwargs):
             enqueued.append(run_id)
+            return True
 
         with patch(
             "app.application.automations.service.enqueue_prepared_agent_run",

@@ -316,8 +316,9 @@ def test_end_to_end_automations_lifecycle() -> None:
 
         enqueued_run_ids: list[str] = []
 
-        async def _fake_enqueue(run_id: str, *_args, **_kwargs) -> None:
+        async def _fake_enqueue(run_id: str, *_args, **_kwargs) -> bool:
             enqueued_run_ids.append(run_id)
+            return True
 
         with (
             patch(
@@ -596,6 +597,30 @@ def test_end_to_end_automations_lifecycle() -> None:
                 headers=auth_headers(admin_token),
             ).json()
         )
+        auto_url = f"/api/v1/workspaces/{workspace_id}/automations/{wh_id}"
+        switched_to_daily = client.patch(
+            auto_url,
+            headers=auth_headers(admin_token),
+            json={"trigger_type": "daily", "trigger_config": {"hour": 8, "minute": 0}},
+        )
+        assert switched_to_daily.status_code == 200, switched_to_daily.text
+        assert switched_to_daily.json()["webhook_url"] is None
+        switched_back = client.patch(
+            auto_url,
+            headers=auth_headers(admin_token),
+            json={"trigger_type": "webhook", "trigger_config": {"max_pending": 2}},
+        )
+        assert switched_back.status_code == 200, switched_back.text
+        assert switched_back.headers["cache-control"] == "no-store"
+        restored_webhook = switched_back.json()
+        assert restored_webhook["webhook_url"] != wh_url
+        assert restored_webhook["webhook_secret"] not in (None, wh_secret)
+        wh_url = restored_webhook["webhook_url"]
+        wh_secret = restored_webhook["webhook_secret"]
+        edited = client.patch(
+            auto_url, headers=auth_headers(admin_token), json={"description": "Incident"}
+        )
+        assert edited.status_code == 200 and edited.json()["webhook_secret"] is None
 
         ts = str(int(utc_now().timestamp()))
         payload_1 = json.dumps({"msg": "CPU 99%"}).encode()
@@ -721,11 +746,12 @@ def test_end_to_end_automations_lifecycle() -> None:
         # Crash recovery between commit and enqueue
         enqueued_after_recovery: list[str] = []
 
-        async def _fail_once(*_args, **_kwargs) -> None:
-            raise RuntimeError("redis down")
+        async def _fail_once(*_args, **_kwargs) -> bool:
+            return False
 
-        async def _ok_enqueue(run_id: str, *_args, **_kwargs) -> None:
+        async def _ok_enqueue(run_id: str, *_args, **_kwargs) -> bool:
             enqueued_after_recovery.append(run_id)
+            return True
 
         from app.application.automations.service import dispatch_execution_by_id
 

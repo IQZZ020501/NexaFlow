@@ -46,6 +46,7 @@ def check() -> None:
 
     async def enqueue(run_id, *_args, **_kwargs):
         enqueued.append(run_id)
+        return True
 
     with (
         TestClient(app) as client,

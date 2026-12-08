@@ -186,6 +186,10 @@ class AutomationCreateResponse(AutomationResponse):
     webhook_secret: str | None = None
 
 
+class AutomationUpdateResponse(AutomationResponse):
+    webhook_secret: str | None = None
+
+
 class AutomationListResponse(BaseModel):
     items: list[AutomationResponse]
     total: int

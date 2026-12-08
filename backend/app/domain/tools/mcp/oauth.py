@@ -21,6 +21,8 @@ from app.infra.security.secrets import decrypt_secret, encrypt_secret
 from app.ports.mcp import McpClientError, McpServerBusy
 from app.ports.oauth import OAuthExchangeError, oauth_post, validate_oauth_endpoint
 
+MAX_REVOCATION_ATTEMPTS = 8
+
 
 def _utc(value):
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value
@@ -305,7 +307,7 @@ async def queue_disconnect(db, server_id):
     await repository.save_connection(db, connection)
 
 
-async def access_token(server, settings):
+async def access_token(server, settings, *, rejected_token=None):
     """Never replay a refresh whose previous worker may have sent it.
 
     Claim and commit before network I/O. Expired claims require reauthorization
@@ -333,9 +335,10 @@ async def access_token(server, settings):
                     )
             else:
                 credentials = _secrets(current, settings)
-                if current.access_expires_at is None or _utc(
-                    current.access_expires_at
-                ) > utc_now() + timedelta(seconds=30):
+                if credentials["access_token"] != rejected_token and (
+                    current.access_expires_at is None
+                    or _utc(current.access_expires_at) > utc_now() + timedelta(seconds=30)
+                ):
                     return credentials["access_token"]
                 if not credentials.get("refresh_token"):
                     current.status = "reauthorization_required"
@@ -382,10 +385,15 @@ async def access_token(server, settings):
         async with get_session_factory()() as db:
             latest = await repository.get_connection(db, server.id, lock=True)
             if latest and latest.refresh_owner == owner:
-                latest.status = "reauthorization_required"
+                # Retrying is safe only when the provider explicitly declined
+                # the exchange or delivery failed before the request was sent.
+                latest.status = "connected" if exc.retryable else "reauthorization_required"
                 latest.refresh_owner = None
+                latest.refresh_expires_at = None
                 await repository.save_connection(db, latest)
                 await db.commit()
+        if exc.retryable:
+            raise McpServerBusy("MCP OAuth provider is temporarily unavailable.") from exc
         raise McpClientError(
             "MCP OAuth refresh failed; reconnect the source.", request_sent=False
         ) from exc
@@ -396,11 +404,15 @@ async def recover_revocations(settings):
     # revocation is safe; code and refresh exchanges above are never retried.
     async with get_session_factory()() as db:
         await repository.expire_attempts(db, utc_now())
-        due = await repository.due_revocations(db, utc_now(), limit=2)
-        for item in due:
+        due = []
+        for item in await repository.due_revocations(db, utc_now(), limit=2):
+            if item.attempts >= MAX_REVOCATION_ATTEMPTS:
+                await repository.delete_revocation(db, item.id)
+                continue
             item.attempts += 1
             item.next_attempt_at = utc_now() + timedelta(seconds=120)
             await repository.retry_revocation(db, item)
+            due.append(item)
         await db.commit()
     for item in due:
         try:
@@ -416,10 +428,13 @@ async def recover_revocations(settings):
             async with get_session_factory()() as db:
                 await repository.delete_revocation(db, item.id)
                 await db.commit()
-        except OAuthExchangeError:
+        except OAuthExchangeError as exc:
             async with get_session_factory()() as db:
-                item.next_attempt_at = utc_now() + timedelta(
-                    seconds=min(3600, 30 * 2 ** min(item.attempts, 7))
-                )
-                await repository.retry_revocation(db, item)
+                if item.attempts >= MAX_REVOCATION_ATTEMPTS or exc.code == "invalid_client":
+                    await repository.delete_revocation(db, item.id)
+                else:
+                    item.next_attempt_at = utc_now() + timedelta(
+                        seconds=min(3600, 30 * 2 ** min(item.attempts, 7))
+                    )
+                    await repository.retry_revocation(db, item)
                 await db.commit()

@@ -12,6 +12,7 @@ from app.infra.db.session import configure_database
 from app.infra.http_clients import close_http_clients
 from app.infra.observability.errors import log_error
 from app.infra.observability.logger import get_logger
+from app.infra.security.keyring import initialize_secret_keys
 
 # One task event loop serves every Celery thread of a threads-pool worker, so
 # its default executor carries all of their blocking provider calls; the stdlib
@@ -38,6 +39,7 @@ def configure_task_worker(settings: Settings) -> None:
         if _configured_process_id == process_id:
             return
         configure_database(settings, worker_process=True)
+        run_task_async(initialize_secret_keys(settings))
         _configured_process_id = process_id
 
 

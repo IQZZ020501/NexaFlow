@@ -3614,15 +3614,15 @@ def test_workflow_agent_node_runs_one_durable_pinned_child() -> None:
                 )
             finally:
                 agent_repository.pause_agent_run_for_child = real_pause
-            assert outcome == "finished"
+            assert outcome == "leased"
             async with get_session_factory()() as db:
                 lease_run = await agent_repository.get_agent_run_by_id(
                     db,
                     lease_run_id,
                 )
                 assert lease_run is not None
-                assert lease_run.status == AGENT_RUN_FAILED_STATUS
-                assert "lease was lost" in (lease_run.last_error or "")
+                assert lease_run.status == AGENT_RUN_UNIFIED_RUNNING_STATUS
+                assert not lease_run.last_error
 
             # Scenario D: the real child-request path (485-486, 524-529,
             # 568-571, 584-585): the child is persisted, paused for, and

@@ -154,11 +154,11 @@ def main() -> None:
             "OPENSANDBOX_API_KEY is required; no host execution fallback is available."
         )
     preserve_macos_proxy_environment()
-    resolved = asyncio.run(resolve_deployment_keys(settings))
-    # The Celery process inherits these, so a stored key never depends on this
-    # process staying alive or on the .env values still being present.
+    asyncio.run(resolve_deployment_keys(settings))
+    # Celery task processes adopt the stored keys directly from PostgreSQL.
+    # Keep signing/encryption keys out of Celery's inherited environment.
     for spec in KEY_SPECS:
-        os.environ[spec.environment_variable] = resolved[spec.name]
+        os.environ.pop(spec.environment_variable, None)
     os.execv(
         sys.executable,
         worker_command(

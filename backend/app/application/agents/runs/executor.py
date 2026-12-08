@@ -30,7 +30,11 @@ from app.application.agents.tools.builder import (
 )
 from app.application.agents.tools.runtime import UnifiedAgentToolRuntime
 from app.application.memories import memory_context, queue_memory_job
-from app.application.runs.leases import maintain_agent_run_lease
+from app.application.runs.leases import (
+    RunLeaseLost,
+    maintain_agent_run_lease,
+    run_with_lease,
+)
 from app.application.workspaces.service import build_workspace_context
 from app.domain.agent_skills.catalog import skill_execution_context
 from app.domain.agent_skills.contracts import agent_skill_snapshot_from_payload
@@ -1404,6 +1408,8 @@ async def _run_durable_agent_run(
     now = utc_now()
     async with get_session_factory()() as db:
         pending = await agent_repository.get_agent_run_by_id(db, run_id)
+        if pending is None:
+            return RUN_FINISHED
         claimed = await agent_repository.claim_agent_run(
             db,
             run_id,
@@ -1411,11 +1417,7 @@ async def _run_durable_agent_run(
             now,
             now + timedelta(seconds=settings.agent_executor_lease_seconds),
             generation=generation,
-            execution_deadline_at=(
-                now + timedelta(seconds=pending.max_runtime_seconds)
-                if pending is not None
-                else None
-            ),
+            execution_deadline_at=now + timedelta(seconds=pending.max_runtime_seconds),
         )
         if claimed:
             if generation == "legacy":
@@ -1424,13 +1426,14 @@ async def _run_durable_agent_run(
             await fail_exhausted_agent_runs(db, now, generation=generation)
         await db.commit()
     if not claimed:
-        current = await _current_run(run_id)
+        async with get_session_factory()() as db:
+            current = await agent_repository.get_agent_run_by_id(db, run_id)
         expected_running = (
             AGENT_RUN_UNIFIED_RUNNING_STATUS
             if generation == "unified"
             else AGENT_RUN_RUNNING_STATUS
         )
-        return RUN_LEASED if current.status == expected_running else RUN_FINISHED
+        return RUN_LEASED if current and current.status == expected_running else RUN_FINISHED
 
     lease_lost = asyncio.Event()
     heartbeat = asyncio.create_task(
@@ -1443,12 +1446,12 @@ async def _run_durable_agent_run(
     )
     try:
         try:
-            return await _execute_claimed_agent_run(
-                run_id,
-                worker_task_id,
-                settings,
+            return await run_with_lease(
+                _execute_claimed_agent_run(run_id, worker_task_id, settings, lease_lost),
                 lease_lost,
             )
+        except RunLeaseLost:
+            return RUN_LEASED
         except Exception as exc:
             return await _fail_unhandled_claimed_run(
                 run_id,
@@ -1519,7 +1522,10 @@ async def run_durable_agent_run(
     settings: Settings,
     worker_task_id: str | None = None,
 ) -> str:
-    run = await _current_run(run_id)
+    async with get_session_factory()() as db:
+        run = await agent_repository.get_agent_run_by_id(db, run_id)
+    if run is None:
+        return RUN_FINISHED
     return await _run_durable_agent_run(
         run_id,
         settings,

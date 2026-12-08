@@ -88,6 +88,7 @@ from app.schemas.automations import (
     AutomationNotificationPreferences,
     AutomationResponse,
     AutomationUpdateRequest,
+    AutomationUpdateResponse,
     AutomationWebhookReceiptResponse,
     AutomationWebhookSecretRotateResponse,
 )
@@ -562,7 +563,7 @@ async def update_automation(
     payload: AutomationUpdateRequest,
     actor: User,
     settings: Settings,
-) -> AutomationResponse:
+) -> AutomationUpdateResponse:
     automation = await _load_owned_automation(
         db, workspace_id, automation_id, actor, lock=True
     )
@@ -636,7 +637,10 @@ async def update_automation(
     if schedule_changed or input_config != automation.input_config:
         revision_bumped = True
 
-    if next_trigger_type == "webhook" and not automation.webhook_hook_id:
+    raw_secret: str | None = None
+    if next_trigger_type == "webhook" and (
+        automation.trigger_type != "webhook" or not automation.webhook_hook_id
+    ):
         raw_secret = generate_webhook_secret()
         automation.webhook_hook_id = new_id()
         automation.webhook_secret_ciphertext = encrypt_secret(
@@ -644,6 +648,11 @@ async def update_automation(
         )
         automation.webhook_secret_hint = _secret_hint(raw_secret)
         automation.webhook_secret_updated_at = now
+    elif next_trigger_type != "webhook" and automation.trigger_type == "webhook":
+        automation.webhook_hook_id = None
+        automation.webhook_secret_ciphertext = None
+        automation.webhook_secret_hint = None
+        automation.webhook_secret_updated_at = None
 
     automation.trigger_type = next_trigger_type
     automation.trigger_config = trigger_config
@@ -686,10 +695,11 @@ async def update_automation(
         workspace_id=workspace_id,
     )
     await db.commit()
-    return _automation_to_response(
+    response = _automation_to_response(
         automation,
         target_app_name=agent.name if agent is not None else automation.target_app_id,
     )
+    return AutomationUpdateResponse(**response.model_dump(), webhook_secret=raw_secret)
 
 
 async def pause_automation(
@@ -1138,7 +1148,7 @@ async def dispatch_execution_by_id(
 
     if run_id_to_enqueue is not None:
         try:
-            await enqueue_prepared_agent_run(
+            enqueued = await enqueue_prepared_agent_run(
                 run_id_to_enqueue,
                 settings,
                 unified=enqueue_unified,
@@ -1150,6 +1160,8 @@ async def dispatch_execution_by_id(
                 run_id_to_enqueue,
                 type(exc).__name__,
             )
+            return None
+        if not enqueued:
             return None
 
         async with get_session_factory()() as done_db:

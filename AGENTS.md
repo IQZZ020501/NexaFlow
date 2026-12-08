@@ -192,6 +192,9 @@ not trigger unrelated cleanup.
   from anything else, and never log them.
 - `backend/alembic/` contains database migrations; production data is
   PostgreSQL-backed.
+- Add indexes on existing large PostgreSQL tables in dedicated Alembic
+  revisions using an autocommit block and `postgresql_concurrently=True`
+  for creation and removal. Keep ordinary index DDL for SQLite test paths.
 - The unified Compose topology runs Alembic through a
   one-shot `migrate` service. `api`, `worker`, and `agent-worker` depend on its
   successful completion, and `frontend` depends on `api` (`service_healthy`);

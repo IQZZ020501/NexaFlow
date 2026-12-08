@@ -92,11 +92,13 @@ class ComposeTests(unittest.TestCase):
         self.assertIn("--autoscale=10,0", worker["command"])
         self.assertIn("--hostname=background@%h", worker["command"])
         self.assertEqual(worker["environment"]["AUTOSCALE_KEEPALIVE"], "5")
+        self.assertIn("background@", worker["healthcheck"]["test"][-1])
 
         agent_worker = services["agent-worker"]
         self.assertIn("scripts/worker.py", agent_worker["command"])
         self.assertIn("--role=agents", agent_worker["command"])
         self.assertIn("--hostname=agents@%h", agent_worker["command"])
+        self.assertIn("agents@", agent_worker["healthcheck"]["test"][-1])
         self.assertNotIn("--beat", agent_worker["command"])
         self.assertNotIn("container_name", agent_worker)
         self.assertNotIn("ports", agent_worker)
@@ -105,6 +107,11 @@ class ComposeTests(unittest.TestCase):
             agent_worker["environment"]["DATABASE_URL"],
             api["environment"]["DATABASE_URL"],
         )
+
+    def test_service_images_are_pinned_by_digest(self) -> None:
+        for name, service in self.config["services"].items():
+            with self.subTest(service=name):
+                self.assertRegex(service["image"], r"@sha256:[0-9a-f]{64}$")
 
     def test_workers_have_distinct_celery_node_names(self) -> None:
         services = self.config["services"]

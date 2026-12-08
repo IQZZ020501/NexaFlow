@@ -177,19 +177,38 @@ async def validate_skill_definition_resources(
     actor: User,
     workspace_role: str | None,
 ) -> None:
-    """Validate resources referenced by a draft before it is published."""
     for knowledge_base_id in definition.knowledge_base_ids:
         knowledge_base = await get_knowledge_base(db, workspace_id, knowledge_base_id)
-        await require_knowledge_base_permission(
-            db, knowledge_base, actor, {"view", "edit"}
-        )
-    await resolve_tool_refs_for_actor(
+        await require_knowledge_base_permission(db, knowledge_base, actor, {"view", "edit"})
+        if knowledge_base.status != "active":
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "Agent Skill knowledge base is not active.",
+            )
+    snapshots = await resolve_tool_refs_for_actor(
         db,
         workspace_id,
         [ToolRef(tool_id=item.tool_id, version_id=item.version_id) for item in definition.tools],
         actor,
         workspace_role,
     )
+    for snapshot in snapshots:
+        if snapshot.effect == "external_read" and not definition.guardrails.allow_external_reads:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "Agent Skill guardrails do not allow an external-read Tool.",
+            )
+        if snapshot.effect in {"external_write", "unknown"}:
+            if not definition.guardrails.allow_external_writes:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    "Agent Skill guardrails do not allow a write-capable Tool.",
+                )
+            if snapshot.approval != "each_call":
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    "Write-capable Agent Skill Tools must require approval for each call.",
+                )
 
 
 __all__ = [

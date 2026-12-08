@@ -510,7 +510,14 @@ function AutomationDetailContent({
           open={editOpen}
           onOpenChange={setEditOpen}
           automation={automation}
-          onSaved={() => {
+          onSaved={(saved) => {
+            if ("webhook_secret" in saved && saved.webhook_secret) {
+              setSecretDisclosure({
+                name: saved.name,
+                webhookUrl: saved.webhook_url,
+                secret: saved.webhook_secret,
+              })
+            }
             void loadHeaderAndExecutions()
           }}
         />
