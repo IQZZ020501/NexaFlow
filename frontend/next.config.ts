@@ -1,3 +1,4 @@
+import { networkInterfaces } from "node:os"
 import type { NextConfig } from "next"
 
 // Dev proxy target; production deployments route /api through a reverse proxy.
@@ -25,7 +26,23 @@ const HOST_CSP = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   logging: { incomingRequests: false },
-  allowedDevOrigins: ["127.0.0.1"],
+  // Let LAN and VPN access work without maintaining individual development IPs.
+  allowedDevOrigins: isDevelopment
+    ? Array.from(
+        new Set([
+          "127.0.0.1",
+          "10.*.*.*",
+          "192.168.*.*",
+          ...Array.from({ length: 16 }, (_, index) => `172.${16 + index}.*.*`),
+          ...Object.values(networkInterfaces()).flatMap(
+            (addresses) =>
+              addresses?.map(({ address, family }) =>
+                family === "IPv6" ? `[${address}]` : address
+              ) ?? []
+          ),
+        ])
+      )
+    : undefined,
   output: "standalone",
   // Repository agent guidance is maintained in the root AGENTS.md.
   agentRules: false,
