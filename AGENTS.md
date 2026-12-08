@@ -164,12 +164,12 @@ not trigger unrelated cleanup.
 - Root `docker-compose.yml` is the only Compose file and is self-contained for
   single-host pull-only deployment: edit `x-settings` credentials and website
   values, then use standard `docker compose pull` / `up -d --wait`. Published
-  immutable image digests live in `x-images`; the business process supervisor
-  and OpenSandbox TOML are inline through `configs.content`. Five resident
-  containers run `app`, PostgreSQL, Redis, Qdrant and OpenSandbox; the `app`
-  container supervises separate API, frontend, background Worker and Agent
-  Worker processes. Do not add per-environment Compose files or a deployment
-  wrapper. Root `.env.example` remains the only local-development env template;
+  immutable image digests live in `x-images`; OpenSandbox TOML remains inline
+  through `configs.content` (no inline business process supervisor). Eight
+  resident containers run `api`, `frontend`, `worker`, `agent-worker`,
+  PostgreSQL, Redis, Qdrant and OpenSandbox; the business containers reuse
+  `x-images.app` with isolated `frontend` environment variables. Do not add
+  per-environment Compose files or a deployment wrapper. Root `.env.example` remains the only local-development env template;
   host backend commands use private root `.env`, which is not injected into
   deployment containers. The first bootstrap admin uses deployment credentials
   and is fenced once by `bootstrap_state`; newly provisioned managed accounts
@@ -193,8 +193,9 @@ not trigger unrelated cleanup.
 - `backend/alembic/` contains database migrations; production data is
   PostgreSQL-backed.
 - The unified Compose topology runs Alembic through a
-  one-shot `migrate` service. The `app` startup depends on its successful
-  completion; the service reuses the application image rather than requiring a
+  one-shot `migrate` service. `api`, `worker`, and `agent-worker` depend on its
+  successful completion, and `frontend` depends on `api` (`service_healthy`);
+  the `migrate` service reuses the application image rather than requiring a
   separate migration image.
 - Knowledge keyword retrieval uses `pg_search` 0.25.2 BM25 over
   `knowledge_document_chunks.search_text` with the Jieba tokenizer. The bundled
@@ -235,11 +236,11 @@ not trigger unrelated cleanup.
   development) serves every queue with the embedded Beat; `background` serves
   the `celery` queue with the embedded Beat and must stay a single instance;
   `agents` serves `agents-legacy`/`agents-v2` on a threads pool without Beat,
-  so concurrent runs share one process event loop. Compose's single `app`
-  container runs separate background and agents processes; do not scale `app`
-  horizontally because it contains the singleton Beat. The optional
-  `agent-workers` Compose profile scales only additional `--role=agents`
-  containers, sharing database, Redis, storage and execution settings.
+  so concurrent runs share one process event loop. Compose runs `worker`
+  (`--role=background`, singleton Beat — do not scale) and `agent-worker`
+  (`--role=agents`, no Beat) as separate services; scale Agent workers
+  horizontally with `docker compose up -d --wait --scale agent-worker=N`
+  (no separate `agent-workers` profile).
   Code reached from
   Agent or Workflow runs must not block that event loop; offload blocking
   calls with `asyncio.to_thread`.
@@ -624,8 +625,9 @@ examples.
   returned by `scripts.dev.infrastructure_configuration` on Compose stdin too.
   Development tooling changes run
   `uv run --project backend python -m unittest scripts.dev_test scripts.compose_test`
-  from root. The deployment tests execute the supervisor embedded in Compose
-  and verify shutdown, process failures and startup cleanup.
+  from root. The deployment tests validate the split-container Compose
+  topology, credential isolation, worker roles, timezone, and OpenSandbox
+  config consistency.
   Build an image only when its build inputs or wiring changed. When the unified
   application image or sandbox wiring changes, also run the `sandbox-runtime`
   direct container checks and `tests.execution.opensandbox_smoke` against an

@@ -8,7 +8,7 @@
 
 ### 部署拓扑与 deploy/
 
-- 根 `docker-compose.yml` — 唯一 Compose 文件；默认单机拉取部署，内置密码/网站设置、应用与数据库/执行镜像 digest、业务进程监督脚本及 OpenSandbox 控制面配置。`docker compose pull` 拉取全部依赖；一次性 `migrate` 成功后启动合并的 `app`
+- 根 `docker-compose.yml` — 唯一 Compose 文件；默认单机拉取部署，内置密码/网站设置、应用与数据库/执行镜像 digest 及 OpenSandbox 控制面配置。`docker compose pull` 拉取全部依赖；一次性 `migrate` 成功后启动独立的 `api`、`worker`、`agent-worker` 与 `frontend` 服务
 - `deploy/opensandbox/README.md` / `configure.py` — 可选独立执行主机与私有配置生成；该生成器默认 Kata + dns+nft，缺少 Kata 不自动回退
 - `deploy/nginx/default.conf` — 可选反向代理：`/api/` 与 `/health` 到 API，前端静态资源带缓存头转发 Next.js
 - `deploy/dockerfiles/app.Dockerfile` — 多阶段业务镜像，API/两个 Worker/前端复用；不含沙箱源码
@@ -19,7 +19,7 @@
 
 - `scripts/dev.py` — 根 `make dev` / `make dev-rebuild` 的本地开发监督器；创建私有 `.env`、按输入指纹构建本地 PostgreSQL 与执行镜像、迁移并托管开发进程。基础设施从唯一 Compose 渲染后在内存中覆盖本地数据库凭据/镜像/回环端口，再通过 stdin 交给 Compose；不生成第二份配置文件
 - `scripts/dev.py --infrastructure-only` — `cd backend && make dev` 复用的基础设施入口，不启动前端或 OpenSandbox
-- `scripts/dev_test.py` / `scripts/compose_test.py` — 开发入口、配置隔离及单文件部署进程生命周期的回归测试，CI 调用
+- `scripts/dev_test.py` / `scripts/compose_test.py` — 开发入口、配置隔离及单文件拆分容器拓扑的回归测试，CI 调用
 - `scripts/setup-hooks.sh` — 设置 `git config core.hooksPath .githooks` 启用仓库 Git hooks
 
 ### 仓库根
@@ -73,7 +73,7 @@ x-settings:
   environment: &environment development
 ```
 
-> **镜像发布生效说明**：`docker-compose.yml` 当前固定的 `x-images.app`（`app`、`migrate`、`agent-worker` 共用）仍为既有已发布镜像 digest。仓库源码中的安全修复（包括受管账号 24 小时独立临时密码、`bootstrap_state` 围栏迁移、工作流模板受限子进程渲染、Next 代理头重写与日志脱敏、以及本地运维恢复脚本）必须在新构建并发布业务镜像、且将 `x-images.app` 更新为新 digest 后才会生效；仅对现存 digest 执行 `docker compose pull` 不会启用源码中的未发布修复。
+> **镜像发布生效说明**：`docker-compose.yml` 当前固定的 `x-images.app`（`api`、`frontend`、`worker`、`agent-worker`、`migrate` 共用）仍为既有已发布镜像 digest。仓库源码中的安全修复（包括受管账号 24 小时独立临时密码、`bootstrap_state` 围栏迁移、工作流模板受限子进程渲染、Next 代理头重写与日志脱敏、以及本地运维恢复脚本）必须在新构建并发布业务镜像、且将 `x-images.app` 更新为新 digest 后才会生效；仅对现存 digest 执行 `docker compose pull` 不会启用源码中的未发布修复。
 
 只改值，保留 `&postgres-password` 等 anchor 和服务中的 `*postgres-password` 引用。实际部署文件须私密保存，避免提交真实凭据。上面的十六进制随机值不包含 `$`；自行设置的密码若包含字面 `$`，在 Compose 中必须写成 `$$`。新应用在 `development` 与 `production` 下都会拒绝 `CHANGE_ME_*`、`REPLACE_WITH_*` 及旧模板值 `NexaFlow@123..`。
 
@@ -100,9 +100,9 @@ docker compose ps -a
 
 `config --quiet` 校验配置，不启动服务。定制应用、PostgreSQL 和执行镜像已公开发布，固定 digest 且同时提供 AMD64/ARM64，默认地址可直接匿名拉取；Redis、Qdrant 和 OpenSandbox 辅助组件使用公开镜像。日常安装沿用 `x-images` 中的镜像和 `db`、`redis`、`qdrant`、`opensandbox` 等容器内部地址。
 
-业务监督脚本和 OpenSandbox 配置通过 Compose `configs.content` 内置，无需重新构建应用镜像。常驻容器为 `app`、`db`、`redis`、`qdrant`、`opensandbox`，共 5 个；`app` 内运行 API、前端、后台 Worker 和 Agent Worker 四个独立进程。任一进程退出，监督器停止其余进程并以失败状态退出，Docker 按 `unless-stopped` 策略重启 `app`；正常停止会转发信号并在 20 秒后清理仍未退出的进程组，容器保留 30 秒停止宽限。日志按进程加前缀，健康检查同时覆盖 API 和前端代理。
+OpenSandbox 配置通过 Compose `configs.content` 内置，无需重新构建应用镜像或维护内联业务进程监督脚本。常驻容器为 `api`、`frontend`、`worker`、`agent-worker`、`db`、`redis`、`qdrant`、`opensandbox`，共 8 个；各业务容器独立运行、各自健康检查并按 `unless-stopped` 策略重启，`frontend` 仅保留前端运行时环境变量而不继承后端凭据。
 
-控制面走容器内网 `http://opensandbox:8088`；只有控制面拥有 Docker socket。三个 `*-image` 服务和 `migrate` 是另外 4 个正常退出的一次性容器。执行容器及网络侧车按任务创建。`app` 保留 `api` / `frontend` 网络别名，兼容已发布 Next.js 镜像中的代理地址及 Nginx 示例。
+控制面走容器内网 `http://opensandbox:8088`；只有控制面拥有 Docker socket。三个 `*-image` 服务和 `migrate` 是另外 4 个正常退出的一次性容器。执行容器及网络侧车按任务创建。`api` 与 `frontend` 直接作为 Compose 网络中的独立服务名解析，兼容 Next.js 代理转发及 Nginx 示例。
 
 使用配置的网站地址访问，健康检查路径为 `/health`，API 文档为 `/docs`。默认管理员用户名是 `admin`，密码为设置的 `admin-password`。模型凭据、SMTP、企业身份和工作空间产品设置登录后管理，不写到部署文件。
 
@@ -119,17 +119,17 @@ HTTP 网站使用 `environment: development`，前端仍运行已经构建的镜
 
 **反向代理、`X-Forwarded-For` 与来源限流边界**：
 
-- 新业务镜像中 Next.js 默认通过回环地址 `NEXAFLOW_API_PROXY=http://127.0.0.1:8000` 转发至同容器 Uvicorn，并在启动前加载 `/opt/frontend/forwarded-peer.cjs` 按真实 TCP 对端重写 `X-Forwarded-For`；Uvicorn 默认仅信任回环地址 `127.0.0.1`。直连客户端无法伪造 `X-Forwarded-For`，不同来源享有独立的登录与找回密码限流桶。
-- 若前置了外部反向代理（如 Nginx、Caddy、ALB），反向代理**必须覆写** `X-Forwarded-For` 为真实客户端地址（例如 `proxy_set_header X-Forwarded-For $remote_addr;`，**禁止**使用 `$proxy_add_x_forwarded_for` 追加客户端原值），并在 `app` 环境显式设置 `NEXAFLOW_TRUSTED_PROXY_IP` 为该反向代理连接 Next.js 时呈现的**单个精确源 IP**。
-- **严禁**信任所有来源（`*`）、宽泛私网网段或多人共享的 NAT/网关出口地址，否则攻击者可伪造来源绕过限流，或导致所有用户共享同一限流桶而互相阻断。
-- 若采用分离部署（例如使用 `deploy/nginx/default.conf` 由反向代理直接转发 `/api/` 到 Uvicorn `:8000`），须将 Uvicorn 的 `FORWARDED_ALLOW_IPS` 精确设为该反向代理的源 IP，同时保留访问日志脱敏格式与禁用原始 URI 错误日志，避免下载、邀请或 OAuth 令牌落入代理日志。
+- `frontend` 容器通过 Compose 内网 `NEXAFLOW_API_PROXY=http://api:8000` 转发 `/api/*` 与 `/health` 至 `api` 容器，并在存在 `/opt/frontend/forwarded-peer.cjs`（新发布业务镜像）时于启动前按真实 TCP 对端重写 `X-Forwarded-For`；`api` 容器内的 Uvicorn 默认保持 fail-closed 的 `FORWARDED_ALLOW_IPS`（仅 `127.0.0.1`），直连或经 `frontend` 转发时均不会盲目信任任意客户端伪造的 `X-Forwarded-For`。
+- 若前置了外部反向代理（如 Nginx、Caddy、ALB），反向代理**必须覆写** `X-Forwarded-For` 为真实客户端地址（例如 `proxy_set_header X-Forwarded-For $remote_addr;`，**禁止**使用 `$proxy_add_x_forwarded_for` 追加客户端原值），在 `frontend` 环境显式设置 `NEXAFLOW_TRUSTED_PROXY_IP` 为反向代理连接 `frontend` 时呈现的**单个精确源 IP**；如需让独立 `api` 容器信任经 `frontend`（或前置 Nginx）传入的 `X-Forwarded-For` 来区分客户端限流桶，须在 `api` 环境显式将 `FORWARDED_ALLOW_IPS` 设为精确受信任的代理容器/宿主机 IP。
+- **严禁**将 `NEXAFLOW_TRUSTED_PROXY_IP` 或 `FORWARDED_ALLOW_IPS` 设为所有来源（`*`）、宽泛私网网段或多人共享的 NAT/网关出口地址，否则攻击者可伪造来源绕过限流，或导致所有用户共享同一限流桶而互相阻断。
+- 若使用 `deploy/nginx/default.conf` 由反向代理直接分流 `/api/` 到 `api:8000`，同样须将 `api` 的 `FORWARDED_ALLOW_IPS` 精确设为 Nginx 的源 IP，同时保留访问日志脱敏格式与禁用原始 URI 错误日志，避免下载、邀请或 OAuth 令牌落入代理日志。
 
 云安全组/外部防火墙仅开放网站和必要运维端口。控制面不发布 `8088`，但上游 OpenSandbox 动态映射宿主 `40000–60000` 沙箱端口，须阻止公网访问该范围。普通 Docker 共享宿主内核。需要 VM 隔离时，可将执行平面迁到独立 Kata 主机：先等待当前任务结束，在同一 Compose 文件中移除本地控制面和三个镜像预拉取服务及业务服务对它的依赖，改用外部 HTTPS `OPENSANDBOX_URL` / API Key，并设置 `OPENSANDBOX_ALLOW_INSECURE_HTTP=0`。
 
 #### 4. 日志、升级与数据保留
 
 ```bash
-docker compose logs -f app
+docker compose logs -f api frontend worker agent-worker
 docker compose down
 ```
 
@@ -145,13 +145,13 @@ docker compose down
 
 ```sh
 # 1. 只读查询管理员列表，获取目标账号的不可变 user_id
-docker compose run --rm --no-deps app python -m scripts.recover_user_password --list-admins
+docker compose run --rm --no-deps api python -m scripts.recover_user_password --list-admins
 
 # 2. 只读核对目标账号信息
-docker compose run --rm --no-deps app python -m scripts.recover_user_password --user-id <USER_ID>
+docker compose run --rm --no-deps api python -m scripts.recover_user_password --user-id <USER_ID>
 
 # 3. 签发一次性 24 小时临时密码（同步撤销全部刷新会话与旧找回令牌，并写入审计与系统日志）
-docker compose run --rm --no-deps app python -m scripts.recover_user_password \
+docker compose run --rm --no-deps api python -m scripts.recover_user_password \
   --user-id <USER_ID> --apply --reason "upgrade bootstrap admin recovery"
 ```
 
@@ -164,19 +164,18 @@ docker compose run --rm --no-deps app python -m scripts.recover_user_password \
 - **macOS / Darwin（本地开发）**：操作系统不强制进程级 `RLIMIT_AS`，因此解析阶段刻意将可用语法限制为非放大可移植子集（变量/属性/下标引用、`if`、基于引用的简单 `for`，以及无参 `upper`/`lower`/`trim`/`length`/`first`/`last` 过滤器），依赖内存硬限的高级语法（如 `set`、算术放大、带参过滤器、递归循环）会在本地校验时直接拒绝。
 - **Windows**：子进程通过 `pywin32` Job Object 强制设置 `JOB_OBJECT_LIMIT_PROCESS_MEMORY`（128 MiB），缺少 `pywin32` 或无法应用限制时默认失败关闭（fail-closed）。
 
-从独立 `api` / `frontend` / `worker` / `agent-worker` 的旧拓扑升级时，先用旧配置执行 `docker compose down` 再替换文件；若已换成新配置，先执行 `docker compose down --remove-orphans`。之后再拉取并启动，避免旧 Worker 与新 `app` 同时运行。`app` 中包含唯一的 Beat，不能通过 `--scale app=N` 扩容。
+从先前合并 `app` 容器的旧拓扑升级时，先用旧配置执行 `docker compose down` 再替换文件；若已换成新配置，先执行 `docker compose down --remove-orphans`。之后再拉取并启动，避免旧 `app` 与新拆分容器同时运行。`worker` 中包含唯一的 Beat，保持单实例运行，不能通过 `--scale worker=N` 扩容。
 
-需要增加 Agent/Workflow 并发时，根 Compose 的可选 `agent-workers` profile
-只增加 `--role=agents` 进程，不启动第二个 Beat，也不开放端口：
+需要增加 Agent/Workflow 并发时，可直接对无状态的 `agent-worker` 横向扩容，不会启动第二个 Beat，也不开放端口：
 
 ```sh
-docker compose --profile agent-workers up -d --wait --scale agent-worker=2
+docker compose up -d --wait --scale agent-worker=2
 ```
 
-这里的 `2` 是额外 Worker 容器数；默认 `app` 仍有一个 Agent Worker。
+这里的 `2` 是 `agent-worker` 容器总实例数；`worker` 仍保持唯一后台队列与 Beat 实例。
 Worker 数量不增加沙箱容量，必须共享同一数据库、Redis、对象存储和执行主机目录。
 本机 local 存储可共享现有上传卷；跨机器 Worker 应先完成下述存储迁移。
-新增服务复用 `x-images.app`；发布此改动后须使用包含新代码的应用 digest。
+各服务复用 `x-images.app`；发布此改动后须使用包含新代码的应用 digest。
 
 ### 私有对象存储与迁移
 
@@ -206,11 +205,11 @@ uv run python -m scripts.migrate_object_storage --source-root /absolute/path/to/
 部署容器内使用同一应用镜像自带的 Python 和脚本，例如：
 
 ```sh
-docker compose run --rm --no-deps app python -m scripts.migrate_object_storage --source-root /data/knowledge
+docker compose run --rm --no-deps api python -m scripts.migrate_object_storage --source-root /data/knowledge
 ```
 
 复制阶段给该命令追加 `--copy`。对账脚本同样可用
-`docker compose run --rm --no-deps app python -m scripts.reconcile_model_usage ...`。
+`docker compose run --rm --no-deps api python -m scripts.reconcile_model_usage ...`。
 
 首轮缺少对象返回 2。`--copy` 只复制缺少的 key，逐文件验证 SHA-256；
 已有对象内容不一致时停止，不覆盖或删除源文件。最后一轮必须 `missing=0`。
@@ -232,7 +231,7 @@ docker compose run --rm --no-deps app python -m scripts.migrate_object_storage -
 
 执行档位由 `backend/app/adapters/execution/resources.py` 定义：small 为 1 vCPU / 512 MiB，standard 为 1 vCPU / 1 GiB，heavy 为 2 vCPU / 2 GiB。普通 bash/脚本 Skill 为 standard，文件渲染、固定文档 Skill 和依赖安装能力为 heavy；Run 按冻结能力集取足够的档位，这是每台沙箱的限额，不代表始终占满。4 台 heavy 接近上限时，仅执行沙箱就可能使用约 8 GiB，此外还有业务进程、数据库、向量索引、网络侧车和宿主机。
 
-一个 Run 可能同时持有代码执行沙箱和独立 stdio MCP 宿主，上限设为 `1` 时不能组合使用这两类能力；完整组合使用至少保留 `2` 个槽位。大知识库会增加 PostgreSQL/Qdrant 的存储、索引和查询需求，向量容量需按数据量另算，参见 [Qdrant 官方容量说明](https://qdrant.tech/documentation/capacity-planning/)。合并容器简化的是部署和进程管理，不会消除业务进程的 CPU/内存开销。
+一个 Run 可能同时持有代码执行沙箱和独立 stdio MCP 宿主，上限设为 `1` 时不能组合使用这两类能力；完整组合使用至少保留 `2` 个槽位。大知识库会增加 PostgreSQL/Qdrant 的存储、索引和查询需求，向量容量需按数据量另算，参见 [Qdrant 官方容量说明](https://qdrant.tech/documentation/capacity-planning/)。拆分容器简化的是部署排障与独立启停，不会减少业务进程的 CPU/内存开销。
 
 ### 环境变量与产品配置
 
@@ -267,9 +266,9 @@ Worker 启动时先查 `platform_secrets`，缺失才创建（用环境变量中
 ## 关键约定
 
 - 根 `docker-compose.yml` 是唯一部署配置；镜像在 `x-images`，凭据和网站设置在 `x-settings`。本地开发仍单独读取私有根 `.env`，不会把它注入部署容器。
-- API、两个 Worker 与 Frontend 在单个 `app` 容器中保持独立进程，共用业务镜像；前端进程不继承后端凭据环境变量。整个 `app` 丢弃全部 capability，保留默认 AppArmor/seccomp 和 `no-new-privileges`，不挂 Docker socket。OpenSandbox 控制面默认与业务服务同机运行，也可改用外部服务；执行容器由控制面按需创建，不挂载业务数据。
+- `api`、`worker`、`agent-worker` 与 `frontend` 分别作为独立容器运行，共用业务镜像；`frontend` 不继承后端凭据环境变量，各业务容器均丢弃全部 capability，保留默认 AppArmor/seccomp 和 `no-new-privileges`，不挂 Docker socket。OpenSandbox 控制面默认与业务服务同机运行，也可改用外部服务；执行容器由控制面按需创建，不挂载业务数据。
 - API 与 Worker 必须共享 `KNOWLEDGE_STORAGE_DIR` 并连接同一个 `QDRANT_URL`，否则 worker 会漏读上传文件或写入不同向量库。
-- `backend/scripts/worker.py --role` 决定一个 Worker 的职责：`all`（默认，本地开发）消费全部队列并内嵌 Beat；`background` 只消费 `celery` 队列（知识库、工具测试、邮件、清理）并内嵌 Beat，用 prefork 自动伸缩；`agents` 只消费 `agents-legacy`/`agents-v2`，不带 Beat，用线程池让同一进程的所有对话共享一个事件循环，默认并发 32（可追加 `--concurrency=N`）。部署监督器分别启动 background 与 agents，不将两种池混合；两者使用不同 Celery 节点名，避免同一容器主机名造成控制消息冲突。Worker 使用 NullPool，每个执行中的 Run 会短暂占用 PostgreSQL 连接，调大并发前要确认 `max_connections` 足够。
+- `backend/scripts/worker.py --role` 决定一个 Worker 的职责：`all`（默认，本地开发）消费全部队列并内嵌 Beat；`background` 只消费 `celery` 队列（知识库、工具测试、邮件、清理）并内嵌 Beat，用 prefork 自动伸缩；`agents` 只消费 `agents-legacy`/`agents-v2`，不带 Beat，用线程池让同一进程的所有对话共享一个事件循环，默认并发 32（可追加 `--concurrency=N`）。部署中的 `worker` 与 `agent-worker` 容器分别承担这两种角色，不将两种池混合；两者使用不同 Celery 节点名，避免控制消息冲突。Worker 使用 NullPool，每个执行中的 Run 会短暂占用 PostgreSQL 连接，调大并发前要确认 `max_connections` 足够。
 - API 与内嵌 Beat 的后台 Worker 必须连接同一 PostgreSQL/Redis；后台 Worker 只运行一个实例，由 Beat 重新派发 queued/租约过期的 Knowledge Task 与 Agent Run。Agent Run 只在消息超过租约时长仍未被消费、或租约刚过期时才重新派发，并记录在 `agent_run_states.redispatched_at`，积压时不会每轮重复投递；发现 Run 已被其他 Worker 持有有效租约的重复消息直接结束，不再定时重试。Celery 的 late ack、worker-lost reject 与数据库租约共同完成接管。
 - Compose 中设置 `OPENSANDBOX_URL`、私有 API key 和执行镜像；生产镜像必须使用 digest。stdio MCP 和已批准的 Skill 依赖安装可请求 `OPENSANDBOX_EGRESS_DOMAINS` 子集；其他程序无外网。适配器在写入代码/凭据前核对实际 dns+nft 默认拒绝与私网 deny 规则，不接受 dns-only 降级。Agent/Workflow Run 冻结非敏感镜像/网络指纹，配置变化会拒绝重试。
 - `execution_sessions` 持久化 Run 的沙箱 ID、短租约和依赖锁；任意 Worker 按 ID 接回，Skill 脚本、生成文件、历史渲染器和 bash 共用 Run 沙箱。结束/取消主动销毁，Beat 按分钟回收过期、孤儿和待关闭会话。Run 内 stdio 服务通过另一台宿主沙箱的 HTTP 桥接进程复用，工具发现仍然一次性。
