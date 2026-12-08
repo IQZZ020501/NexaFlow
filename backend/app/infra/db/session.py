@@ -12,6 +12,15 @@ from app.infra.config.settings import Settings
 
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
+WORKER_DB_POOL_SIZE = 4
+WORKER_DB_MAX_OVERFLOW = 8
+
+
+def worker_db_pool_limits(settings: Settings) -> tuple[int, int]:
+    return (
+        min(WORKER_DB_POOL_SIZE, settings.db_pool_size),
+        min(WORKER_DB_MAX_OVERFLOW, settings.db_max_overflow),
+    )
 
 
 def configure_database(settings: Settings, *, worker_process: bool = False) -> None:
@@ -37,8 +46,7 @@ def configure_database(settings: Settings, *, worker_process: bool = False) -> N
         kwargs["pool_pre_ping"] = True
         kwargs["pool_recycle"] = settings.db_pool_recycle
         if worker_process:
-            kwargs["pool_size"] = min(4, settings.db_pool_size)
-            kwargs["max_overflow"] = min(8, settings.db_max_overflow)
+            kwargs["pool_size"], kwargs["max_overflow"] = worker_db_pool_limits(settings)
         else:
             kwargs["pool_size"] = settings.db_pool_size
             kwargs["max_overflow"] = settings.db_max_overflow

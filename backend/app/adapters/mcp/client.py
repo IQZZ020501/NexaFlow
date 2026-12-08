@@ -114,6 +114,28 @@ def _pinned_http_transport(
     return transport
 
 
+class _PublicNetworkBackend(httpcore2.AnyIOBackend):
+    async def connect_tcp(
+        self, host, port, timeout=None, local_address=None, socket_options=None
+    ):
+        try:
+            destination = await _resolve_destination(host, port)
+        except McpClientError as exc:
+            raise httpcore2.ConnectError("Public destination could not be resolved.") from exc
+        return await _PinnedNetworkBackend(destination).connect_tcp(
+            host, port, timeout, local_address, socket_options
+        )
+
+    async def connect_unix_socket(self, *args, **kwargs):
+        raise httpcore2.ConnectError("Unix sockets are not allowed.")
+
+
+def public_http_transport() -> httpx2.AsyncHTTPTransport:
+    transport = httpx2.AsyncHTTPTransport(trust_env=False)
+    transport._pool._network_backend = _PublicNetworkBackend()
+    return transport
+
+
 def is_private_address(value: str) -> bool:
     address = ipaddress.ip_address(value.split("%", 1)[0])
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
@@ -139,11 +161,17 @@ async def validate_mcp_destination(
     hostname = parsed.hostname
     if hostname is None:
         raise McpClientError("Invalid MCP server URL.")
+    return await _resolve_destination(
+        hostname, parsed.port or (80 if parsed.scheme == "http" else 443)
+    )
+
+
+async def _resolve_destination(hostname: str, port: int) -> McpResolvedDestination:
     try:
         addresses = await asyncio.to_thread(
             socket.getaddrinfo,
             hostname,
-            parsed.port or (80 if parsed.scheme == "http" else 443),
+            port,
             type=socket.SOCK_STREAM,
         )
     except OSError as exc:
@@ -153,7 +181,7 @@ async def validate_mcp_destination(
         raise McpClientError("Private MCP server addresses are not allowed.")
     return McpResolvedDestination(
         hostname=hostname.encode("idna").decode("ascii").lower(),
-        port=parsed.port or (80 if parsed.scheme == "http" else 443),
+        port=port,
         addresses=resolved,
     )
 

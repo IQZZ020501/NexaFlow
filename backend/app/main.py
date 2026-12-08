@@ -12,6 +12,7 @@ from app.api.v1.api import api_router
 from app.infra.bootstrap.seed import seed_bootstrap_admin
 from app.infra.config.settings import Settings
 from app.infra.db.session import configure_database, get_session_factory
+from app.infra.http_clients import close_http_clients
 from app.infra.observability.errors import classify_error, log_error
 from app.infra.observability.logger import get_logger, setup_logging
 from app.infra.observability.system_log import record_system_log
@@ -139,7 +140,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await seed_bootstrap_admin(db, settings)
         # Create or adopt the signing/encryption keys before serving traffic.
         await initialize_secret_keys(settings)
-        yield
+        try:
+            yield
+        finally:
+            await close_http_clients()
 
     app = FastAPI(
         title="NexaFlow API",

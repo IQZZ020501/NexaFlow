@@ -151,7 +151,6 @@ async def upsert_connection(
     workspace = await workspace_repository.get_workspace_by_id(db, workspace_id)
     if workspace is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Workspace not found.")
-    validate_connection_fields(provider, payload.client_id, payload.tenant_id, payload.agent_id)
     submitted_tenant_id = (payload.tenant_id or "").strip()
     client_id = (
         submitted_tenant_id
@@ -163,6 +162,15 @@ async def upsert_connection(
     if payload.client_secret is not None and not payload.client_secret.strip():
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Client secret is required.")
     connection = await identity_repository.get_connection_by_provider(db, workspace_id, provider)
+    tenant_id = submitted_tenant_id
+    if (
+        connection is not None
+        and provider == "feishu"
+        and payload.tenant_id is None
+        and connection.client_id == client_id
+    ):
+        tenant_id = connection.tenant_id
+    validate_connection_fields(provider, client_id, tenant_id, payload.agent_id)
     creating = connection is None
     reset_identities = False
     disable_sessions = False
@@ -174,15 +182,7 @@ async def upsert_connection(
             provider=provider,
             created_by_user_id=actor.id,
         )
-        tenant_id = submitted_tenant_id
     else:
-        tenant_id = (
-            connection.tenant_id
-            if provider == "feishu" and payload.tenant_id is None
-            else submitted_tenant_id
-        )
-        if provider == "feishu" and connection.client_id != client_id:
-            tenant_id = ""
         reset_identities = (
             connection.client_id != client_id
             or connection.tenant_id != tenant_id
@@ -229,28 +229,20 @@ async def upsert_connection(
 async def list_public_connections(
     db: AsyncSession, workspace_id: str | None = None, *, settings: Settings
 ) -> PublicEnterpriseConnectionsResponse:
-    workspace_name = None
-    if workspace_id is None:
-        connections = await identity_repository.list_enabled_connections(db)
-    else:
-        workspace_name = await identity_repository.get_active_workspace_name(db, workspace_id)
-        if workspace_name is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Workspace not found.")
-        connections = await identity_repository.list_connections(
-            db, workspace_id, enabled_only=True
-        )
+    if workspace_id is not None and await identity_repository.get_active_workspace_name(
+        db, workspace_id
+    ) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workspace not found.")
+    connections = await identity_repository.list_enabled_connections(db, workspace_id)
     return PublicEnterpriseConnectionsResponse(
-        workspace_id=workspace_id,
-        workspace_name=workspace_name,
         connections=[
             PublicEnterpriseConnectionResponse(
-                id=item.id,
-                provider=item.provider,  # type: ignore[arg-type]
-                name=item.name,
+                provider=provider,
+                name=name,
                 # The browser nonce must be set on the same host as the callback.
-                start_url=f"{_base_url(settings)}/api/v1/auth/enterprise/{item.id}/start",
+                start_url=f"{_base_url(settings)}/api/v1/auth/enterprise/{connection_id}/start",
             )
-            for item in connections
+            for connection_id, provider, name in connections
         ],
     )
 
@@ -356,7 +348,7 @@ async def begin_login(
     settings: Settings,
 ) -> str:
     connection = await identity_repository.get_connection_by_id(db, connection_id, enabled_only=True)
-    if connection is None or await identity_repository.get_active_workspace_name(
+    if connection is None or not connection.tenant_id.strip() or await identity_repository.get_active_workspace_name(
         db, connection.workspace_id
     ) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Enterprise login is not available.")
@@ -412,7 +404,10 @@ async def complete_login(
         await db.commit()
         raise EnterpriseLoginRejected("invalid_state")
     await db.commit()
+    if not connection.tenant_id.strip():
+        raise EnterpriseLoginRejected("tenant_mismatch", connection.workspace_id)
     authenticated_client_id = connection.client_id
+    authenticated_tenant_id = connection.tenant_id
 
     try:
         principal = await resolve_external_principal(
@@ -448,22 +443,15 @@ async def complete_login(
         connection is None
         or connection.provider != provider
         or connection.client_id != authenticated_client_id
+        or connection.tenant_id != authenticated_tenant_id
     ):
         await db.rollback()
         raise EnterpriseLoginRejected("invalid_state")
-    if connection.tenant_id and not secrets.compare_digest(
-        principal.tenant_id, connection.tenant_id
+    if not secrets.compare_digest(
+        principal.tenant_id.encode(), connection.tenant_id.encode()
     ):
         await db.rollback()
         raise EnterpriseLoginRejected("tenant_mismatch", connection.workspace_id)
-    if not connection.tenant_id:
-        if provider != "feishu":
-            await db.rollback()
-            raise EnterpriseLoginRejected("tenant_mismatch", connection.workspace_id)
-        connection.tenant_id = principal.tenant_id
-        connection.updated_at = now
-        connection = await identity_repository.save_connection(db, connection)
-
     identity = await identity_repository.lock_identity_by_subject(
         db, connection.id, principal.subject_id
     )

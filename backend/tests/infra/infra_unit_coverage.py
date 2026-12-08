@@ -2887,7 +2887,7 @@ def test_maintenance_dispatches_recoverable_work() -> None:
         patch.object(
             maintenance,
             "list_due_knowledge_storage_cleanup_ids",
-            new=AsyncMock(return_value=["knowledge-cleanup-1"]),
+            new=AsyncMock(side_effect=[["knowledge-cleanup-1"], ["document-cleanup-1"]]),
         ),
         patch.object(
             maintenance,
@@ -2901,6 +2901,7 @@ def test_maintenance_dispatches_recoverable_work() -> None:
     cleanup_artifacts.assert_awaited_once_with()
     assert [item.kwargs for item in storage.call_args_list] == [
         {"args": ("knowledge", "knowledge-cleanup-1")},
+        {"args": ("knowledge-document", "document-cleanup-1")},
         {"args": ("upload", "upload-cleanup-1")},
     ]
 

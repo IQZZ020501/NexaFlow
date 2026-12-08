@@ -220,7 +220,7 @@ export function LoginScreen({
                   })
                   return (
                     <Button
-                      key={connection.id}
+                      key={connection.start_url}
                       variant="outline"
                       size="icon-lg"
                       className="size-10 rounded-full"

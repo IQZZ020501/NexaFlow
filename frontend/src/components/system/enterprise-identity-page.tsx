@@ -177,7 +177,7 @@ export function EnterpriseIdentityPage() {
         name: form.name,
         ...(provider === "wecom" ? {} : { client_id: form.clientId }),
         ...(form.clientSecret ? { client_secret: form.clientSecret } : {}),
-        ...(provider === "feishu" ? {} : { tenant_id: form.tenantId }),
+        tenant_id: form.tenantId.trim(),
         ...(form.agentId ? { agent_id: form.agentId } : {}),
         enabled: form.enabled,
       })
@@ -362,21 +362,20 @@ export function EnterpriseIdentityPage() {
               </FieldDescription>
             ) : null}
           </Field>
-          {provider !== "feishu" ? (
-            <Field>
-              <FieldLabel htmlFor={`${provider}-tenant`}>
-                {t("企业 ID")}
-              </FieldLabel>
-              <Input
-                id={`${provider}-tenant`}
-                value={form.tenantId}
-                maxLength={255}
-                onChange={(event) =>
-                  updateForm(provider, "tenantId", event.target.value)
-                }
-              />
-            </Field>
-          ) : null}
+          <Field>
+            <FieldLabel htmlFor={`${provider}-tenant`}>
+              {t("企业 ID")}
+            </FieldLabel>
+            <Input
+              id={`${provider}-tenant`}
+              value={form.tenantId}
+              maxLength={255}
+              required
+              onChange={(event) =>
+                updateForm(provider, "tenantId", event.target.value)
+              }
+            />
+          </Field>
           {provider === "wecom" ? (
             <Field>
               <FieldLabel htmlFor="wecom-agent">

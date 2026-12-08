@@ -99,7 +99,7 @@ def normalized_document_artifact(
     return NormalizedDocumentArtifact(
         object_key=(
             f"{workspace_id}/{knowledge_base_id}/normalized/"
-            f"{document_id}/{content_hash}.md"
+            f"{document_id}/{content_hash}-{new_id()}.md"
         ),
         content_hash=content_hash,
         content=text,
@@ -418,20 +418,26 @@ async def replace_document_chunks(
                 document_id=document.id,
                 text=chunks.normalized_text,
             )
-            previous_key = str(
-                (document.meta or {}).get("normalized_artifact_key") or ""
-            )
-            if artifact.object_key != previous_key or not await asyncio.to_thread(storage.exists, artifact.object_key):
+            previous_meta = document.meta or {}
+            previous_key = str(previous_meta.get("normalized_artifact_key") or "")
+            if (
+                previous_key
+                and previous_meta.get("normalized_content_hash") == artifact.content_hash
+                and await asyncio.to_thread(storage.exists, previous_key)
+            ):
+                object_key = previous_key
+            else:
+                object_key = artifact.object_key
                 await asyncio.to_thread(storage.put_bytes,
-                    artifact.object_key,
+                    object_key,
                     artifact.content.encode("utf-8"),
                 )
-                written_object_keys.append(artifact.object_key)
-            if previous_key and previous_key != artifact.object_key:
+                written_object_keys.append(object_key)
+            if previous_key and previous_key != object_key:
                 stale_object_keys.append(previous_key)
             document.meta = {
                 **(document.meta or {}),
-                "normalized_artifact_key": artifact.object_key,
+                "normalized_artifact_key": object_key,
                 "normalized_content_hash": artifact.content_hash,
                 "normalized_content_type": "text/markdown",
                 "normalized_text_version": NORMALIZED_TEXT_VERSION,

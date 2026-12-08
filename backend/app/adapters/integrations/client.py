@@ -11,14 +11,24 @@ import httpx2
 
 from app.adapters.integrations import dida, feishu
 from app.adapters.integrations.tencent import READ_ONLY_POST_OPERATIONS, build_request
-from app.adapters.mcp.client import (
-    _hardened_http_client_factory,
-    validate_mcp_destination,
-)
+from app.adapters.mcp.client import public_http_transport
+from app.infra.http_clients import shared_async_http_resource, stateless_cookie_jar
 from app.ports.integrations import IntegrationProviderError
-from app.ports.mcp import McpClientError
 
 _LIMIT = 2 * 1024 * 1024
+
+
+def _integration_http_client() -> httpx2.AsyncClient:
+    return shared_async_http_resource(
+        "third-party-integrations",
+        lambda: httpx2.AsyncClient(
+            timeout=15,
+            transport=public_http_transport(),
+            cookies=stateless_cookie_jar(),
+            follow_redirects=False,
+            trust_env=False,
+        ),
+    )
 
 
 async def _request(
@@ -35,70 +45,62 @@ async def _request(
 ):
     writing = method != "GET" if side_effecting is None else side_effecting
     try:
-        destination = await validate_mcp_destination(url, False)
-        async with _hardened_http_client_factory(
-            destination=destination, timeout=httpx2.Timeout(15)
-        ) as client:
-            async with client.stream(
-                method, url, headers=headers or {}, data=data, json=body
-            ) as response:
-                raw = bytearray()
-                async for chunk in response.aiter_bytes():
-                    raw.extend(chunk)
-                    if len(raw) > limit:
-                        raise IntegrationProviderError(
-                            "Integration response exceeds its limit.", uncertain=writing
-                        )
-                try:
-                    result = json.loads(raw) if raw else {}
-                except ValueError:
-                    result = None
-                error_info = (
-                    result.get("error_info") if isinstance(result, dict) else None
-                )
-                if (
-                    oauth_pending
-                    and response.status_code in (200, 400)
-                    and isinstance(result, dict)
-                ):
-                    return result
-                if (
-                    provider == "feishu"
-                    and isinstance(result, dict)
-                    and result.get("code") in (99991663, 99991668, 99991677)
-                ):
+        async with _integration_http_client().stream(
+            method, url, headers=headers or {}, data=data, json=body
+        ) as response:
+            raw = bytearray()
+            async for chunk in response.aiter_bytes():
+                raw.extend(chunk)
+                if len(raw) > limit:
                     raise IntegrationProviderError(
-                        "Integration authorization expired. Please install again.",
-                        unauthorized=True,
+                        "Integration response exceeds its limit.", uncertain=writing
                     )
-                if (
-                    provider == "tencent_meeting"
-                    and isinstance(error_info, dict)
-                    and (
-                        error_info.get("new_error_code") == 200190303
-                        or error_info.get("error_code") == 190303
-                    )
-                ):
-                    raise IntegrationProviderError(
-                        "Integration authorization expired. Please install again.",
-                        unauthorized=True,
-                    )
-                if not 200 <= response.status_code < 300:
-                    raise IntegrationProviderError(
-                        "Integration request failed. Check the account authorization and application permissions.",
-                        uncertain=writing and response.status_code >= 500,
-                        unauthorized=response.status_code == 401,
-                    )
-                if not isinstance(result, (dict, list)):
-                    raise ValueError()
+            try:
+                result = json.loads(raw) if raw else {}
+            except ValueError:
+                result = None
+            error_info = (
+                result.get("error_info") if isinstance(result, dict) else None
+            )
+            if (
+                oauth_pending
+                and response.status_code in (200, 400)
+                and isinstance(result, dict)
+            ):
                 return result
+            if (
+                provider == "feishu"
+                and isinstance(result, dict)
+                and result.get("code") in (99991663, 99991668, 99991677)
+            ):
+                raise IntegrationProviderError(
+                    "Integration authorization expired. Please install again.",
+                    unauthorized=True,
+                )
+            if (
+                provider == "tencent_meeting"
+                and isinstance(error_info, dict)
+                and (
+                    error_info.get("new_error_code") == 200190303
+                    or error_info.get("error_code") == 190303
+                )
+            ):
+                raise IntegrationProviderError(
+                    "Integration authorization expired. Please install again.",
+                    unauthorized=True,
+                )
+            if not 200 <= response.status_code < 300:
+                raise IntegrationProviderError(
+                    "Integration request failed. Check the account authorization and application permissions.",
+                    uncertain=writing and response.status_code >= 500,
+                    unauthorized=response.status_code == 401,
+                )
+            if not isinstance(result, (dict, list)):
+                raise ValueError()
+            return result
     except IntegrationProviderError:
         raise
-    except McpClientError as exc:
-        raise IntegrationProviderError(
-            "Integration service could not be reached."
-        ) from exc
-    except (httpx2.ConnectError, httpx2.ConnectTimeout) as exc:
+    except (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout) as exc:
         raise IntegrationProviderError(
             "Integration service could not be reached."
         ) from exc

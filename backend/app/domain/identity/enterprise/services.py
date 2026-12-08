@@ -30,7 +30,7 @@ def validate_connection_fields(
     if provider not in ENTERPRISE_IDENTITY_PROVIDERS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Unsupported provider.")
     if (
-        (provider != "feishu" and not (tenant_id or "").strip())
+        not (tenant_id or "").strip()
         or (provider != "wecom" and not (client_id or "").strip())
     ):
         raise HTTPException(

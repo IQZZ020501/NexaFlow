@@ -46,6 +46,7 @@ from app.domain.knowledge.models import (  # noqa: F401
     KnowledgeChunkAsset,
     KnowledgeDocument,
     KnowledgeDocumentChunk,
+    KnowledgeDocumentCleanup,
     KnowledgeDocumentParentChunk,
     KnowledgeEvaluationCase,
     KnowledgeEvaluationExpectation,

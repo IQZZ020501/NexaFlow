@@ -53,8 +53,13 @@ COPY --from=frontend-builder /app/.next/static /opt/frontend/.next/static
 COPY --from=frontend-builder /app/public /opt/frontend/public
 COPY --from=node-runtime /usr/local/bin/node /opt/node/bin/node
 
-RUN chmod -R o-rwx /app /opt/frontend /opt/node
+RUN groupadd --gid 10001 nexaflow \
+    && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /tmp nexaflow \
+    && chgrp -R nexaflow /app /opt/frontend /opt/node \
+    && chmod -R g+rX,o-rwx /app /opt/frontend /opt/node \
+    && install -d -o nexaflow -g nexaflow /data/knowledge /opt/frontend/.next/cache
 
 WORKDIR /app
+USER 10001:10001
 EXPOSE 3000 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "8"]

@@ -33,6 +33,11 @@ from app.infra.execution.network import DENIED_NETWORKS, validate_egress_domain
 from app.infra.execution.placement import host_fingerprint, require_host
 from app.infra.execution.profile import execution_profile
 from app.infra.execution.sessions import SessionStore
+from app.infra.http_clients import (
+    BorrowedAsyncHTTPTransport,
+    shared_async_http_resource,
+    stateless_cookie_jar,
+)
 from app.infra.observability.logger import log_event
 from app.ports.execution import (
     ExecutionBridge,
@@ -51,6 +56,24 @@ CLEANUP_TIMEOUT_SECONDS = 10.0
 MAX_METADATA_LABEL_LENGTH = 63
 _INVALID_METADATA_LABEL_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
 _UNAVAILABLE = "OpenSandbox execution is unavailable or failed."
+
+
+def _sandbox_transport() -> BorrowedAsyncHTTPTransport:
+    return BorrowedAsyncHTTPTransport(
+        "opensandbox-transport", lambda: httpx.AsyncHTTPTransport(trust_env=False)
+    )
+
+
+def _sandbox_http_client() -> httpx.AsyncClient:
+    return shared_async_http_resource(
+        "opensandbox-client",
+        lambda: httpx.AsyncClient(
+            transport=_sandbox_transport(),
+            cookies=stateless_cookie_jar(),
+            trust_env=False,
+            follow_redirects=False,
+        ),
+    )
 
 
 def _metadata_label(value: str) -> str:
@@ -542,6 +565,7 @@ class OpenSandboxExecution:
             request_timeout=timedelta(seconds=timeout_seconds + 30),
             retry_policy=RetryPolicy.disabled(),
             disable_metrics=True,
+            transport=_sandbox_transport(),
         )
 
     async def _create_sandbox(
@@ -983,23 +1007,21 @@ class OpenSandboxExecution:
                 "OPEN-SANDBOX-API-KEY": self.settings.opensandbox_api_key,
                 "X-NexaFlow-MCP-Token": f"Bearer {token}",
             }
-            async with httpx.AsyncClient(
-                trust_env=False, follow_redirects=False, timeout=3
-            ) as client:
-                async with asyncio.timeout(45):
-                    while True:
-                        if not await self.store.current(record, scope):
-                            raise ExecutionBusy("MCP host lease was lost.")
-                        try:
-                            ready = await client.get(f"{base}/health", headers=headers)
-                            if (
-                                ready.status_code == 200
-                                and ready.json().get("ready") is True
-                            ):
-                                break
-                        except (httpx.HTTPError, ValueError):
-                            pass
-                        await asyncio.sleep(0.2)
+            client = _sandbox_http_client()
+            async with asyncio.timeout(45):
+                while True:
+                    if not await self.store.current(record, scope):
+                        raise ExecutionBusy("MCP host lease was lost.")
+                    try:
+                        ready = await client.get(f"{base}/health", headers=headers, timeout=3)
+                        if (
+                            ready.status_code == 200
+                            and ready.json().get("ready") is True
+                        ):
+                            break
+                    except (httpx.HTTPError, ValueError):
+                        pass
+                    await asyncio.sleep(0.2)
             owner = asyncio.current_task()
 
             async def watch():
@@ -1218,25 +1240,23 @@ class OpenSandboxExecution:
     async def _fetch_policy(self, sandbox) -> tuple[dict, dict, set, set]:
         endpoint = await sandbox.get_endpoint(18080)
         url = f"{self.settings.opensandbox_url.rstrip('/')}/v1/sandboxes/{sandbox.id}/proxy/18080/policy"
-        async with httpx.AsyncClient(
-            trust_env=False, follow_redirects=False, timeout=10
-        ) as client:
-            async with client.stream(
-                "GET",
-                url,
-                headers={
-                    **endpoint.headers,
-                    "OPEN-SANDBOX-API-KEY": self.settings.opensandbox_api_key,
-                },
-            ) as response:
-                response.raise_for_status()
-                payload = bytearray()
-                async for chunk in response.aiter_bytes():
-                    payload.extend(chunk)
-                    if len(payload) > 16384:
-                        raise ExecutionError(
-                            "OpenSandbox returned an oversized network policy."
-                        )
+        async with _sandbox_http_client().stream(
+            "GET",
+            url,
+            headers={
+                **endpoint.headers,
+                "OPEN-SANDBOX-API-KEY": self.settings.opensandbox_api_key,
+            },
+            timeout=10,
+        ) as response:
+            response.raise_for_status()
+            payload = bytearray()
+            async for chunk in response.aiter_bytes():
+                payload.extend(chunk)
+                if len(payload) > 16384:
+                    raise ExecutionError(
+                        "OpenSandbox returned an oversized network policy."
+                    )
         status = json.loads(payload)
         policy = status.get("policy", {})
         rules = policy.get("egress", [])

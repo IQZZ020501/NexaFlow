@@ -14,6 +14,7 @@ import httpcore
 import httpx
 
 from app.adapters.llm.response_limits import ResponseBudget, active_probe
+from app.infra.http_clients import BorrowedAsyncHTTPTransport, BorrowedHTTPTransport
 from app.ports.llm import PUBLIC_ENDPOINT_CREDENTIAL, ModelProviderError
 
 URL_FIELDS = ("api_base", "azure_endpoint", "endpoint_url")
@@ -210,12 +211,22 @@ def public_transport(*, asynchronous=False, budget=None):
     return transport
 
 
+def shared_public_transport(*, asynchronous=False):
+    if asynchronous:
+        return BorrowedAsyncHTTPTransport(
+            "public-model", lambda: public_transport(asynchronous=True)
+        )
+    return BorrowedHTTPTransport("public-model", public_transport)
+
+
 def public_client(timeout=60, *, budget=None):
     probe = active_probe.get()
     budget = budget or probe
     client = httpx.Client(
         event_hooks=budget.hooks() if budget else None,
-        transport=public_transport(budget=budget),
+        transport=(
+            public_transport(budget=budget) if budget else shared_public_transport()
+        ),
         trust_env=False,
         follow_redirects=False,
         timeout=timeout,
@@ -227,7 +238,7 @@ def public_client(timeout=60, *, budget=None):
 
 def public_async_client(timeout=60):
     return httpx.AsyncClient(
-        transport=public_transport(asynchronous=True),
+        transport=shared_public_transport(asynchronous=True),
         trust_env=False,
         follow_redirects=False,
         timeout=timeout,

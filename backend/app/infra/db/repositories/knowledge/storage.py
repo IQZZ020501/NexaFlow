@@ -24,6 +24,9 @@ from app.domain.knowledge.models import (
     KnowledgeDocumentChunk as KnowledgeDocumentChunkORM,
 )
 from app.domain.knowledge.models import (
+    KnowledgeDocumentCleanup as KnowledgeDocumentCleanupORM,
+)
+from app.domain.knowledge.models import (
     KnowledgeDocumentParentChunk as KnowledgeDocumentParentChunkORM,
 )
 from app.domain.knowledge.models import (
@@ -53,6 +56,7 @@ from app.entities.knowledge import (
     KnowledgeChunkAsset,
     KnowledgeDocument,
     KnowledgeDocumentChunk,
+    KnowledgeDocumentCleanup,
     KnowledgeDocumentParentChunk,
     KnowledgeStorageCleanup,
     KnowledgeTask,
@@ -80,32 +84,40 @@ async def create_knowledge_storage_cleanup(
     db: AsyncSession,
     entity: KnowledgeStorageCleanup,
 ) -> KnowledgeStorageCleanup:
-    row = await save(db, KnowledgeStorageCleanupORM, entity)
-    return to_entity(KnowledgeStorageCleanup, row)
+    model = (
+        KnowledgeDocumentCleanupORM if isinstance(entity, KnowledgeDocumentCleanup)
+        else KnowledgeStorageCleanupORM
+    )
+    row = await save(db, model, entity)
+    return to_entity(type(entity), row)
 
 async def lock_knowledge_storage_cleanup(
     db: AsyncSession,
     cleanup_id: str,
+    *,
+    document: bool = False,
 ) -> KnowledgeStorageCleanup | None:
+    model = KnowledgeDocumentCleanupORM if document else KnowledgeStorageCleanupORM
     row = await db.scalar(
-        select(KnowledgeStorageCleanupORM)
-        .where(KnowledgeStorageCleanupORM.id == cleanup_id)
+        select(model)
+        .where(model.id == cleanup_id)
         .with_for_update()
     )
-    return to_entity(KnowledgeStorageCleanup, row) if row else None
+    entity_type = KnowledgeDocumentCleanup if document else KnowledgeStorageCleanup
+    return to_entity(entity_type, row) if row else None
 
 async def list_due_knowledge_storage_cleanup_ids(
     db: AsyncSession,
     due_at: datetime,
     limit: int = 100,
+    *,
+    document: bool = False,
 ) -> list[str]:
+    model = KnowledgeDocumentCleanupORM if document else KnowledgeStorageCleanupORM
     result = await db.scalars(
-        select(KnowledgeStorageCleanupORM.id)
-        .where(KnowledgeStorageCleanupORM.next_attempt_at <= due_at)
-        .order_by(
-            KnowledgeStorageCleanupORM.next_attempt_at,
-            KnowledgeStorageCleanupORM.id,
-        )
+        select(model.id)
+        .where(model.next_attempt_at <= due_at)
+        .order_by(model.next_attempt_at, model.id)
         .limit(limit)
     )
     return list(result.all())
@@ -114,14 +126,17 @@ async def save_knowledge_storage_cleanup(
     db: AsyncSession,
     entity: KnowledgeStorageCleanup,
 ) -> None:
-    await save(db, KnowledgeStorageCleanupORM, entity)
+    model = (
+        KnowledgeDocumentCleanupORM if isinstance(entity, KnowledgeDocumentCleanup)
+        else KnowledgeStorageCleanupORM
+    )
+    await save(db, model, entity)
 
 async def delete_knowledge_storage_cleanup(
     db: AsyncSession,
     cleanup_id: str,
+    *,
+    document: bool = False,
 ) -> None:
-    await db.execute(
-        delete(KnowledgeStorageCleanupORM).where(
-            KnowledgeStorageCleanupORM.id == cleanup_id
-        )
-    )
+    model = KnowledgeDocumentCleanupORM if document else KnowledgeStorageCleanupORM
+    await db.execute(delete(model).where(model.id == cleanup_id))

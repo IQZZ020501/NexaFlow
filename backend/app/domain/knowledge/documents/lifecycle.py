@@ -1,20 +1,16 @@
-import asyncio
-
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.audit.services import record_audit_log
 from app.domain.knowledge.bases.permissions import require_knowledge_base_active
-from app.domain.knowledge.service import knowledge_object_storage
+from app.domain.knowledge.storage.cleanup import create_document_cleanup
 from app.entities.identity.user import User
 from app.entities.knowledge import (
     DOCUMENT_DELETED_STATUS,
     KnowledgeBase,
     KnowledgeDocument,
 )
-from app.infra.config.settings import Settings
 from app.infra.db.repositories.knowledge import repository as knowledge_base_repository
-from app.ports.vector_store import delete_vectors
 
 
 async def delete_knowledge_document(
@@ -22,8 +18,7 @@ async def delete_knowledge_document(
     knowledge_base: KnowledgeBase,
     document: KnowledgeDocument,
     actor: User,
-    settings: Settings,
-) -> None:
+) -> str | None:
     knowledge_base = await knowledge_base_repository.lock_knowledge_base(
         db,
         knowledge_base,
@@ -31,6 +26,16 @@ async def delete_knowledge_document(
     if knowledge_base is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Knowledge base not found.")
     require_knowledge_base_active(knowledge_base)
+    document = await knowledge_base_repository.get_knowledge_document_by_id(
+        db, document.id
+    )
+    if (
+        document is None
+        or document.workspace_id != knowledge_base.workspace_id
+        or document.knowledge_base_id != knowledge_base.id
+        or document.status == DOCUMENT_DELETED_STATUS
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Knowledge document not found.")
     await knowledge_base_repository.fail_open_document_tasks(
         db,
         knowledge_base,
@@ -73,19 +78,14 @@ async def delete_knowledge_document(
         {"knowledge_base_id": knowledge_base.id},
         workspace_id=knowledge_base.workspace_id,
     )
-    await db.commit()
-    storage = knowledge_object_storage(settings)
-    await asyncio.to_thread(storage.delete, document.storage_path)
-    for object_key in asset_object_keys:
-        await asyncio.to_thread(storage.delete, object_key)
-    if normalized_object_key:
-        await asyncio.to_thread(storage.delete, normalized_object_key)
-    await asyncio.to_thread(
-        delete_vectors,
-        settings,
-        knowledge_base.id,
+    cleanup_id = await create_document_cleanup(
+        db,
+        knowledge_base,
+        [document.storage_path, normalized_object_key, *asset_object_keys],
         vector_ids,
     )
+    await db.commit()
+    return cleanup_id
 
 
 async def set_knowledge_document_active(

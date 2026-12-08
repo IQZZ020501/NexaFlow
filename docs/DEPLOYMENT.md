@@ -137,6 +137,10 @@ docker compose down
 
 升级前备份 Compose、PostgreSQL 和上传目录，按发行说明更新 `x-images` digest，再拉取并启动。若升级 execd/egress，同时更新内置 TOML 中对应的镜像 digest。保留自己的密码和网站设置；升级数据库结构后须核对迁移兼容要求，不能假定切回旧镜像就完全回滚。原部署的数据目录仍是 `deploy/data`，移动 Compose 文件时也要保持这些挂载路径指向原数据，不能误启空库。
 
+升级到以 UID/GID `10001:10001` 运行的应用镜像时，先确保 `deploy/data/uploads` 及现有文件可由该身份读写。新安装可用 `sudo install -d -m 0750 -o 10001 -g 10001 deploy/data/uploads` 预建目录。已有文件若由旧版容器的 root 用户持有，备份后仅对上传目录执行 `sudo chown -R 10001:10001 deploy/data/uploads`。
+
+使用示例 Nginx 配置时，保留全局错误日志以诊断启动与配置错误。代理请求用访问日志中的上游地址、状态、连接耗时、响应头耗时和响应耗时定位，日志格式省略含令牌的 URI、查询串和 Referer。
+
 #### 账号凭据退役、24 小时临时密码与本地运维恢复（包含修复的新版本生效）
 
 - **受管新账号**：系统管理员与工作空间管理员新建账号时，后端为每位用户生成独立高熵临时密码，并强制 `must_change_password=true` 与 **24 小时有效期**（超时后无法登录或凭临时密码改密，须由管理员重设密码或走找回流程）。
@@ -173,6 +177,7 @@ docker compose up -d --wait --scale agent-worker=2
 ```
 
 这里的 `2` 是 `agent-worker` 容器总实例数；`worker` 仍保持唯一后台队列与 Beat 实例。
+默认每个 Agent Worker 并发 12 个 Run，共享 4 个常驻和最多 8 个临时 PostgreSQL 连接。调低数据库池配置时，默认并发一并减少。手动调高并发仍受连接池上限约束，扩容时要为 API、后台 Worker 与数据库维护留出连接。
 Worker 数量不增加沙箱容量，必须共享同一数据库、Redis、对象存储和执行主机目录。
 本机 local 存储可共享现有上传卷；跨机器 Worker 应先完成下述存储迁移。
 各服务复用 `x-images.app`；发布此改动后须使用包含新代码的应用 digest。

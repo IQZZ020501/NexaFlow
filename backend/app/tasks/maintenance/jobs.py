@@ -101,6 +101,11 @@ def _recover_knowledge_storage_cleanups(_settings: Settings) -> None:
     cleanup_ids = run_task_async(list_due_knowledge_storage_cleanup_ids())
     for cleanup_id in cleanup_ids:
         run_storage_cleanup_job.apply_async(args=("knowledge", cleanup_id))
+    document_cleanup_ids = run_task_async(
+        list_due_knowledge_storage_cleanup_ids(document=True)
+    )
+    for cleanup_id in document_cleanup_ids:
+        run_storage_cleanup_job.apply_async(args=("knowledge-document", cleanup_id))
 
 
 def _recover_upload_storage_cleanups(_settings: Settings) -> None:

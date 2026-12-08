@@ -10,7 +10,7 @@ from app.tasks.runtime import configure_task_worker, run_task_async
 
 logger = get_logger(__name__)
 
-STORAGE_CLEANUP_KINDS = frozenset({"knowledge", "upload"})
+STORAGE_CLEANUP_KINDS = frozenset({"knowledge", "knowledge-document", "upload"})
 
 
 async def _run_storage_cleanup(
@@ -18,8 +18,10 @@ async def _run_storage_cleanup(
     cleanup_id: str,
     settings: Settings,
 ) -> None:
-    if cleanup_kind == "knowledge":
-        await run_knowledge_storage_cleanup(cleanup_id, settings)
+    if cleanup_kind in {"knowledge", "knowledge-document"}:
+        await run_knowledge_storage_cleanup(
+            cleanup_id, settings, document=cleanup_kind == "knowledge-document"
+        )
         return
     if cleanup_kind == "upload":
         await run_upload_storage_cleanup(cleanup_id, settings)

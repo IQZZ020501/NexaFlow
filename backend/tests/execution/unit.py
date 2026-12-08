@@ -1555,14 +1555,13 @@ def assert_private_server_configuration():
 
 def patch_policy(status):
     """Serve a fixed policy status to the adapter's policy reader."""
-    original_client = httpx.AsyncClient
     transport = httpx.MockTransport(
         lambda request: httpx.Response(200, json=status)
     )
     return patch.object(
-        adapter.httpx,
-        "AsyncClient",
-        side_effect=lambda **kwargs: original_client(transport=transport, **kwargs),
+        adapter,
+        "_sandbox_http_client",
+        return_value=httpx.AsyncClient(transport=transport),
     )
 
 
@@ -1572,7 +1571,6 @@ async def assert_network_enforcement():
         return_value=SimpleNamespace(headers={"OPENSANDBOX-EGRESS-AUTH": "test"})
     )
     valid = policy_status()
-    original_client = httpx.AsyncClient
     for status in (
         valid,
         {**valid, "enforcementMode": "dns"},
@@ -1588,14 +1586,7 @@ async def assert_network_enforcement():
             },
         },
     ):
-        transport = httpx.MockTransport(
-            lambda request: httpx.Response(200, json=status)
-        )
-        with patch.object(
-            adapter.httpx,
-            "AsyncClient",
-            side_effect=lambda **kwargs: original_client(transport=transport, **kwargs),
-        ):
+        with patch_policy(status):
             try:
                 await adapter.OpenSandboxExecution(
                     runtime_settings()

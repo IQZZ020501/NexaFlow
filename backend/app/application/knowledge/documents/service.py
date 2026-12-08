@@ -173,13 +173,14 @@ async def delete_knowledge_document(
     actor: User,
     settings: Settings,
 ) -> None:
-    await delete_knowledge_document_record(
+    cleanup_id = await delete_knowledge_document_record(
         db,
         knowledge_base,
         document,
         actor,
-        settings,
     )
+    if cleanup_id:
+        await enqueue_knowledge_storage_cleanup(cleanup_id, settings, document=True)
 
 
 async def set_knowledge_document_active(
@@ -390,11 +391,13 @@ async def enqueue_knowledge_task(task_id: str, settings: Settings) -> None:
 async def enqueue_knowledge_storage_cleanup(
     cleanup_id: str,
     settings: Settings,
+    *,
+    document: bool = False,
 ) -> None:
     """Publish knowledge storage cleanup by stable name; eager runs it inline."""
     if settings.celery_task_always_eager:
         try:
-            await run_knowledge_storage_cleanup(cleanup_id, settings)
+            await run_knowledge_storage_cleanup(cleanup_id, settings, document=document)
         except Exception as exc:
             log_error(
                 logger,
@@ -409,7 +412,7 @@ async def enqueue_knowledge_storage_cleanup(
     try:
         await publish_task(
             "app.storage.cleanup",
-            ("knowledge", cleanup_id),
+            ("knowledge-document" if document else "knowledge", cleanup_id),
             settings=settings,
         )
     except Exception as exc:

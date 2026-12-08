@@ -85,17 +85,21 @@ def test_validate_permission_rejects_unknown() -> None:
     expect_http_error(lambda: validate_permission("delete"), 422)
 
 
-def test_normalized_document_artifact_is_content_addressed() -> None:
-    artifact = normalized_document_artifact(
-        workspace_id="ws-1",
-        knowledge_base_id="kb-1",
-        document_id="doc-1",
-        text="# 制度 A\n\n离职审批由人力资源部负责。",
-    )
+def test_normalized_document_artifact_has_unique_cleanup_key() -> None:
+    values = {
+        "workspace_id": "ws-1",
+        "knowledge_base_id": "kb-1",
+        "document_id": "doc-1",
+        "text": "# 制度 A\n\n离职审批由人力资源部负责。",
+    }
+    artifact = normalized_document_artifact(**values)
+    repeated = normalized_document_artifact(**values)
     assert artifact.object_key.startswith("ws-1/kb-1/normalized/doc-1/")
     assert artifact.object_key.endswith(".md")
     assert len(artifact.content_hash) == 64
     assert artifact.content == "# 制度 A\n\n离职审批由人力资源部负责。"
+    assert repeated.content_hash == artifact.content_hash
+    assert repeated.object_key != artifact.object_key
 
 
 def test_knowledge_writes_recheck_locked_owner() -> None:
@@ -2009,7 +2013,7 @@ def main() -> None:
     test_embedding_batches_bound_utf8_bytes_without_changing_chunks()
     test_effective_permission_matrix()
     test_validate_permission_rejects_unknown()
-    test_normalized_document_artifact_is_content_addressed()
+    test_normalized_document_artifact_has_unique_cleanup_key()
     test_knowledge_writes_recheck_locked_owner()
     test_clean_upload_filename_sanitizes_paths_and_allows_classification_words()
     test_parse_task_options_validates_boundaries()

@@ -5,8 +5,13 @@ from collections.abc import Coroutine
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, TypeVar
 
+from celery.signals import worker_process_shutdown, worker_shutdown
+
 from app.infra.config.settings import Settings
 from app.infra.db.session import configure_database
+from app.infra.http_clients import close_http_clients
+from app.infra.observability.errors import log_error
+from app.infra.observability.logger import get_logger
 
 # One task event loop serves every Celery thread of a threads-pool worker, so
 # its default executor carries all of their blocking provider calls; the stdlib
@@ -20,6 +25,7 @@ _event_loop: asyncio.AbstractEventLoop | None = None
 _event_loop_process_id: int | None = None
 _event_loop_lock = threading.Lock()
 _T = TypeVar("_T")
+logger = get_logger(__name__)
 
 
 def configure_task_worker(settings: Settings) -> None:
@@ -93,3 +99,17 @@ def run_task_async(coro: Coroutine[Any, Any, _T]) -> _T:
         future.cancel()
         settled.wait()
         raise
+
+
+@worker_shutdown.connect
+@worker_process_shutdown.connect
+def close_task_http_clients(**kwargs) -> None:
+    loop = _event_loop
+    if _event_loop_process_id != os.getpid() or loop is None or not loop.is_running():
+        return
+    future = asyncio.run_coroutine_threadsafe(close_http_clients(), loop)
+    try:
+        future.result(timeout=5)
+    except Exception as exc:
+        future.cancel()
+        log_error(logger, "Worker outbound connection cleanup failed.", exc)

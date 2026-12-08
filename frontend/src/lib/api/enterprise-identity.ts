@@ -3,15 +3,12 @@ import { request, type AccessToken } from "@/lib/api-client"
 export type EnterpriseProvider = "feishu" | "dingtalk" | "wecom"
 
 export type PublicEnterpriseConnection = {
-  id: string
   provider: EnterpriseProvider
   name: string
   start_url: string
 }
 
 export type PublicEnterpriseConnections = {
-  workspace_id: string | null
-  workspace_name: string | null
   connections: PublicEnterpriseConnection[]
 }
 

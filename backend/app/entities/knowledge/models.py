@@ -237,3 +237,9 @@ class KnowledgeStorageCleanup:
     next_attempt_at: datetime = field(default_factory=utc_now)
     created_at: datetime = field(default_factory=utc_now)
     updated_at: datetime = field(default_factory=utc_now)
+
+
+@dataclass
+class KnowledgeDocumentCleanup(KnowledgeStorageCleanup):
+    object_keys: list[str] = field(default_factory=list)
+    vector_ids: list[str] = field(default_factory=list)
