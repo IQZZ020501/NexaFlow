@@ -37,6 +37,7 @@ from app.domain.models.access import (
 from app.entities.identity.user import User
 from app.entities.models import RegisteredModel
 from app.infra.config.settings import Settings
+from app.infra.db.repositories.governance.model_limits import MODEL_RATE_LIMITS_KEY
 from app.infra.db.repositories.models import registry as model_repository
 from app.infra.runtime.validation import normalize_name
 from app.ports.llm import (
@@ -48,11 +49,21 @@ from app.schemas.models.contracts import (
     BaseModelOptionResponse,
     ModelCredentialFieldResponse,
     ModelProviderCatalogResponse,
+    ModelRateLimits,
     ModelTypeOptionResponse,
     RegisteredModelCreateRequest,
     RegisteredModelResponse,
     RegisteredModelUpdateRequest,
 )
+
+
+def _model_rate_limits(model_type: str, limits: ModelRateLimits | None) -> dict:
+    if model_type != "LLM" and limits and (limits.rpm or limits.tpm):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Model rate limits are supported for LLMs.",
+        )
+    return limits.model_dump() if limits else {}
 
 
 def model_to_response(
@@ -69,6 +80,7 @@ def model_to_response(
         MODEL_REQUEST_PARAMS_META_KEY,
         DEFAULT_MODEL_REQUEST_PARAMS,
     )
+    configured_limits = (model.meta or {}).get(MODEL_RATE_LIMITS_KEY)
     return RegisteredModelResponse(
         id=model.id,
         workspace_id=model.workspace_id,
@@ -87,6 +99,7 @@ def model_to_response(
         api_key_hint=model.api_key_hint,
         meta=model.meta,
         request_params=request_params if isinstance(request_params, dict) else {},
+        rate_limits=ModelRateLimits.model_validate(configured_limits or {}),
         created_by_user_id=model.created_by_user_id,
         created_at=model.created_at,
         updated_at=model.updated_at,
@@ -234,6 +247,7 @@ async def create_registered_model(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid provider type for provider.")
     model_type = normalize_model_type(payload.model_type)
     validate_provider_support(entry, model_type)
+    rate_limits = _model_rate_limits(model_type, payload.rate_limits)
     raw_request_params = payload.request_params
     if (
         "request_params" not in payload.model_fields_set
@@ -294,6 +308,7 @@ async def create_registered_model(
             MODEL_REQUEST_PARAMS_META_KEY: request_params,
             **capabilities,
             PUBLIC_ENDPOINT_POLICY: restricted_connection,
+            MODEL_RATE_LIMITS_KEY: rate_limits,
         },
         created_by_user_id=actor.id,
     )
@@ -364,6 +379,11 @@ async def update_registered_model(
 
     model_type = normalize_model_type(payload.model_type) if payload.model_type is not None else model.model_type
     validate_provider_support(entry, model_type)
+    rate_limits = (
+        _model_rate_limits(model_type, payload.rate_limits)
+        if "rate_limits" in payload.model_fields_set or model_type != "LLM"
+        else (model.meta or {}).get(MODEL_RATE_LIMITS_KEY, {})
+    )
     raw_request_params = payload.request_params
     if raw_request_params is None:
         if model_type != model.model_type:
@@ -449,6 +469,7 @@ async def update_registered_model(
         MODEL_REQUEST_PARAMS_META_KEY: request_params,
         **capabilities,
         PUBLIC_ENDPOINT_POLICY: restricted_connection,
+        MODEL_RATE_LIMITS_KEY: rate_limits,
     }
     apply_model_credentials(
         model,

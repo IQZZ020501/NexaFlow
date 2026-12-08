@@ -16,4 +16,5 @@ class WorkspaceInvitation:
     invited_by_user_id: str = ""
     expires_at: datetime = field(default_factory=utc_now)
     accepted_at: datetime | None = None
+    revoked_at: datetime | None = None
     created_at: datetime = field(default_factory=utc_now)

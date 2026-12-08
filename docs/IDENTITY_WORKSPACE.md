@@ -4,6 +4,11 @@
 
 身份与租户地基：`app/domain/platform/models.py` 提供 User/RefreshSession/Workspace/WorkspaceMembership/Team/TeamMembership/ResourcePermission/SmtpSettings/WorkspaceGovernance/WorkspaceInvitation 共享 ORM 实体；`domain/{teams,audit}` 承载团队与审计领域；`domain/identity/enterprise` 承载企业身份连接/身份与登录态 ORM；ResourceFolder 与治理（governance）为工作区级资源；另有 builtin/MCP 统一 Tool 目录、版本、策略、授权、绑定和调用账本领域模型。身份与工作区应用服务负责登录、token、用户/成员/邀请/密码重置管理，资源文件夹与系统日志、治理入口位于其上的 application 与 api 层；所有核心资源使用 `workspace_id` 隔离。
 
+- 企业登录连接必须预先配置企业或租户标识。旧版飞书连接的租户为空时，管理员补齐后才会显示在登录页。公开查询按访问来源限流，返回展示名称、供应商类型和登录地址。
+- 刷新接口每次更换 HttpOnly 刷新令牌。数据库只保留哈希，旧令牌被提交到刷新接口时撤销对应会话。浏览器使用 Web Locks 串行化跨标签页续期。
+- 工作空间保留天数作用于该工作空间的审计日志。系统级审计保留期仍适用于所有空间，空值不启用对应层级的清理。配额按北京时间的日或月计算，每个周期每种配额首次达到阈值时记录一条运维日志。
+- 模型注册和更新接口接受 `rate_limits`，可分别设置 `rpm` 和 `tpm`。已登记 LLM 在提交供应商前按部署数据库的分钟窗口累计请求和 token 预留，达到任一上限返回带重试时间的 429。TPM 使用与工作空间月度准入一致的保守估算。
+
 ## 分层关系
 
 ```text

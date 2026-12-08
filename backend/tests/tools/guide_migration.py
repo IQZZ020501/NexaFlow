@@ -111,7 +111,7 @@ def check_upgrade(connection):
     ):
         migration.upgrade()
         first_versions = list(connection.execute(sa.select(versions)).mappings())
-        first_policies = list(connection.execute(sa.select(policies)).mappings())
+        first_policies = list(connection.execute(sa.select(policies).order_by(policies.c.id)).mappings())
         assert len(first_versions) == 9
         assert connection.scalar(sa.select(sa.func.count()).select_from(tools)) == 5
         creator, creator_version, _creator_policy = build_skill_artifact_tool(
@@ -171,7 +171,7 @@ def check_upgrade(connection):
             list(connection.execute(sa.select(versions)).mappings()) == first_versions
         )
         assert (
-            list(connection.execute(sa.select(policies)).mappings()) == first_policies
+            list(connection.execute(sa.select(policies).order_by(policies.c.id)).mappings()) == first_policies
         )
 
 

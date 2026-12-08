@@ -11,7 +11,7 @@ from app.domain.platform.models import User as UserOrm
 from app.domain.platform.models import Workspace as WorkspaceOrm
 from app.domain.platform.models import WorkspaceMembership as WorkspaceMembershipOrm
 from app.entities.defaults import utc_now
-from app.entities.identity.user import RefreshSession, User
+from app.entities.identity.user import RefreshSession, RotatedRefreshToken, User
 from app.entities.teams.models import Team, TeamMembership
 from app.entities.workspaces.models import (
     WORKSPACE_ADMIN_ROLE,
@@ -147,8 +147,9 @@ async def get_active_refresh_session_with_user(
 async def remember_rotated_refresh_token(
     db: AsyncSession, session: RefreshSession
 ) -> None:
-    db.add(RotatedRefreshTokenOrm(
-        token_hash=session.token_hash, session_id=session.id
+    db.add(mapping.to_orm(
+        RotatedRefreshTokenOrm,
+        RotatedRefreshToken(token_hash=session.token_hash, session_id=session.id),
     ))
 
 

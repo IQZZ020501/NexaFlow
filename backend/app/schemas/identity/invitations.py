@@ -35,6 +35,7 @@ class WorkspaceInvitationResponse(BaseModel):
     role: str
     expires_at: AppDateTime
     accepted_at: AppDateTime | None
+    revoked_at: AppDateTime | None = None
     created_at: AppDateTime
     token: str | None = None
     invite_url: str | None = None

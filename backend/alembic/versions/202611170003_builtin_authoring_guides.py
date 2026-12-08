@@ -84,7 +84,9 @@ def upgrade():
             .one_or_none()
         )
         if existing_policy is None:
-            bind.execute(policies.insert().values(**asdict(policy)))
+            bind.execute(policies.insert().values(
+                **asdict(replace(policy, workflow_callable=False))
+            ))
         elif (
             existing_policy["tool_version_id"] != version.id
             or existing_policy["definition_hash"] != version.definition_hash

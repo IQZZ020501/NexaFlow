@@ -25,6 +25,7 @@ from app.infra.config.settings import Settings
 from app.infra.db.repositories.email.delivery import (
     delete_expired_password_reset_tokens,
 )
+from app.infra.db.repositories.governance.model_limits import prune_model_minute_usage
 from app.infra.db.repositories.identity.enterprise import delete_expired_login_states
 from app.infra.db.repositories.identity.users import delete_expired_refresh_sessions
 from app.infra.db.session import get_session_factory
@@ -138,6 +139,7 @@ async def _prune_expired_credentials() -> None:
         await delete_expired_refresh_sessions(db, now)
         await delete_expired_password_reset_tokens(db, now)
         await delete_expired_login_states(db, now)
+        await prune_model_minute_usage(db)
         await db.commit()
 
 

@@ -1,4 +1,5 @@
 import asyncio
+from unittest.mock import patch
 
 from fastapi import Request
 from fastapi.testclient import TestClient
@@ -213,6 +214,19 @@ def main() -> None:
         assert prod_client.get("/docs").status_code == 404
         assert prod_client.get("/redoc").status_code == 404
         assert prod_client.get("/openapi.json").status_code == 404
+        assert prod_client.get("/metrics").status_code == 404
+
+    with patch.dict("os.environ", {"NEXAFLOW_METRICS_TOKEN": "test-metrics-token"}):
+        metrics_app = create_app(testing_settings())
+    asyncio.run(create_schema())
+    with TestClient(metrics_app) as metrics_client:
+        assert metrics_client.get("/health").status_code == 200
+        assert metrics_client.get("/metrics").status_code == 401
+        metrics = metrics_client.get(
+            "/metrics", headers={"Authorization": "Bearer test-metrics-token"}
+        )
+        assert metrics.status_code == 200, metrics.text
+        assert 'nexaflow_http_requests_total{method="GET",route="/health",status="200"}' in metrics.text
 
 
 if __name__ == "__main__":

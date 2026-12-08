@@ -1484,7 +1484,7 @@ async def run_direct_domain_tests(
     # ---- cleanup workspace: model validation ----
     bad_embedding_model = create_model(
         client,
-        research_token,
+        admin_token,
         cleanup_workspace_id,
         "Disabled Embedding",
         "EMBEDDING",
@@ -1499,7 +1499,7 @@ async def run_direct_domain_tests(
 
     llm_model = create_model(
         client,
-        research_token,
+        admin_token,
         cleanup_workspace_id,
         "Chat Model",
         "LLM",
@@ -2034,7 +2034,7 @@ async def run_direct_domain_tests(
     # ---- task runner direct tests ----
     runner_embedding_model_id = create_model(
         client,
-        research_token,
+        admin_token,
         cleanup_workspace_id,
         "Runner Embedding",
         "EMBEDDING",

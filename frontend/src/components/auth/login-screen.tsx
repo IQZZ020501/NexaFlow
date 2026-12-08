@@ -1,4 +1,3 @@
-import DingtalkOutlined from "@ant-design/icons/es/icons/DingtalkOutlined"
 import * as React from "react"
 import { LoaderCircleIcon } from "lucide-react"
 import Image from "next/image"
@@ -40,11 +39,7 @@ function EnterpriseProviderIcon({
   }
   if (provider === "dingtalk") {
     return (
-      <DingtalkOutlined
-        aria-hidden="true"
-        data-provider-icon={provider}
-        className="text-xl text-[#1677ff]"
-      />
+      <Image src="/dingtalk.svg" alt="" width={20} height={20} data-provider-icon={provider} />
     )
   }
   return (

@@ -108,6 +108,19 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
                 "redirect_uri": ["https://nexaflow.example/callback"],
             },
         )
+
+    async def test_dida_refreshes_public_grant_without_pkce_or_client_secret(self):
+        self.response = httpx2.Response(200, json={"access_token": "refreshed"})
+        result = await client.exchange_tokens(
+            "dida", "public-client", "", grant_type="refresh_token",
+            refresh_token="old-refresh",
+        )
+        self.assertEqual(result, {"access_token": "refreshed"})
+        self.assertEqual(parse_qs(self.requests[0].content.decode()), {
+            "grant_type": ["refresh_token"],
+            "refresh_token": ["old-refresh"],
+            "client_id": ["public-client"],
+        })
         query = parse_qs(
             urlparse(
                 client.authorization_url(

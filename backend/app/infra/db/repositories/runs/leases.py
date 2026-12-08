@@ -153,10 +153,6 @@ async def save_agent_run_checkpoint(
     }
     if "model_usage" in checkpoint:
         values["model_usage"] = checkpoint["model_usage"]
-    if "grounding_status" in checkpoint:
-        values["grounding_status"] = checkpoint["grounding_status"]
-    if "grounding_meta" in checkpoint:
-        values["grounding_meta"] = checkpoint["grounding_meta"] or {}
     result = await db.execute(
         update(AgentRunState)
         .where(

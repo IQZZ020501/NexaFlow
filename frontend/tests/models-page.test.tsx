@@ -350,9 +350,11 @@ describe("LlmPage", () => {
     ).toBeTruthy()
 
     let resolveSave!: (response: Response) => void
+    let submitted: unknown
     const previousFetch = globalThis.fetch
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === "PATCH") {
+        submitted = JSON.parse(String(init.body))
         return new Promise<Response>((resolve) => {
           resolveSave = resolve
         })
@@ -360,11 +362,14 @@ describe("LlmPage", () => {
       return previousFetch(input, init)
     }) as typeof fetch
 
+    fireEvent.change(within(dialog).getByLabelText("每分钟请求上限"), { target: { value: "20" } })
+    fireEvent.change(within(dialog).getByLabelText("每分钟 Token 上限"), { target: { value: "10000" } })
     fireEvent.click(within(dialog).getByRole("button", { name: "保存" }))
 
     expect((await within(dialog).findByRole("status")).textContent).toContain(
       "正在测试模型连接"
     )
+    expect(submitted).toMatchObject({ rate_limits: { rpm: 20, tpm: 10000 } })
     expect(
       (
         within(dialog).getByRole("button", {

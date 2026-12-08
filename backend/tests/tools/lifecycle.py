@@ -37,6 +37,10 @@ from app.infra.db.session import get_session_factory
 from app.infra.execution.profile import execution_profile
 from app.ports.tools import ToolInvocationContext, ToolRuntimeResult
 
+VALID_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+
 
 async def fixture(workspace_id, *, image=False, approval_required=False):
     async with get_session_factory()() as db:
@@ -406,7 +410,7 @@ async def check_image_success(workspace_id):
 
     async def generated(*_args):
         started.assert_awaited_once()
-        return b"\x89PNG\r\n\x1a\nfixture"
+        return VALID_PNG
 
     with patch.object(
         image_generation,
@@ -449,7 +453,7 @@ async def check_image_success(workspace_id):
 async def check_image_result_survives_open_connection(workspace_id):
     run, invocation, _snapshot = await fixture(workspace_id, image=True)
     requests = []
-    png = image_adapter.PNG_SIGNATURE + b"fixture"
+    png = VALID_PNG
 
     class Body(httpx.AsyncByteStream):
         async def __aiter__(self):
@@ -510,7 +514,7 @@ async def check_image_recovery(workspace_id, *, dispatched):
     with patch.object(
         image_generation,
         "generate_image",
-        AsyncMock(return_value=b"\x89PNG\r\n\x1a\nfixture"),
+        AsyncMock(return_value=VALID_PNG),
     ) as provider:
         result = await service.execute_tool_invocation(
             invocation.id,
@@ -537,7 +541,7 @@ async def check_image_cancellation(workspace_id, *, after_dispatch):
     async def provider(*_args):
         if after_dispatch:
             await cancel(run)
-        return b"\x89PNG\r\n\x1a\nfixture"
+        return VALID_PNG
 
     with (
         patch.object(

@@ -138,7 +138,9 @@ def test_workspace_daily_quota_uses_shanghai_day_boundary() -> None:
         ),
         patch(
             "app.application.governance.service.workspace_governance_repository.get",
-            new=AsyncMock(return_value=SimpleNamespace(daily_run_limit=10)),
+            new=AsyncMock(return_value=SimpleNamespace(
+                daily_run_limit=10, alert_threshold_percent=80
+            )),
         ),
         patch(
             "app.application.governance.service.governance_repository.daily_run_count",
@@ -301,6 +303,10 @@ def test_audit_retention_policy_and_cleanup() -> None:
                 new=AsyncMock(return_value=AuditRetentionSettings(retention_days=None)),
             ),
             patch(
+                "app.domain.audit.services.workspace_governance.list_retention_workspace_ids",
+                new=AsyncMock(return_value=[]),
+            ),
+            patch(
                 "app.domain.audit.services.audit_repository.delete_audit_logs_before",
                 new=AsyncMock(return_value=999),
             ) as delete_mock,
@@ -321,6 +327,10 @@ def test_audit_retention_policy_and_cleanup() -> None:
                 new=AsyncMock(return_value=AuditRetentionSettings(retention_days=30)),
             ),
             patch(
+                "app.domain.audit.services.workspace_governance.list_retention_workspace_ids",
+                new=AsyncMock(return_value=[]),
+            ),
+            patch(
                 "app.domain.audit.services.audit_repository.delete_audit_logs_before",
                 new=AsyncMock(side_effect=[2, 1]),
             ) as delete_mock,
@@ -337,6 +347,31 @@ def test_audit_retention_policy_and_cleanup() -> None:
                 assert call.args == (db_cleanup, expected_cutoff)
                 assert call.kwargs == {"batch_size": 2}
             assert db_cleanup.commit.await_count == 2
+
+        with (
+            patch("app.domain.audit.services.utc_now", return_value=fixed_now),
+            patch(
+                "app.domain.audit.services.audit_repository.get_retention_settings",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "app.domain.audit.services.workspace_governance.list_retention_workspace_ids",
+                new=AsyncMock(return_value=["workspace-1"]),
+            ),
+            patch(
+                "app.domain.audit.services.workspace_governance.get",
+                new=AsyncMock(return_value=SimpleNamespace(retention_days=7)),
+            ),
+            patch(
+                "app.domain.audit.services.audit_repository.delete_audit_logs_before",
+                new=AsyncMock(return_value=2),
+            ) as delete_mock,
+        ):
+            assert await cleanup_expired_audit_logs(db_cleanup, batch_size=2) == 2
+            delete_mock.assert_awaited_once_with(
+                db_cleanup, fixed_now - timedelta(days=7),
+                batch_size=2, workspace_id="workspace-1",
+            )
 
     asyncio.run(exercise())
 

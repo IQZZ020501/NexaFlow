@@ -177,7 +177,7 @@ async def check():
                 assert finish.wait(5)
                 return super().put_object(**kwargs)
 
-        with patch("app.infra.storage.s3.boto3.client", return_value=SlowS3()):
+        with patch("app.infra.storage.s3._cached_s3_client", return_value=SlowS3()):
             storage = create_object_storage(Path(directory), settings=config)
 
             async def content():

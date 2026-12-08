@@ -16,9 +16,12 @@ bun run dev
 ```bash
 bun run typecheck
 bun run lint
+bun run test:proxy
 bun test --parallel
 bun run build
 ```
+
+浏览器验证使用 `bunx playwright install chromium` 和 `bun run test:e2e`。测试启动临时 SQLite API 与 Next.js，默认使用本机 Redis 的 15 号库，可通过 `NEXAFLOW_E2E_REDIS_URL` 覆盖。
 
 ## 目录约定
 

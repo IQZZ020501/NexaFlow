@@ -258,13 +258,16 @@ async def delete_audit_logs_before(
     cutoff: datetime,
     *,
     batch_size: int = 1000,
+    workspace_id: str | None = None,
 ) -> int:
     """Delete up to ``batch_size`` audit logs strictly older than ``cutoff``."""
+    statement = select(AuditLog.id).where(AuditLog.created_at < cutoff)
+    if workspace_id is not None:
+        statement = statement.where(AuditLog.workspace_id == workspace_id)
     ids = list(
         (
             await db.scalars(
-                select(AuditLog.id)
-                .where(AuditLog.created_at < cutoff)
+                statement
                 .order_by(AuditLog.created_at.asc(), AuditLog.id.asc())
                 .limit(batch_size)
             )

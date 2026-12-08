@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
+    from app.entities.models import RegisteredModel
     from app.infra.config.settings import Settings
 
 
@@ -47,14 +48,14 @@ class VectorStore(Protocol):
         self,
         knowledge_base_id: str,
         workspace_id: str,
-        embedding_model: object,
+        embedding_model: RegisteredModel,
         chunks: list[VectorChunk],
     ) -> None: ...
 
     def query_vectors(
         self,
         knowledge_base_id: str,
-        embedding_model: object,
+        embedding_model: RegisteredModel,
         query: str,
         limit: int,
         score_threshold: float | None = None,
@@ -90,7 +91,7 @@ def upsert_vectors(
     settings: Settings,
     knowledge_base_id: str,
     workspace_id: str,
-    embedding_model: object,
+    embedding_model: RegisteredModel,
     chunks: list[VectorChunk],
 ) -> None:
     build_vector_store(settings).upsert_vectors(
@@ -104,7 +105,7 @@ def upsert_vectors(
 def query_vectors(
     settings: Settings,
     knowledge_base_id: str,
-    embedding_model: object,
+    embedding_model: RegisteredModel,
     query: str,
     limit: int,
     score_threshold: float | None = None,

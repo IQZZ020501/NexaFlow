@@ -62,7 +62,8 @@ async def serve(payload):
         async def health(_request):
             try:
                 async with asyncio.timeout(min(2, timeout)):
-                    await client.send_ping()
+                    # Modern MCP removed ping. This bridge only hosts tool servers.
+                    await client.list_tools(cache_mode="reload")
             except Exception:
                 return JSONResponse({"ready": False}, status_code=503)
             return JSONResponse({"ready": True})

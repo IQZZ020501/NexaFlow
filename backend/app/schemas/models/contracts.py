@@ -52,6 +52,11 @@ class ModelCredentialFieldResponse(BaseModel):
     default_value: Any = None
 
 
+class ModelRateLimits(BaseModel):
+    rpm: int | None = Field(default=None, strict=True, ge=1, le=1_000_000)
+    tpm: int | None = Field(default=None, strict=True, ge=1, le=1_000_000_000_000)
+
+
 class RegisteredModelResponse(BaseModel):
     id: str
     workspace_id: str
@@ -70,6 +75,7 @@ class RegisteredModelResponse(BaseModel):
     api_key_hint: str | None
     meta: dict[str, Any]
     request_params: dict[str, Any]
+    rate_limits: ModelRateLimits = Field(default_factory=ModelRateLimits)
     created_by_user_id: str
     created_at: AppDateTime
     updated_at: AppDateTime
@@ -85,6 +91,7 @@ class RegisteredModelCreateRequest(BaseModel):
     credential: dict[str, Any] = Field(default_factory=dict)
     meta: dict[str, Any] = Field(default_factory=dict)
     request_params: dict[str, Any] = Field(default_factory=dict)
+    rate_limits: ModelRateLimits | None = None
 
 
 class RegisteredModelUpdateRequest(BaseModel):
@@ -97,4 +104,5 @@ class RegisteredModelUpdateRequest(BaseModel):
     credential: dict[str, Any] | None = None
     meta: dict[str, Any] | None = None
     request_params: dict[str, Any] | None = None
+    rate_limits: ModelRateLimits | None = None
     status: str | None = Field(default=None, min_length=1, max_length=20)

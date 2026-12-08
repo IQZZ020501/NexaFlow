@@ -13,6 +13,7 @@ from app.entities.audit import AuditLog
 from app.entities.defaults import utc_now
 from app.entities.identity.user import User
 from app.infra.db.repositories.audit import repository as audit_repository
+from app.infra.db.repositories.governance import settings as workspace_governance
 from app.infra.db.session import get_session_factory
 from app.schemas.audit import AuditLogResponse, AuditRetentionPolicyResponse
 
@@ -223,22 +224,29 @@ async def cleanup_expired_audit_logs(
 
     async def _run(session: AsyncSession) -> int:
         settings = await audit_repository.get_retention_settings(session)
-        if settings is None or settings.retention_days is None:
-            return 0
-        cutoff = utc_now() - timedelta(days=settings.retention_days)
         total_deleted = 0
-        for _ in range(max_batches):
-            deleted = await audit_repository.delete_audit_logs_before(
-                session,
-                cutoff,
-                batch_size=batch_size,
-            )
-            if deleted <= 0:
-                break
+        now = utc_now()
+        if settings is not None and settings.retention_days is not None:
+            cutoff = now - timedelta(days=settings.retention_days)
+            for _ in range(max_batches):
+                deleted = await audit_repository.delete_audit_logs_before(
+                    session, cutoff, batch_size=batch_size
+                )
+                if deleted:
+                    await session.commit()
+                    total_deleted += deleted
+                if deleted < batch_size:
+                    break
+        for workspace_id in await workspace_governance.list_retention_workspace_ids(session):
+            policy = await workspace_governance.get(session, workspace_id, lock=True)
+            if policy is not None and policy.retention_days is not None:
+                total_deleted += await audit_repository.delete_audit_logs_before(
+                    session,
+                    now - timedelta(days=policy.retention_days),
+                    batch_size=batch_size,
+                    workspace_id=workspace_id,
+                )
             await session.commit()
-            total_deleted += deleted
-            if deleted < batch_size:
-                break
         return total_deleted
 
     if db is not None:

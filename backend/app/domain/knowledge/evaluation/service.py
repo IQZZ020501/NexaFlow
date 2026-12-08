@@ -111,7 +111,6 @@ async def create_evaluation_case(
         workspace_id=knowledge_base.workspace_id,
         knowledge_base_id=knowledge_base.id,
         question=question,
-        answer_points=[],
         created_by_user_id=actor.id,
     )
     expectations = [

@@ -42,13 +42,29 @@ class IntegrationToolAdapter:
                 raise IntegrationProviderError("Integration operation timed out.")
             async with asyncio.timeout(remaining):
                 dispatched = True
-                payload = await call_integration(
-                    spec["provider"],
-                    spec["operation"],
-                    arguments,
-                    grant,
-                    context.idempotency_key,
-                )
+                async def call(credential):
+                    return await call_integration(
+                        spec["provider"], spec["operation"], arguments, credential,
+                        context.idempotency_key,
+                    )
+
+                try:
+                    payload = await call(grant)
+                except IntegrationProviderError as exc:
+                    if not (
+                        spec["provider"] == "dida" and exc.unauthorized
+                        and not exc.uncertain and grant.get("refresh_token")
+                    ):
+                        raise
+                    async with get_session_factory()() as db:
+                        refreshed = await credentials(
+                            db, spec["connection_id"], context.workspace_id,
+                            context.execution_user_id, spec["generation"], self.settings,
+                            rejected_token=grant["access_token"],
+                        )
+                    if context.ownership_lost and context.ownership_lost.is_set():
+                        raise IntegrationProviderError("Tool execution ownership was lost.") from exc
+                    payload = await call(refreshed)
             data, full_result = prepare_mcp_result(
                 {"structuredContent": payload}, context.idempotency_key
             )

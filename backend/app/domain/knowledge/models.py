@@ -423,7 +423,9 @@ class KnowledgeEvaluationCase(Base):
     )
     knowledge_base_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     question: Mapped[str] = mapped_column(Text, nullable=False)
-    answer_points: Mapped[list[str]] = mapped_column(
+    # Leave the physical column readable by older images on rollback.
+    _legacy_answer_points: Mapped[list[str]] = mapped_column(
+        "answer_points",
         JSON,
         nullable=False,
         server_default="[]",

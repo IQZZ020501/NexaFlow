@@ -193,7 +193,6 @@ class KnowledgeEvaluationCase:
     workspace_id: str = ""
     knowledge_base_id: str = ""
     question: str = ""
-    answer_points: list[str] = field(default_factory=list)
     created_by_user_id: str = ""
     created_at: datetime = field(default_factory=utc_now)
     updated_at: datetime = field(default_factory=utc_now)

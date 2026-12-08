@@ -165,6 +165,8 @@ async def freeze_memory_policy(db, run, *, use_memory=True):
     profile = await repository.get_or_create_preferences(
         db, run.workspace_id, run.consumer_id, lock=True
     )
+    if profile is None:
+        return
     run.application_snapshot["user_memory"] = {
         "enabled": use_memory and profile.enabled,
         "profile_id": profile.id,

@@ -312,7 +312,7 @@ class AgentRunResponse(BaseModel):
     model_id: str
     model_name: str
     status: str
-    plan: list[AgentPlanStepResponse]
+    plan: list[AgentPlanStepResponse] = Field(default_factory=list, deprecated=True)
     events: list[AgentRunEventResponse]
     result: str
     suggested_questions: list[str] = Field(

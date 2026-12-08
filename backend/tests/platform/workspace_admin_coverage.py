@@ -1145,7 +1145,7 @@ async def exercise_direct_identity_edges() -> None:
             identity_service.user_repository.get_active_refresh_session
         )
 
-        async def fake_get_session(db, token_hash, now):
+        async def fake_get_session(db, token_hash, now, *, lock=False):
             return RefreshSession(
                 user_id=inactive_user.id,
                 token_hash=token_hash,

@@ -31,3 +31,9 @@ class RefreshSession:
     last_used_at: datetime = field(default_factory=utc_now)
     revoked_at: datetime | None = None
     enterprise_identity_id: str | None = None
+
+
+@dataclass(frozen=True)
+class RotatedRefreshToken:
+    token_hash: str
+    session_id: str

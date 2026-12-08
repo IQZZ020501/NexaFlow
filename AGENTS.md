@@ -294,7 +294,7 @@ not trigger unrelated cleanup.
   The unified application image does not include Tesseract or OCR language
   data.
 - QA-table import is opt-in (`import_mode=qa`) and uses read-only openpyxl for
-  XLSX plus the Python CSV module for UTF-8 CSV. It requires question/answer
+  XLSX plus the Python CSV module for UTF-8, UTF-16 and GB18030 CSV. It requires question/answer
   headers, ignores document segmentation settings, and indexes question plus
   answer while returning the answer as chunk content.
 - Workflow custom reply nodes render Jinja2 templates in a sandboxed,

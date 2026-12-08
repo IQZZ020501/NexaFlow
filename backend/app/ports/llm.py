@@ -121,11 +121,12 @@ class RerankProvider(Protocol):
 
 
 class ChatProvider(Protocol):
-    async def ainvoke(self, messages: list[Any], **kwargs: Any) -> Any: ...
+    async def ainvoke(self, messages: list[Any], /, **kwargs: Any) -> Any: ...
 
     def astream(
         self,
         messages: list[Any],
+        /,
         **kwargs: Any,
     ) -> AsyncIterator[Any]: ...
 

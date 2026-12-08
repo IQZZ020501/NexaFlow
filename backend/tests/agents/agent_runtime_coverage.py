@@ -43,6 +43,7 @@ from tests.support import (
 
 from app.adapters.llm.runtime import ModelCompletion, ModelToolCall
 from app.application.agents.runs import executor as agent_executor
+from app.application.agents.runs import legacy_tool_ledger
 from app.application.agents.runs import memory as agent_memory
 from app.application.agents.runs import service as agent_runs
 from app.application.agents.runs.snapshots import (
@@ -1139,7 +1140,7 @@ def assert_executor_checkpoint_paths() -> None:
 
 
 def assert_ledger_pure_helpers() -> None:
-    from app.application.agents.runs.executor import (
+    from app.application.agents.runs.legacy_tool_ledger import (
         _arguments_hash,
         _stored_tool_result,
         current_mcp_policy_mode,
@@ -2007,7 +2008,7 @@ async def assert_compaction_progress_persistence(workspace_id: str, agent_id: st
         )
     assert outcome == agent_executor.RUN_FINISHED
     async with get_session_factory()() as db:
-        current = await agent_repository.get_agent_run_by_id(db, run.id)
+        current = await agent_repository.get_agent_run_by_id(db, run.id, include_events=True)
     assert current is not None and current.status == "succeeded"
     assert current.result == "Answer after compaction."
     steps = [event for event in current.events if event["type"] == "compaction"]
@@ -3670,12 +3671,12 @@ async def assert_stream_paths(
             )
             await agent_repository.save_agent_run(db, run)
             await db.commit()
-            original_get = agent_repository.get_agent_run_by_id
+            original_get = agent_repository.get_agent_run_poll_state
 
             async def missing_run(_db, _run_id):
                 return None
 
-            agent_repository.get_agent_run_by_id = missing_run
+            agent_repository.get_agent_run_poll_state = missing_run
             try:
                 replayed = [
                     event
@@ -3689,7 +3690,7 @@ async def assert_stream_paths(
                     )
                 ]
             finally:
-                agent_repository.get_agent_run_by_id = original_get
+                agent_repository.get_agent_run_poll_state = original_get
         assert len(replayed) == 1 and replayed[0]["type"] == "run"
 
         # idle polling path (912): a non-terminal run with an unavailable
@@ -3903,7 +3904,7 @@ async def assert_durable_execution_paths(
     assert current is not None
     assert current.status == "succeeded"
     assert current.result == "Happy answer."
-    assert current.grounding_status == "skipped"
+    assert current.grounding_status == "not_started"
     assert current.grounding_meta == {}
     assert current.checkpoint_phase == "done"
     assert current.checkpoint.get("final_answer") == "Happy answer."
@@ -4350,7 +4351,7 @@ async def assert_durable_execution_paths(
             settings,
             worker_task_id="worker-checkpoint",
         )
-        assert outcome == agent_executor.RUN_BUSY
+        assert outcome == agent_executor.RUN_LEASED
     finally:
         agent_repository.save_agent_run_checkpoint = original_checkpoint
 
@@ -4515,10 +4516,10 @@ async def assert_durable_execution_paths(
         settings,
         lease_lost,
     )
-    assert outcome == agent_executor.RUN_BUSY
+    assert outcome == agent_executor.RUN_LEASED
 
     # -- claim failures (981, 984-985) --
-    # exhausted run -> failed -> RUN_FINISHED (985)
+    # Recovery settles an expired exhausted run before the next delivery.
     run, _ = await prepare_console_run(workspace_id, agent_id, "Exhausted claim")
     run.knowledge_base_ids = []
     async with get_session_factory()() as db:
@@ -4530,6 +4531,7 @@ async def assert_durable_execution_paths(
         current.lease_expires_at = utc_now() - timedelta(seconds=1)
         await agent_repository.save_agent_run(db, current)
         await db.commit()
+    await agent_executor.list_recoverable_unified_agent_run_ids(settings)
     outcome = await agent_executor.run_durable_agent_run(
         run.id,
         settings,
@@ -4561,17 +4563,12 @@ async def assert_durable_execution_paths(
     )
     assert outcome == agent_executor.RUN_LEASED
 
-    # missing run -> AgentRunnerError (888)
-    try:
-        await agent_executor.run_durable_agent_run(
-            "run-does-not-exist",
-            settings,
-            worker_task_id="worker-missing",
-        )
-    except AgentRunnerError as exc:
-        assert "no longer exists" in str(exc)
-    else:
-        raise AssertionError("Missing run did not raise.")
+    missing = await agent_executor.run_durable_agent_run(
+        "run-does-not-exist",
+        settings,
+        worker_task_id="worker-missing",
+    )
+    assert missing == agent_executor.RUN_FINISHED
 
     # -- _fail_unhandled_claimed_run: run deleted mid-flight (913) --
     original_execute = agent_executor._execute_claimed_agent_run
@@ -4956,7 +4953,7 @@ async def assert_ledger_db_paths(
     }
 
     async def new_ledger(run, lease_lost=None):
-        return agent_executor.DurableToolLedger(
+        return legacy_tool_ledger.DurableToolLedger(
             run,
             "worker-ledger",
             settings,
@@ -5039,7 +5036,7 @@ async def assert_ledger_db_paths(
                 call_id="call-def",
                 tool_name="mcp_lookup",
                 tool_kind="mcp",
-                arguments_hash=agent_executor._arguments_hash({"topic": "z"}),
+                arguments_hash=legacy_tool_ledger._arguments_hash({"topic": "z"}),
                 idempotency_key="idem-def",
                 definition_hash="stale-def",
                 status="approved",
@@ -5071,7 +5068,7 @@ async def assert_ledger_db_paths(
                 call_id="call-escalate",
                 tool_name="mcp_lookup",
                 tool_kind="mcp",
-                arguments_hash=agent_executor._arguments_hash({"topic": "e"}),
+                arguments_hash=legacy_tool_ledger._arguments_hash({"topic": "e"}),
                 idempotency_key="idem-escalate",
                 definition_hash="def-v2",
                 status="approved",
@@ -5105,7 +5102,7 @@ async def assert_ledger_db_paths(
                 call_id="call-uncertain",
                 tool_name="mcp_lookup",
                 tool_kind="mcp",
-                arguments_hash=agent_executor._arguments_hash({"topic": "u"}),
+                arguments_hash=legacy_tool_ledger._arguments_hash({"topic": "u"}),
                 idempotency_key="idem-uncertain",
                 definition_hash="def-v2",
                 status="uncertain",
@@ -5134,7 +5131,7 @@ async def assert_ledger_db_paths(
                 call_id="call-busy",
                 tool_name="mcp_lookup",
                 tool_kind="mcp",
-                arguments_hash=agent_executor._arguments_hash({"topic": "b"}),
+                arguments_hash=legacy_tool_ledger._arguments_hash({"topic": "b"}),
                 idempotency_key="idem-busy",
                 definition_hash="def-v2",
                 status="running",
@@ -5163,7 +5160,7 @@ async def assert_ledger_db_paths(
                 call_id="call-done",
                 tool_name="mcp_lookup",
                 tool_kind="mcp",
-                arguments_hash=agent_executor._arguments_hash({"topic": "d"}),
+                arguments_hash=legacy_tool_ledger._arguments_hash({"topic": "d"}),
                 idempotency_key="idem-done",
                 definition_hash="def-v2",
                 status="succeeded",
@@ -5223,7 +5220,7 @@ async def assert_ledger_db_paths(
             now + timedelta(seconds=30),
         )
         await db.commit()
-    after_ledger = agent_executor.DurableToolLedger(
+    after_ledger = legacy_tool_ledger.DurableToolLedger(
         claim_run,
         "worker-after",
         settings,

@@ -158,7 +158,7 @@ def main() -> None:
     # Celery task processes adopt the stored keys directly from PostgreSQL.
     # Keep signing/encryption keys out of Celery's inherited environment.
     for spec in KEY_SPECS:
-        os.environ.pop(spec.environment_variable, None)
+        os.environ[spec.environment_variable] = ""
     os.execv(
         sys.executable,
         worker_command(

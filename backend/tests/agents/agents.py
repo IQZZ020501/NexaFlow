@@ -2462,7 +2462,7 @@ async def assert_run_lease_takeover(
             "model_calls": 1,
             "total_tokens": 12,
         }
-        assert checkpointed_run.grounding_status == "pending"
+        assert checkpointed_run.grounding_status == "not_started"
         assert checkpointed_run.grounding_meta == {}
         assert (
             await agent_repository.append_owned_agent_run_event(
@@ -4435,7 +4435,7 @@ def main() -> None:
             assert executed["status"] == "succeeded"
             assert executed["conversation_id"] == member_run["conversation_id"]
             assert executed["result"] == "Completed."
-            assert executed["grounding_status"] == "skipped"
+            assert executed["grounding_status"] == "not_started"
             assert executed["grounding_meta"] == {}
             assert not any(
                 str(event.get("summary", "")).startswith("agent.grounding_")

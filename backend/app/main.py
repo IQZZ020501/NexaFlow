@@ -1,8 +1,9 @@
+import os
 import traceback
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.datastructures import MutableHeaders
@@ -16,6 +17,11 @@ from app.infra.http_clients import close_http_clients
 from app.infra.observability.errors import classify_error, log_error
 from app.infra.observability.logger import get_logger, setup_logging
 from app.infra.observability.system_log import record_system_log
+from app.infra.observability.telemetry import (
+    HttpTelemetryMiddleware,
+    metrics_response,
+    tracing_enabled,
+)
 from app.infra.runtime.event_loop import configure_windows_event_loop_policy
 from app.infra.runtime.request_body_limit import RequestBodyLimitMiddleware
 from app.infra.runtime.timezone import configure_process_timezone
@@ -153,6 +159,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url=None if settings.environment == "production" else "/openapi.json",
     )
     app.state.settings = settings
+    metrics_token = os.environ.get("NEXAFLOW_METRICS_TOKEN", "")
+    if metrics_token or tracing_enabled():
+        app.add_middleware(HttpTelemetryMiddleware, metrics=bool(metrics_token))
+
+    @app.get("/metrics", include_in_schema=False)
+    async def read_metrics(request: Request) -> Response:
+        return metrics_response(request.headers.get("authorization"), metrics_token)
+
     app.add_middleware(RequestBodyLimitMiddleware)
     app.add_middleware(RecordUnhandledErrorsMiddleware)
 

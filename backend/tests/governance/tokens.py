@@ -13,11 +13,17 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.domain.governance.models import ModelUsageReservation, WorkspaceTokenMonth
+from app.domain.models.registered import RegisteredModel
 from app.domain.platform.models import Workspace, WorkspaceGovernance
 from app.infra.db.base import Base
 from app.infra.db.repositories.governance import tokens
+from app.infra.db.repositories.governance.model_limits import (
+    MODEL_RATE_LIMITS_KEY,
+    reserve_model_minute,
+)
 from app.infra.models import metering
-from app.ports.llm import ModelProviderError
+from app.infra.observability.system_log import SystemLog
+from app.ports.llm import ModelProviderError, ModelProviderStatusError
 
 
 class Provider:
@@ -77,6 +83,43 @@ async def check(url):
             )
             await db.commit()
 
+        model_id = str(uuid4())
+        async with factory() as db:
+            db.add(RegisteredModel(
+                id=model_id, workspace_id=workspace, name="Limited model",
+                provider="Fixture", api_base="", model_type="LLM",
+                model_name="fixture", created_by_user_id="fixture",
+                meta={MODEL_RATE_LIMITS_KEY: {"rpm": 2, "tpm": 50}},
+            ))
+            await db.commit()
+
+        async def admit_model():
+            try:
+                async with factory() as db:
+                    assert await reserve_model_minute(db, workspace, model_id, 20)
+                    await db.commit()
+                return True
+            except ModelProviderStatusError as exc:
+                assert exc.status_code == 429 and 0 < exc.retry_after <= 60
+                return False
+
+        if url.startswith("postgresql"):
+            assert sum(await asyncio.gather(*(admit_model() for _ in range(6)))) == 2
+        else:
+            assert sum([await admit_model() for _ in range(6)]) == 2
+        limited_provider = Provider()
+        limited_model = metering.MeteredChatModel(limited_provider, SimpleNamespace(
+            id=model_id, workspace_id=workspace, provider_type="openai_compatible", meta={},
+        ))
+        with patch.object(metering, "get_session_factory", return_value=factory):
+            try:
+                await limited_model.ainvoke([HumanMessage(content="admission check")])
+            except ModelProviderStatusError as exc:
+                assert exc.status_code == 429
+            else:
+                raise AssertionError("The model TPM ceiling was bypassed.")
+        assert limited_provider.calls == 0
+
         async def reserve(number):
             identity = str(uuid4())
             try:
@@ -105,6 +148,11 @@ async def check(url):
                 )
             )
             assert (month.used_tokens, month.reserved_tokens) == (21, 0)
+            alerts = await db.scalars(select(SystemLog).where(
+                SystemLog.event == "workspace.quota_threshold",
+                SystemLog.details["workspace_id"].as_string() == workspace,
+            ))
+            assert len(alerts.all()) == 1
             governance = await db.get(WorkspaceGovernance, workspace)
             governance.monthly_token_limit = 20000
             await db.commit()
@@ -242,6 +290,7 @@ async def check(url):
         async with factory() as db:
             for table in (
                 ModelUsageReservation,
+                RegisteredModel,
                 WorkspaceTokenMonth,
                 WorkspaceGovernance,
                 Workspace,
@@ -251,6 +300,10 @@ async def check(url):
                     if hasattr(table, "workspace_id")
                     else delete(table).where(table.id == workspace)
                 )
+            await db.execute(delete(SystemLog).where(
+                SystemLog.details["workspace_id"].as_string() == workspace,
+                SystemLog.event == "workspace.quota_threshold",
+            ))
             await db.commit()
         await engine.dispose()
 

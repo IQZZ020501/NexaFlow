@@ -31,7 +31,7 @@ const nextConfig: NextConfig = {
   agentRules: false,
   // Keep the proxy request-body ceiling aligned with the backend upload limit.
   experimental: {
-    optimizePackageImports: ["lucide-react", "recharts", "@ant-design/icons"],
+    optimizePackageImports: ["lucide-react", "recharts"],
     proxyClientMaxBodySize: "100mb",
     proxyTimeout: 120_000,
   },

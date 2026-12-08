@@ -31,7 +31,9 @@ from app.domain.execution.models import (  # noqa: F401
     ExecutionSession,
 )
 from app.domain.governance.models import (  # noqa: F401
+    ModelMinuteUsage,
     ModelUsageReservation,
+    WorkspaceQuotaAlertPeriod,
     WorkspaceTokenMonth,
 )
 from app.domain.identity.enterprise.models import (  # noqa: F401

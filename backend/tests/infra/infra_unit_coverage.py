@@ -3078,12 +3078,15 @@ def test_deps() -> None:
     assert run(path_dependency(context_admin)) is context_admin
     expect_http_error(lambda: run(path_dependency(context_member)), 403)
 
-    user_context = SimpleNamespace(membership_role="member", user=SimpleNamespace(id="u1"))
+    user_context = SimpleNamespace(
+        membership_role="member", user=SimpleNamespace(id="u1"),
+        workspace=SimpleNamespace(id="ws-1"),
+    )
     assert run(deps_mod.require_team_admin_or_workspace_admin("team-1", context_admin, db)) is context_admin
     with patch.object(
         deps_mod.team_repository,
         "get_team_membership",
-        new=AsyncMock(return_value=SimpleNamespace(role="admin")),
+        new=AsyncMock(return_value=SimpleNamespace(role="admin", workspace_id="ws-1")),
     ):
         assert run(deps_mod.require_team_admin_or_workspace_admin("team-1", user_context, db)) is user_context
     with patch.object(deps_mod.team_repository, "get_team_membership", new=AsyncMock(return_value=None)):

@@ -9,10 +9,13 @@ from scripts.module_boundaries import MODULE_DEPENDENCIES, PUBLIC_INTERFACES
 
 
 def test_architecture_layer_rules() -> None:
-    forbidden = matrix.summarize(matrix.analyze())["forbidden"]
+    graph = matrix.analyze()
+    forbidden = matrix.summarize(graph)["forbidden"]
     assert not forbidden, "\n".join(
         f"[{rule}] {source} -> {target}" for rule, source, target in forbidden
     )
+    obsolete = matrix.LAYER_EXCEPTIONS - set(graph["edges"])
+    assert not obsolete, f"Remove obsolete layer exceptions: {sorted(obsolete)}"
 
 
 def test_application_module_interfaces() -> None:

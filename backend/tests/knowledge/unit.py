@@ -102,6 +102,23 @@ def test_normalized_document_artifact_has_unique_cleanup_key() -> None:
     assert repeated.object_key != artifact.object_key
 
 
+def test_legacy_text_encodings_are_normalized() -> None:
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    from app.domain.knowledge.documents.encoding import read_import_text
+    from app.domain.knowledge.documents.qa_import import extract_qa_rows
+
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "faq.csv"
+        for encoding in ("utf-8-sig", "gbk", "gb18030", "utf-16", "utf-16-le", "utf-16-be"):
+            source = "question,answer\r\n问题,答案\r\n"
+            path.write_bytes(source.encode(encoding))
+            assert read_import_text(path) == source
+            rows = extract_qa_rows(path.name, path)
+            assert rows[0].answer == "答案"
+
+
 def test_knowledge_writes_recheck_locked_owner() -> None:
     from app.domain.knowledge.bases import service as knowledge_kb
     from app.schemas.knowledge import KnowledgeBaseUpdateRequest
@@ -546,7 +563,10 @@ def test_supported_document_formats_are_accepted() -> None:
             with patch.object(
                 pipeline,
                 "markitdown_converter",
-                return_value=SimpleNamespace(convert_local=fake_convert_local),
+                return_value=SimpleNamespace(
+                    convert_local=fake_convert_local,
+                    convert_stream=fake_convert_local,
+                ),
             ):
                 text, assets = pipeline.extract_document(
                     path.name,
@@ -1680,9 +1700,9 @@ def test_qa_import_is_explicit_validated_and_bounded() -> None:
         try:
             extract_qa_rows(invalid_csv.name, invalid_csv)
         except KnowledgePipelineError as exc:
-            assert "UTF-8" in str(exc)
+            assert "encoding is unsupported" in str(exc)
         else:
-            raise AssertionError("non-UTF-8 QA CSV was accepted")
+            raise AssertionError("invalid QA CSV encoding was accepted")
 
         invalid_xlsx = root / "invalid.xlsx"
         invalid_xlsx.write_bytes(b"not an xlsx archive")
@@ -2014,6 +2034,7 @@ def main() -> None:
     test_effective_permission_matrix()
     test_validate_permission_rejects_unknown()
     test_normalized_document_artifact_has_unique_cleanup_key()
+    test_legacy_text_encodings_are_normalized()
     test_knowledge_writes_recheck_locked_owner()
     test_clean_upload_filename_sanitizes_paths_and_allows_classification_words()
     test_parse_task_options_validates_boundaries()

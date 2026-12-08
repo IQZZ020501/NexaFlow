@@ -11,7 +11,7 @@ import dataclasses
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 from types import SimpleNamespace
@@ -1533,11 +1533,11 @@ async def exercise_repository_runs(
         )
         assert event.id is not None
         answer_started_at = event.event["event"]["created_at"]
-        assert answer_started_at == event.created_at.isoformat()
+        assert datetime.fromisoformat(answer_started_at).astimezone(UTC) == event.created_at.replace(tzinfo=UTC)
         await db.commit()
         events = await agent_repository.list_agent_run_events(db, r3.id)
         assert len(events) == 1
-        projected = await agent_repository.get_agent_run_by_id(db, r3.id)
+        projected = await agent_repository.get_agent_run_by_id(db, r3.id, include_events=True)
         assert projected is not None
         assert projected.events[0]["created_at"] == answer_started_at
         after = await agent_repository.list_agent_run_events(

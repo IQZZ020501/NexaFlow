@@ -12,7 +12,7 @@ from qdrant_client.http.exceptions import UnexpectedResponse
 from qdrant_client.local.qdrant_local import QdrantLocal
 
 if TYPE_CHECKING:
-    from app.domain.models.registered import RegisteredModel
+    from app.entities.models import RegisteredModel
 from app.adapters.llm.runtime import build_registered_embeddings
 from app.infra.config.settings import Settings
 from app.infra.observability.errors import log_error

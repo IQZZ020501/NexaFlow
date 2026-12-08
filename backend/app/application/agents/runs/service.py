@@ -1458,7 +1458,6 @@ async def prepare_agent_run(
         ),
         status=queued_agent_run_status(agent_run_generation(configuration_source)),
         trace_id=new_id(),
-        plan=[],
         events=[],
         result="",
         context_summary="",

@@ -159,6 +159,7 @@ export type WorkspaceInvitation = {
   role: string
   expires_at: string
   accepted_at: string | null
+  revoked_at?: string | null
   created_at: string
   token?: string | null
   invite_url?: string | null

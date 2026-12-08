@@ -58,6 +58,7 @@ export type RegisteredModel = {
   api_key_hint: string | null
   meta: Record<string, unknown>
   request_params?: Record<string, unknown>
+  rate_limits?: { rpm: number | null; tpm: number | null }
   created_by_user_id: string
   created_at: string
   updated_at: string
@@ -73,6 +74,7 @@ export type RegisteredModelPayload = {
   credential: Record<string, unknown>
   meta?: Record<string, unknown>
   request_params?: Record<string, unknown>
+  rate_limits?: { rpm?: number | null; tpm?: number | null } | null
   status?: string
 }
 

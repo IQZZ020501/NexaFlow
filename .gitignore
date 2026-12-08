@@ -67,6 +67,8 @@ coverage/
 
 # playwright-cli browser automation artifacts
 .playwright-cli/
+frontend/test-results/
+frontend/playwright-report/
 
 # deploy runtime data (bind-mounted, never commit)
 deploy/data/

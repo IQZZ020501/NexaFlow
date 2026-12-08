@@ -23,6 +23,7 @@ from app.infra.db.repositories.governance import inventory as governance_reposit
 from app.infra.db.repositories.governance import (
     settings as workspace_governance_repository,
 )
+from app.infra.db.repositories.governance.alerts import record_quota_threshold
 from app.infra.storage.object_storage import create_object_storage
 from app.ports.vector_store import check_vector_store_health
 from app.schemas.governance.contracts import (
@@ -339,6 +340,10 @@ async def enforce_workspace_run_quota(
     used = await governance_repository.daily_run_count(db, workspace_id, day_start)
     if used >= governance.daily_run_limit:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Workspace daily run quota exceeded.")
+    await record_quota_threshold(
+        db, workspace_id, "daily_runs", day_start.astimezone(APP_TIMEZONE).date().isoformat(),
+        used + 1, governance.daily_run_limit, governance.alert_threshold_percent,
+    )
 
 
 __all__ = [

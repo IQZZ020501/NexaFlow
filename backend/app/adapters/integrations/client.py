@@ -167,11 +167,12 @@ async def register_public_client(provider, redirect_uri, scopes):
 async def exchange_tokens(provider, client_id, client_secret, **values):
     headers = {"Accept": "application/json"}
     if provider == "dida":
-        if (
-            client_secret
-            or not values.get("code_verifier")
-            or values.get("grant_type") != "authorization_code"
-        ):
+        grant = values.get("grant_type")
+        valid_grant = (
+            grant == "authorization_code" and bool(values.get("code_verifier"))
+            or grant == "refresh_token" and bool(values.get("refresh_token"))
+        )
+        if client_secret or not valid_grant:
             raise IntegrationProviderError(
                 "Integration authorization failed. Please authorize again."
             )

@@ -166,6 +166,8 @@ type ModelForm = {
   credential: Record<string, string>
   credential_hints: Record<string, string>
   request_params_json: string
+  rpm: string
+  tpm: string
   status: string
 }
 
@@ -184,6 +186,8 @@ const EMPTY_MODEL_FORM: ModelForm = {
   credential: {},
   credential_hints: {},
   request_params_json: DEFAULT_LLM_REQUEST_PARAMS,
+  rpm: "",
+  tpm: "",
   status: "active",
 }
 
@@ -549,6 +553,8 @@ export function LlmPage() {
       credential: {},
       credential_hints: {},
       request_params_json: JSON.stringify(model.request_params ?? {}, null, 2),
+      rpm: model.rate_limits?.rpm?.toString() ?? "",
+      tpm: model.rate_limits?.tpm?.toString() ?? "",
       status: model.status,
     })
     setCredentialFields([])
@@ -634,6 +640,12 @@ export function LlmPage() {
       status: modelForm.status,
       meta: {},
       request_params: requestParams,
+      ...(modelForm.model_type === "LLM" ? {
+        rate_limits: {
+          rpm: modelForm.rpm ? Number(modelForm.rpm) : null,
+          tpm: modelForm.tpm ? Number(modelForm.tpm) : null,
+        },
+      } : {}),
     }
 
     setIsSaving(true)
@@ -1682,6 +1694,35 @@ function ModelDialog({
                   )}
                 </FieldDescription>
               </Field>
+            ) : null}
+
+            {form.model_type === "LLM" ? (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="model-rpm">{t("每分钟请求上限")}</FieldLabel>
+                  <Input
+                    id="model-rpm"
+                    type="number"
+                    min={1}
+                    max={1_000_000}
+                    value={form.rpm}
+                    placeholder={t("不限制")}
+                    onChange={(event) => onFormChange({ ...form, rpm: event.target.value })}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="model-tpm">{t("每分钟 Token 上限")}</FieldLabel>
+                  <Input
+                    id="model-tpm"
+                    type="number"
+                    min={1}
+                    max={1_000_000_000_000}
+                    value={form.tpm}
+                    placeholder={t("不限制")}
+                    onChange={(event) => onFormChange({ ...form, tpm: event.target.value })}
+                  />
+                </Field>
+              </div>
             ) : null}
 
             {isEditing ? (

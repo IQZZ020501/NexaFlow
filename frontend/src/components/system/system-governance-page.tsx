@@ -765,7 +765,7 @@ function GovernancePanel() {
       setInvitations((current) =>
         current.map((item) =>
           item.id === id
-            ? { ...item, accepted_at: new Date().toISOString() }
+            ? { ...item, revoked_at: new Date().toISOString() }
             : item
         )
       )
@@ -930,7 +930,7 @@ function GovernancePanel() {
                 type="number"
               />
               <Field
-                label={t("数据保留天数")}
+                label={`${t("审计日志")} · ${t("保留天数")}`}
                 value={form.retention}
                 onChange={(value) =>
                   setForm((current) => ({ ...current, retention: value }))
@@ -1098,8 +1098,10 @@ function GovernancePanel() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    {item.accepted_at ? (
-                      <Badge variant="secondary">{t("已撤销或已接受")}</Badge>
+                    {item.revoked_at || item.accepted_at ? (
+                      <Badge variant="secondary">
+                        {t(item.revoked_at ? "已撤销" : "邀请已接受")}
+                      </Badge>
                     ) : (
                       <Button
                         type="button"

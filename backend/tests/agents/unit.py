@@ -1334,7 +1334,7 @@ def test_agent_event_replay_reads_every_page() -> None:
     ]
 
 def test_stale_mcp_policy_requires_approval() -> None:
-    from app.application.agents.runs import executor as agent_executor
+    from app.application.agents.runs import legacy_tool_ledger as agent_executor
     from app.domain.agents.runtime import AgentExecutionPaused
     from app.entities.runs import AgentRun
     from app.entities.tools import McpToolPolicy
@@ -1415,7 +1415,7 @@ def test_stale_mcp_policy_requires_approval() -> None:
     assert created_calls[0].approval_required is True
 
 def test_external_mcp_policy_public_reconciles_like_console() -> None:
-    from app.application.agents.runs.executor import current_mcp_policy_mode
+    from app.application.agents.runs.legacy_tool_ledger import current_mcp_policy_mode
     from app.entities.tools import McpToolPolicy
 
     metadata = {
@@ -1504,7 +1504,7 @@ def test_external_mcp_policy_public_reconciles_like_console() -> None:
     ) == "approval_required"
 
 def test_external_mcp_policy_drift_requires_public_approval_but_blocks_api() -> None:
-    from app.application.agents.runs import executor as agent_executor
+    from app.application.agents.runs import legacy_tool_ledger as agent_executor
     from app.entities.runs import AgentRun
     from app.entities.tools import McpToolPolicy
 

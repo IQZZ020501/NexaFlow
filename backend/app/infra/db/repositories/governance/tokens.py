@@ -11,10 +11,13 @@ from app.domain.platform.models import WorkspaceGovernance
 from app.entities.defaults import APP_TIMEZONE_NAME, utc_now
 from app.entities.governance import ModelUsageReservation as ReservationEntity
 from app.infra.db.mapping import to_entity, to_orm
+from app.infra.db.repositories.governance.alerts import record_quota_threshold
+from app.infra.db.repositories.governance.model_limits import reserve_model_minute
 from app.ports.llm import ModelQuotaExceeded
 
 
 async def reserve(db, workspace_id, model_id, identity, tokens):
+    capped = await reserve_model_minute(db, workspace_id, model_id, tokens)
     governance = await db.get(WorkspaceGovernance, workspace_id)
     limit = governance.monthly_token_limit if governance else None
     period = (
@@ -44,11 +47,17 @@ async def reserve(db, workspace_id, model_id, identity, tokens):
             + tokens
             <= limit
         )
-    changed = await db.execute(
-        statement.values(reserved_tokens=WorkspaceTokenMonth.reserved_tokens + tokens)
-    )
-    if changed.rowcount != 1:
+    changed = await db.execute(statement.values(
+        reserved_tokens=WorkspaceTokenMonth.reserved_tokens + tokens
+    ).returning(WorkspaceTokenMonth.used_tokens + WorkspaceTokenMonth.reserved_tokens))
+    used = changed.scalar_one_or_none()
+    if used is None:
         raise ModelQuotaExceeded()
+    if limit is not None:
+        await record_quota_threshold(
+            db, workspace_id, "monthly_tokens", period, used, limit,
+            governance.alert_threshold_percent,
+        )
     db.add(
         to_orm(
             ModelUsageReservation,
@@ -62,7 +71,7 @@ async def reserve(db, workspace_id, model_id, identity, tokens):
         )
     )
     await db.flush()
-    return limit is not None
+    return limit is not None or capped
 
 
 async def settle(db, identity, actual):

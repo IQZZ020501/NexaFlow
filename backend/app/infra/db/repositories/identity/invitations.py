@@ -47,6 +47,7 @@ async def get_by_token_hash(
         select(InvitationOrm).where(
             InvitationOrm.token_hash == token_hash,
             InvitationOrm.accepted_at.is_(None),
+            InvitationOrm.revoked_at.is_(None),
             InvitationOrm.expires_at > now,
         )
     )
@@ -60,6 +61,8 @@ async def get_by_id(
     db: AsyncSession,
     workspace_id: str,
     invitation_id: str,
+    *,
+    lock: bool = False,
 ) -> WorkspaceInvitation | None:
     """
     Retrieve a workspace invitation by its identifier.
@@ -71,12 +74,15 @@ async def get_by_id(
     Returns:
     	WorkspaceInvitation | None: The matching invitation, or `None` if it does not exist in the workspace.
     """
-    row = await db.scalar(
+    statement = (
         select(InvitationOrm).where(
             InvitationOrm.id == invitation_id,
             InvitationOrm.workspace_id == workspace_id,
         )
     )
+    if lock:
+        statement = statement.with_for_update()
+    row = await db.scalar(statement)
     return mapping.to_entity(WorkspaceInvitation, row) if row is not None else None
 
 

@@ -75,6 +75,7 @@ def _response(
         role=entity.role,
         expires_at=entity.expires_at,
         accepted_at=entity.accepted_at,
+        revoked_at=entity.revoked_at,
         created_at=entity.created_at,
         token=token,
         invite_url=(
@@ -209,10 +210,14 @@ async def revoke_workspace_invitation(
     Raises:
     	HTTPException: If the invitation does not exist in the workspace.
     """
-    invitation = await invitation_repository.get_by_id(db, workspace_id, invitation_id)
+    invitation = await invitation_repository.get_by_id(
+        db, workspace_id, invitation_id, lock=True
+    )
     if invitation is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Invitation not found.")
-    invitation.accepted_at = utc_now()
+    if invitation.revoked_at is not None or invitation.accepted_at is not None:
+        return
+    invitation.revoked_at = utc_now()
     await invitation_repository.save(db, invitation)
     await cancel_source_emails(db, "workspace_invitation", invitation.id)
     record_audit_log(
@@ -235,7 +240,9 @@ async def delete_workspace_invitation(
     actor: User,
 ) -> None:
     """Delete a workspace invitation and cancel its queued email."""
-    invitation = await invitation_repository.get_by_id(db, workspace_id, invitation_id)
+    invitation = await invitation_repository.get_by_id(
+        db, workspace_id, invitation_id, lock=True
+    )
     if invitation is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Invitation not found.")
     await cancel_source_emails(db, "workspace_invitation", invitation.id)
