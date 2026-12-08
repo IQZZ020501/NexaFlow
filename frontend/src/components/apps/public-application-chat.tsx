@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation"
 import { LoaderCircleIcon, RotateCcwIcon } from "lucide-react"
 
 import { PublicAgentChat } from "@/components/agents/public-agent-chat"
-import { OperationNotification } from "@/components/app/operation-notification"
+import { SessionOperationNotification } from "@/components/app/operation-notification"
 import { PublicWorkflowChat } from "@/components/workflows/public-workflow-chat"
 import { Button } from "@/components/ui/button"
 import { useLanguage } from "@/contexts/language-provider"
@@ -35,7 +35,7 @@ export function PublicApplicationChat({
 }) {
   const router = useRouter()
   const { t } = useLanguage()
-  const { getToken, isAuthenticated, isSessionRestored, notification, dismissNotification } =
+  const { getToken, isAuthenticated, isSessionRestored } =
     useSession()
   const token = isAuthenticated ? getToken : null
   const requestKey = `${applicationId}:${initialProjectId ?? ""}`
@@ -110,7 +110,7 @@ export function PublicApplicationChat({
           initialProjectId={initialProjectId}
           initialProfile={agentProfile}
         />
-        <OperationNotification notification={notification} onDismiss={dismissNotification} />
+        <SessionOperationNotification />
       </>
     )
   }
@@ -121,7 +121,7 @@ export function PublicApplicationChat({
           workflowId={applicationId}
           initialConversationId={initialConversationId}
         />
-        <OperationNotification notification={notification} onDismiss={dismissNotification} />
+        <SessionOperationNotification />
       </>
     )
   }

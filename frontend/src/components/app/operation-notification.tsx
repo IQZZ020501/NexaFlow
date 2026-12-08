@@ -3,9 +3,17 @@
 import { useEffect, useEffectEvent } from "react"
 import { CircleCheckIcon, CircleOffIcon, InfoIcon, XIcon } from "lucide-react"
 import { useLanguage } from "@/contexts/language-provider"
+import { useNotification } from "@/contexts/notification-context"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import type { AppNotification } from "@/lib/notifications"
+
+export function SessionOperationNotification() {
+  const { notification, dismissNotification } = useNotification()
+  return (
+    <OperationNotification notification={notification} onDismiss={dismissNotification} />
+  )
+}
 
 /**
  * Displays a success, info, or error notification that closes after 2.5 seconds or manually.

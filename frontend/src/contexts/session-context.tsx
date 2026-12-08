@@ -23,6 +23,7 @@ import {
 import { displayWorkspaceName, hasWorkspaceMembership } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
 import type { AppNotification } from "@/lib/notifications"
+import { NotificationContext } from "@/contexts/notification-context"
 import { LEGACY_TOKEN_KEY, LOGGED_OUT_KEY, WORKSPACE_KEY } from "@/lib/storage"
 
 const ACCESS_TOKEN_REFRESH_EARLY_SECONDS = 60
@@ -46,14 +47,12 @@ type SessionContextValue = {
   isSessionRestored: boolean
   isTeamsLoading: boolean
   sessionError: string | null
-  notification: AppNotification | null
   currentWorkspace: Workspace | null
   workspaceOptions: Workspace[]
   passwordDialogOpen: boolean
   login: (token: string, mustChangePassword: boolean, expiresIn: number) => void
   logout: () => void
   notify: (kind: AppNotification["kind"], message: string) => void
-  dismissNotification: () => void
   openPasswordDialog: () => void
   closePasswordDialog: () => void
   selectWorkspace: (workspaceId: string) => void
@@ -799,14 +798,12 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       isSessionRestored,
       isTeamsLoading,
       sessionError,
-      notification,
       currentWorkspace,
       workspaceOptions,
       passwordDialogOpen: isPasswordDialogOpen,
       login: handleLogin,
       logout,
       notify,
-      dismissNotification,
       openPasswordDialog,
       closePasswordDialog,
       selectWorkspace: handleSelectWorkspace,
@@ -832,14 +829,12 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       isSessionRestored,
       isTeamsLoading,
       sessionError,
-      notification,
       currentWorkspace,
       workspaceOptions,
       isPasswordDialogOpen,
       handleLogin,
       logout,
       notify,
-      dismissNotification,
       openPasswordDialog,
       closePasswordDialog,
       handleSelectWorkspace,
@@ -856,6 +851,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     ]
   )
 
+  const notificationState = React.useMemo(
+    () => ({ notification, dismissNotification }),
+    [notification, dismissNotification],
+  )
+
   return (
     <SessionContext.Provider value={value}>
       {!bootstrapCaptured ? (
@@ -866,7 +866,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
           onArriveAtApps={completePendingWorkspaceSwitch}
         />
       ) : null}
-      {children}
+      <NotificationContext.Provider value={notificationState}>
+        {children}
+      </NotificationContext.Provider>
     </SessionContext.Provider>
   )
 }

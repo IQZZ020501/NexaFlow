@@ -353,6 +353,10 @@ async def extract_document_chunk_contents(
         document.filename,
         document.content_type,
     )
+    return await asyncio.to_thread(segment_extracted_document, text, assets, options)
+
+
+def segment_extracted_document(text, assets, options) -> DocumentChunkDrafts:
     text = clean_text(
         text,
         options["cleaning_rules"],

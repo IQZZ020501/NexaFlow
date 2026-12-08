@@ -700,7 +700,7 @@ async def assert_capacity_bounds_live_sandboxes():
     scope = execution_scope.set(ExecutionScope("tenant-a", "call-1", "run-capacity"))
     try:
         with (
-            patch.object(capacity, "Redis", FakeRedis),
+            patch.object(capacity, "pooled_redis", FakeRedis.from_url),
             patch.object(capacity, "ACQUIRE_WAIT_SECONDS", 0),
             patch.object(
                 adapter.Sandbox, "create", AsyncMock(side_effect=[held, spare])

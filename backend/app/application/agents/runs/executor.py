@@ -89,7 +89,7 @@ from app.infra.db.repositories.agents import repository as agent_repository
 from app.infra.db.repositories.identity import users as user_repository
 from app.infra.db.repositories.knowledge import repository as knowledge_repository
 from app.infra.db.repositories.tools import repository as tool_repository
-from app.infra.db.session import get_session_factory
+from app.infra.db.session import database_now, get_session_factory
 from app.infra.observability.errors import classify_error, log_error
 from app.infra.observability.logger import get_logger, log_event
 from app.infra.observability.system_log import record_system_log
@@ -456,7 +456,8 @@ class DurableToolLedger:
                     turn,
                     call["id"],
                 )
-                assert blocked is not None
+                if blocked is None:
+                    raise AgentToolBusy(call["id"], "Tool call could not be recorded.")
                 return _stored_tool_result(blocked)
             if policy_mode == "disabled":
                 await agent_repository.block_agent_tool_call(
@@ -473,7 +474,8 @@ class DurableToolLedger:
                     turn,
                     call["id"],
                 )
-                assert blocked is not None
+                if blocked is None:
+                    raise AgentToolBusy(call["id"], "Tool call could not be recorded.")
                 return _stored_tool_result(blocked)
             if (
                 approval_required
@@ -493,7 +495,8 @@ class DurableToolLedger:
                     turn,
                     call["id"],
                 )
-                assert existing is not None
+                if existing is None:
+                    raise AgentToolBusy(call["id"], "Tool call state is missing.")
             if existing.status in {"succeeded", "failed", "rejected"}:
                 return _stored_tool_result(existing)
             if existing.status == "awaiting_approval":
@@ -574,7 +577,7 @@ class DurableToolLedger:
 
 async def _load_execution_scope(run_id: str) -> ExecutionScope:
     async with get_session_factory()() as db:
-        run = await agent_repository.get_agent_run_by_id(db, run_id)
+        run = await agent_repository.get_agent_run_by_id(db, run_id, include_events=True)
         if run is None or run.status not in AGENT_RUN_RUNNING_STATUSES:
             raise AgentRunnerError("Agent run is not executable.")
         from app.application.runs.lifecycle import require_automation_caller_access
@@ -736,7 +739,8 @@ async def _append_event(
             if stored is None:
                 raise AgentToolBusy("", "Agent run lease was lost.")
         await db.commit()
-    assert stored.id is not None
+    if stored.id is None:
+        raise RuntimeError("Persisted Agent event has no sequence.")
     return stored.id
 
 
@@ -756,7 +760,8 @@ async def _pause_agent_run_for_tool(
         requeued = False
         if paused:
             run = await agent_repository.get_agent_run_by_id(db, run_id)
-            assert run is not None
+            if run is None:
+                raise AgentRunnerError("Agent run no longer exists.")
             if run.configuration_source in {"draft", "published"}:
                 calls = await tool_repository.list_tool_invocations(
                     db,
@@ -1317,8 +1322,9 @@ async def _execute_claimed_agent_run(
 
 async def _current_run(run_id: str) -> AgentRun:
     async with get_session_factory()() as db:
-        run = await agent_repository.get_agent_run_by_id(db, run_id)
-    assert run is not None
+        run = await agent_repository.get_agent_run_by_id(db, run_id, include_events=True)
+    if run is None:
+        raise AgentRunnerError("Agent run no longer exists.")
     return run
 
 
@@ -1405,8 +1411,8 @@ async def _run_durable_agent_run(
     generation: str,
 ) -> str:
     worker_task_id = worker_task_id or new_id()
-    now = utc_now()
     async with get_session_factory()() as db:
+        now = await database_now(db)
         pending = await agent_repository.get_agent_run_by_id(db, run_id)
         if pending is None:
             return RUN_FINISHED
@@ -1470,7 +1476,7 @@ async def _list_recoverable_agent_run_ids(
     generation: str,
 ) -> list[str]:
     async with get_session_factory()() as db:
-        now = utc_now()
+        now = await database_now(db)
         await fail_exhausted_agent_runs(db, now, generation=generation)
         run_ids = await agent_repository.list_recoverable_agent_run_ids(
             db,

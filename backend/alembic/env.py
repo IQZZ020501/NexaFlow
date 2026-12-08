@@ -66,6 +66,7 @@ from app.domain.platform.models import (  # noqa: F401
     PlatformSecret,
     RefreshSession,
     ResourcePermission,
+    RotatedRefreshToken,
     SmtpSettings,
     Team,
     TeamMembership,

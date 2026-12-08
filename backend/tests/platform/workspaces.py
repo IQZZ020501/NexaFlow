@@ -1983,9 +1983,16 @@ def main() -> None:
         assert cleanup.last_error == "OSError: storage unavailable"
         assert retry_object_path.is_file()
 
-        asyncio.run(
-            knowledge_cleanup.run_knowledge_storage_cleanup(cleanup.id, settings())
-        )
+        async def retry_when_due():
+            from unittest.mock import patch
+
+            due_at = cleanup.next_attempt_at.replace(
+                tzinfo=cleanup.next_attempt_at.tzinfo or UTC
+            )
+            with patch.object(knowledge_cleanup, "utc_now", return_value=due_at):
+                await knowledge_cleanup.run_knowledge_storage_cleanup(cleanup.id, settings())
+
+        asyncio.run(retry_when_due())
         asyncio.run(assert_storage_cleanup_finished(cleanup.id))
         assert not retry_object_path.exists()
 

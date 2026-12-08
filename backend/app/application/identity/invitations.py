@@ -267,9 +267,8 @@ async def accept_workspace_invitation(
     Returns:
     	UserResponse: The created user with workspace scope information.
     """
-    invitation = await invitation_repository.get_by_token_hash(
-        db, _hash_token(payload.token), utc_now()
-    )
+    token_hash = _hash_token(payload.token)
+    invitation = await invitation_repository.get_by_token_hash(db, token_hash, utc_now(), lock=False)
     if invitation is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invitation is invalid or expired.")
     is_generic = invitation.username is None
@@ -290,6 +289,11 @@ async def accept_workspace_invitation(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invitation is invalid or expired.")
     if await user_repository.find_users_by_identity(db, username, email):
         raise HTTPException(status.HTTP_409_CONFLICT, "Username or email already exists.")
+    await db.rollback()
+    password_hash = await hash_password_async(payload.password)
+    invitation = await invitation_repository.get_by_token_hash(db, token_hash, utc_now())
+    if invitation is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invitation is invalid or expired.")
     workspace = await workspace_repository.get_workspace_by_id(db, invitation.workspace_id)
     if workspace is None or workspace.status != "active":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Workspace not found.")
@@ -297,7 +301,7 @@ async def accept_workspace_invitation(
         username=username,
         email=email,
         name=name,
-        password_hash=await hash_password_async(payload.password),
+        password_hash=password_hash,
         must_change_password=False,
     )
     delivery_ids: list[str] = []

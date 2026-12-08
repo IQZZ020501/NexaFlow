@@ -469,12 +469,18 @@ async def list_tool_invocations(
     db: AsyncSession,
     workspace_id: str,
     run_id: str | None = None,
+    *,
+    run_ids: list[str] | None = None,
 ) -> list[ToolInvocation]:
     statement = select(ToolInvocationOrm).where(
         ToolInvocationOrm.workspace_id == workspace_id
     )
     if run_id is not None:
         statement = statement.where(ToolInvocationOrm.run_id == run_id)
+    if run_ids is not None:
+        if not run_ids:
+            return []
+        statement = statement.where(ToolInvocationOrm.run_id.in_(run_ids))
     rows = await db.scalars(
         statement.order_by(ToolInvocationOrm.created_at.desc(), ToolInvocationOrm.id)
     )

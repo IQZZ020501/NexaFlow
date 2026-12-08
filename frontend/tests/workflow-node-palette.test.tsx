@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test"
 import { WorkflowNodePalette } from "@/components/workflows/workflow-node-palette"
 import type { Agent } from "@/lib/api/agents"
 import type { ToolDetail } from "@/lib/api/tools"
-import { translate } from "@/i18n"
+import { translate } from "./helpers/translations"
 import { fireEvent, renderPage, screen } from "./helpers/dom"
 
 const tool: ToolDetail = {

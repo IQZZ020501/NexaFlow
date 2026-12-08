@@ -83,6 +83,15 @@ class RefreshSession(Base):
     )
 
 
+class RotatedRefreshToken(Base):
+    __tablename__ = "rotated_refresh_tokens"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_id: Mapped[str] = mapped_column(
+        ForeignKey("refresh_sessions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+
+
 class Workspace(Base):
     __tablename__ = "workspaces"
     __table_args__ = (

@@ -655,7 +655,8 @@ async def execute_workflow_node(
             )
 
         async def emit_output_delta(delta: str) -> None:
-            assert scope.output_delta is not None
+            if scope.output_delta is None:
+                raise RuntimeError("Workflow output handler is missing.")
             await scope.output_delta(node.id, delta)
 
         on_delta = emit_output_delta if parsed.is_result and scope.output_delta else None

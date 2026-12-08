@@ -146,7 +146,7 @@ def _prune_exports() -> None:
         if child.is_symlink() or not child.is_dir():
             continue
         try:
-            directories.append((child.stat().st_mtime, child))
+            directories.append((child.stat().st_mtime_ns, child))
         except OSError:
             continue
     directories.sort()

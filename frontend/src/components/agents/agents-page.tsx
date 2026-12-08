@@ -1,5 +1,7 @@
 "use client"
 
+import { useEventCallback } from "@/lib/use-event-callback"
+
 import * as React from "react"
 import { createUuid } from "@/lib/uuid"
 import { isStaleRunSnapshot } from "@/lib/run-state"
@@ -717,6 +719,13 @@ export function AgentsPage({
   const selectedAgentId = params.id ?? null
   const { language, t } = useLanguage()
   const { getToken, isAuthenticated, me, selectedWorkspaceId, notify } = useSession()
+  const askSuggested = useEventCallback((suggested: string) =>
+    handleAsk(undefined, suggested),
+  )
+  const regenerateRun = useEventCallback(handleRegenerateRun)
+  const submitRunFeedback = useEventCallback(handleRunFeedback)
+  const decideToolCall = useEventCallback(handleToolCallDecision)
+
   const token = isAuthenticated ? getToken : null
   const resourceFolders = useResourceFolders("application")
   const { isInSelectedFolder } = resourceFolders
@@ -2358,22 +2367,14 @@ export function AgentsPage({
             canManagePublishing={canManagePublishing}
             notify={notify}
             onAsk={(event, draftText) => void handleAsk(event, undefined, draftText)}
-            onAskSuggestedQuestion={(suggested) =>
-              void handleAsk(undefined, suggested)
-            }
+            onAskSuggestedQuestion={askSuggested}
             onCancelAsk={handleCancelAsk}
-            onRegenerateRun={(runId, goal) =>
-              void handleRegenerateRun(runId, goal)
-            }
-            onRunFeedback={(runId, value) =>
-              void handleRunFeedback(runId, value)
-            }
+            onRegenerateRun={regenerateRun}
+            onRunFeedback={submitRunFeedback}
             regeneratingRunId={regeneratingRunId}
             feedbackPendingRunId={feedbackPendingRunId}
             onNewConversation={handleNewConversation}
-            onToolCallDecision={(runId, callId, decision) =>
-              void handleToolCallDecision(runId, callId, decision)
-            }
+            onToolCallDecision={decideToolCall}
             t={t}
           />
         )}

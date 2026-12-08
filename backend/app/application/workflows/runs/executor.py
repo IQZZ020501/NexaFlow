@@ -77,7 +77,7 @@ from app.infra.db.repositories.agents import repository as agent_repository
 from app.infra.db.repositories.identity import users as user_repository
 from app.infra.db.repositories.models.registry import get_registered_model_by_id
 from app.infra.db.repositories.workflows import repository as workflow_repository
-from app.infra.db.session import get_session_factory
+from app.infra.db.session import database_now, get_session_factory
 from app.infra.observability.errors import classify_error
 from app.infra.observability.system_log import record_system_log
 from app.ports.execution import ExecutionScope, close_execution_session, execution_scope
@@ -632,7 +632,7 @@ async def _execute_claimed_workflow_run(
                 current_run = await agent_repository.get_agent_run_by_id(db, run.id)
                 current_detail = await workflow_repository.get_run_detail(db, run.id)
                 if current_run is None or current_detail is None:
-                    raise WorkflowEngineError("Paused workflow run state is missing.")
+                    raise WorkflowEngineError("Paused workflow run state is missing.") from None
                 from app.application.workflows.runs.service import workflow_run_response
 
                 response = await workflow_run_response(db, current_run, current_detail)
@@ -658,7 +658,7 @@ async def _execute_claimed_workflow_run(
                 current_run = await agent_repository.get_agent_run_by_id(db, run.id)
                 current_detail = await workflow_repository.get_run_detail(db, run.id)
                 if current_run is None or current_detail is None:
-                    raise WorkflowEngineError("Paused workflow run state is missing.")
+                    raise WorkflowEngineError("Paused workflow run state is missing.") from None
                 await agent_repository.append_agent_run_event(
                     db,
                     run.workspace_id,
@@ -683,7 +683,7 @@ async def _execute_claimed_workflow_run(
                 )
             child_id = child.id if child is not None else None
         if child_id is None:
-            raise WorkflowEngineError("Workflow Agent child was not persisted.")
+            raise WorkflowEngineError("Workflow Agent child was not persisted.") from exc
         async with get_session_factory()() as db:
             paused = await agent_repository.pause_agent_run_for_child(
                 db,
@@ -693,7 +693,7 @@ async def _execute_claimed_workflow_run(
             await db.commit()
         if not paused:
             lease_lost.set()
-            raise WorkflowEngineError("Workflow run lease was lost.")
+            raise RunLeaseLost from exc
         from app.application.agents.integration import enqueue_prepared_agent_run
 
         await enqueue_prepared_agent_run(child_id, settings, unified=True)
@@ -822,8 +822,8 @@ async def run_durable_workflow_run(
     generation: str = "legacy",
 ) -> str:
     worker_task_id = worker_task_id or new_id()
-    now = utc_now()
     async with get_session_factory()() as db:
+        now = await database_now(db)
         claimed = await agent_repository.claim_agent_run(
             db,
             run_id,

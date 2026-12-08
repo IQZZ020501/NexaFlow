@@ -129,7 +129,7 @@ async def list_mcp_tool_sources(
 async def list_mcp_catalog_rows(
     db: AsyncSession,
     workspace_id: str,
-    mcp_server_id: str,
+    mcp_server_id: str | list[str],
     *,
     available_only: bool = False,
 ) -> list[McpCatalogRow]:
@@ -160,7 +160,9 @@ async def list_mcp_catalog_rows(
         .where(
             ToolSourceOrm.workspace_id == workspace_id,
             ToolSourceOrm.kind == "mcp",
-            ToolSourceOrm.mcp_server_id == mcp_server_id,
+            ToolSourceOrm.mcp_server_id.in_(
+                [mcp_server_id] if isinstance(mcp_server_id, str) else mcp_server_id
+            ),
         )
         .order_by(ToolOrm.created_at, ToolOrm.id)
     )

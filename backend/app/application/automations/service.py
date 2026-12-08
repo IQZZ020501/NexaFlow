@@ -367,12 +367,9 @@ async def _latest_run_map(
     run_ids = [item.run_id for item in executions if item.run_id is not None]
     if not run_ids:
         return {}
-    result: dict[str, Any] = {}
-    for run_id in dict.fromkeys(run_ids):
-        run = await agent_repository.get_agent_run_by_id(db, run_id)
-        if run is not None:
-            result[run_id] = run
-    return result
+    return await agent_repository.get_agent_runs_by_ids(
+        db, run_ids, workspace_id=executions[0].workspace_id
+    )
 
 
 async def create_automation(
@@ -1381,7 +1378,7 @@ async def receive_webhook_trigger(
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
                 "Webhook event ID already received with different payload.",
-            )
+            ) from None
         return AutomationWebhookReceiptResponse(
             accepted=True,
             deduplicated=True,
@@ -1446,7 +1443,7 @@ async def receive_webhook_trigger(
             automation.updated_at = now
             await automation_repository.save_automation(db, automation)
         await db.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         await db.rollback()
         existing = await automation_repository.get_execution_by_dedup_key(
             db, automation.id, dedup_key
@@ -1457,7 +1454,7 @@ async def receive_webhook_trigger(
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
                 "Webhook event ID already received with different payload.",
-            )
+            ) from exc
         return AutomationWebhookReceiptResponse(
             accepted=True,
             deduplicated=True,
@@ -1551,7 +1548,7 @@ async def get_automation_execution_detail(
         )
 
     run = (
-        await agent_repository.get_agent_run_by_id(db, execution.run_id)
+        await agent_repository.get_agent_run_by_id(db, execution.run_id, include_events=True)
         if execution.run_id is not None
         else None
     )

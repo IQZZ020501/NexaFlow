@@ -1,7 +1,8 @@
 /* @jsxImportSource react */
 import { describe, expect, test } from "bun:test"
 
-import { translate, type Language, type TFunction } from "../src/i18n"
+import { translate } from "./helpers/translations"
+import {  type Language, type TFunction } from "@/i18n"
 import {
   toolDisplayDescription,
   toolDisplayName,

@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test"
 
+import { translate } from "./helpers/translations"
 import {
   languageOptions,
-  translate,
+
   type Language,
   type TFunction,
-} from "../src/i18n"
+} from "@/i18n"
 import { getPages } from "../src/lib/pages"
 
 function tFor(language: Language): TFunction {

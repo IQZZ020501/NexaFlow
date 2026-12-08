@@ -5,10 +5,9 @@ from collections.abc import Coroutine
 from datetime import timedelta
 from typing import Any, TypeVar
 
-from app.entities.defaults import utc_now
 from app.infra.config.settings import Settings
 from app.infra.db.repositories.agents import repository as agent_repository
-from app.infra.db.session import get_session_factory
+from app.infra.db.session import database_now, get_session_factory
 
 MAX_CONSECUTIVE_HEARTBEAT_ERRORS = 3
 _Result = TypeVar("_Result")
@@ -52,7 +51,7 @@ async def maintain_agent_run_lease(
                     db,
                     run_id,
                     worker_task_id,
-                    utc_now()
+                    await database_now(db)
                     + timedelta(seconds=settings.agent_executor_lease_seconds),
                 )
                 await db.commit()

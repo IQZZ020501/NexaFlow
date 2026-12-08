@@ -566,6 +566,32 @@ async def agent_node(
         model.bind_tools(available_tools) if allow_tools and available_tools else model
     )
     tool_metadata = {tool.name: agent_tool_metadata(tool) for tool in available_tools}
+
+    async def emit_tool_preview(streamed, tool_name, call_id):
+        preview = partial_tool_input_preview(
+            str(streamed["arguments"]),
+            model_approval=(
+                tool_metadata.get(tool_name, {}).get("model_approval")
+                == "true"
+            ),
+        )
+        previous = streamed["preview"]
+        for field, value in preview.items():
+            prior = str(previous.get(field, ""))
+            if value == prior:
+                continue
+            replace = bool(prior) and not value.startswith(prior)
+            delta = value if replace else value[len(prior) :]
+            await callback.tool_input_delta(
+                turn=turn,
+                call_id=call_id,
+                tool_name=tool_name,
+                field=field,
+                delta=delta,
+                replace=replace,
+            )
+        streamed["preview"] = preview
+
     try:
         if callback.enabled:
             async with aclosing(bound_model.astream(model_messages)) as stream:
@@ -603,6 +629,7 @@ async def agent_node(
                                     "arguments": "",
                                     "preview": {},
                                     "announced": False,
+                                    "next_preview_at": 0.0,
                                 },
                             )
                             for key in ("id", "name", "args"):
@@ -624,34 +651,17 @@ async def agent_node(
                                         call_id=call_id,
                                     )
                                 )
-                            preview = partial_tool_input_preview(
-                                str(streamed["arguments"]),
-                                model_approval=(
-                                    tool_metadata.get(tool_name, {}).get("model_approval")
-                                    == "true"
-                                ),
-                            )
-                            previous = streamed["preview"]
-                            for field, value in preview.items():
-                                prior = str(previous.get(field, ""))
-                                if value == prior:
-                                    continue
-                                replace = bool(prior) and not value.startswith(prior)
-                                delta = value if replace else value[len(prior) :]
-                                await callback.tool_input_delta(
-                                    turn=turn,
-                                    call_id=call_id,
-                                    tool_name=tool_name,
-                                    field=field,
-                                    delta=delta,
-                                    replace=replace,
-                                )
-                            streamed["preview"] = preview
+                            if time.monotonic() >= streamed["next_preview_at"]:
+                                await emit_tool_preview(streamed, tool_name, call_id)
+                                streamed["next_preview_at"] = time.monotonic() + 0.1
                     if chunk.text:
                         visible_text = text_filter.push(chunk.text)
                         if visible_text:
                             await emit_answer_delta(visible_text)
                     aggregate = chunk if aggregate is None else aggregate + chunk
+                for streamed in streamed_tool_calls.values():
+                    if streamed["announced"]:
+                        await emit_tool_preview(streamed, streamed["name"], streamed["id"])
                 trailing_text = text_filter.finish()
                 message = message_chunk_to_message(
                     aggregate or AIMessageChunk(content="")
@@ -762,7 +772,8 @@ async def execute_tool_call(
     result = prepared.blocked_result
     started_at = time.perf_counter()
     if result is None:
-        assert prepared.tool is not None
+        if prepared.tool is None:
+            raise RuntimeError("Prepared tool is missing.")
         if runtime_context is not None and runtime_context.session is not None:
             result = await runtime_context.session.capabilities.extensions.before_tool(
                 prepared.call["name"], input_value

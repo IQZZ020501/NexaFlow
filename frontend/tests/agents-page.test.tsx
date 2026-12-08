@@ -16,7 +16,8 @@ import {
   type AgentFormState,
 } from "@/components/agents/agents-page"
 import { LanguageProvider, useLanguage } from "@/contexts/language-provider"
-import { LANGUAGE_STORAGE_KEY, translate } from "@/i18n"
+import { translate } from "./helpers/translations"
+import { LANGUAGE_STORAGE_KEY } from "@/i18n"
 import type {
   Agent,
   AgentRun,
@@ -1297,9 +1298,9 @@ describe("AgentsPage create flow", () => {
           fireEvent.click(screen.getByRole("button", { name: switchLabel }))
         }
         fireEvent.click(
-          screen.getAllByRole("button", {
+          (await screen.findAllByRole("button", {
             name: translate(language, "新建应用"),
-          })[0]
+          }))[0]
         )
         fireEvent.click(
           screen.getByText(

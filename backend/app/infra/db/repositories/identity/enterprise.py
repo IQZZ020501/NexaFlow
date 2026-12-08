@@ -203,7 +203,13 @@ async def delete_sessions_for_connection(db: AsyncSession, connection_id: str) -
 
 
 async def delete_expired_login_states(db: AsyncSession, now: datetime) -> None:
-    await db.execute(delete(EnterpriseLoginStateOrm).where(EnterpriseLoginStateOrm.expires_at <= now))
+    await db.execute(delete(EnterpriseLoginStateOrm).where(
+        EnterpriseLoginStateOrm.id.in_(
+            select(EnterpriseLoginStateOrm.id)
+            .where(EnterpriseLoginStateOrm.expires_at <= now)
+            .order_by(EnterpriseLoginStateOrm.expires_at).limit(500)
+        )
+    ))
 
 
 async def save_login_state(

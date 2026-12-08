@@ -64,7 +64,8 @@ async def queue_identity_email(
     smtp = await smtp_repository.get(db)
     if not smtp_identity_ready(smtp):
         return None
-    assert smtp is not None
+    if smtp is None:
+        raise RuntimeError("SMTP configuration disappeared.")
     content = dict(payload)
     content["recipient"] = normalize_email(recipient)
     if path is not None:
@@ -129,7 +130,8 @@ async def _claim_delivery(
             await db.rollback()
             await _defer_unconfigured(delivery_id)
             return None
-        assert smtp is not None
+        if smtp is None:
+            raise RuntimeError("SMTP configuration disappeared.")
         try:
             config = build_smtp_transport_config(smtp, settings)
         except SmtpConfigurationError as exc:
@@ -234,7 +236,8 @@ async def run_email_delivery(delivery_id: str, settings: Settings) -> None:
     if claimed is None:
         return
     delivery, config = claimed
-    assert delivery.lease_token is not None
+    if delivery.lease_token is None:
+        raise RuntimeError("Email delivery lease is missing.")
     error: Exception | None = None
     try:
         raw_payload = decrypt_secret(

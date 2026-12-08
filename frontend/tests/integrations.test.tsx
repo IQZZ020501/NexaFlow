@@ -14,7 +14,8 @@ import { LanguageProvider } from "@/contexts/language-provider"
 import type { Integration } from "@/lib/api/integrations"
 import type { AgentToolCall } from "@/lib/api/agents"
 import type { ToolSummary } from "@/lib/api/tools"
-import { translate, type Language, type TFunction } from "@/i18n"
+import { translate } from "./helpers/translations"
+import {  type Language, type TFunction } from "@/i18n"
 import { integrationToolName } from "@/lib/integrations"
 import {
   cleanup,

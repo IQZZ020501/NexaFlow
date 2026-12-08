@@ -125,6 +125,7 @@ from app.infra.db.repositories.runs.runs import (
     get_agent_run_by_id,
     get_agent_run_by_request,
     get_agent_run_poll_state,
+    get_agent_runs_by_ids,
     list_agent_run_sources_by_ids,
     pause_agent_run,
     pause_agent_run_for_child,
@@ -1366,7 +1367,8 @@ async def create_agent_tool_call(
         ),
     )
     current = await get_agent_tool_call(db, entity.run_id, entity.turn, entity.call_id)
-    assert current is not None
+    if current is None:
+        raise RuntimeError("Stored tool invocation is missing.")
     return current
 
 

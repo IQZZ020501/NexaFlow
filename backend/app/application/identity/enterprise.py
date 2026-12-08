@@ -354,7 +354,6 @@ async def begin_login(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Enterprise login is not available.")
     raw_state = secrets.token_urlsafe(32)
     now = utc_now()
-    await identity_repository.delete_expired_login_states(db, now)
     await identity_repository.save_login_state(
         db,
         EnterpriseLoginState(

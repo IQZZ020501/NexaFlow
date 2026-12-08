@@ -677,7 +677,8 @@ async def run_knowledge_task(
 
         try:
             task = await knowledge_base_repository.get_knowledge_task_by_id(db, task_id)
-            assert task is not None
+            if task is None:
+                raise KnowledgePipelineError("Knowledge task no longer exists.")
             knowledge_base, actor, document = await get_task_scope(db, task)
             log_event(
                 logger,
@@ -690,7 +691,8 @@ async def run_knowledge_task(
                 worker_task_id=worker_task_id,
             )
             if task.task_type == TASK_PARSE:
-                assert document is not None
+                if document is None:
+                    raise KnowledgePipelineError("Knowledge task document no longer exists.")
                 await run_parse_task(
                     db,
                     task,
@@ -783,7 +785,8 @@ async def run_knowledge_task(
                         task_id=task.id,
                     )
                     await db.rollback()
-                    assert document is not None
+                    if document is None:
+                        raise KnowledgePipelineError("Knowledge task document no longer exists.") from exc
                     document.last_error = task_error_message(exc)
                     await knowledge_base_repository.save_knowledge_document(
                         db,

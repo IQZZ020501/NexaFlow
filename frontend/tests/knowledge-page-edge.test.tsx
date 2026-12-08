@@ -552,7 +552,7 @@ describe("ChunkPreviewList", () => {
           id: "c2",
           parent_id: null,
           chunk_index: 1,
-          content: "![abcdefg](https://example.com/x.png)",
+          content: "![abcdefg](/x.png)",
           char_count: 9,
         }),
       ])

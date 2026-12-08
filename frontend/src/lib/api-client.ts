@@ -1,6 +1,7 @@
 // Empty by default: the Next.js dev server proxies /api to the FastAPI
 // backend. Set NEXT_PUBLIC_API_BASE_URL to point at the API for split hosting.
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? ""
+export const MAX_LIST_PAGES = 100
 
 export type AccessToken = string | (() => string)
 

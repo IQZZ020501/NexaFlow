@@ -12,6 +12,7 @@ import { useLayoutEffect, type WheelEventHandler as ReactWheelEventHandler } fro
 
 import { TopLoadingBar, TopProgress } from "@/components/app/top-progress"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
+import { useNotification } from "@/contexts/notification-context"
 import { OperationNotification } from "@/components/app/operation-notification"
 import {
   DropdownMenu,
@@ -230,6 +231,7 @@ let probeSession: ReturnType<typeof useSession>
 
 function SessionProbe() {
   const session = useSession()
+  const { notification, dismissNotification } = useNotification()
   const { setLanguage } = useLanguage()
   useLayoutEffect(() => {
     probeSession = session
@@ -262,13 +264,13 @@ function SessionProbe() {
       <span data-testid="mcp">{String(session.mustChangePassword)}</span>
       <span data-testid="err">{session.sessionError ?? ""}</span>
       <span data-testid="notif">
-        {session.notification
-          ? `${session.notification.kind}:${session.notification.message}`
+        {notification
+          ? `${notification.kind}:${notification.message}`
           : "none"}
       </span>
       <OperationNotification
-        notification={session.notification}
-        onDismiss={session.dismissNotification}
+        notification={notification}
+        onDismiss={dismissNotification}
       />
       <span data-testid="pw">{String(session.passwordDialogOpen)}</span>
 
@@ -368,7 +370,7 @@ function SessionProbe() {
       <button type="button" onClick={() => setLanguage("en")}>
         language-en
       </button>
-      <button type="button" onClick={() => session.dismissNotification()}>
+      <button type="button" onClick={() => dismissNotification()}>
         dismiss
       </button>
       <button type="button" onClick={() => session.openPasswordDialog()}>
@@ -1078,10 +1080,10 @@ describe("LanguageProvider", () => {
     expect(screen.getByTestId("text").textContent).toBe("Save")
   })
 
-  test("setLanguage persists and updates the document language", () => {
+  test("setLanguage persists and updates the document language", async () => {
     renderPage(<LanguageProbe />)
     fireEvent.click(screen.getByText("to-en"))
-    expect(screen.getByTestId("lang").textContent).toBe("en")
+    await waitFor(() => expect(screen.getByTestId("lang").textContent).toBe("en"))
     expect(screen.getByTestId("text").textContent).toBe("Save")
     expect(localStorage.getItem("nexaflow.language")).toBe("en")
     expect(document.documentElement.lang).toBe("en")
@@ -1090,7 +1092,7 @@ describe("LanguageProvider", () => {
   test("storage events sync the language across tabs", async () => {
     renderPage(<LanguageProbe />)
     fireEvent.click(screen.getByText("to-hant"))
-    expect(screen.getByTestId("text").textContent).toBe("儲存")
+    await waitFor(() => expect(screen.getByTestId("text").textContent).toBe("儲存"))
     window.dispatchEvent(
       new StorageEvent("storage", {
         key: "nexaflow.language",

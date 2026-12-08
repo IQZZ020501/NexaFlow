@@ -24,7 +24,8 @@ import {
   type Workspace,
 } from "@/lib/api/system"
 import { getNewPasswordError } from "@/lib/password"
-import { translate, type TFunction } from "@/i18n"
+import { translate } from "./helpers/translations"
+import {  type TFunction } from "@/i18n"
 import {
   cleanup,
   fireEvent,

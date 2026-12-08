@@ -386,7 +386,7 @@ def legacy_mcp_policy_mode(leaf: McpCatalogLeaf) -> str:
 async def list_mcp_catalog_leaves(
     db: AsyncSession,
     workspace_id: str,
-    mcp_server_id: str,
+    mcp_server_id: str | list[str],
     *,
     available_only: bool = False,
 ) -> list[McpCatalogLeaf]:

@@ -52,7 +52,8 @@ import {
   type Team,
   type Workspace,
 } from "@/lib/api/system"
-import { translate, type TFunction } from "@/i18n"
+import { translate } from "./helpers/translations"
+import {  type TFunction } from "@/i18n"
 import {
   fireEvent,
   jsonResponse,

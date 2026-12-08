@@ -1,5 +1,5 @@
 import { ApiError } from "@/lib/api-client"
-import { en, zhHans, type TFunction, type TranslationKey } from "@/i18n"
+import { zhHans, type TFunction, type TranslationKey } from "@/i18n"
 
 const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Automation is paused; resume it before manual execution.":
@@ -518,7 +518,7 @@ function localizedMessage(
   if (
     message &&
     (/^[^\p{L}]*\p{Script=Han}/u.test(message) ||
-      t("请求失败") === en["请求失败"])
+      t("请求失败") === "Request failed")
   ) {
     return originalMessage
   }

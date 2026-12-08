@@ -29,6 +29,8 @@ async def get_by_token_hash(
     db: AsyncSession,
     token_hash: str,
     now: datetime,
+    *,
+    lock: bool = True,
 ) -> WorkspaceInvitation | None:
     """
     Find an active workspace invitation by its token hash.
@@ -41,13 +43,16 @@ async def get_by_token_hash(
         WorkspaceInvitation | None: The matching active, unexpired invitation, or `None` if no match exists.
     """
     # ponytail: one row lock per link; split generic lookups if signup contention is measured.
-    row = await db.scalar(
+    statement = (
         select(InvitationOrm).where(
             InvitationOrm.token_hash == token_hash,
             InvitationOrm.accepted_at.is_(None),
             InvitationOrm.expires_at > now,
-        ).with_for_update()
+        )
     )
+    if lock:
+        statement = statement.with_for_update()
+    row = await db.scalar(statement)
     return mapping.to_entity(WorkspaceInvitation, row) if row is not None else None
 
 

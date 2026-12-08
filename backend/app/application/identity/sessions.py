@@ -1,5 +1,6 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.audit.services import record_audit_log
 from app.entities.defaults import utc_now
 from app.entities.identity.user import User
 from app.infra.db.repositories.identity import users as user_repository
@@ -42,6 +43,8 @@ async def revoke_user_session(
     db: AsyncSession,
     user_id: str,
     session_id: str,
+    *,
+    actor: User | None = None,
 ) -> None:
     """Revokes a specific refresh session for a user and commits the change.
     
@@ -50,12 +53,19 @@ async def revoke_user_session(
     	session_id (str): The identifier of the session to revoke.
     """
     await user_repository.revoke_refresh_session_by_id(db, session_id, user_id)
+    if actor is not None:
+        record_audit_log(
+            db, actor, "user.session.revoke", "user", user_id, user_id,
+            details={"session_id": session_id},
+        )
     await db.commit()
 
 
 async def revoke_all_user_sessions(
     db: AsyncSession,
     user_id: str,
+    *,
+    actor: User | None = None,
 ) -> None:
     """
     Revoke all refresh sessions belonging to a user.
@@ -64,6 +74,8 @@ async def revoke_all_user_sessions(
         user_id (str): Identifier of the user whose sessions should be revoked.
     """
     await user_repository.delete_refresh_sessions_for_user(db, user_id)
+    if actor is not None:
+        record_audit_log(db, actor, "user.sessions.revoke_all", "user", user_id, user_id)
     await db.commit()
 
 

@@ -20,7 +20,14 @@ from app.domain.knowledge.storage.cleanup import (
 )
 from app.domain.knowledge.tasks.runner import list_recoverable_knowledge_task_ids
 from app.domain.uploads.service import prepare_due_upload_cleanups
+from app.entities.defaults import utc_now
 from app.infra.config.settings import Settings
+from app.infra.db.repositories.email.delivery import (
+    delete_expired_password_reset_tokens,
+)
+from app.infra.db.repositories.identity.enterprise import delete_expired_login_states
+from app.infra.db.repositories.identity.users import delete_expired_refresh_sessions
+from app.infra.db.session import get_session_factory
 from app.infra.observability.errors import log_error
 from app.infra.observability.logger import get_logger
 from app.infra.queue.celery import celery_app
@@ -125,6 +132,15 @@ def _run_automations(settings: Settings) -> None:
     run_task_async(run_automation_maintenance(settings))
 
 
+async def _prune_expired_credentials() -> None:
+    now = utc_now()
+    async with get_session_factory()() as db:
+        await delete_expired_refresh_sessions(db, now)
+        await delete_expired_password_reset_tokens(db, now)
+        await delete_expired_login_states(db, now)
+        await db.commit()
+
+
 FREQUENT_MAINTENANCE_STEPS: tuple[MaintenanceStep, ...] = (
     ("recover_user_memories", _recover_user_memories),
     ("recover_knowledge_tasks", _recover_knowledge_tasks),
@@ -136,6 +152,7 @@ FREQUENT_MAINTENANCE_STEPS: tuple[MaintenanceStep, ...] = (
     ("run_automations", _run_automations),
 )
 MINUTELY_MAINTENANCE_STEPS: tuple[MaintenanceStep, ...] = (
+    ("prune_expired_credentials", lambda _settings: run_task_async(_prune_expired_credentials())),
     ("reclaim_execution_sessions", _reclaim_execution_sessions),
     ("cleanup_expired_artifacts", _cleanup_expired_artifacts),
     ("cleanup_expired_audit_logs", _cleanup_expired_audit_logs),

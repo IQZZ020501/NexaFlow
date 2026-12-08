@@ -1,4 +1,4 @@
-import { listQuery, request, type AccessToken } from "@/lib/api-client"
+import { MAX_LIST_PAGES, listQuery, request, type AccessToken } from "@/lib/api-client"
 import type { User } from "@/lib/api/auth"
 import type { McpOAuthConfiguration } from "@/lib/api/mcp"
 
@@ -145,7 +145,7 @@ export async function listAllTools(token: AccessToken, workspaceId: string) {
   const tools: ToolSummary[] = []
   let offset = 0
 
-  while (true) {
+  for (let pageIndex = 0; pageIndex < MAX_LIST_PAGES; pageIndex++) {
     const page = await listTools(token, workspaceId, {
       limit: TOOL_PAGE_SIZE,
       offset,
@@ -154,6 +154,7 @@ export async function listAllTools(token: AccessToken, workspaceId: string) {
     if (page.length < TOOL_PAGE_SIZE) return tools
     offset += page.length
   }
+  throw new Error("The list exceeds the supported page limit.")
 }
 
 /**
@@ -196,7 +197,7 @@ export async function listAllToolSources(token: AccessToken, workspaceId: string
   const sources: ToolSourceDetail[] = []
   let offset = 0
 
-  while (true) {
+  for (let pageIndex = 0; pageIndex < MAX_LIST_PAGES; pageIndex++) {
     const page = await listToolSources(token, workspaceId, {
       limit: TOOL_PAGE_SIZE,
       offset,
@@ -205,6 +206,7 @@ export async function listAllToolSources(token: AccessToken, workspaceId: string
     if (page.length < TOOL_PAGE_SIZE) return sources
     offset += page.length
   }
+  throw new Error("The list exceeds the supported page limit.")
 }
 
 /**
@@ -315,7 +317,7 @@ export async function listAllToolPermissions(
   const permissions: ToolPermission[] = []
   let offset = 0
 
-  while (true) {
+  for (let pageIndex = 0; pageIndex < MAX_LIST_PAGES; pageIndex++) {
     const page = await listToolPermissions(token, workspaceId, toolId, {
       limit: TOOL_PAGE_SIZE,
       offset,
@@ -324,6 +326,7 @@ export async function listAllToolPermissions(
     if (page.length < TOOL_PAGE_SIZE) return permissions
     offset += page.length
   }
+  throw new Error("The list exceeds the supported page limit.")
 }
 
 /**

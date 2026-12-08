@@ -117,7 +117,12 @@ export function login(username: string, password: string) {
  * @returns The refreshed login credentials
  */
 export function refreshAccessToken(signal?: AbortSignal) {
-  return request<LoginResponse>("/api/v1/auth/refresh", { method: "POST", signal })
+  const refresh = () =>
+    request<LoginResponse>("/api/v1/auth/refresh", { method: "POST", signal })
+  const locks = globalThis.navigator?.locks
+  return locks
+    ? locks.request("nexaflow.auth.refresh", { signal }, refresh)
+    : refresh()
 }
 
 /**

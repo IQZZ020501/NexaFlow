@@ -89,7 +89,8 @@ class _PinnedNetworkBackend(httpcore2.AsyncNetworkBackend):
                 )
             except (httpcore2.ConnectError, httpcore2.ConnectTimeout) as exc:
                 last_error = exc
-        assert last_error is not None
+        if last_error is None:
+            raise httpcore2.ConnectError("MCP destination has no addresses.")
         raise last_error
 
     async def connect_unix_socket(

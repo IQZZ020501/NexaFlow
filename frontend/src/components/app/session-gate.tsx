@@ -4,7 +4,7 @@ import * as React from "react"
 import { useRouter } from "next/navigation"
 
 import { ChangePasswordDialog } from "@/components/auth/change-password-dialog"
-import { OperationNotification } from "@/components/app/operation-notification"
+import { SessionOperationNotification } from "@/components/app/operation-notification"
 import { TopLoadingBar } from "@/components/app/top-progress"
 import { Button } from "@/components/ui/button"
 import {
@@ -39,8 +39,6 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
     notify,
     closePasswordDialog,
     passwordChanged,
-    notification,
-    dismissNotification,
   } = useSession()
   const token = isAuthenticated ? getToken : null
 
@@ -85,7 +83,7 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
             </CardFooter>
           </Card>
         </main>
-        <OperationNotification notification={notification} onDismiss={dismissNotification} />
+        <SessionOperationNotification />
       </>
     )
   }
@@ -93,7 +91,7 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
   return (
     <>
       {children}
-      <OperationNotification notification={notification} onDismiss={dismissNotification} />
+      <SessionOperationNotification />
       <ChangePasswordDialog
         open={mustChangePassword || passwordDialogOpen}
         token={token}

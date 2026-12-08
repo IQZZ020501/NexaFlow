@@ -35,7 +35,7 @@ import type {
 } from "@/lib/api/knowledge"
 import type { RegisteredModel } from "@/lib/api/llm"
 import type { WorkspaceMember } from "@/lib/api/system"
-import { translate } from "@/i18n"
+import { translate } from "./helpers/translations"
 import { mockNextNavigation, mockUseSession, renderPage } from "./helpers/dom"
 
 mockUseSession()
@@ -595,7 +595,7 @@ describe("MarkdownContent", () => {
     expect(closeButton.querySelector("svg")).toBeTruthy()
     fireEvent.click(closeButton)
     expect(screen.queryByRole("dialog")).toBeNull()
-    expect(screen.getAllByRole("img", { name: "外部图片" })).toHaveLength(1)
+    expect(screen.queryByRole("img", { name: "外部图片" })).toBeNull()
   })
 
   test("renders GFM tables", () => {
@@ -809,7 +809,7 @@ describe("MarkdownContent", () => {
     }
   })
 
-  test("renders external images and placeholders for embedded or missing ones", () => {
+  test("uses placeholders for external, embedded, or missing images", () => {
     renderPage(
       <MarkdownContent
         content={[
@@ -819,11 +819,11 @@ describe("MarkdownContent", () => {
         ].join("\n")}
       />
     )
-    const external = screen.getByRole("img", {
+    const external = screen.queryByRole("img", {
       name: "external",
-    }) as HTMLImageElement
-    expect(external.src).toContain("example.com/x.png")
-    expect(screen.getAllByText("图片").length).toBe(2)
+    })
+    expect(external).toBeNull()
+    expect(screen.getAllByText("图片").length).toBe(3)
   })
 })
 

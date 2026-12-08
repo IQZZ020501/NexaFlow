@@ -1,5 +1,7 @@
 "use client"
 
+import { ConversationTurnWindow } from "./conversation-turn-window"
+
 import type { AccessToken } from "@/lib/api-client"
 import { InlineToolApproval } from "@/components/agents/inline-tool-approval"
 import { AgentToolCallRow } from "@/components/agents/agent-tool-call-row"
@@ -1561,6 +1563,7 @@ export function AgentDetailWorkspace({
 
                     <div
                       ref={previewScrollRef}
+                      data-conversation-scroll
                       className="relative min-h-0 flex-1 overflow-y-auto bg-muted/20"
                     >
                       <div
@@ -1589,8 +1592,11 @@ export function AgentDetailWorkspace({
                         ) : (
                           <div className="space-y-8">
                             {visibleRuns.map((run, index) => (
-                              <RunExchange
+                              <ConversationTurnWindow
                                 key={run.id}
+                                enabled={visibleRuns.length > 40 && index < visibleRuns.length - 2 && run.status === "succeeded"}
+                              >
+                              <RunExchange
                                 run={run}
                                 toolCalls={
                                   toolCallsByRun[run.id] ?? EMPTY_TOOL_CALLS
@@ -1621,6 +1627,7 @@ export function AgentDetailWorkspace({
                                 feedbackPendingRunId={feedbackPendingRunId}
                                 t={t}
                               />
+                              </ConversationTurnWindow>
                             ))}
                           </div>
                         )}

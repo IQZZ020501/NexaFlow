@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { useState } from "react"
 import { WorkflowCapabilityPicker } from "@/components/workflows/workflow-capability-picker"
-import { translate } from "@/i18n"
+import { translate } from "./helpers/translations"
 import type { AgentSkill, AgentSkillRef } from "@/lib/api/agent-skills"
 import type { ToolDetail, ToolRef } from "@/lib/api/tools"
 import { cleanup, fireEvent, renderPage, screen, within } from "./helpers/dom"

@@ -4,6 +4,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.platform.models import RefreshSession as RefreshSessionOrm
+from app.domain.platform.models import RotatedRefreshToken as RotatedRefreshTokenOrm
 from app.domain.platform.models import Team as TeamOrm
 from app.domain.platform.models import TeamMembership as TeamMembershipOrm
 from app.domain.platform.models import User as UserOrm
@@ -87,6 +88,8 @@ async def get_active_refresh_session(
     db: AsyncSession,
     token_hash: str,
     now: datetime,
+    *,
+    lock: bool = False,
 ) -> RefreshSession | None:
     """
     Finds an active refresh session matching a token hash.
@@ -98,7 +101,7 @@ async def get_active_refresh_session(
     Returns:
     	RefreshSession | None: The matching active session, or `None` if no eligible session exists.
     """
-    row = await db.scalar(
+    statement = (
         select(RefreshSessionOrm)
         .join(UserOrm, RefreshSessionOrm.user_id == UserOrm.id)
         .where(
@@ -108,6 +111,9 @@ async def get_active_refresh_session(
             UserOrm.is_active.is_(True),
         )
     )
+    if lock:
+        statement = statement.with_for_update(of=RefreshSessionOrm)
+    row = await db.scalar(statement)
     return mapping.to_entity(RefreshSession, row) if row is not None else None
 
 
@@ -121,7 +127,12 @@ async def get_active_refresh_session_with_user(
             select(RefreshSessionOrm, UserOrm)
             .join(UserOrm, RefreshSessionOrm.user_id == UserOrm.id)
             .where(
-                RefreshSessionOrm.token_hash == token_hash,
+                or_(
+                    RefreshSessionOrm.token_hash == token_hash,
+                    RefreshSessionOrm.id == select(RotatedRefreshTokenOrm.session_id)
+                    .where(RotatedRefreshTokenOrm.token_hash == token_hash)
+                    .scalar_subquery(),
+                ),
                 RefreshSessionOrm.expires_at > now,
                 RefreshSessionOrm.revoked_at.is_(None),
                 UserOrm.is_active.is_(True),
@@ -133,9 +144,41 @@ async def get_active_refresh_session_with_user(
     return mapping.to_entity(RefreshSession, row[0]), mapping.to_entity(User, row[1])
 
 
+async def remember_rotated_refresh_token(
+    db: AsyncSession, session: RefreshSession
+) -> None:
+    db.add(RotatedRefreshTokenOrm(
+        token_hash=session.token_hash, session_id=session.id
+    ))
+
+
+async def revoke_refresh_session_for_reused_token(
+    db: AsyncSession, token_hash: str, now: datetime
+) -> tuple[str, str] | None:
+    result = await db.execute(
+        update(RefreshSessionOrm)
+        .where(
+            RefreshSessionOrm.id == select(RotatedRefreshTokenOrm.session_id)
+            .where(RotatedRefreshTokenOrm.token_hash == token_hash)
+            .scalar_subquery(),
+            RefreshSessionOrm.revoked_at.is_(None),
+            RefreshSessionOrm.expires_at > now,
+        )
+        .values(revoked_at=now)
+        .returning(RefreshSessionOrm.id, RefreshSessionOrm.user_id)
+    )
+    row = result.first()
+    return (row.id, row.user_id) if row else None
+
+
 async def delete_expired_refresh_sessions(db: AsyncSession, now: datetime) -> None:
     await db.execute(
-        delete(RefreshSessionOrm).where(RefreshSessionOrm.expires_at <= now)
+        delete(RefreshSessionOrm).where(
+            RefreshSessionOrm.id.in_(
+                select(RefreshSessionOrm.id).where(RefreshSessionOrm.expires_at <= now)
+                .order_by(RefreshSessionOrm.expires_at).limit(500)
+            )
+        )
     )
 
 

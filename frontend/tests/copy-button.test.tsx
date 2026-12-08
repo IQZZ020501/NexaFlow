@@ -9,7 +9,8 @@ import {
 } from "@testing-library/react"
 
 import { CopyButton } from "@/components/ui/copy-button"
-import { translate, type TFunction } from "@/i18n"
+import { translate } from "./helpers/translations"
+import {  type TFunction } from "@/i18n"
 
 import { renderPage } from "./helpers/dom"
 

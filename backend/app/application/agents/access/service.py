@@ -942,7 +942,7 @@ async def get_external_agent_run(
         HTTPException: If the run does not exist or does not match the agent, access source, or consumer.
     """
     await get_published_agent_context(db, agent_id)
-    run = await agent_repository.get_agent_run_by_id(db, run_id)
+    run = await agent_repository.get_agent_run_by_id(db, run_id, include_events=True)
     if (
         run is None
         or run.agent_id != agent_id
@@ -975,8 +975,9 @@ async def cancel_external_agent_run(
     await db.commit()
     from app.application.runs.lifecycle import close_cancelled_execution_sessions
     await close_cancelled_execution_sessions(db)
-    current = await agent_repository.get_agent_run_by_id(db, run.id)
-    assert current is not None
+    current = await agent_repository.get_agent_run_by_id(db, run.id, include_events=True)
+    if current is None:
+        raise HTTPException(404, "Agent run not found.")
     return external_run_to_response(current)
 
 

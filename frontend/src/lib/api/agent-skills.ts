@@ -1,4 +1,4 @@
-import { listQuery, request, type AccessToken } from "@/lib/api-client"
+import { MAX_LIST_PAGES, listQuery, request, type AccessToken } from "@/lib/api-client"
 import type { ToolRef } from "@/lib/api/tools"
 
 export type AgentSkillDefinition = {
@@ -140,7 +140,7 @@ export async function listAllAgentSkills(token: AccessToken, workspaceId: string
   const skills: AgentSkill[] = []
   let offset = 0
   const pageSize = 200
-  while (true) {
+  for (let pageIndex = 0; pageIndex < MAX_LIST_PAGES; pageIndex++) {
     const page = await listAgentSkills(token, workspaceId, {
       limit: pageSize,
       offset,
@@ -149,4 +149,5 @@ export async function listAllAgentSkills(token: AccessToken, workspaceId: string
     if (page.length < pageSize) return skills
     offset += page.length
   }
+  throw new Error("The list exceeds the supported page limit.")
 }

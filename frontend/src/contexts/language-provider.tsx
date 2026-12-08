@@ -6,7 +6,10 @@ import {
   DEFAULT_LANGUAGE,
   LANGUAGE_STORAGE_KEY,
   isLanguage,
+  loadDictionary,
   translate,
+  zhHans,
+  type Dictionary,
   type Language,
   type TFunction,
 } from "@/i18n"
@@ -40,22 +43,37 @@ export function LanguageProvider({
   defaultLanguage = DEFAULT_LANGUAGE,
   storageKey = LANGUAGE_STORAGE_KEY,
 }: LanguageProviderProps) {
-  const [language, setLanguageState] = React.useState<Language>(defaultLanguage)
+  const [{ language, dictionary }, setLocale] = React.useState<{
+    language: Language
+    dictionary: Dictionary
+  }>({ language: DEFAULT_LANGUAGE, dictionary: zhHans })
+  const request = React.useRef(0)
+  const cancelSelection = React.useCallback(() => {
+    ++request.current
+  }, [])
+
+  const selectLanguage = React.useCallback((language: Language) => {
+    const id = ++request.current
+    void loadDictionary(language).then(
+      (dictionary) => {
+        if (request.current === id) setLocale({ language, dictionary })
+      },
+      () => undefined,
+    )
+  }, [])
 
   React.useEffect(() => {
     const storedLanguage = localStorage.getItem(storageKey)
-    if (isLanguage(storedLanguage)) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setLanguageState(storedLanguage)
-    }
-  }, [storageKey, defaultLanguage])
+    selectLanguage(isLanguage(storedLanguage) ? storedLanguage : defaultLanguage)
+    return cancelSelection
+  }, [storageKey, defaultLanguage, selectLanguage, cancelSelection])
 
   const setLanguage = React.useCallback(
     (nextLanguage: Language) => {
       localStorage.setItem(storageKey, nextLanguage)
-      setLanguageState(nextLanguage)
+      selectLanguage(nextLanguage)
     },
-    [storageKey]
+    [selectLanguage, storageKey]
   )
 
   React.useEffect(() => {
@@ -68,7 +86,7 @@ export function LanguageProvider({
         return
       }
 
-      setLanguageState(
+      selectLanguage(
         isLanguage(event.newValue) ? event.newValue : defaultLanguage
       )
     }
@@ -78,11 +96,11 @@ export function LanguageProvider({
     return () => {
       window.removeEventListener("storage", handleStorageChange)
     }
-  }, [defaultLanguage, storageKey])
+  }, [defaultLanguage, selectLanguage, storageKey])
 
   const t = React.useCallback<TFunction>(
-    (key, values) => translate(language, key, values),
-    [language]
+    (key, values) => translate(dictionary, key, values),
+    [dictionary]
   )
 
   const value = React.useMemo(

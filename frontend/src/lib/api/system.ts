@@ -1,4 +1,4 @@
-import { request, requestPage, type AccessToken } from "@/lib/api-client"
+import { MAX_LIST_PAGES, request, requestPage, type AccessToken } from "@/lib/api-client"
 import type {
   User,
   UserPasswordResetResponse,
@@ -454,7 +454,7 @@ export async function listAllWorkspaceMembers(
   const members: WorkspaceMember[] = []
   let offset = 0
 
-  while (true) {
+  for (let pageIndex = 0; pageIndex < MAX_LIST_PAGES; pageIndex++) {
     const page = await listWorkspaceMembers(
       token,
       workspaceId,
@@ -465,6 +465,7 @@ export async function listAllWorkspaceMembers(
     if (page.length < WORKSPACE_MEMBER_PAGE_SIZE) return members
     offset += page.length
   }
+  throw new Error("The list exceeds the supported page limit.")
 }
 
 /**
@@ -757,7 +758,7 @@ export async function listAllAuditLogs(
 ) {
   const items: AuditLog[] = []
   let offset = 0
-  while (true) {
+  for (let pageIndex = 0; pageIndex < MAX_LIST_PAGES; pageIndex++) {
     const page = await listAuditLogsPage(token, {
       ...filters,
       limit: 200,
@@ -769,6 +770,7 @@ export async function listAllAuditLogs(
     }
     offset += page.items.length
   }
+  throw new Error("The list exceeds the supported page limit.")
 }
 
 export function listWorkspaceAuditLogsPage(token: AccessToken, workspaceId: string, filters: AuditFilters = {}) {
@@ -791,7 +793,7 @@ export async function listAllWorkspaceAuditLogs(
 ) {
   const items: AuditLog[] = []
   let offset = 0
-  while (true) {
+  for (let pageIndex = 0; pageIndex < MAX_LIST_PAGES; pageIndex++) {
     const page = await listWorkspaceAuditLogsPage(
       token,
       workspaceId,
@@ -803,6 +805,7 @@ export async function listAllWorkspaceAuditLogs(
     }
     offset += page.items.length
   }
+  throw new Error("The list exceeds the supported page limit.")
 }
 
 export function listSystemLogsPage(token: AccessToken, filters: AuditFilters & {
@@ -829,7 +832,7 @@ export async function listAllSystemLogs(
 ) {
   const items: SystemLog[] = []
   let offset = 0
-  while (true) {
+  for (let pageIndex = 0; pageIndex < MAX_LIST_PAGES; pageIndex++) {
     const page = await listSystemLogsPage(token, {
       ...filters,
       limit: 200,
@@ -841,6 +844,7 @@ export async function listAllSystemLogs(
     }
     offset += page.items.length
   }
+  throw new Error("The list exceeds the supported page limit.")
 }
 
 /**

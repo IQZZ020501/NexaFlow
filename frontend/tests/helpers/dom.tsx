@@ -68,8 +68,6 @@ export function makeSession(overrides: Record<string, unknown> = {}) {
     passwordDialogOpen: false,
     login: () => undefined,
     logout: () => undefined,
-    notification: null,
-    dismissNotification: () => undefined,
     notify: () => undefined,
     openPasswordDialog: () => undefined,
     closePasswordDialog: () => undefined,

@@ -39,7 +39,6 @@ from app.infra.security.agent_rate_limit import (
 from app.infra.security.auth import (
     create_access_token,
     create_refresh_token,
-    hash_password,
     hash_password_async,
     hash_refresh_token,
     verify_password_async,
@@ -59,7 +58,8 @@ from app.schemas.identity.contracts import (
 
 logger = get_logger(__name__)
 DEFAULT_INITIAL_PASSWORD = "NexaFlow@123.."
-_DUMMY_PASSWORD_HASH = hash_password("NexaFlow-Dummy-Timing-Check-1!")
+# Valid Argon2id hash with the same parameters used for real accounts.
+_DUMMY_PASSWORD_HASH = "$argon2id$v=19$m=65536,t=3,p=4$TkYtZHVtbXktc2FsdC0xIQ$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 def access_token_response(
     user: User, settings: Settings, refresh_token: str
@@ -93,7 +93,6 @@ async def issue_refresh_session(
     	str: The plaintext refresh token.
     """
     now = utc_now()
-    await user_repository.delete_expired_refresh_sessions(db, now)
     token = create_refresh_token()
     await user_repository.create_refresh_session(
         db,
@@ -571,7 +570,7 @@ async def refresh_access_token(
     db: AsyncSession,
     refresh_token: str,
     settings: Settings,
-) -> TokenResponse:
+) -> tuple[TokenResponse, str]:
     """
     Issue a new access token for a valid refresh token and active user.
     
@@ -580,17 +579,29 @@ async def refresh_access_token(
         settings (Settings): Application settings used to configure the access token.
     
     Returns:
-        TokenResponse: Access token response for the authenticated user.
+        Access token response and the new refresh token.
     
     Raises:
         HTTPException: With status 401 when the refresh token is invalid or the user is inactive.
     """
-    session = await user_repository.get_active_refresh_session(
-        db,
-        hash_refresh_token(refresh_token),
-        utc_now(),
-    )
+    now = utc_now()
+    token_hash = hash_refresh_token(refresh_token)
+    session = await user_repository.get_active_refresh_session(db, token_hash, now, lock=True)
     if session is None:
+        reused = await user_repository.revoke_refresh_session_for_reused_token(
+            db, token_hash, now
+        )
+        if reused:
+            session_id, user_id = reused
+            record_system_log(
+                db,
+                level="warning",
+                event="auth.refresh_token_reused",
+                message="A rotated refresh token was reused. Its session was revoked.",
+                user_id=user_id,
+                details={"session_id": session_id},
+            )
+            await db.commit()
         log_event(logger, logging.WARNING, "Refresh token rejected.", reason="invalid_token")
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid refresh token.")
 
@@ -604,7 +615,10 @@ async def refresh_access_token(
             user_id=session.user_id,
         )
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid refresh token.")
-    session.last_used_at = utc_now()
+    await user_repository.remember_rotated_refresh_token(db, session)
+    replacement = create_refresh_token()
+    session.token_hash = hash_refresh_token(replacement)
+    session.last_used_at = now
     await user_repository.save_refresh_session(db, session)
     await db.commit()
     log_event(
@@ -614,7 +628,7 @@ async def refresh_access_token(
         user_id=user.id,
         username=user.username,
     )
-    return access_token_response(user, settings, refresh_token)
+    return access_token_response(user, settings, replacement), replacement
 
 
 async def revoke_refresh_token(db: AsyncSession, refresh_token: str | None) -> None:

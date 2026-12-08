@@ -18,6 +18,7 @@ from redis.exceptions import RedisError
 
 from app.infra.config.settings import Settings
 from app.infra.observability.logger import log_event
+from app.infra.redis_pool import pooled_redis
 from app.ports.execution import ExecutionBusy, ExecutionNotStarted
 
 logger = logging.getLogger(__name__)
@@ -124,12 +125,7 @@ class SandboxCapacity:
         )
 
     def _redis(self) -> Redis:
-        return Redis.from_url(
-            self.broker_url,
-            decode_responses=True,
-            socket_connect_timeout=1,
-            socket_timeout=1,
-        )
+        return pooled_redis(self.broker_url)
 
     def _tracking_enabled(self, scope: CapacityScope) -> bool:
         """A host limit turns capacity accounting on for the deployment.

@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import OrderedDict
 from functools import cache
+from threading import Lock
 from typing import TYPE_CHECKING, Any, cast
 
 from qdrant_client import QdrantClient, models
 from qdrant_client.http.exceptions import UnexpectedResponse
+from qdrant_client.local.qdrant_local import QdrantLocal
 
 if TYPE_CHECKING:
     from app.domain.models.registered import RegisteredModel
@@ -22,6 +25,15 @@ from app.ports.vector_store import (
 logger = get_logger(__name__)
 
 QDRANT_UPLOAD_BATCH_SIZE = 64
+_COLLECTION_CACHE_SECONDS = 60
+_COLLECTION_CACHE_LIMIT = 512
+_collection_cache: OrderedDict[tuple[QdrantClient, str], tuple[float, int]] = OrderedDict()
+_collection_cache_lock = Lock()
+
+
+def _forget_collection(client: QdrantClient, collection_name: str) -> None:
+    with _collection_cache_lock:
+        _collection_cache.pop((client, collection_name), None)
 
 
 def vector_collection_name(knowledge_base_id: str) -> str:
@@ -64,6 +76,31 @@ def _ensure_collection(
     collection_name: str,
     vector_size: int,
 ) -> None:
+    key = (client, collection_name)
+    with _collection_cache_lock:
+        cached = _collection_cache.get(key)
+        if cached and cached[0] > time.monotonic() and cached[1] == vector_size:
+            _collection_cache.move_to_end(key)
+            return
+    _configure_collection(client, collection_name, vector_size)
+    with _collection_cache_lock:
+        _collection_cache[key] = (time.monotonic() + _COLLECTION_CACHE_SECONDS, vector_size)
+        _collection_cache.move_to_end(key)
+        if len(_collection_cache) > _COLLECTION_CACHE_LIMIT:
+            _collection_cache.popitem(last=False)
+
+
+def _ensure_document_index(client, collection_name, payload_schema) -> None:
+    if "document_id" not in payload_schema:
+        # In-memory Qdrant does not support payload indexes.
+        if isinstance(getattr(client, "_client", None), QdrantLocal):
+            return
+        client.create_payload_index(
+            collection_name, "document_id", models.PayloadSchemaType.KEYWORD, wait=True
+        )
+
+
+def _configure_collection(client: QdrantClient, collection_name: str, vector_size: int) -> None:
     collection_created_concurrently = False
     if not client.collection_exists(collection_name):
         try:
@@ -93,6 +130,7 @@ def _ensure_collection(
             collection_created_concurrently = True
         else:
             if created:
+                _ensure_document_index(client, collection_name, {})
                 log_event(
                     logger,
                     logging.INFO,
@@ -105,7 +143,8 @@ def _ensure_collection(
     vectors_config: models.VectorParams | dict[str, models.VectorParams] | None = None
     for attempt in range(3):
         try:
-            vectors_config = client.get_collection(collection_name).config.params.vectors
+            info = client.get_collection(collection_name)
+            vectors_config = info.config.params.vectors
             break
         except UnexpectedResponse as exc:
             if (
@@ -130,11 +169,14 @@ def _ensure_collection(
         raise ValueError(
             f"Qdrant collection {collection_name!r} uses a different vector size."
         )
+    if hasattr(info, "payload_schema"):
+        _ensure_document_index(client, collection_name, info.payload_schema)
 
 
 def delete_vector_collection(settings: Settings, knowledge_base_id: str) -> None:
     client = _client(settings)
     collection_name = vector_collection_name(knowledge_base_id)
+    _forget_collection(client, collection_name)
     if client.collection_exists(collection_name):
         client.delete_collection(collection_name)
         log_event(
@@ -241,6 +283,7 @@ def upsert_vectors(
             wait=True,
         )
     except Exception as exc:
+        _forget_collection(client, collection_name)
         log_error(
             logger,
             "Qdrant vector upsert failed.",
@@ -318,6 +361,7 @@ def query_vectors(
         ).points
     except UnexpectedResponse as exc:
         if exc.status_code == 404:
+            _forget_collection(client, collection_name)
             return []
         log_error(
             logger,

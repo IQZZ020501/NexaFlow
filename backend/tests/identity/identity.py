@@ -362,6 +362,15 @@ def main() -> None:
         refreshed = client.post("/api/v1/auth/refresh")
         assert refreshed.status_code == 200, refreshed.text
         assert refreshed.json()["expires_in"] == 24 * 60 * 60
+        rotated = client.cookies.get(REFRESH_TOKEN_COOKIE)
+        assert rotated and rotated != refresh_token
+        assert asyncio.run(get_refresh_session(refresh_token)) is None
+        assert asyncio.run(get_refresh_session(rotated)) is not None
+        assert client.post(
+            "/api/v1/auth/refresh",
+            headers={"cookie": f"{REFRESH_TOKEN_COOKIE}={refresh_token}"},
+        ).status_code == 401
+        assert asyncio.run(get_refresh_session(rotated)) is None
 
         logged_out = client.post("/api/v1/auth/logout")
         assert logged_out.status_code == 204, logged_out.text

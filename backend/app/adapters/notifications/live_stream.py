@@ -16,6 +16,7 @@ from app.ports.notifications import NotificationLiveEntry
 
 if TYPE_CHECKING:
     from app.infra.config.settings import Settings
+from app.infra.redis_pool import pooled_redis
 
 NOTIFICATION_LIVE_MAXLEN = 500
 NOTIFICATION_LIVE_TTL_SECONDS = int(timedelta(days=7).total_seconds())
@@ -29,12 +30,7 @@ def user_notification_stream_key(user_id: str) -> str:
 
 
 def _redis_client(settings: Settings) -> Redis:
-    return Redis.from_url(
-        settings.celery_broker_url,
-        decode_responses=True,
-        socket_connect_timeout=1,
-        socket_timeout=NOTIFICATION_LIVE_BLOCK_MS / 1000 + 1,
-    )
+    return pooled_redis(settings.celery_broker_url, timeout=NOTIFICATION_LIVE_BLOCK_MS / 1000 + 1)
 
 
 def _encode_event(event: dict[str, object]) -> dict[str, str]:

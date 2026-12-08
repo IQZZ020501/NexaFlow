@@ -4,6 +4,7 @@ import {
   requestBlob,
   requestText,
   type AccessToken,
+  MAX_LIST_PAGES,
 } from "@/lib/api-client"
 import type { User } from "@/lib/api/auth"
 
@@ -695,7 +696,7 @@ export async function listKnowledgeDocumentChunks(
 ) {
   const chunks: KnowledgeDocumentChunk[] = []
   const limit = 200
-  while (true) {
+  for (let pageIndex = 0; pageIndex < MAX_LIST_PAGES; pageIndex++) {
     const page = await request<KnowledgeDocumentChunk[]>(
       `/api/v1/workspaces/${workspaceId}/knowledge-bases/${knowledgeBaseId}/documents/${documentId}/chunks?limit=${limit}&offset=${chunks.length}`,
       { token }
@@ -705,6 +706,7 @@ export async function listKnowledgeDocumentChunks(
       return chunks
     }
   }
+  throw new Error("The list exceeds the supported page limit.")
 }
 
 /**

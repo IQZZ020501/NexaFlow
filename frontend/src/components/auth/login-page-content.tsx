@@ -4,7 +4,7 @@ import * as React from "react"
 import { useRouter } from "next/navigation"
 
 import { LoginScreen } from "@/components/auth/login-screen"
-import { OperationNotification } from "@/components/app/operation-notification"
+import { SessionOperationNotification } from "@/components/app/operation-notification"
 import { useLanguage } from "@/contexts/language-provider"
 import { useSession } from "@/contexts/session-context"
 import {
@@ -36,8 +36,6 @@ export function LoginPageContent({
     isSessionRestored,
     login,
     notify,
-    notification,
-    dismissNotification,
   } = useSession()
   const destination = safeAuthDestination(next)
   const [enterpriseConnections, setEnterpriseConnections] = React.useState<
@@ -88,7 +86,7 @@ export function LoginPageContent({
         enterpriseConnections={enterpriseConnections}
         next={next ? destination : undefined}
       />
-      <OperationNotification notification={notification} onDismiss={dismissNotification} />
+      <SessionOperationNotification />
     </>
   )
 }

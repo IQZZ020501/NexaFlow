@@ -1,6 +1,6 @@
 import { agentUploadForm } from "@/lib/agent-upload"
 import { requestRun } from "@/lib/api/run-request"
-import { fetchApi, listQuery, request, type AccessToken } from "@/lib/api-client"
+import { MAX_LIST_PAGES, fetchApi, listQuery, request, type AccessToken } from "@/lib/api-client"
 import { observeNdjsonStream } from "@/lib/api/run-stream"
 import type { User } from "@/lib/api/auth"
 import type { ToolRef } from "@/lib/api/tools"
@@ -366,7 +366,7 @@ export async function listAllAgents(token: AccessToken, workspaceId: string) {
   const agents: Agent[] = []
   let offset = 0
 
-  while (true) {
+  for (let pageIndex = 0; pageIndex < MAX_LIST_PAGES; pageIndex++) {
     const page = await listAgents(token, workspaceId, {
       limit: AGENT_SELECTION_PAGE_SIZE,
       offset,
@@ -375,6 +375,7 @@ export async function listAllAgents(token: AccessToken, workspaceId: string) {
     if (page.length < AGENT_SELECTION_PAGE_SIZE) return agents
     offset += page.length
   }
+  throw new Error("The list exceeds the supported page limit.")
 }
 
 export function getAgent(token: AccessToken, workspaceId: string, agentId: string) {
