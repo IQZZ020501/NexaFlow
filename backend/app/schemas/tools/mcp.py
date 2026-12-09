@@ -24,7 +24,6 @@ class McpServerResponse(BaseModel):
     transport: Literal["streamable_http", "sse", "stdio"]
     auth_mode: Literal["bearer", "oauth"] = "bearer"
     url: str | None
-    stdio_command: str | None
     tools: list[McpToolResponse]
     status: str
     has_bearer_token: bool
@@ -35,43 +34,21 @@ class McpServerResponse(BaseModel):
     updated_at: AppDateTime
 
 
-class McpStdioConfigRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    command: str = Field(min_length=1, max_length=1000)
-    args: list[str] = Field(default_factory=list, max_length=64)
-    cwd: str | None = Field(default=None, max_length=1000)
-    env: dict[str, str] = Field(default_factory=dict, max_length=32)
-    egress_domains: list[str] = Field(default_factory=list, max_length=32)
-
-
 class McpServerCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=120)
-    transport: Literal["streamable_http", "sse", "stdio"] = "streamable_http"
+    transport: Literal["streamable_http", "sse"] = "streamable_http"
     url: str | None = Field(default=None, max_length=2000)
-    stdio_config: McpStdioConfigRequest | None = None
     bearer_token: str | None = Field(default=None, max_length=8000)
     oauth: McpOAuthConfiguration | None = None
 
     @model_validator(mode="after")
     def validate_transport_fields(self) -> "McpServerCreateRequest":
-        if self.oauth is not None and (
-            self.transport == "stdio" or self.bearer_token is not None
-        ):
+        if self.oauth is not None and self.bearer_token is not None:
             raise ValueError("OAuth requires an HTTP transport without a bearer token.")
-        if self.transport == "stdio":
-            if (
-                self.stdio_config is None
-                or self.url is not None
-                or self.bearer_token is not None
-            ):
-                raise ValueError("stdio requires only a stdio configuration.")
-        elif not self.url or self.stdio_config is not None:
-            raise ValueError(
-                "HTTP MCP transports require a URL and no stdio configuration."
-            )
+        if not self.url:
+            raise ValueError("HTTP MCP transports require a URL.")
         return self
 
 

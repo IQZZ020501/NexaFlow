@@ -41,7 +41,7 @@ admin/{users,audit,governance,smtp,system_logs}/routes.py
 
 - `backend/app/domain/tools/models.py` — ORM：ToolSource、Tool、ToolDraft、ToolVersion、ToolPolicy、ApplicationToolBinding、ToolInvocation、McpServer
 - `backend/app/domain/tools/catalog/service.py` — builtin/MCP 目录与内置 Skill 指南构造（`ensure_workspace_system_catalog`）、stable catalog id、定义 hash、MCP function 命名与目录条目模型
-- `backend/app/domain/tools/mcp/service.py` — MCP Source 生命周期：传输配置解析（bearer/stdio）、server 连接与发现对账、legacy MCP 策略模式兼容
+- `backend/app/domain/tools/mcp/service.py` — MCP Source 生命周期：HTTP/SSE 传输配置与 Bearer 解析、server 连接与发现对账、legacy MCP 策略模式兼容（本地 stdio 已退役且所有启用/刷新/执行入口失败关闭）
 - `backend/app/domain/tools/access/permissions.py` — 创建者及显式 `view`/`use` 授权计算（管理员治理仅适用于系统 builtin）（`ToolAuthorization`、`evaluate_tool_authorization`）与 view/use/manage 断言、权限值校验
 - `backend/app/domain/tools/access/bindings.py` — Agent/Workflow 固定 Tool/Version 绑定快照构建（binder 身份保持）
 - `backend/app/domain/tools/runtime.py` — ToolSnapshot 序列化与载荷还原、参数 schema 校验/归一化、参数 hash、effect/approval 与运行终态约束
@@ -121,7 +121,7 @@ admin/{users,audit,governance,smtp,system_logs}/routes.py
 - 永久删除用户保留已创作内容、运行与工具调用历史、不可变快照：历史作者 id 按不透明字符串保存，不通过 users 外键阻止删除。账号自身的数据由 `application/identity/service.py::delete_user_permanently` 显式清理，包括刷新会话、工作区/团队成员、上传、用户创建的 MCP Server 和其授权的 Agent Skill / Application Tool 绑定；临时上传先写持久清理意图。Python Tool 已退役，不会在删除创建者后转为公共工具。
 - 敏感写操作（创建/修改/删除）一律 `record_audit_log`。
 - Tool 默认 owner 私有：创建者负责配置管理，获授权者按 `view/use` 查看或使用，不能管理配置或转授权；builtin 工具属工作区公共资源（所有成员可用、管理员可治理）。自建 MCP 服务器及其工具策略由创建者管理，管理员无隐式管理权。`view` 提供目录/详情读取（凭据类字段无条件脱敏，不因权限等级多返回），`use` 还允许绑定到自己的 Agent/Workflow；撤销、Source/Tool 禁用、成员失效和策略漂移在 dispatch 前重新校验。
-- 普通成员可创建公网 HTTP/SSE MCP Source；stdio 和私网地址只允许工作空间管理员。Bearer token、stdio 参数/工作目录/环境值及 egress 域名加密保存且不返回明文；stdio discovery/call 只在独立 OpenSandbox 执行，不具备业务后端进程或宿主目录访问能力。域名请求必须属于部署 allowlist，stdio 配置不能放行私网/metadata。
+- 普通成员可创建公网 HTTP/SSE MCP Source；私网地址只允许工作空间管理员。Bearer token 加密保存且不返回明文；域名与重定向按部署网络策略校验。本地 stdio MCP 已移除，历史数据仅保留列表展示与删除。
 - Agent、Workflow 与 Tool 测试都固定 Tool/Version 快照并写 `tool_invocations`；builtin/MCP（含内置图片生成、bash 和 Skill 脚本）只在 `app/application/tools/runtime/adapters/` 内分流（工厂 `build_tool_adapter`）。
 
 ## 相关测试
@@ -139,5 +139,5 @@ admin/{users,audit,governance,smtp,system_logs}/routes.py
 - `tests.platform.unit` — 平台域单元测试片段
 - `tests.tools.tools` — 统一 Tool 目录/持久化/迁移回归：目录契约、租户隔离关系、授权与网络策略迁移、版本不可变
 - `tests.tools.unit` — 工具域单元测试片段
-- `tests.infra.mcp_transports` — Streamable HTTP/SSE/stdio 传输、凭据隐藏、网络边界与 discovery 行为
+- `tests.infra.mcp_transports` — Streamable HTTP/SSE 传输、凭据隐藏、不支持传输拒绝、Run 会话复用与取消行为
 - `tests.infra.infra_unit_coverage` — 基础设施覆盖聚合：本模块的平台/团队/工具/MCP/身份仓储与领域行为（`tests.infra.unit`、`tests.infra.architecture`、`tests.infra.logger` 为同包的其他片段）

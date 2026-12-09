@@ -3985,7 +3985,6 @@ def main() -> None:
     original_run_agent = agent_executor.run_agent
     query_calls: list[tuple[str, str]] = []
     mcp_calls: list[tuple[str, str, dict, str | None]] = []
-    stdio_configs: list[dict[str, object]] = []
     mcp_transport_failure = False
 
     async def fake_query_knowledge_base(
@@ -4041,27 +4040,15 @@ def main() -> None:
         connection,
         _settings,
     ) -> McpDiscovery:
-        if connection.transport == "stdio":
-            assert connection.url is None
-            assert connection.bearer_token is None
-            assert connection.stdio_config is not None
-            stdio_configs.append(
-                {
-                    "command": connection.stdio_config.command,
-                    "args": connection.stdio_config.args,
-                    "env": dict(connection.stdio_config.env),
-                }
+        if (
+            connection.network_policy == "public_only"
+            and connection.url is not None
+            and "127.0.0.1" in connection.url
+        ):
+            raise McpClientError(
+                "Private MCP server addresses are not allowed."
             )
-        else:
-            if (
-                connection.network_policy == "public_only"
-                and connection.url is not None
-                and "127.0.0.1" in connection.url
-            ):
-                raise McpClientError(
-                    "Private MCP server addresses are not allowed."
-                )
-            assert connection.bearer_token == "mcp-secret-token"
+        assert connection.bearer_token == "mcp-secret-token"
         return McpDiscovery(
             tools=[
                 {
@@ -4564,7 +4551,7 @@ def main() -> None:
                     "stdio_config": {"command": sys.executable},
                 },
             )
-            assert member_stdio_create.status_code == 403, member_stdio_create.text
+            assert member_stdio_create.status_code == 422, member_stdio_create.text
 
             member_public_mcp = client.post(
                 mcp_url(workspace_id),
@@ -4665,8 +4652,7 @@ def main() -> None:
             )
             assert legacy_stdio.status_code == 422, legacy_stdio.text
 
-            stdio_secret = "stdio-secret-value"
-            stdio_server = client.post(
+            admin_stdio_create = client.post(
                 mcp_url(workspace_id),
                 headers=auth_headers(admin_token),
                 json={
@@ -4675,27 +4661,18 @@ def main() -> None:
                     "stdio_config": {
                         "command": sys.executable,
                         "args": ["-m", "tests.support.mcp_test_server"],
-                        "env": {"MCP_TEST_SECRET": stdio_secret},
+                        "env": {"MCP_TEST_SECRET": "stdio-secret-value"},
                     },
                 },
             )
-            assert stdio_server.status_code == 201, stdio_server.text
-            stdio_server_data = stdio_server.json()
-            assert stdio_server_data["stdio_command"] == sys.executable
-            assert "stdio_config" not in stdio_server_data
-            assert stdio_secret not in stdio_server.text
-            refreshed_stdio = client.post(
-                mcp_url(workspace_id, f"/{stdio_server_data['id']}/refresh"),
+            assert admin_stdio_create.status_code == 422, admin_stdio_create.text
+
+            bare_stdio_create = client.post(
+                mcp_url(workspace_id),
                 headers=auth_headers(admin_token),
+                json={"name": "Bare stdio", "transport": "stdio"},
             )
-            assert refreshed_stdio.status_code == 200, refreshed_stdio.text
-            assert len(stdio_configs) == 2
-            assert stdio_configs[0] == stdio_configs[1]
-            removed_stdio = client.delete(
-                mcp_url(workspace_id, f"/{stdio_server_data['id']}"),
-                headers=auth_headers(admin_token),
-            )
-            assert removed_stdio.status_code == 204, removed_stdio.text
+            assert bare_stdio_create.status_code == 422, bare_stdio_create.text
 
             mcp_server = client.post(
                 mcp_url(workspace_id),
@@ -4709,7 +4686,7 @@ def main() -> None:
             assert mcp_server.status_code == 201, mcp_server.text
             mcp_server_data = mcp_server.json()
             assert mcp_server_data["transport"] == "streamable_http"
-            assert mcp_server_data["stdio_command"] is None
+            assert "stdio_command" not in mcp_server_data
             assert mcp_server_data["has_bearer_token"] is True
             assert "bearer_token" not in mcp_server_data
             assert mcp_server_data["tools"][0]["policy_mode"] == "approval_required"

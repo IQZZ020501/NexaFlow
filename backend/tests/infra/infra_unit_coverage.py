@@ -128,7 +128,6 @@ from app.infra.security.auth import (
 )
 from app.infra.security.secrets import encrypt_secret
 from app.infra.storage import object_storage
-from app.infra.tools import mcp_stdio
 from app.ports import mcp as ports_mcp
 from app.ports.mcp import MAX_MCP_STORED_RESULT_BYTES
 from app.schemas.models.contracts import (
@@ -1406,12 +1405,6 @@ def test_mcp_client_sse() -> None:
     run(scenario())
 
 
-def test_mcp_client_stdio() -> None:
-    from tests.execution.unit import assert_stdio_dispatch
-
-    run(assert_stdio_dispatch())
-
-
 def test_mcp_client_error_paths() -> None:
     async def scenario() -> None:
         # missing url for http transport
@@ -1428,38 +1421,19 @@ def test_mcp_client_error_paths() -> None:
         else:
             raise AssertionError("expected McpClientError")
 
-        # missing stdio config
+        # removed stdio transport fails closed without outbound request
         try:
             async with mcp_client(
-                McpConnection(transport="stdio", stdio_config=None),
+                McpConnection(transport="stdio"),
                 _mcp_settings(),
                 timeout_seconds=5,
             ):
                 pass
         except McpClientError as exc:
-            assert "stdio configuration is required" in str(exc)
+            assert "Unsupported MCP transport" in str(exc)
+            assert not exc.request_sent
         else:
             raise AssertionError("expected McpClientError")
-
-        # invalid stdio config
-        bad_config = mcp_stdio.McpStdioConfig(
-            command="/bin/echo",
-            args=(),
-            cwd=None,
-            env=(),
-        )
-        with patch.object(mcp_capabilities.client, "validate_mcp_stdio_config_runtime", side_effect=mcp_stdio.McpStdioConfigError("nope")):
-            try:
-                async with mcp_client(
-                    McpConnection(transport="stdio", stdio_config=bad_config),
-                    _mcp_settings(),
-                    timeout_seconds=5,
-                ):
-                    pass
-            except McpClientError as exc:
-                assert "nope" in str(exc)
-            else:
-                raise AssertionError("expected McpClientError")
 
         # unsupported transport
         try:
@@ -1825,173 +1799,6 @@ def test_multitransport_client() -> None:
             call.assert_awaited_once_with(connection, client.settings, "echo", {}, "idem")
 
     run(scenario())
-
-
-# ================================================================ mcp_stdio
-
-
-def test_mcp_stdio_parse() -> None:
-    config = mcp_stdio.parse_mcp_stdio_config(
-        {
-            "command": "/usr/local/bin/mcp-server",
-            "args": ["--port", "8080"],
-            "cwd": "/tmp",
-            "env": {"TOKEN": "abc", "B": "b"},
-        }
-    )
-    assert config.command == "/usr/local/bin/mcp-server"
-    assert config.args == ("--port", "8080")
-    assert config.cwd == "/tmp"
-    assert config.env == (("B", "b"), ("TOKEN", "abc"))  # sorted
-    assert mcp_stdio.serialize_mcp_stdio_config(config) == json.dumps(
-        {
-            "command": "/usr/local/bin/mcp-server",
-            "args": ["--port", "8080"],
-            "cwd": "/tmp",
-            "env": {"B": "b", "TOKEN": "abc"},
-            "egress_domains": [],
-        },
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-
-    from_json = mcp_stdio.parse_mcp_stdio_config(
-        json.dumps({"command": "/bin/echo", "args": ["x"], "env": {}})
-    )
-    assert from_json.args == ("x",)
-
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config(
-            "x" * (mcp_stdio.MAX_STDIO_CONFIG_JSON_CHARS + 1)
-        ),
-        mcp_stdio.McpStdioConfigError,
-    )
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config("not json"),
-        mcp_stdio.McpStdioConfigError,
-    )
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config([1, 2]), mcp_stdio.McpStdioConfigError
-    )
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config({"command": "/bin/echo", "bogus": 1}),
-        mcp_stdio.McpStdioConfigError,
-    )
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config({"args": []}),
-        mcp_stdio.McpStdioConfigError,
-    )
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config({"command": "relative/path"}),
-        mcp_stdio.McpStdioConfigError,
-    )
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config({"command": ""}),
-        mcp_stdio.McpStdioConfigError,
-    )
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config({"command": 42}),
-        mcp_stdio.McpStdioConfigError,
-    )
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config(
-            {"command": "/bin/echo", "args": "nope"}
-        ),
-        mcp_stdio.McpStdioConfigError,
-    )
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config({"command": "/bin/echo", "args": [1]}),
-        mcp_stdio.McpStdioConfigError,
-    )
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config(
-            {
-                "command": "/bin/echo",
-                "args": ["x" * (mcp_stdio.MAX_STDIO_ARGUMENT_CHARS + 1)],
-            }
-        ),
-        mcp_stdio.McpStdioConfigError,
-    )
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config(
-            {"command": "/bin/echo", "args": ["a\x00b"]}
-        ),
-        mcp_stdio.McpStdioConfigError,
-    )
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config(
-            {"command": "/bin/echo", "cwd": "relative"}
-        ),
-        mcp_stdio.McpStdioConfigError,
-    )
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config(
-            {"command": "/bin/echo", "env": "nope"}
-        ),
-        mcp_stdio.McpStdioConfigError,
-    )
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config(
-            {"command": "/bin/echo", "env": {"1BAD": "x"}}
-        ),
-        mcp_stdio.McpStdioConfigError,
-    )
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config(
-            {
-                "command": "/bin/echo",
-                "env": {"OK": "x" * (mcp_stdio.MAX_STDIO_ENV_VALUE_CHARS + 1)},
-            }
-        ),
-        mcp_stdio.McpStdioConfigError,
-    )
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config(
-            {"command": "/bin/echo", "env": {"OK": 5}}
-        ),
-        mcp_stdio.McpStdioConfigError,
-    )
-    many_args = {
-        "command": "/bin/echo",
-        "args": [f"a{index}" for index in range(mcp_stdio.MAX_STDIO_ARGS + 1)],
-    }
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config(many_args),
-        mcp_stdio.McpStdioConfigError,
-    )
-    many_env = {
-        "command": "/bin/echo",
-        "env": {f"K{index}": "v" for index in range(mcp_stdio.MAX_STDIO_ENV_VARS + 1)},
-    }
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config(many_env),
-        mcp_stdio.McpStdioConfigError,
-    )
-    # serialized size check
-    big_env = {
-        "command": "/bin/echo",
-        "env": {
-            f"K{index}": "v" * 2100 for index in range(mcp_stdio.MAX_STDIO_ENV_VARS)
-        },
-    }
-    expect_error(
-        lambda: mcp_stdio.parse_mcp_stdio_config(big_env), mcp_stdio.McpStdioConfigError
-    )
-
-
-def test_mcp_stdio_runtime_validation() -> None:
-    # Container paths need not exist on the API or Worker host.
-    valid = mcp_stdio.McpStdioConfig(
-        command="/image-only/server", args=(), cwd="/image-only/work", env=()
-    )
-    mcp_stdio.validate_mcp_stdio_config_runtime(valid)
-    expect_error(
-        lambda: mcp_stdio.validate_mcp_stdio_config_runtime(
-            mcp_stdio.McpStdioConfig(command="relative/path", args=(), cwd=None, env=())
-        ),
-        mcp_stdio.McpStdioConfigError,
-    )
 
 
 # ================================================================ execution
@@ -2381,6 +2188,25 @@ def test_production_requires_a_bounded_secure_execution_plane() -> None:
         assert "OPENSANDBOX_WARM_POOL_SIZE" in str(exc)
     else:
         raise AssertionError("a warm pool without a host limit was accepted")
+
+    # Execution plane is optional in both development and production.
+    assert production.execution_enabled is True
+    disabled_dev = replace(base, opensandbox_url="", opensandbox_api_key="")
+    assert disabled_dev.execution_enabled is False
+    disabled_dev.validate()
+    disabled_prod = replace(
+        production,
+        opensandbox_url="",
+        opensandbox_api_key="",
+        opensandbox_max_sandboxes=0,
+    )
+    assert disabled_prod.execution_enabled is False
+    disabled_prod.validate()
+    error = expect_error(
+        lambda: replace(base, opensandbox_url="", opensandbox_api_key="key").validate(),
+        RuntimeError,
+    )
+    assert "OPENSANDBOX_URL" in str(error)
 
 
 def test_settings_accept_database_managed_secret_keys() -> None:
@@ -3302,11 +3128,10 @@ def test_mcp_server_to_response() -> None:
     assert tools_services.mcp_server_to_response(server).tools == []
 
 
-def test_bearer_token_and_stdio_config() -> None:
+def test_bearer_token_and_retired_stdio_server() -> None:
     runtime_settings = settings()
     plain = McpServer(id="s1", workspace_id="ws-1", transport="streamable_http", url="https://x")
     assert tools_services.bearer_token(plain, runtime_settings) is None
-    assert tools_services.stdio_config(plain, runtime_settings) is None
 
     secret_server = McpServer(
         id="s2",
@@ -3320,32 +3145,58 @@ def test_bearer_token_and_stdio_config() -> None:
     stdio_server = McpServer(
         id="s3",
         workspace_id="ws-1",
+        name="Retired stdio",
         transport="stdio",
-        stdio_command="/bin/echo",
-        stdio_config_ciphertext=encrypt_secret(
-            json.dumps({"command": "/bin/echo", "args": ["hi"], "cwd": None, "env": {}}),
-            runtime_settings.model_secret_key,
-        ),
+        status="disabled",
+        last_error="MCP stdio transport has been removed.",
+        tools=[_mcp_tool_dict("echo")],
+        created_by_user_id="u1",
     )
-    config = tools_services.stdio_config(stdio_server, runtime_settings)
-    assert config.command == "/bin/echo"
-    assert config.args == ("hi",)
-
-    corrupt_server = McpServer(
-        id="s4",
-        workspace_id="ws-1",
-        transport="stdio",
-        stdio_config_ciphertext=encrypt_secret("not-json", runtime_settings.model_secret_key),
-    )
-    assert isinstance(
-        expect_error(lambda: tools_services.stdio_config(corrupt_server, runtime_settings), McpClientError),
-        McpClientError,
-    )
+    retired_response = tools_services.mcp_server_to_response(stdio_server, [])
+    assert retired_response.transport == "stdio"
+    assert retired_response.status == "disabled"
+    assert "stdio_command" not in retired_response.model_dump()
 
     connection = tools_services.mcp_server_connection(secret_server, runtime_settings)
     assert connection.bearer_token == "tok-1234"
-    stdio_connection = tools_services.mcp_server_connection(stdio_server, runtime_settings)
-    assert stdio_connection.stdio_config.command == "/bin/echo"
+    expect_error(
+        lambda: tools_services.mcp_server_connection(stdio_server, runtime_settings),
+        McpClientError,
+    )
+
+    db = AsyncMock()
+    actor = User(id="u1", username="alice", name="Alice", is_global_admin=True)
+    with patch.object(
+        mcp_repo, "list_mcp_servers_by_ids", new=AsyncMock(return_value=[stdio_server])
+    ), patch.object(
+        tools_services, "list_mcp_catalog_leaves", new=AsyncMock(return_value=[])
+    ):
+        assert (
+            run(
+                tools_services.resolve_mcp_tools(
+                    db,
+                    "ws-1",
+                    [{"server_id": "s3", "tool_name": "echo"}],
+                    strict=False,
+                    actor=actor,
+                    workspace_role="admin",
+                )
+            )
+            == []
+        )
+        expect_http_error(
+            lambda: run(
+                tools_services.resolve_mcp_tools(
+                    db,
+                    "ws-1",
+                    [{"server_id": "s3", "tool_name": "echo"}],
+                    strict=True,
+                    actor=actor,
+                    workspace_role="admin",
+                )
+            ),
+            422,
+        )
 
 
 def test_tools_get_and_list_servers() -> None:
@@ -3490,53 +3341,43 @@ def test_create_mcp_server() -> None:
             400,
         )
 
-    # stdio transport
-    stdio_payload = McpServerCreateRequest(
-        name="Stdio Server",
-        transport="stdio",
-        stdio_config={
-            "command": "/bin/echo",
-            "args": ["-n", "hi"],
-            "cwd": None,
-            "env": {"X": "1"},
-        },
-    )
-    stdio_created = McpServer(
+    # Retired stdio servers fail closed across lifecycle actions
+    retired_stdio = McpServer(
         id="srv-stdio",
         workspace_id="ws-1",
         name="Stdio Server",
         transport="stdio",
-        stdio_command="/bin/echo",
         tools=[_mcp_tool_dict("echo")],
-        status="active",
+        status="disabled",
         created_by_user_id="u1",
     )
     with patch.object(
-        tools_services, "discover_mcp_tools", new=AsyncMock(return_value=McpDiscovery(tools=[_mcp_tool_dict("echo")]))
-    ), patch.object(mcp_repo, "create_mcp_server", new=AsyncMock(return_value=stdio_created)), patch.object(
-        mcp_repo, "refresh_mcp_server", new=AsyncMock(return_value=stdio_created)
-    ), patch.object(
-        tools_services.tools_repository,
-        "save_tool_source",
-        new=AsyncMock(side_effect=lambda db, entity: entity),
-    ), patch.object(
         tools_services,
-        "reconcile_mcp_discovery",
-        new=AsyncMock(),
-    ), patch.object(
-        tools_services,
-        "list_mcp_catalog_leaves",
-        new=AsyncMock(return_value=[_mcp_catalog_leaf("srv-stdio")]),
-    ), patch.object(
-        mcp_repo,
-        "save_mcp_server",
-        new=AsyncMock(),
-    ), patch.object(
-        tools_services, "record_audit_log", return_value=None
+        "_require_mcp_source_manager",
+        new=AsyncMock(return_value=_mcp_catalog_leaf("srv-stdio").source),
     ):
-        response = run(tools_services.create_mcp_server(db, "ws-1", stdio_payload, actor, runtime_settings))
-        assert response.transport == "stdio"
-        assert response.stdio_command == "/bin/echo"
+        expect_http_error(
+            lambda: run(
+                tools_services.refresh_mcp_server(db, retired_stdio, actor, runtime_settings)
+            ),
+            400,
+        )
+        expect_http_error(
+            lambda: run(
+                tools_services.set_mcp_server_enabled(
+                    db, retired_stdio, True, actor, "admin"
+                )
+            ),
+            422,
+        )
+        expect_http_error(
+            lambda: run(
+                tools_services.set_mcp_tool_policy(
+                    db, retired_stdio, "echo", "read_only", actor
+                )
+            ),
+            422,
+        )
 
     # IntegrityError -> 409
     with patch.object(
@@ -4758,12 +4599,8 @@ async def db_repositories_mcp_tests(workspace_id: str, admin_id: str) -> None:
         second = McpServer(
             workspace_id=workspace_id,
             name="Second Server",
-            transport="stdio",
-            stdio_command="/bin/echo",
-            stdio_config_ciphertext=encrypt_secret(
-                '{"command": "/bin/echo", "args": [], "cwd": null, "env": {}}',
-                settings().model_secret_key,
-            ),
+            transport="sse",
+            url="https://example.com/sse",
             tools=[],
             status="active",
             created_by_user_id=admin_id,
@@ -4903,14 +4740,10 @@ def main() -> None:
     test_hardened_http_client_factory()
     test_mcp_client_streamable_http()
     test_mcp_client_sse()
-    test_mcp_client_stdio()
     test_mcp_client_error_paths()
     test_discover_mcp_tools()
     test_call_mcp_tool()
     test_multitransport_client()
-
-    test_mcp_stdio_parse()
-    test_mcp_stdio_runtime_validation()
 
     test_execution_platform()
 
@@ -4937,7 +4770,7 @@ def main() -> None:
 
     test_mcp_tool_hash_and_policy_mode()
     test_mcp_server_to_response()
-    test_bearer_token_and_stdio_config()
+    test_bearer_token_and_retired_stdio_server()
     test_tools_get_and_list_servers()
     test_create_mcp_server()
     test_refresh_mcp_server()

@@ -38,7 +38,6 @@ class ToolSourceDetailResponse(ToolSourceSummaryResponse):
     workspace_id: str
     status: str
     url: str | None
-    stdio_command: str | None
     has_bearer_token: bool
     bearer_token_hint: str | None
     last_error: str | None

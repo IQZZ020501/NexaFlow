@@ -17,24 +17,12 @@ import httpx2
 from mcp import Client
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import CallToolResult, ListToolsResult
 
 from app.adapters.mcp.sessions import SessionKey, session_pool
 from app.infra.config.settings import Settings
 from app.infra.observability.errors import log_error
 from app.infra.observability.logger import get_logger, log_event
-from app.infra.tools.mcp_stdio import (
-    McpStdioConfigError,
-    serialize_mcp_stdio_config,
-    validate_mcp_stdio_config_runtime,
-)
-from app.ports.execution import (
-    ExecutionBusy,
-    ExecutionNotStarted,
-    ExecutionScope,
-    build_execution_platform,
-    execution_scope,
-)
+from app.ports.execution import execution_scope
 from app.ports.mcp import (
     MAX_MCP_RESULT_BYTES,
     MAX_MCP_STORED_RESULT_BYTES,
@@ -238,27 +226,70 @@ async def _hardened_http_client_factory(
         yield client
 
 
+def _exception_leaves(exc: BaseException) -> list[BaseException]:
+    if isinstance(exc, BaseExceptionGroup):
+        leaves: list[BaseException] = []
+        for child in exc.exceptions:
+            leaves.extend(_exception_leaves(child))
+        return leaves
+    return [exc]
+
+
+def _extract_mcp_error(exc: BaseException) -> McpClientError | None:
+    leaves = _exception_leaves(exc)
+    for leaf in leaves:
+        if isinstance(leaf, McpServerBusy):
+            return leaf
+    for leaf in leaves:
+        if isinstance(leaf, McpClientError):
+            return leaf
+    return None
+
+
+def _is_pre_send_connect_error(exc: BaseException) -> bool:
+    leaves = _exception_leaves(exc)
+    if not leaves:
+        return False
+    for leaf in leaves:
+        current: BaseException | None = leaf
+        matched = False
+        while current is not None:
+            if isinstance(
+                current,
+                (
+                    httpx2.ConnectError,
+                    httpx2.ConnectTimeout,
+                    httpcore2.ConnectError,
+                    httpcore2.ConnectTimeout,
+                ),
+            ):
+                matched = True
+                break
+            current = current.__cause__
+        if not matched:
+            return False
+    return True
+
+
 @asynccontextmanager
 async def _open_remote_client(
     connection: McpConnection,
     settings: Settings,
     timeout_seconds: float,
-    *,
-    bridge=None,
 ) -> AsyncIterator[Client]:
     """Connect and initialize within ``timeout_seconds``; no tool call is sent."""
     async with AsyncExitStack() as stack:
         try:
             async with asyncio.timeout(timeout_seconds):
-                if connection.url is None and bridge is None:
+                if connection.url is None:
                     raise McpClientError("MCP server URL is required.")
                 normalized_url = normalize_mcp_url(
-                    bridge.url if bridge else connection.url,
+                    connection.url,
                     preserve_trailing_slash=connection.transport == "sse",
                 )
                 destination = await validate_mcp_destination(
                     normalized_url,
-                    bridge is not None or settings.mcp_allow_private_networks
+                    settings.mcp_allow_private_networks
                     and connection.network_policy == "deployment",
                 )
                 headers = (
@@ -266,11 +297,6 @@ async def _open_remote_client(
                     if connection.bearer_token
                     else {}
                 )
-                if bridge is not None:
-                    origins = [host.url for host in settings.opensandbox_hosts] if settings.opensandbox_hosts else [settings.opensandbox_url]
-                    if not any(normalized_url.startswith(f"{origin.rstrip('/')}/v1/sandboxes/") for origin in origins):
-                        raise McpClientError("Invalid control-plane proxy endpoint.", request_sent=False)
-                    headers = bridge.headers
                 if connection.transport == "streamable_http":
                     http_client = await stack.enter_async_context(
                         _hardened_http_client_factory(
@@ -307,6 +333,10 @@ async def _open_remote_client(
             exc.request_sent = False
             raise
         except Exception as exc:
+            nested = _extract_mcp_error(exc)
+            if nested is not None:
+                nested.request_sent = False
+                raise nested from exc
             log_error(
                 logger,
                 "MCP server connection failed.",
@@ -326,9 +356,7 @@ async def mcp_client(
     settings: Settings,
     timeout_seconds: float,
 ) -> AsyncIterator[Client]:
-    target = connection.url or (
-        connection.stdio_config.command if connection.stdio_config else ""
-    )
+    target = connection.url or ""
     entered = False
     try:
         async with asyncio.timeout(timeout_seconds):
@@ -338,25 +366,20 @@ async def mcp_client(
                 ) as client:
                     entered = True
                     yield client
-            elif connection.transport == "stdio":
-                config = connection.stdio_config
-                if config is None:
-                    raise McpClientError("MCP stdio configuration is required.")
-                try:
-                    validate_mcp_stdio_config_runtime(config)
-                except McpStdioConfigError as exc:
-                    raise McpClientError(str(exc)) from exc
-                # Only the image-local runner starts processes. API/Worker
-                # never execute registrations or inherit their environment.
-                entered = True
-                yield _SandboxMcpClient(connection, settings, timeout_seconds)
             else:
-                raise McpClientError("Unsupported MCP transport.")
+                raise McpClientError(
+                    "Unsupported MCP transport.", request_sent=False
+                )
     except McpClientError as exc:
         if not entered:
             exc.request_sent = False
         raise
     except Exception as exc:
+        nested = _extract_mcp_error(exc)
+        if nested is not None:
+            if not entered:
+                nested.request_sent = False
+            raise nested from exc
         log_error(
             logger,
             "MCP server request failed.",
@@ -364,8 +387,9 @@ async def mcp_client(
             transport=connection.transport,
             target=target,
         )
+        request_sent = entered and not _is_pre_send_connect_error(exc)
         raise McpClientError(
-            "MCP server request failed.", request_sent=entered
+            "MCP server request failed.", request_sent=request_sent
         ) from exc
 
 
@@ -459,7 +483,7 @@ async def call_mcp_tool(
 
     scope = execution_scope.get()
     if (
-        connection.transport in {"streamable_http", "stdio"}
+        connection.transport == "streamable_http"
         and scope is not None
         and scope.run_id
     ):
@@ -494,11 +518,12 @@ async def call_mcp_tool(
 
 async def _call_in_run_session(connection, settings, run_id, invoke) -> Any:
     """Reuse one initialized session for every call of the same Run."""
+    if connection.url is None:
+        raise McpClientError("MCP server URL is required.", request_sent=False)
     timeout_seconds = settings.mcp_request_timeout_seconds
-    stdio_config = serialize_mcp_stdio_config(connection.stdio_config) if connection.transport == "stdio" else None
     key = SessionKey(
         run_id=run_id,
-        url=connection.url or f"stdio:{hashlib.sha256(stdio_config.encode()).hexdigest()}",
+        url=connection.url,
         credential=hashlib.sha256(
             (connection.bearer_token or "").encode()
         ).hexdigest(),
@@ -510,35 +535,18 @@ async def _call_in_run_session(connection, settings, run_id, invoke) -> Any:
         async with asyncio.timeout(timeout_seconds):
             return await invoke(client)
 
-    @asynccontextmanager
-    async def open_stdio():
-        validate_mcp_stdio_config_runtime(connection.stdio_config)
-        config = json.loads(stdio_config)
-        domains = config.pop("egress_domains", [])
-        opened = False
-        try:
-            async with build_execution_platform(settings).mcp_host(config, domains, hashlib.sha256(stdio_config.encode()).hexdigest()) as bridge:
-                async with _open_remote_client(McpConnection(transport="streamable_http"), settings, timeout_seconds, bridge=bridge) as client:
-                    opened = True
-                    yield client
-        except ExecutionBusy as exc:
-            raise McpServerBusy("MCP server host is busy.") from exc
-        except (ExecutionNotStarted, ValueError) as exc:
-            raise McpClientError("MCP server host could not start.", request_sent=False) from exc
-        except McpClientError:
-            raise
-        except Exception as exc:
-            raise McpClientError("MCP bridge request failed.", request_sent=opened) from exc
-
     try:
         return await session_pool().call(
             key,
-            open_stdio if stdio_config is not None else partial(_open_remote_client, connection, settings, timeout_seconds),
+            partial(_open_remote_client, connection, settings, timeout_seconds),
             bounded,
         )
     except McpClientError:
         raise
     except Exception as exc:
+        nested = _extract_mcp_error(exc)
+        if nested is not None:
+            raise nested from exc
         log_error(
             logger,
             "MCP server request failed.",
@@ -546,7 +554,10 @@ async def _call_in_run_session(connection, settings, run_id, invoke) -> Any:
             transport=connection.transport,
             target=connection.url or "",
         )
-        raise McpClientError("MCP server request failed.") from exc
+        raise McpClientError(
+            "MCP server request failed.",
+            request_sent=not _is_pre_send_connect_error(exc),
+        ) from exc
 
 
 def _bounded_call_result(result: McpCallResult) -> McpCallResult:
@@ -580,64 +591,6 @@ def _bounded_call_result(result: McpCallResult) -> McpCallResult:
         if len(bounded.encode()) <= MAX_MCP_RESULT_BYTES:
             return truncated
         budget = budget * 3 // 4
-
-
-class _SandboxMcpClient:
-    def __init__(self, connection, settings, timeout_seconds):
-        self.connection = connection
-        self.settings = settings
-        self.timeout_seconds = timeout_seconds
-
-    async def _request(self, operation, **arguments):
-        config = json.loads(serialize_mcp_stdio_config(self.connection.stdio_config))
-        domains = config.pop("egress_domains", [])
-        scope = None
-        if execution_scope.get() is None and self.connection.workspace_id:
-            from uuid import uuid4
-
-            scope = execution_scope.set(
-                ExecutionScope(
-                    self.connection.workspace_id, f"mcp-{operation}-{uuid4()}"
-                )
-            )
-        try:
-            response = await self._execute(operation, config, domains, arguments)
-        except ExecutionBusy as exc:
-            raise McpServerBusy("MCP server host is busy.") from exc
-        except ExecutionNotStarted as exc:
-            raise McpClientError(
-                "Sandboxed MCP server could not start.", request_sent=False
-            ) from exc
-        finally:
-            if scope is not None:
-                execution_scope.reset(scope)
-        if not response.get("ok") or not isinstance(response.get("mcp"), dict):
-            raise McpClientError("Sandboxed MCP server request failed.")
-        return response["mcp"]
-
-    async def _execute(self, operation, config, domains, arguments):
-        return await build_execution_platform(self.settings).execute(
-            {
-                "mcp": {
-                    "operation": operation,
-                    "config": config,
-                    "timeout": self.timeout_seconds,
-                    **arguments,
-                },
-                "network_domains": domains,
-                "limits": {"timeout_ms": round(self.timeout_seconds * 1000)},
-            },
-            timeout_seconds=self.timeout_seconds,
-            max_output_bytes=2 * 1024 * 1024,
-        )
-
-    async def list_tools(self, cursor=None, cache_mode=None):
-        return ListToolsResult.model_validate(await self._request("discover"))
-
-    async def call_tool(self, name, arguments, read_timeout_seconds=None, meta=None):
-        return CallToolResult.model_validate(
-            await self._request("call", name=name, arguments=arguments, meta=meta)
-        )
 
 
 class MultiTransportMcpClient:

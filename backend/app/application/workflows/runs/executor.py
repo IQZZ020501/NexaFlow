@@ -569,6 +569,7 @@ async def _execute_claimed_workflow_run(
                         remaining_model_tokens=int(
                             request.get("remaining_model_tokens") or 0
                         ),
+                        settings=settings,
                     )
                     pending_child_ids[transition.node.id] = child.id
                     checkpoint_payload["workflow_child"] = {

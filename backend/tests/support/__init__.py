@@ -28,6 +28,8 @@ os.environ.update(
         "CELERY_BROKER_URL": os.environ.get(
             "CELERY_BROKER_URL", "redis://localhost:6379/0"
         ),
+        "OPENSANDBOX_URL": os.environ.get("OPENSANDBOX_URL") or "http://127.0.0.1:8088",
+        "OPENSANDBOX_API_KEY": os.environ.get("OPENSANDBOX_API_KEY") or "test-opensandbox-key",
         "OPENSANDBOX_IMAGE": "nexaflow/execution:local",
         "OPENSANDBOX_EGRESS_DOMAINS": "",
         "KNOWLEDGE_STORAGE_DIR": os.environ.get(
@@ -61,6 +63,7 @@ def settings() -> Settings:
         bootstrap_admin_email="admin@app.local",
         bootstrap_admin_name="NexaFlow Admin",
         bootstrap_admin_password=BOOTSTRAP_ADMIN_PASSWORD,
+        opensandbox_api_key=os.environ.get("OPENSANDBOX_API_KEY", "test-opensandbox-key"),
         environment="test",
     )
 

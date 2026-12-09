@@ -1,4 +1,4 @@
-"""Celery entrypoint without local execution; jobs run on the OpenSandbox host.
+"""Celery entrypoint without local execution; jobs use OpenSandbox when configured.
 
 ``--role`` selects what one worker serves:
 
@@ -149,10 +149,6 @@ def main() -> None:
         "postgresql+psycopg://"
     ):
         concurrency = sum(worker_db_pool_limits(settings))
-    if not settings.opensandbox_api_key and not settings.opensandbox_hosts:
-        raise SystemExit(
-            "OPENSANDBOX_API_KEY is required; no host execution fallback is available."
-        )
     preserve_macos_proxy_environment()
     asyncio.run(resolve_deployment_keys(settings))
     # Celery task processes adopt the stored keys directly from PostgreSQL.

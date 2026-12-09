@@ -52,7 +52,7 @@ ToolInvocation 的 `resource_wait` 保存 schema version、首次入队、等待
 
 确认命令尚未派发的 Busy 会回退本次 claim 的 attempts，立即交回 Worker；超过等待上限后返回明确的资源等待超时。再次获准时恢复冻结的单次执行窗口，并受整体 Run deadline 限制。已经可能派发的动作保留 uncertain 语义，不能以资源等待为名重做。
 
-新 Agent 和 Workflow Run 冻结 `application_snapshot.sandbox_requirements`：普通任务预留一份；绑定 stdio MCP 的任务预留代码和 MCP 两份，最多一个同时存活的 stdio 宿主。第一次真正需要 guest 时才原子准入，实际环境仍按需创建，纯模型和远程 HTTP 调用不申请 guest。缺少该字段的旧快照按其已有能力推导保守组合需求，不扩展授权。
+启用 OpenSandbox（`settings.execution_enabled`）时，新 Agent 和 Workflow Run 冻结 `application_snapshot.sandbox_requirements` 与 `execution_profile`：统一按需预留单个执行容器槽位。第一次真正需要 guest 时才原子准入，实际环境仍按需创建，纯模型和远程 HTTP/SSE MCP 调用不申请 guest。缺少该字段的旧快照按其已有能力推导单个需求（既有双槽位快照读取时收窄为首项单槽位），不扩展授权；未启用沙箱时新建 Run 不冻结 `sandbox_requirements` / `execution_profile`（Workflow Run 记录 `execution_enabled: false`），已有冻结 Run 在开关切换后仍保留原权限、预算与截止时间。
 
 准入同时检查主机、workspace、外部 consumer 数量，以及可选 CPU/内存预算。未消费的承诺也计入额度。规格由冻结能力集推导，仍是待真实负载校准的保守配置。预热默认关闭；启用时同时扣除空闲池数量和最重规格预算。
 
@@ -61,11 +61,12 @@ Redis 原子队列采用工作空间轮转、同一空间按到达顺序，跳�
 ## 持有者、创建与回收
 
 - Run 租约和命令 holder 只负责执行所有权，不能用它们的短过期时间释放 guest 容量。
-- `execution_sessions` 保存组合预留和 `creation_pending`。受限主机准入在短 PostgreSQL advisory transaction lock 内恢复 Redis 账本、原子预留并持久化创建意图；不在锁内请求 OpenSandbox。
-- 已提交的会话及临时创建预留能在 Redis 状态丢失后重建存活 guest 和未消费的组合预算。无持久会话的短期独立执行也保留数据库创建预留，直到确认销毁或 native TTL。
+- `execution_sessions` 保存单容器预留和 `creation_pending`。受限主机准入在短 PostgreSQL advisory transaction lock 内恢复 Redis 账本、原子预留并持久化创建意图；不在锁内请求 OpenSandbox。
+- 已提交的会话及临时创建预留能在 Redis 状态丢失后重建存活 guest 和未消费的预留。无持久会话的短期独立执行也保留数据库创建预留，直到确认销毁或 native TTL。
 - 创建未返回 guest ID 时，SDK 包装后的错误也不能证明没有环境存活：保留意图和容量，禁止第二次创建，等待对账或 native TTL。同一 Run 的后续执行立即返回明确的未执行失败，让 Agent 继续使用其他工具；不再将这个无法恢复的会话当作资源繁忙、逐次排队等待 300 秒。后台清理将该记录标为 closing 时也遵守此规则，实际容量不足或仍在进行的并发创建继续按原等待策略处理。已知 guest 的销毁成功或明确 404 后才释放占用。
-- 同一组合的成员绑定会话 ID，旧会话清理不能释放新持有者。最后一个持久会话关闭后才撤销组合承诺。取消等待会话撤销队列记录，执行中取消沿用停止命令、关闭 guest 的既有流程。
+- 预留成员绑定会话 ID，旧会话清理不能释放新持有者；持久会话关闭后撤销预留。取消等待会话撤销队列记录，执行中取消沿用停止命令、关闭 guest 的既有流程。
 - 预留保留到 Run deadline + 60 秒的 guest native TTL；异常时可能保守多占容量，但不能因为短租约到期漏算存活环境。
+- 沙箱关闭时跳过会话回收、销毁和执行探测，不阻塞非执行 Run 与后台恢复；控制面已配置但暂不可达时，执行分支快速失败返回 `ExecutionNotStarted`/`ExecutionError`（`outcome="confirmed"`）或按租约失败，维护回收仅记录警告并提前结束（限短请求超时），不阻塞 Beat 循环。
 
 ## 精确引用与原始历史
 

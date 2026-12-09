@@ -159,6 +159,7 @@ async def ensure_workflow_agent_child(
     *,
     deadline_at: str,
     remaining_model_tokens: int,
+    settings: Any = None,
 ) -> AgentRun:
     if parent.depth != 0 or parent.root_run_id != parent.id:
         raise ValueError("Nested Agent runs are not allowed.")
@@ -202,6 +203,7 @@ async def ensure_workflow_agent_child(
         publication_version=version,
         allow_pinned_publication=True,
         authorized_by_parent=True,
+        settings=settings,
     )
     child.root_run_id = parent.id
     child.parent_run_id = parent.id

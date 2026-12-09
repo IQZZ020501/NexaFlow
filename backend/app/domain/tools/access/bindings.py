@@ -21,8 +21,18 @@ from app.entities.tools import (
     ToolVersion,
 )
 from app.infra.db.repositories.identity import users as user_repository
+from app.infra.db.repositories.tools import mcp as mcp_repository
 from app.infra.db.repositories.tools import repository
 from app.infra.db.repositories.workspaces import repository as workspace_repository
+
+
+def _is_active_http_mcp_server(server, workspace_id: str) -> bool:
+    return (
+        server is not None
+        and server.workspace_id == workspace_id
+        and server.status == "active"
+        and server.transport in {"streamable_http", "sse"}
+    )
 
 
 def build_bindable_tool_snapshot(
@@ -84,6 +94,19 @@ async def resolve_tool_refs_for_actor(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 "Tool version is not available for binding.",
             )
+        if detail.tool.kind == "mcp":
+            server = (
+                await mcp_repository.get_mcp_server_by_id(
+                    db, detail.source.mcp_server_id
+                )
+                if detail.source.mcp_server_id is not None
+                else None
+            )
+            if not _is_active_http_mcp_server(server, workspace_id):
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    "Tool is not available for binding.",
+                )
         snapshots.append(
             build_bindable_tool_snapshot(
                 detail.tool,
@@ -141,6 +164,19 @@ async def resolve_application_tool_snapshots(
                 status.HTTP_409_CONFLICT,
                 "Tool binding changed; save the application again.",
             )
+        if detail.tool.kind == "mcp":
+            server = (
+                await mcp_repository.get_mcp_server_by_id(
+                    db, detail.source.mcp_server_id
+                )
+                if detail.source.mcp_server_id is not None
+                else None
+            )
+            if not _is_active_http_mcp_server(server, workspace_id):
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    "Tool is not available for binding.",
+                )
         snapshots.append(
             build_bindable_tool_snapshot(
                 detail.tool,
@@ -166,6 +202,36 @@ async def resolve_application_tool_snapshot_map(
         workspace_id,
         application_ids,
     )
+    mcp_server_ids = sorted(
+        {
+            source.mcp_server_id
+            for (
+                _application_id,
+                _binding,
+                tool,
+                source,
+                _version,
+                _policy,
+                _binder,
+                _role,
+                _grant,
+            ) in rows
+            if tool is not None
+            and tool.kind == "mcp"
+            and source is not None
+            and source.mcp_server_id is not None
+        }
+    )
+    mcp_servers = (
+        {
+            server.id: server
+            for server in await mcp_repository.list_mcp_servers_by_ids(
+                db, workspace_id, mcp_server_ids
+            )
+        }
+        if mcp_server_ids
+        else {}
+    )
     for (
         application_id,
         binding,
@@ -188,6 +254,14 @@ async def resolve_application_tool_snapshot_map(
             or binder is None
             or not binder.is_active
             or (role is None and not binder.is_global_admin)
+        ):
+            snapshots[application_id] = None
+            continue
+        if tool.kind == "mcp" and not _is_active_http_mcp_server(
+            mcp_servers.get(source.mcp_server_id)
+            if source.mcp_server_id is not None
+            else None,
+            workspace_id,
         ):
             snapshots[application_id] = None
             continue

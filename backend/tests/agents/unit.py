@@ -3283,53 +3283,19 @@ def test_mcp_private_network_policy() -> None:
     else:
         raise AssertionError("Private MCP address was accepted without opt-in")
 
-def test_mcp_stdio_configuration() -> None:
-    import os
-    import sys
-
-    from app.infra.tools.mcp_stdio import (
-        McpStdioConfigError,
-        parse_mcp_stdio_config,
-        serialize_mcp_stdio_config,
-        validate_mcp_stdio_config_runtime,
-    )
-
-    config = parse_mcp_stdio_config(
-        {
-            "command": sys.executable,
-            "args": ["-m", "tests.unit"],
-            "cwd": os.getcwd(),
-            "env": {"NEXAFLOW_TEST_SECRET": "configured-in-form"},
-        }
-    )
-    assert config.args == ("-m", "tests.unit")
-    assert dict(config.env) == {"NEXAFLOW_TEST_SECRET": "configured-in-form"}
-    assert parse_mcp_stdio_config(serialize_mcp_stdio_config(config)) == config
-    validate_mcp_stdio_config_runtime(config)
-
-    for invalid in (
-        {"command": "relative/command"},
-        {"command": sys.executable, "shell": True},
-        {"command": sys.executable, "env": {"BAD=NAME": "value"}},
-        {"command": sys.executable, "env": {"KEY": "bad\0value"}},
-    ):
-        try:
-            parse_mcp_stdio_config(invalid)
-        except McpStdioConfigError:
-            continue
-        raise AssertionError(f"Invalid stdio configuration accepted: {invalid}")
-
 def test_mcp_server_create_request_transport_matrix() -> None:
     from pydantic import ValidationError
 
-    from app.schemas.tools.mcp import McpServerCreateRequest
+    from app.schemas.tools.mcp import McpServerCreateRequest, McpServerResponse
+
+    assert "stdio_command" not in McpServerResponse.model_fields
 
     compatible = McpServerCreateRequest(
         name="Existing client",
         url="https://tools.example.com/mcp",
     )
     assert compatible.transport == "streamable_http"
-    assert compatible.stdio_config is None
+    assert not hasattr(compatible, "stdio_config")
 
     sse = McpServerCreateRequest(
         name="Legacy SSE",
@@ -3339,16 +3305,41 @@ def test_mcp_server_create_request_transport_matrix() -> None:
     )
     assert sse.url == "https://tools.example.com/sse/"
 
-    stdio = McpServerCreateRequest(
-        name="Local",
-        transport="stdio",
-        stdio_config={"command": "/usr/bin/python3"},
+    retired = McpServerResponse.model_validate(
+        {
+            "id": "mcp-retired",
+            "workspace_id": "ws-1",
+            "name": "Retired stdio",
+            "transport": "stdio",
+            "url": None,
+            "network_policy": "public_only",
+            "has_bearer_token": False,
+            "bearer_token_hint": None,
+            "oauth_enabled": False,
+            "oauth_connected": False,
+            "long_tasks_enabled": False,
+            "tools": [],
+            "status": "disabled",
+            "last_error": "MCP stdio transport has been removed.",
+            "created_by_user_id": "user-1",
+            "created_at": "2026-12-08T00:00:00Z",
+            "updated_at": "2026-12-08T00:00:00Z",
+        }
     )
-    assert stdio.url is None
-    assert stdio.stdio_config is not None
+    assert retired.transport == "stdio"
+    assert retired.status == "disabled"
 
     invalid_payloads = (
         {"name": "Missing URL", "transport": "sse"},
+        {
+            "name": "Local",
+            "transport": "stdio",
+            "stdio_config": {"command": "/usr/bin/python3"},
+        },
+        {
+            "name": "Local without config",
+            "transport": "stdio",
+        },
         {
             "name": "Remote profile",
             "url": "https://tools.example.com/mcp",
@@ -5050,7 +5041,6 @@ def main() -> None:
     test_unified_mcp_policy_projection_fails_closed_and_honors_kill_switch()
     test_agent_live_stream_round_trip()
     test_mcp_private_network_policy()
-    test_mcp_stdio_configuration()
     test_mcp_server_create_request_transport_matrix()
     print("AGENTS_UNIT_OK")
 

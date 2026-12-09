@@ -1,6 +1,5 @@
 """Private execution capability; callers never select images or sandbox IDs."""
 
-from contextlib import AbstractAsyncContextManager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
@@ -52,12 +51,6 @@ class ExecutionScope:
     attempt: ExecutionAttempt = field(default_factory=ExecutionAttempt, compare=False)
 
 
-@dataclass(frozen=True)
-class ExecutionBridge:
-    url: str
-    headers: dict[str, str]
-
-
 execution_scope: ContextVar[ExecutionScope | None] = ContextVar(
     "execution_scope", default=None
 )
@@ -71,10 +64,6 @@ class ExecutionPlatform(Protocol):
     async def close_session(self, workspace_id: str, run_id: str) -> None: ...
 
     async def reclaim_sessions(self) -> None: ...
-
-    def mcp_host(
-        self, config: dict, domains: list[str], owner_key: str
-    ) -> AbstractAsyncContextManager[ExecutionBridge]: ...
 
     async def read_session_file(
         self, workspace_id: str, run_id: str, path: str, max_bytes: int
@@ -96,4 +85,6 @@ async def close_execution_session(
     workspace_id: str,
     run_id: str,
 ) -> None:
+    if not settings.execution_enabled:
+        return
     await build_execution_platform(settings).close_session(workspace_id, run_id)

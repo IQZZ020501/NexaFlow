@@ -26,10 +26,10 @@ Agent 通过通用模型与工具循环完成任务，按需使用知识检索�
 | --- | --- |
 | 自动化与通知 | 已发布 Agent／Workflow 的单次、每日、每周及 Webhook 触发，串行运行、持久恢复、个人任务通知与审批／表单续跑；见[自动化说明](docs/AUTOMATIONS.md)。 |
 | 应用构建与发布 | 统一管理 Agent 和工作流，保留草稿与不可变发布版本，提供访问页面、独立 API Key 和接口文档。 |
-| Agent 运行时 | 支持流式回答、结合个人记忆画像的相关问题推荐、可管理的长期记忆、对话记忆、上下文压缩、运行中追加输入、工具审批和模型用量记录；通过 Celery、租约、checkpoint 与事件恢复执行。新建 Run 默认具备在隔离环境中执行 bash 的能力。 |
+| Agent 运行时 | 支持流式回答、结合个人记忆画像的相关问题推荐、可管理的长期记忆、对话记忆、上下文压缩、运行中追加输入、工具审批和模型用量记录；通过 Celery、租约、checkpoint 与事件恢复执行。配置 OpenSandbox 时，新建 Run 默认具备在隔离环境中执行 bash 的能力。 |
 | 知识库与 RAG | 支持文档与 QA 导入、智能层级分段、规范化 Markdown 预览、Qdrant 向量与 `pg_search` BM25 混合检索、RRF/可选重排、引用和检索评测。 |
 | 可视化工作流 | React Flow 画布支持模型、知识检索、分类、条件、表单、变量、工具与已发布 Agent 等节点，提供草稿调试、版本管理和节点执行记录。 |
-| MCP 与统一工具 | 内置与 MCP 工具共享版本、授权和调用账本。MCP 支持 Streamable HTTP、SSE 和 stdio；远程凭据与 stdio 配置加密保存。 |
+| MCP 与统一工具 | 内置与 MCP 工具共享版本、授权和调用账本。MCP 支持 Streamable HTTP 和 SSE；远程凭据加密保存（本地 stdio MCP 已退役）。 |
 | 第三方应用集成 | 滴答清单、飞书和腾讯会议默认未安装，用户通过平台登录授权安装并可卸载；滴答对齐官方 DIDA CLI 的 50 项业务工具，飞书采用官方 CLI 的个人应用与账号授权流程，按需发现 289 项业务接口，腾讯会议提供会议管理、录制、纪要与转写等 35 项工具，已安装账号可更新工具目录；账号连接按用户与工作空间隔离，详见[集成配置](docs/INTEGRATIONS.md)。 |
 | Skills | 导入 `SKILL.md` 或 ZIP 技能包，按需加载指令、参考文件和 Python/JavaScript 脚本；固定版本绑定到 Agent，脚本依赖安装需逐次审批。 |
 | 文件与图片生成 | 内置 Word、PDF、Excel、PPTX 文件渲染工具，可按需接入生图模型；HTML、PDF、DOCX、XLSX、PPTX 在聊天右侧预览，查看文件时可以继续对话。 |
@@ -43,7 +43,7 @@ Agent 通过通用模型与工具循环完成任务，按需使用知识检索�
 - **文件预览**：支持 HTML/HTM、PDF、DOCX、XLSX、PPTX；旧版 DOC、XLS、PPT 仅提供下载。生成文件单个不超过 5 MiB，保存和下载链接有效期最长 24 小时。复杂 Office 排版、图表和动画以下载后在原生应用中的效果为准。
 - **应用访问**：已发布应用的访问页面仍要求登录并属于相应工作空间；其他系统通过应用专属 API Key 接入。
 - **系统时间**：统一使用中国标准时间（`Asia/Shanghai`，UTC+08:00），包括界面、公告日期选择、接口时间、工作流时间变量、日志与任务调度。数据库内部时间戳及运行截止时间继续按 UTC 保存和比较，对外时间包含 `+08:00`；历史记录不需要平移或迁移。
-- **代码执行**：bash、Skill 脚本和文件渲染依赖独立 OpenSandbox 执行环境；服务不可用时执行失败，不回退到业务宿主机。
+- **代码执行**：bash、Skill 脚本和文件渲染为可选隔离执行能力，依赖独立 OpenSandbox；未启用或控制面不可达时，普通聊天、知识库、远程 HTTP/SSE MCP 与说明型 Skills 仍正常运行，代码执行路径会明确失败提示而不会回退到业务宿主机。
 
 ## 技术架构
 
@@ -83,7 +83,7 @@ flowchart LR
 
 ## 快速开始
 
-默认在一台服务器上用普通 Docker 部署完整服务，无需预先安装 OpenSandbox 或 Kata。服务器需要已安装并运行的 Docker Engine，以及 Docker Compose v2.23.1+；不需要 Python、Make、uv、Bun 或 Node.js。需要修改代码时使用[本地开发](#本地开发)中的 `make dev`。
+默认在一台服务器上用普通 Docker 部署完整核心服务，无需预先安装 OpenSandbox 或 Kata；隔离代码执行为可选能力，按需开启。服务器需要已安装并运行的 Docker Engine，以及 Docker Compose v2.23.1+；不需要 Python、Make、uv、Bun 或 Node.js。需要修改代码时使用[本地开发](#本地开发)中的 `make dev`。
 
 ### 1. 修改配置
 
@@ -96,18 +96,18 @@ flowchart LR
 | `postgres-password` | 数据库强密码 |
 | `admin-password` | 首次管理员登录密码（包含修复的新版本仅对空库首次启动生效） |
 | `managed-user-password` | 当前固定旧镜像兼容项（填独立随机值）；升级到包含源码修复的新发布镜像后由应用忽略，新账号改为逐人生成 24 小时临时密码 |
-| `sandbox-api-key` | 自行生成的随机密钥，无需申请；调用端和 OpenSandbox 服务端自动共用 |
+| `sandbox-api-key` | 可选；默认留空则不启用沙箱。如需使用隔离代码执行，请自行生成随机密钥（无需申请），调用端和 OpenSandbox 服务端自动共用 |
 | `public-app-url` | 用户实际访问的网站地址，如 `http://你的服务器IP:8080`，不带 `/api` 等路径 |
 | `web-port` | `宿主端口:容器端口`，默认 `8080:3000`；按需修改左侧端口，并同步网站地址 |
 | `environment` | HTTP 使用 `development`；配置好 HTTPS 反向代理后使用 `production` |
 
-前四项分别生成独立随机值，可在服务器上分别执行 `openssl rand -hex 32`。只修改值，保留 `&postgres-password` 等 YAML anchor；对应服务会自动共用。替换所有 `CHANGE_ME`，妥善保存修改后的文件，避免提交真实凭据；自行设置的密码中的 `$` 按 Compose 规则写成 `$$`。当前仓库 `docker-compose.yml` 中的 `x-images.app` 仍指向已发布的旧镜像 digest，源码中的安全修复需重新构建并发布业务镜像、更新 `x-images.app`（`api`、`frontend`、`worker`、`agent-worker` 与 `migrate` 共用）后才会生效；仅拉取现存 digest 不会启用未发布修复。
+前三项必须分别生成独立随机值（启用沙箱时第四项也需生成独立随机值），可在服务器上分别执行 `openssl rand -hex 32`。只修改值，保留 `&postgres-password` 等 YAML anchor；对应服务会自动共用。替换所有 `CHANGE_ME`，妥善保存修改后的文件，避免提交真实凭据；自行设置的密码中的 `$` 按 Compose 规则写成 `$$`。当前仓库 `docker-compose.yml` 中的 `x-images.app` 仍指向已发布的旧镜像 digest，源码中的安全修复与「未配置沙箱密钥即可正常启动业务服务/Worker」的新行为均需重新构建并发布业务镜像、更新 `x-images.app`（`api`、`frontend`、`worker`、`agent-worker` 与 `migrate` 共用）后才会生效；仅拉取现存 digest 不会启用未发布修改（使用旧镜像时仍需填写 `sandbox-api-key` 并以 `--profile sandbox` 启动 `opensandbox`）。
 
 管理员用户名、邮箱和显示名称可在同一文件的 `x-backend-environment` 中修改 `BOOTSTRAP_ADMIN_USERNAME`、`BOOTSTRAP_ADMIN_EMAIL`、`BOOTSTRAP_ADMIN_NAME`。管理员密码用于创建初始账号；包含修复的新版本通过 `bootstrap_state` 围栏仅对空库引导，重启不会重置已有密码或重新提升角色（当前默认固定的旧镜像尚未包含该围栏保护）；已有账号请在系统中修改密码。完整配置示例、HTTPS、升级凭据退役/本地运维恢复、反向代理 `X-Forwarded-For` 与限流边界见[单机安装](docs/DEPLOYMENT.md#单机安装)。
 
 ### 2. 拉取并启动
 
-在 `docker-compose.yml` 所在目录执行：
+在 `docker-compose.yml` 所在目录执行核心服务（不含代码执行沙箱，适合纯对话、知识库、工作流与远程 HTTP/SSE MCP；需新版业务镜像支持）：
 
 ```bash
 docker compose config --quiet
@@ -115,13 +115,19 @@ docker compose pull
 docker compose up -d --wait
 ```
 
-镜像地址和运行默认值直接写在 Compose，定制镜像以不可变 digest 固定，支持 `linux/amd64` 和 `linux/arm64`。`pull` 包含应用、PostgreSQL、执行镜像、OpenSandbox 官方镜像及 Redis/Qdrant，服务器无需构建。
+若已在顶部 `x-settings.sandbox-api-key` 填入随机密钥并需要开启隔离代码执行、bash 与技能脚本，使用 `sandbox` profile 拉取并启动：
 
-启动时会等待基础服务和 OpenSandbox 健康，执行一次性 Alembic 迁移，再分别启动 `api`、`worker`、`agent-worker` 和 `frontend`。常驻容器共 **8 个**：`api`、`frontend`、`worker`、`agent-worker`、`db`、`redis`、`qdrant`、`opensandbox`；各服务由 Docker 独立管理生命周期、日志与健康检查，无需内联进程监督脚本。
+```bash
+docker compose --profile sandbox config --quiet
+docker compose --profile sandbox pull
+docker compose --profile sandbox up -d --wait
+```
 
-三个 `*-image` 服务只负责预拉取执行及辅助镜像，和 `migrate` 一样以 `Exited (0)` 结束属于正常状态；它们是另外 **4 个一次性容器**。实际执行任务时另有临时沙箱和网络侧车。
+镜像地址和运行默认值直接写在 Compose，定制镜像以不可变 digest 固定，支持 `linux/amd64` 和 `linux/arm64`。`pull` 会按所选模式拉取应用、PostgreSQL、Redis/Qdrant 以及（启用 `--profile sandbox` 时）执行镜像与 OpenSandbox 官方镜像，服务器无需构建。
 
-按外部模型 API、少量知识库数据估算：单人轻量体验最低建议 **2 vCPU / 4 GB**（将 `OPENSANDBOX_MAX_SANDBOXES` 改为 `1`，避免批量解析和并行执行）；小规模完整使用推荐 **4 vCPU / 8 GB**（沙箱上限 `2`）；保留默认 `4` 台沙箱并发重任务时建议 **8 vCPU / 16 GB**。上限为 `1` 时，同一 Run 无法同时持有代码执行沙箱和 stdio MCP 宿主，完整组合使用至少保留 `2` 个槽位。这些是容量建议，尚未在对应服务器规格上做满载验收。详见[资源容量说明](docs/DEPLOYMENT.md#资源容量)。
+默认核心模式等待基础设施健康并执行一次性 `migrate` 迁移后，启动 **7 个常驻核心容器**：`api`、`frontend`、`worker`、`agent-worker`、`db`、`redis`、`qdrant`（加 1 个以 `Exited (0)` 结束的 `migrate`）。使用 `--profile sandbox` 时会额外预拉取辅助镜像（3 个以 `Exited (0)` 结束的一次性 `*-image` 容器）并启动第 **8 个常驻容器 `opensandbox`**；实际执行任务时另有临时沙箱和网络侧车。各服务由 Docker 独立管理生命周期、日志与健康检查，无需内联进程监督脚本。
+
+按外部模型 API、少量知识库数据估算：单人轻量体验最低建议 **2 vCPU / 4 GB**（将 `OPENSANDBOX_MAX_SANDBOXES` 改为 `1`，避免批量解析和并行执行）；小规模完整使用推荐 **4 vCPU / 8 GB**（沙箱上限 `2`）；保留默认 `4` 台沙箱并发重任务时建议 **8 vCPU / 16 GB**。这些是容量建议，尚未在对应服务器规格上做满载验收。详见[资源容量说明](docs/DEPLOYMENT.md#资源容量)。
 
 完成后访问 `http://你的服务器IP:8080`；健康检查在 `/health`，OpenAPI 在 `/docs`。默认管理员为 `admin`，使用顶部 `admin-password` 登录，首次登录必须修改密码。模型、SMTP 等产品设置登录后配置。`JWT_SECRET_KEY` 和 `MODEL_SECRET_KEY` 由应用首次启动生成并保存在 PostgreSQL，无需手填。
 
@@ -165,14 +171,18 @@ docker compose down
 本地开发需要 Docker、Docker Compose v2.23.1+、Python 3.11+、[uv](https://docs.astral.sh/uv/)、Bun 1.3+ 和 GNU Make。macOS 与 Linux 直接在仓库根目录运行：
 
 ```bash
+# 默认仅启动核心开发环境（跳过执行镜像构建与本地 OpenSandbox）
 make dev
+
+# 需要本地代码执行、bash 与技能脚本测试时开启本地 OpenSandbox
+make dev-sandbox
 ```
 
-首次运行会自动创建私有 `.env`（权限 `0600`）、生成缺失的本地密钥、同步后端/前端依赖、构建 PostgreSQL 与执行镜像、生成普通 Docker 的 OpenSandbox 开发配置、启动 PostgreSQL/Redis/Qdrant，并应用 Alembic 迁移。当 `.env` 中 `BOOTSTRAP_ADMIN_PASSWORD` 为空或仍为旧模板值 `NexaFlow@123..` 时，`make dev` 会自动生成独立随机初始管理员密码写入私有根 `.env`（查看其中的 `BOOTSTRAP_ADMIN_PASSWORD` 获取）；若数据库已有初始账号，修改 `.env` 不会重置其密码。后续启动仅在对应镜像不存在或构建输入变化时重新构建；需要显式重跑镜像构建时使用 `make dev-rebuild`。随后由同一终端统一托管 OpenSandbox、API、Celery Worker 与前端，日志带进程前缀。开发配置保存在 `~/.local/share/nexaflow-opensandbox`，不会覆盖已有配置。
+首次运行会自动创建私有 `.env`（权限 `0600`）、生成缺失的本地密钥、同步后端/前端依赖、构建 PostgreSQL 镜像、启动 PostgreSQL/Redis/Qdrant，并应用 Alembic 迁移。`OPENSANDBOX_URL` 在 `.env.example` 中默认留空：仅当使用 `make dev-sandbox`（或传入 `--sandbox`）、或在 `.env`/环境变量中显式配置了 `OPENSANDBOX_URL`/`OPENSANDBOX_HOSTS` 时，才会构建执行镜像并接入 OpenSandbox；调试已配置外部控制面时也可传 `uv run --project backend python scripts/dev.py --no-sandbox` 临时禁用沙箱。当 `.env` 中 `BOOTSTRAP_ADMIN_PASSWORD` 为空或仍为旧模板值 `NexaFlow@123..` 时，`make dev` 会自动生成独立随机初始管理员密码写入私有根 `.env`（查看其中的 `BOOTSTRAP_ADMIN_PASSWORD` 获取）；若数据库已有初始账号，修改 `.env` 不会重置其密码。后续启动仅在对应镜像不存在或构建输入变化时重新构建；需要显式重跑镜像构建时使用 `make dev-rebuild`。随后由同一终端统一托管 API、Celery Worker 与前端（启用本地沙箱时一并托管 OpenSandbox），日志带进程前缀。开发配置保存在 `~/.local/share/nexaflow-opensandbox`，不会覆盖已有配置。
 
 带级别的运行日志默认仅显示 WARNING、ERROR 和 CRITICAL，启动进度、编译输出与异常堆栈继续显示。需要查看 INFO 日志时，可运行 `LOG_LEVEL=INFO make dev`，或在私有 `.env` 中设置 `LOG_LEVEL=INFO`；命令行环境变量优先。
 
-启动完成后访问 <http://localhost:3000>；API 健康检查和文档分别位于 <http://localhost:8000/health> 与 <http://localhost:8000/docs>。按 `Ctrl+C` 会停止本次托管的 OpenSandbox、API、Worker 和前端，但保留基础容器及数据，便于下次快速启动。若 OpenSandbox 已在运行且密钥匹配，启动器会直接复用。
+启动完成后访问 <http://localhost:3000>；API 健康检查和文档分别位于 <http://localhost:8000/health> 与 <http://localhost:8000/docs>。按 `Ctrl+C` 会停止本次托管的进程（含本地 OpenSandbox，如已启动）、API、Worker 和前端，但保留基础容器及数据，便于下次快速启动。若本地 OpenSandbox 已在运行且密钥匹配，启动器会直接复用。
 
 默认端口被其他开发进程占用时，可用一次性的 `NEXAFLOW_DEV_API_PORT=8001 NEXAFLOW_DEV_FRONTEND_PORT=3001 make dev` 启动；前端代理会自动指向对应 API 端口。
 
@@ -270,7 +280,6 @@ docker run --rm --network none --read-only --user 65532:65532 \
 - API 与内嵌 Beat 的 Worker 必须连接同一 PostgreSQL、Redis、Qdrant，并共享上传存储和加密密钥；不要同时运行第二个 Beat。
 - 受管新账号使用逐人生成的 24 小时临时密码且首次登录必须修改；前置反向代理必须覆写 `X-Forwarded-For` 为真实客户端地址，并精确限定可信代理 IP（勿信任全部来源或共享 NAT），详见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
 - 远程 MCP 默认拒绝私网与回环地址；只有明确可信的部署才应启用 `MCP_ALLOW_PRIVATE_NETWORKS`。
-- stdio MCP 在独立 OpenSandbox 内运行；command/cwd 是执行镜像路径，不能读取业务宿主目录。仅注入该集成的环境值，出站域名须由部署 allowlist 批准。
 - bash、文件渲染与 Skill 脚本通过统一 execution port 执行；业务 Worker 无 Docker socket、namespace 特权或本地运行器回退。
 - HTML 与 Office/PDF 预览在不透明源的 sandbox iframe 中运行；渲染器使用本地静态资源，不向第三方预览服务发送文件或下载凭据。
 - 默认单机执行平面使用普通 Docker + `dns+nft`、持久化元数据与不可变镜像 digest；网络策略不满足要求时失败关闭。Kata 是可选的 VM 隔离方案，普通 Docker 测试不能替代 VM 隔离验收。

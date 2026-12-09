@@ -10,7 +10,7 @@ export type McpTool = {
 }
 
 export type McpToolPolicyMode = "approval_required" | "read_only" | "disabled"
-export type McpTransport = "streamable_http" | "sse" | "stdio"
+export type McpTransport = "streamable_http" | "sse"
 
 export type McpOAuthConfiguration = {
   authorization_endpoint: string
@@ -67,10 +67,9 @@ export type McpServer = {
   id: string
   workspace_id: string
   name: string
-  transport: McpTransport
+  transport: McpTransport | "stdio"
   auth_mode?: "bearer" | "oauth"
   url: string | null
-  stdio_command: string | null
   tools: McpTool[]
   status: "active" | "disabled"
   has_bearer_token: boolean

@@ -9,7 +9,6 @@ sandbox/
 │   ├── job.py               # JSON 任务入口
 │   ├── command.py           # Bash 监督、文件恢复与导出
 │   ├── artifact_check.py    # 生成文件检查
-│   ├── mcp_bridge.py        # stdio MCP 到 HTTP 的桥接
 │   ├── self_check.py        # 执行镜像自检
 │   └── renderer_checks/     # 自检复用的文档读写与渲染检查
 ├── skills/                  # 内置技能指南及辅助脚本
@@ -37,6 +36,6 @@ uv run --project sandbox python -m unittest sandbox.tests.test_command
 ```
 
 镜像构建文件是 [sandbox.Dockerfile](../deploy/dockerfiles/sandbox.Dockerfile)。
-镜像保留 `/opt/nexaflow/job.py`、`command.py`、`mcp_bridge.py` 和
-`self_check.py` 等原有入口，通过符号链接指向 `runtime/`，后端调用路径保持兼容。
+镜像保留 `/opt/nexaflow/job.py`、`command.py`、`artifact_check.py` 和
+`self_check.py` 等入口，通过符号链接指向 `runtime/`，后端调用路径保持兼容。
 容器与真实 OpenSandbox 验证见 [部署说明](../deploy/opensandbox/README.md)。

@@ -7,7 +7,10 @@ x-settings:
   admin-password: &admin-password "CHANGE_ME_Admin_123!"
   # Required by the currently pinned legacy image; ignored by the fixed app.
   managed-user-password: &managed-user-password "CHANGE_ME_User_123!"
-  sandbox-api-key: &sandbox-api-key "CHANGE_ME_OpenSandbox_API_Key"
+  # Leave empty to run without code execution; set a strong random key and
+  # pass `--profile sandbox` for single-host OpenSandbox, or point
+  # OPENSANDBOX_URL / OPENSANDBOX_HOSTS at an external execution host.
+  sandbox-api-key: &sandbox-api-key ""
   public-app-url: &public-app-url http://localhost:8080
   web-port: &web-port "8080:3000"
   frontend-proxy-ip: &frontend-proxy-ip "172.30.250.2"
@@ -73,17 +76,25 @@ x-backend-environment: &backend-environment
 services:
   execution-image:
     <<: *image-preload
+    profiles:
+      - sandbox
     image: *execution-image
 
   execd-image:
     <<: *image-preload
+    profiles:
+      - sandbox
     image: *execd-image
 
   egress-image:
     <<: *image-preload
+    profiles:
+      - sandbox
     image: *egress-image
 
   opensandbox:
+    profiles:
+      - sandbox
     configs:
       - source: opensandbox
         target: /etc/opensandbox/config.toml
@@ -205,8 +216,6 @@ services:
       start_period: 30s
       retries: 20
     depends_on:
-      opensandbox:
-        condition: service_healthy
       migrate:
         condition: service_completed_successfully
       redis:
@@ -239,8 +248,6 @@ services:
       start_period: 30s
       retries: 5
     depends_on:
-      opensandbox:
-        condition: service_healthy
       migrate:
         condition: service_completed_successfully
       redis:
@@ -272,8 +279,6 @@ services:
       start_period: 30s
       retries: 5
     depends_on:
-      opensandbox:
-        condition: service_healthy
       migrate:
         condition: service_completed_successfully
       redis:

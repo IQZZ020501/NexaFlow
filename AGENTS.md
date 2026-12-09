@@ -165,9 +165,13 @@ not trigger unrelated cleanup.
   single-host pull-only deployment: edit `x-settings` credentials and website
   values, then use standard `docker compose pull` / `up -d --wait`. Published
   immutable image digests live in `x-images`; OpenSandbox TOML remains inline
-  through `configs.content` (no inline business process supervisor). Eight
-  resident containers run `api`, `frontend`, `worker`, `agent-worker`,
-  PostgreSQL, Redis, Qdrant and OpenSandbox; the business containers reuse
+  through `configs.content` (no inline business process supervisor). Default
+  core mode runs seven resident containers (`api`, `frontend`, `worker`,
+  `agent-worker`, PostgreSQL, Redis, Qdrant) plus one-shot `migrate`; the
+  optional `sandbox` profile (`docker compose --profile sandbox`) adds the
+  eighth resident container `opensandbox` and the three one-shot `*-image`
+  pre-pull services (`sandbox-api-key` defaults to empty and business services
+  never list `opensandbox` in `depends_on`). Business containers reuse
   `x-images.app` with isolated `frontend` environment variables. Do not add
   per-environment Compose files or a deployment wrapper. Root `.env.example` remains the only local-development env template;
   host backend commands use private root `.env`, which is not injected into
@@ -226,15 +230,20 @@ not trigger unrelated cleanup.
   and progress writes must remain in one lease-checked transaction.
 - Root `make dev` is the complete local development entrypoint. Its standard-library
   Python supervisor creates missing private local configuration, syncs dependencies,
-  builds the local PostgreSQL image and the standalone OpenSandbox execution image
-  when their inputs change, starts PostgreSQL/Redis/Qdrant and the development
-  OpenSandbox control plane, applies Alembic migrations, then supervises Uvicorn,
-  Celery and Next.js with one shutdown boundary. Use root `make dev-rebuild` to
-  force both local image builds. `make sandbox-image` only builds the standalone
-  execution image. `cd backend && make dev` remains the API-only entrypoint.
+  builds the local PostgreSQL image (and the standalone OpenSandbox execution image
+  only when `--sandbox` / `make dev-sandbox` or configured `OPENSANDBOX_URL` /
+  `OPENSANDBOX_HOSTS` enables execution, skipped on `--no-sandbox`) when inputs
+  change, starts PostgreSQL/Redis/Qdrant (plus the local OpenSandbox control plane
+  only when local sandbox mode is active; external sandbox mode warns without
+  blocking startup if unreachable), applies Alembic migrations, then supervises
+  Uvicorn, Celery and Next.js with one shutdown boundary. Use root `make dev-rebuild`
+  to force local image builds, and `make dev-sandbox` to enable the local sandbox.
+  `make sandbox-image` only builds the standalone execution image. `cd backend && make dev`
+  remains the API-only entrypoint.
 - `cd backend && make worker` starts Celery without a local execution broker,
-  root requirement, or sandbox dependencies. It requires `OPENSANDBOX_API_KEY`;
-  code execution fails closed if the external execution plane is unavailable.
+  root requirement, or sandbox dependencies. OpenSandbox configuration is optional:
+  workers start normally without `OPENSANDBOX_API_KEY`, and code execution paths
+  fail closed if execution is unconfigured or the control plane is unavailable.
 - `scripts/worker.py --role` selects a worker's queues: `all` (default, local
   development) serves every queue with the embedded Beat; `background` serves
   the `celery` queue with the embedded Beat and must stay a single instance;
@@ -304,24 +313,19 @@ not trigger unrelated cleanup.
   selected upstream field. Linux enforces `RLIMIT_AS`/`RLIMIT_CPU`, Darwin
   restricts syntax to a non-amplifying subset, and Windows fails closed via a
   Job Object memory limit.
-- MCP tools use workspace-scoped Streamable HTTP, legacy SSE, or stdio Server
-  registrations owned and managed by their creator. Workspace/global admins
-  have no implicit access to another user's MCP configuration or custom Skill;
-  explicit view/use grants never confer configuration management. Custom MCP,
-  Tool source, and Skill names are unique per creator within a workspace;
-  system Tool source names remain unique per workspace. Remote Bearer tokens
-  and full stdio configurations are
+- MCP tools use workspace-scoped Streamable HTTP or legacy SSE Server
+  registrations owned and managed by their creator (local stdio MCP is retired;
+  historical stdio rows stay disabled with their stored credentials cleared
+  and cannot refresh, re-enable, bind, or run, though users may still list and
+  delete them). Workspace/global admins have no implicit access to another user's
+  MCP configuration or custom Skill; explicit view/use grants never confer
+  configuration management. Custom MCP, Tool source, and Skill names are unique
+  per creator within a workspace; system Tool source names remain unique per
+  workspace. Remote Bearer tokens are
   encrypted; remote endpoints may use HTTP or HTTPS, while private and loopback
-  addresses require `MCP_ALLOW_PRIVATE_NETWORKS=true`. Workspace admins submit
-  stdio commands, arguments, working directories, environment values and egress
-  domains. These are execution-image paths, never business-host paths. stdio
-  discovery runs in ephemeral OpenSandbox executions. Calls within a Run reuse
-  a separate `purpose=mcp` host with a stdio-to-Streamable-HTTP bridge, only that
-  integration's environment and approved egress; no backend process fallback.
-  The control-plane proxy strips Authorization, so bridges authenticate with
-  `X-NexaFlow-MCP-Token`; bridge credentials stay in worker memory.
+  addresses require `MCP_ALLOW_PRIVATE_NETWORKS=true`.
   MCP responses preserve content blocks, structured content and metadata.
-  Within a Run, remote/bridged Streamable HTTP sessions are reused per worker process and
+  Within a Run, remote Streamable HTTP sessions are reused per worker process and
   closed when the Run ends or idles for 60 seconds. Only a call that may have
   reached the server marks a side-effecting Tool uncertain; connection or
   start-up failures are confirmed failures. MCP results up to 2 MiB retain
@@ -371,7 +375,7 @@ not trigger unrelated cleanup.
   bundled guides under `sandbox/skills/`, and regression suites under
   `sandbox/tests/`; `python -m sandbox.tests` remains the suite entry point.
   `runtime/job.py` accepts bounded JSON jobs for artifact
-  rendering, pinned Python/JavaScript Skill scripts, bash commands and stdio MCP; it adds
+  rendering, pinned Python/JavaScript Skill scripts and bash commands; it adds
   program/file/output/time limits inside the platform's container/VM boundary.
   The image includes Node.js/npm/npx, python-docx, PyMuPDF, openpyxl,
   python-pptx, pandas, Pillow, MarkItDown, headless LibreOffice Writer/Calc/Impress,
@@ -388,8 +392,8 @@ not trigger unrelated cleanup.
   mount read-only under `/skills/`, logs are bounded to 30 KiB, and generated
   files stream through the execution port into the shared artifact store.
   Effective `dns+nft` default-deny policy is required before
-  staging code or secrets; private/metadata ranges stay denied. Only stdio MCP
-  and the approved Skill dependency installer may request a subset of
+  staging code or secrets; private/metadata ranges stay denied. Only the approved
+  Skill dependency installer may request a subset of
   deployment-approved public egress domains.
   `OPENSANDBOX_MAX_SANDBOXES` bounds live sandboxes across workers through
   Redis slots that expire with each sandbox's native TTL; exhausted capacity
@@ -397,8 +401,9 @@ not trigger unrelated cleanup.
   invocation is requeued rather than failed. `ExecutionNotStarted` means no
   program ran, so callers may treat it as a confirmed failure.
   The SDK Redis warm pool defaults off; its total idle size is deducted from
-  host capacity. Public/API consumers can hold at most two guests, including
-  stdio hosts. Resource profiles use provisional sizes pending Kata calibration.
+  host capacity. Each Run reserves a single container slot when execution is
+  needed, while public/API consumers may hold at most two concurrent guests
+  across Runs. Resource profiles use provisional sizes pending Kata calibration.
   Built-in `documents`, `pdf`, `pptx`, `spreadsheets` and `skill-creator`
   guides live under `sandbox/skills`. Their selectable Tools accept only `{}`
   and return version-pinned instructions; Agent bash performs file operations
@@ -421,14 +426,17 @@ not trigger unrelated cleanup.
   replayed only when the guest is rebuilt. `load_skill` activates an already
   authorized script runner for Python/JavaScript Skills and returns a safe
   `/skills/` path when the Run includes bash. Bash is an implicit Agent core
-  capability injected into new Run snapshots, hidden from Tool catalogs,
+  capability injected into new Run snapshots only when OpenSandbox execution is
+  configured (`settings.execution_enabled`), hidden from Tool catalogs,
   pickers and manual Agent bindings, and always active when authorized in the
-  frozen catalog; console command execution records remain visible. Fixed
+  frozen catalog; historical frozen Runs retain their frozen loadout, budgets,
+  and deadlines across sandbox toggles. Console command execution records remain
+  visible. Fixed
   renderer dependencies remain baked into the locked execution image.
   Keep the runtime independent from `backend/app/`.
 - `docs/` stores project planning and product/engineering documentation.
 - Root `docker-compose.yml` holds the deployment topology; `deploy/` holds the unified application Dockerfile used by `app` and `migrate`, the standalone sandbox Dockerfile, the custom PostgreSQL Dockerfile, and Nginx examples. The combined `app` container drops all capabilities and retains default AppArmor/seccomp plus `no-new-privileges`; there is no Docker socket, execution runtime or sandbox volume in business containers. Its supervisor stops all process groups if any service exits and forwards shutdown signals; health checks cover both API and frontend. Keep `api`/`frontend` network aliases for published Next.js proxy rewrites and Nginx examples. The frontend child receives only its own runtime environment, without backend credentials.
-- Root `docker-compose.yml` explicitly selects ordinary Docker + dns+nft for default single-host deployment; only the OpenSandbox control plane mounts the Docker socket. Three one-shot `*-image` services make standard `docker compose pull` fetch execution/execd/egress images; they exit successfully before the control plane starts. `deploy/opensandbox/configure.py` remains the optional dedicated Kata generator and never automatically falls back from Kata. `deploy/dockerfiles/sandbox.Dockerfile` builds the execution image independently from the business image. Local development renders the same root Compose and applies private infrastructure settings in memory before passing JSON on stdin; preserve the previous local project/container names and `deploy/data` mounts.
+- Root `docker-compose.yml` explicitly selects ordinary Docker + dns+nft for default single-host deployment under the optional `sandbox` profile (`opensandbox` and three one-shot `*-image` pre-pull services); only the OpenSandbox control plane mounts the Docker socket, and business containers do not depend on `opensandbox` startup. `deploy/opensandbox/configure.py` remains the optional dedicated Kata generator and never automatically falls back from Kata. `deploy/dockerfiles/sandbox.Dockerfile` builds the execution image independently from the business image. Local development renders the same root Compose and applies private infrastructure settings in memory before passing JSON on stdin; preserve the previous local project/container names and `deploy/data` mounts.
   Production execution images use immutable digests. Agent runs freeze the
   non-secret image/network fingerprint so retries cannot silently switch it.
   `scripts/setup-hooks.sh` enables the repository Git hooks.
@@ -626,8 +634,9 @@ examples.
   uses SQLite by default, or explicitly isolated `NEXAFLOW_TEST_DATABASE_URL`
   for PostgreSQL concurrency. Migration and reconciliation scripts are read-only
   unless invoked with `--copy` / `--apply`; never target production in tests.
-- Compose changes: run root `docker compose config --quiet` and verify
-  `docker compose config --images`; render the local infrastructure configuration
+- Compose changes: run root `docker compose config --quiet`, verify
+  `docker compose config --images`, and run the same checks with
+  `--profile sandbox`; render the local infrastructure configuration
   returned by `scripts.dev.infrastructure_configuration` on Compose stdin too.
   Development tooling changes run
   `uv run --project backend python -m unittest scripts.dev_test scripts.compose_test`

@@ -1,6 +1,6 @@
 # Durable MCP connector tasks
 
-HTTP and legacy SSE sources can explicitly map one submitted job to four MCP tools: submit, status, result and cancel. This is a NexaFlow connector contract, not an implementation of native MCP protocol tasks. A remote `task_id` or annotation alone never enables it. stdio sources retain short request semantics.
+HTTP and legacy SSE sources can explicitly map one submitted job to four MCP tools: submit, status, result and cancel. This is a NexaFlow connector contract, not an implementation of native MCP protocol tasks. A remote `task_id` or annotation alone never enables it. Local stdio MCP has been retired.
 
 The source creator configures the mapping in the source's **Long tasks** dialog. Other workspace users and administrators cannot change it. For example:
 

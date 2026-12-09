@@ -25,6 +25,7 @@ from app.infra.execution import placement, sessions
 from app.infra.execution.profile import execution_profile
 from app.ports.execution import (
     ExecutionBusy,
+    ExecutionNotStarted,
     ExecutionOutcomeUnknown,
     ExecutionScope,
     execution_scope,
@@ -34,7 +35,7 @@ from app.ports.execution import (
 async def check(redis_url):
     label = uuid4().hex[:12]
     hosts = tuple(
-        SandboxHost(name, f"http://{name}-{label}.example", "test-key", 2)
+        SandboxHost(name, f"http://{name}-{label}.example", "test-key", 1)
         for name in ("first", "second")
     )
     config = replace(settings(), opensandbox_hosts=hosts, celery_broker_url=redis_url)
@@ -97,7 +98,7 @@ async def check(redis_url):
                     execution_deadline_at=utc_now() + timedelta(seconds=300),
                     application_snapshot={
                         "execution_profile": execution_profile(config),
-                        "sandbox_requirements": {"profiles": ["standard", "standard"]},
+                        "sandbox_requirements": {"profiles": ["standard"]},
                     },
                 )
                 async with factory() as db:
@@ -111,15 +112,23 @@ async def check(redis_url):
             first = await platform.store.select(config, scope_a, platform._reserve)
             second = await platform.store.select(config, scope_b, platform._reserve)
             assert first.opensandbox_host_id != second.opensandbox_host_id
-            # The same Run stays on its first host, including stdio admission.
+            # The same Run stays on its first host, and legacy mcp sessions are rejected.
             assert (
                 await platform.store.select(config, scope_a, platform._reserve) == first
             )
             record, _, _, _ = await sessions.SessionStore().acquire(
-                first, scope_a, 10, purpose="mcp", owner_key="integration"
+                first, scope_a, 10, purpose="run"
             )
             assert record.host_id == first.opensandbox_host_id
             await sessions.SessionStore().release(record)
+            try:
+                await sessions.SessionStore().acquire(
+                    first, scope_a, 10, purpose="mcp", owner_key="integration"
+                )
+            except ExecutionNotStarted:
+                pass
+            else:
+                raise AssertionError("Legacy MCP execution session was admitted.")
 
             # Restore both host and cross-host tenant accounting after loss of
             # Redis arbitration state. No third bundle may overcommit the hosts.

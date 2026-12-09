@@ -26,7 +26,7 @@ make dev
 make worker
 ```
 
-`scripts/worker.py` 要求 `OPENSANDBOX_API_KEY`，并支持以下角色：
+`scripts/worker.py` 不强制要求配置 `OPENSANDBOX_API_KEY`（未配置 OpenSandbox 时 Worker 可正常启动，仅在调用代码执行时失败关闭），支持以下角色：
 
 | 角色 | 队列与调度 |
 | --- | --- |
@@ -36,7 +36,7 @@ make worker
 
 按角色启动示例：`uv run python scripts/worker.py --role agents`。部署的 `app` 容器分别运行 `background` 和 `agents` 两个进程；包含 Beat 的进程只能有一个，不能横向扩容整个 `app` 容器。
 
-API 和 Worker 必须共用 PostgreSQL、Redis、`KNOWLEDGE_STORAGE_DIR` 和 `QDRANT_URL`。bash、Skill 脚本和 stdio MCP 通过独立 OpenSandbox 执行；业务进程没有宿主执行回退。配置与检查见 [OpenSandbox README](../deploy/opensandbox/README.md)。
+API 和 Worker 必须共用 PostgreSQL、Redis、`KNOWLEDGE_STORAGE_DIR` 和 `QDRANT_URL`。配置启用 OpenSandbox 后，bash、文件渲染和 Skill 脚本通过独立 OpenSandbox 执行；业务进程没有宿主执行回退，未配置或控制面不可达时执行路径明确失败，普通对话、知识检索与远程 MCP 不受影响。配置与检查见 [OpenSandbox README](../deploy/opensandbox/README.md)。
 
 macOS 的 Worker 入口会在 Celery 启动前将当前系统 HTTP/HTTPS 代理保留到子进程环境，避免 Celery 的代理检测兼容措施使模型请求意外直连。已有代理和 `no_proxy` 环境设置优先；不会修改系统设置或 `.env`，Linux/Windows 保持原有行为。修改系统代理后需重新启动 Worker。
 

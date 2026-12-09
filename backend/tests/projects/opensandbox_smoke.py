@@ -68,7 +68,6 @@ async def check(config):
                         "sandbox_requirements": {
                             "schema_version": 1,
                             "profiles": ["standard"],
-                            "max_stdio_hosts": 0,
                         },
                     },
                 )

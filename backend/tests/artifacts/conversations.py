@@ -156,6 +156,26 @@ async def check():
                 current, platform, timeout_seconds=10
             )
             assert reset is True
+            failing_platform = SimpleNamespace(
+                execute=AsyncMock(
+                    return_value={
+                        "ok": False,
+                        "error": "ValueError: Conversation files exceed the workspace size limit.",
+                    }
+                )
+            )
+            from app.ports.execution import ExecutionNotStarted
+
+            try:
+                await workspace.restore_conversation_files(
+                    current, failing_platform, timeout_seconds=10
+                )
+            except ExecutionNotStarted as exc:
+                assert "exceed the workspace size limit" in str(exc), str(exc)
+            else:
+                raise AssertionError(
+                    "Failed file restoration did not raise ExecutionNotStarted with detail"
+                )
             restored = {}
             for call in platform.execute.await_args_list:
                 for path, content in call.args[0]["restore_files"].items():
@@ -231,6 +251,49 @@ async def check():
                     "page.html",
                     7,
                 ) in await repository.list_conversation_files(db, current)
+                # Same-timestamp runs still select the newer run deterministically.
+                same_ts_earlier = replace(
+                    first,
+                    id="run-same-ts-a",
+                    root_run_id="run-same-ts-a",
+                    conversation_id="same-ts-conversation",
+                    created_at=now,
+                    status="succeeded",
+                )
+                same_ts_later = replace(
+                    same_ts_earlier,
+                    id="run-same-ts-b",
+                    root_run_id="run-same-ts-b",
+                    status="running",
+                )
+                await runs.create_agent_run(db, same_ts_earlier)
+                await runs.create_agent_run(db, same_ts_later)
+                with patch.object(service, "utc_now", return_value=now):
+                    earlier_art = await service.create_generated_artifact(
+                        db,
+                        settings(),
+                        workspace_id=same_ts_earlier.workspace_id,
+                        run_id=same_ts_earlier.id,
+                        idempotency_key="same-ts-earlier",
+                        artifact_format="html",
+                        filename="same.html",
+                        content=b"<p>v1</p>",
+                    )
+                    later_art = await service.create_generated_artifact(
+                        db,
+                        settings(),
+                        workspace_id=same_ts_later.workspace_id,
+                        run_id=same_ts_later.id,
+                        idempotency_key="same-ts-later",
+                        artifact_format="html",
+                        filename="same.html",
+                        content=b"<p>v2</p>",
+                    )
+                await db.commit()
+                assert earlier_art.artifact_id != later_art.artifact_id
+                assert await repository.list_conversation_files(db, same_ts_later) == [
+                    (later_art.artifact_id, "same.html", 9)
+                ]
                 deleted, active = await runs.delete_consumer_conversation(
                     db, "agent", "public", "user", "conversation"
                 )

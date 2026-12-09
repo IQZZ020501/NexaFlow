@@ -655,6 +655,18 @@ async def prepare_workflow_run(
             status.HTTP_409_CONFLICT,
             "This workflow conversation already has an active run.",
         )
+    execution_snapshot: dict[str, Any] = {}
+    if settings.execution_enabled:
+        execution_snapshot = {
+            "execution_profile": execution_profile(settings),
+            "sandbox_requirements": await sandbox_requirements(
+                db,
+                [tool_snapshot_payload(item) for item in tool_snapshots],
+                skill_snapshots,
+            ),
+        }
+    else:
+        execution_snapshot = {"execution_enabled": False}
     run = AgentRun(
         workspace_id=workspace_id,
         agent_id=agent.id,
@@ -674,12 +686,7 @@ async def prepare_workflow_run(
             "source": payload.source,
             "graph_hash": graph_hash(parsed),
             "resources": resource_snapshot,
-            "execution_profile": execution_profile(settings),
-            "sandbox_requirements": await sandbox_requirements(
-                db,
-                [tool_snapshot_payload(item) for item in tool_snapshots],
-                skill_snapshots,
-            ),
+            **execution_snapshot,
         },
         tool_snapshots=[tool_snapshot_payload(item) for item in tool_snapshots],
         skill_snapshots=[

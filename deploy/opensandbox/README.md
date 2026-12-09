@@ -1,13 +1,18 @@
 # OpenSandbox execution host
 
 The default installation uses the root `docker-compose.yml`: edit its top-level
-settings, then run `docker compose pull` and `docker compose up -d --wait`.
-One Docker host runs the business services and the OpenSandbox control plane.
-Generate `sandbox-api-key` yourself (for example, `openssl rand -hex 32`); no
-OpenSandbox account or external API-key application is required. The YAML anchor
-shares that key between the business services and the control plane. Set the
-other credentials and the website origin as described in the
-[configuration guide](../../docs/DEPLOYMENT.md#单机安装).
+settings, then run `docker compose pull` and `docker compose up -d --wait` for
+core services without code execution. To enable isolated execution on the same
+Docker host, set a generated random key in `x-settings.sandbox-api-key` and
+start with the optional `sandbox` profile (`docker compose --profile sandbox pull`
+and `docker compose --profile sandbox up -d --wait`). Generate
+`sandbox-api-key` yourself (for example, `openssl rand -hex 32`); no OpenSandbox
+account or external API-key application is required. The YAML anchor shares that
+key between the business services and the control plane. Leaving
+`sandbox-api-key` empty disables local execution in NexaFlow while keeping the
+control plane off; OpenSandbox's own server also refuses non-interactive startup
+when its API key is empty. Set the other credentials and the website origin as
+described in the [configuration guide](../../docs/DEPLOYMENT.md#单机安装).
 See the [quick start](../../README.md#快速开始). Only the control plane receives
 the Docker socket; guests receive no business mounts or business secrets.
 The inline control-plane configuration explicitly selects ordinary Docker with
@@ -46,7 +51,7 @@ commands or execute `requirements.txt`/`package.json` installation. An Agent may
 request exact-version PyPI or npm packages through the built-in dependency
 installer. Every request is recorded in the unified Tool ledger and requires user
 approval; Python source builds and npm lifecycle scripts are disabled. Bake fixed
-renderer dependencies and reviewed MCP programs into a versioned execution image.
+renderer dependencies into a versioned execution image.
 
 ## Optional dedicated Linux/Kata host
 
@@ -78,10 +83,12 @@ On a developer machine without Kata, `configure.py --development` is an explicit
 ordinary-Docker profile for functionality checks, **not production isolation**.
 It retains network filtering and process limits. Kata behavior still requires a
 separate Linux/Kata validation; local Docker checks do not establish VM isolation.
-Normal source development should use `make dev` at the repository root. It creates
-the private development configuration and key when missing, builds the execution
-image, starts the control plane and supervises the application processes. Use the
-manual commands above for a dedicated execution host or focused diagnostics.
+Normal source development uses `make dev` at the repository root (which leaves
+the sandbox disabled unless `OPENSANDBOX_URL` or `OPENSANDBOX_HOSTS` is already
+configured), or `make dev-sandbox` when you want the local execution image,
+generated development configuration, and control plane managed alongside the
+application processes. Use the manual commands above for a dedicated execution
+host or focused diagnostics.
 Existing generated development configurations still using the old default
 `execd:v1.0.22` are upgraded on the next `make dev`; operator-managed configurations
 and custom image choices are preserved. Restart a reused control plane to load
@@ -120,11 +127,9 @@ The approval-backed Skill installer temporarily enables only its required packag
 registry domains, and restores default-deny before any Skill script runs. Enable
 `pypi.org,files.pythonhosted.org` for Python installs and/or `registry.npmjs.org`
 for Node installs in `OPENSANDBOX_EGRESS_DOMAINS`; leaving them out disables that
-installer. For stdio MCP, the registration's `egress_domains` must be an exact
-subset of the same deployment allowlist (lowercase domain patterns, not URLs/IPs).
+installer.
 Requests always deny private, loopback ranges and metadata addresses. Guest-local
 loopback remains usable for helper processes; it is not business-host loopback.
-MCP receives only its encrypted registration environment, never business secrets.
 
 `dns`-only upstream mode does not block direct IP access. The adapter reads the
 effective sidecar policy and refuses execution **before staging code/secrets**
@@ -169,7 +174,8 @@ as well, because it would bypass capacity accounting entirely.
 pools share a deployment-wide idle quota across small/standard/heavy resources.
 Each guest passes dns+nft verification before entering the pool and receives Run
 labels on acquisition. Set the host limit above the pool size: on-demand capacity
-is `OPENSANDBOX_MAX_SANDBOXES - OPENSANDBOX_WARM_POOL_SIZE`.
+is `OPENSANDBOX_MAX_SANDBOXES - OPENSANDBOX_WARM_POOL_SIZE`. Public/API consumers
+also share a two-guest limit across concurrent Runs.
 
 `execution_sessions` persists sandbox IDs, staged packages, dependency locks and
 short command leases. A worker reconnects by ID; the command watchdog renews the
@@ -177,16 +183,8 @@ short command leases. A worker reconnects by ID; the command watchdog renews the
 takeover it stops the previous command's processes before starting work. Native
 TTL follows the Run deadline plus 60 seconds. Terminal/cancelled Runs close their
 guests; minute-level maintenance recovers expired, orphaned and pending cleanup.
-Standalone Tool tests and stdio discovery keep using ephemeral guests. Within a
-Run each stdio registration uses a separate authenticated Streamable HTTP bridge;
-the service starts once and closes with the MCP session or after 60 seconds idle.
-
-`OPENSANDBOX_WARM_POOL_SIZE` defaults to `0`. When enabled, the SDK's Redis-backed
-pools share a deployment-wide idle quota across small/standard/heavy resources.
-Each guest passes dns+nft verification before entering the pool and receives Run
-labels on acquisition. Set the host limit above the pool size: on-demand capacity
-is `OPENSANDBOX_MAX_SANDBOXES - OPENSANDBOX_WARM_POOL_SIZE`. Public/API consumers
-also share a two-guest limit, including their stdio hosts.
+Standalone Tool tests keep using ephemeral guests; Run bash commands, artifact
+renderers and pinned Skill scripts share a single Run execution guest.
 
 New Agent Runs automatically include bash, hidden from Tool catalogs and manual
 bindings, and default to 24 turns, 64 tool calls and 900 seconds;

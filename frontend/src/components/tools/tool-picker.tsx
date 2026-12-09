@@ -2,6 +2,7 @@
 
 import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
+import Image from "next/image"
 import {
   LoaderCircleIcon,
   NetworkIcon,
@@ -31,6 +32,7 @@ import {
   type ToolSummary,
 } from "@/lib/api/tools"
 import { getErrorMessage } from "@/lib/errors"
+import { integrationCatalog, integrationSourceName } from "@/lib/integrations"
 import { toolDisplayDescription } from "@/lib/tool-display"
 import {
   groupTools,
@@ -40,6 +42,7 @@ import {
   type ToolGroup,
 } from "@/lib/tool-groups"
 import { isRegularTool } from "@/lib/tool-visibility"
+import { cn } from "@/lib/utils"
 
 type ToolPickerProps = {
   open: boolean
@@ -63,6 +66,49 @@ const toolCategoryLabels = {
   mcp: "MCP 工具",
   integration: "集成",
 } as const
+
+function ToolPickerIcon({
+  tool,
+  unavailable = false,
+}: {
+  tool?: ToolSummary
+  unavailable?: boolean
+}) {
+  const name =
+    tool?.kind === "integration"
+      ? integrationSourceName(tool.source.name)
+      : null
+  const integration = integrationCatalog.find((entry) => entry.name === name)
+
+  return (
+    <span
+      className={cn(
+        "flex size-9 shrink-0 items-center justify-center rounded-lg",
+        !integration &&
+          (unavailable
+            ? "bg-muted text-muted-foreground"
+            : "bg-sky-500/10 text-sky-700 dark:text-sky-400")
+      )}
+    >
+      {integration ? (
+        <Image
+          src={integration.icon}
+          alt=""
+          aria-hidden="true"
+          width={24}
+          height={24}
+          className="size-6 shrink-0 object-contain"
+        />
+      ) : (
+        <BuiltinToolIcon
+          functionName={tool?.function_name}
+          fallback={tool?.kind === "mcp" ? NetworkIcon : undefined}
+          className="size-4"
+        />
+      )}
+    </span>
+  )
+}
 
 /**
  * Provides a dialog for selecting, removing, and upgrading workspace tools.
@@ -332,12 +378,7 @@ export function ToolPicker({
                     key={group.id}
                     className="flex items-center gap-3 rounded-xl border border-dashed bg-muted/20 p-3.5 opacity-80"
                   >
-                    <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-                      <BuiltinToolIcon
-                        functionName={tool?.function_name}
-                        className="size-4"
-                      />
-                    </span>
+                    <ToolPickerIcon tool={tool} unavailable />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-medium">
                         {group.name}
@@ -458,15 +499,7 @@ export function ToolPicker({
                             optionRefs.current[nextIndex]?.focus()
                           }}
                         />
-                        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-sky-500/10 text-sky-700 dark:text-sky-400">
-                          <BuiltinToolIcon
-                            functionName={tool.function_name}
-                            fallback={
-                              tool.kind === "mcp" ? NetworkIcon : undefined
-                            }
-                            className="size-4"
-                          />
-                        </span>
+                        <ToolPickerIcon tool={tool} />
                         <span className="min-w-0 flex-1">
                           <span className="flex flex-wrap items-center gap-1.5">
                             <span className="truncate text-sm font-medium">

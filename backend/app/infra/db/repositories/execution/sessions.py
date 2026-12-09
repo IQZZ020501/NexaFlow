@@ -53,7 +53,7 @@ async def run_for_execution(db, workspace_id, run_id):
             run.access_source,
             run.consumer_id,
             sandbox_resource_profile(snapshot.tool_snapshots, snapshot.skill_snapshots),
-            tuple(requirements["profiles"]),
+            tuple(requirements["profiles"][:1]),
         ),
         snapshot.application_snapshot.get("execution_profile"),
     )

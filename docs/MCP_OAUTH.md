@@ -1,6 +1,6 @@
 # MCP OAuth
 
-HTTP MCP sources support a registered OAuth client configured by the source creator. Enter the provider's authorization, token and revocation endpoints, client ID, optional client secret and scopes. This mode uses PKCE S256 and resource indicators; it does not claim automatic issuer discovery or dynamic client registration. stdio keeps its existing isolated credential model.
+HTTP MCP sources support a registered OAuth client configured by the source creator. Enter the provider's authorization, token and revocation endpoints, client ID, optional client secret and scopes. This mode uses PKCE S256 and resource indicators; it does not claim automatic issuer discovery or dynamic client registration. Local stdio MCP has been retired.
 
 Set the administrator-managed public site URL before connecting. Register `<site URL>/app/mcp/oauth/callback` with the provider. Redirect destinations never come from request Host headers. Only the creator can configure, authorize, inspect connection status or disconnect a source; workspace/global administrators have no implicit access. Explicitly granted tool users use the creator's connection, consistent with existing shared Bearer connections.
 

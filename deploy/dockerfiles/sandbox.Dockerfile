@@ -39,7 +39,7 @@ RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 COPY sandbox/runtime ./runtime
 COPY sandbox/skills ./skills
 # Keep the execution paths used by backend workers and existing image checks.
-RUN for script in job command artifact_check mcp_bridge self_check; do \
+RUN for script in job command artifact_check self_check; do \
         ln -s "runtime/$script.py" "$script.py"; \
     done \
     && chmod -R a+rX,a-w /opt/nexaflow

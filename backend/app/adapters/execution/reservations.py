@@ -229,11 +229,7 @@ async def acquire_reservation(capacity, lifetime, scope):
     reservation = scope.reservation
     profiles = reservation["profiles"]
     member = reservation["member"]
-    if (
-        not 1 <= len(profiles) <= 2
-        or member not in {"", "run", "mcp"}
-        or (member == "mcp" and len(profiles) != 2)
-    ):
+    if len(profiles) != 1 or member not in {"", "run"}:
         raise ExecutionNotStarted("Frozen sandbox resource requirements are invalid.")
     now = round(time.time() * 1000)
     ttl = max(1, round(lifetime * 1000))

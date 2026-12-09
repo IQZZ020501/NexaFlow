@@ -62,8 +62,14 @@ async def check():
                 raise AssertionError("Read created a missing session")
             assert await store.for_run(scope.workspace_id, scope.run_id) == []
             first, _, reset, _ = await store.acquire(config, scope, 10)
-            assert first.capacity_reservation["profiles"] == ["standard", "standard"]
+            assert first.capacity_reservation["profiles"] == ["standard"]
             assert first.capacity_reservation["member"] == "run"
+            try:
+                await store.acquire(config, scope, 10, purpose="mcp", owner_key="legacy")
+            except ExecutionNotStarted:
+                pass
+            else:
+                raise AssertionError("Legacy MCP execution session was admitted")
             admitted_records = []
 
             async def reserve(records):

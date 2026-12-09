@@ -91,7 +91,6 @@ function mcpServer(): McpServer {
     name: "Database",
     transport: "streamable_http",
     url: "https://mcp.example.com/mcp",
-    stdio_command: null,
     tools: [
       {
         name: "search",

@@ -39,6 +39,8 @@ jobs:
         run: |
           docker compose config --quiet
           docker compose config --images
+          docker compose --profile sandbox config --quiet
+          docker compose --profile sandbox config --images
 
       - name: Set up Python
         uses: actions/setup-python@v5

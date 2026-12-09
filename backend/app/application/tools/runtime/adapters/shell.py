@@ -19,11 +19,19 @@ from app.domain.tools.results import prepare_shell_result
 from app.entities.defaults import to_app_timezone, utc_now
 from app.infra.db.repositories.agents import repository as runs
 from app.infra.db.session import get_session_factory
-from app.ports.execution import ExecutionError, build_execution_platform
+from app.ports.execution import (
+    ExecutionError,
+    ExecutionNotStarted,
+    build_execution_platform,
+)
 from app.ports.tools import ToolRuntimeResult
 
 
 async def execute_shell(settings, arguments, context):
+    if not settings.execution_enabled:
+        raise ExecutionNotStarted(
+            "OpenSandbox is not configured; local execution is disabled."
+        )
     if not context.run_id or context.origin not in {"agent", "workflow"}:
         raise ValueError("Command execution requires an authorized Agent Run.")
     mounts = {}

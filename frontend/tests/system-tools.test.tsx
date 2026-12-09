@@ -189,7 +189,6 @@ describe("MCP create payloads", () => {
       transport: "streamable_http",
       url: "https://mcp.example.com/mcp",
       bearerToken: "tok",
-      stdioConfig: "",
       ...overrides,
     }
   }
@@ -210,60 +209,10 @@ describe("MCP create payloads", () => {
     })
   })
 
-  test("stdio payload requires a valid JSON config", () => {
-    expect(
-      buildMcpServerCreatePayload(
-        form({
-          transport: "stdio",
-          stdioConfig: JSON.stringify({
-            command: "node",
-            args: ["a"],
-            cwd: "/srv",
-            env: { K: "v" },
-            transport: "stdio",
-          }),
-        })
-      )
-    ).toEqual({
-      name: "Tools",
-      transport: "stdio",
-      stdio_config: { command: "node", args: ["a"], cwd: "/srv", env: { K: "v" } },
-    })
-    // blank cwd is dropped
-    expect(
-      buildMcpServerCreatePayload(
-        form({ transport: "stdio", stdioConfig: JSON.stringify({ command: "node", args: [], env: {} }) })
-      )
-    ).toEqual({ name: "Tools", transport: "stdio", stdio_config: { command: "node", args: [], env: {} } })
-  })
-
   test("invalid payloads are rejected", () => {
-    const stdio = (config: string) => form({ transport: "stdio", stdioConfig: config })
     expect(buildMcpServerCreatePayload(form({ name: "   " }))).toBeNull()
     expect(buildMcpServerCreatePayload(form({ url: "   " }))).toBeNull()
-    expect(buildMcpServerCreatePayload(stdio(""))).toBeNull()
-    expect(buildMcpServerCreatePayload(stdio("not json"))).toBeNull()
-    expect(buildMcpServerCreatePayload(stdio(JSON.stringify([])))).toBeNull()
-    expect(buildMcpServerCreatePayload(stdio(JSON.stringify("str")))).toBeNull()
-    expect(buildMcpServerCreatePayload(stdio(JSON.stringify({ command: "x", unknown_key: 1 })))).toBeNull()
-    expect(buildMcpServerCreatePayload(stdio(JSON.stringify({ command: "x", transport: "sse" })))).toBeNull()
-    expect(buildMcpServerCreatePayload(stdio(JSON.stringify({ command: "", args: [] })))).toBeNull()
-    expect(buildMcpServerCreatePayload(stdio(JSON.stringify({ command: 42, args: [] })))).toBeNull()
-    expect(buildMcpServerCreatePayload(stdio(JSON.stringify({ command: "x", args: "nope" })))).toBeNull()
-    expect(buildMcpServerCreatePayload(stdio(JSON.stringify({ command: "x", args: [1] })))).toBeNull()
-    expect(buildMcpServerCreatePayload(stdio(JSON.stringify({ command: "x", args: ["ok"], cwd: 42 })))).toBeNull()
-    expect(buildMcpServerCreatePayload(stdio(JSON.stringify({ command: "x", args: [], env: [1] })))).toBeNull()
-    expect(buildMcpServerCreatePayload(stdio(JSON.stringify({ command: "x", args: [], env: { "1bad": "v" } })))).toBeNull()
-    expect(buildMcpServerCreatePayload(stdio(JSON.stringify({ command: "x", args: [], env: { K: 1 } })))).toBeNull()
-    expect(buildMcpServerCreatePayload(stdio(JSON.stringify({ command: "x", args: [], env: { K: "v".repeat(8001) } })))).toBeNull()
-    expect(buildMcpServerCreatePayload(stdio(JSON.stringify({ command: "x".repeat(1001), args: [] })))).toBeNull()
-    expect(buildMcpServerCreatePayload(stdio(JSON.stringify({ command: "x", args: ["a".repeat(2001)] })))).toBeNull()
-    const manyArgs = Array.from({ length: 65 }, (_, i) => `a${i}`)
-    expect(buildMcpServerCreatePayload(stdio(JSON.stringify({ command: "x", args: manyArgs })))).toBeNull()
-    const manyEnv: Record<string, string> = {}
-    for (let i = 0; i < 33; i++) manyEnv[`K${i}`] = "v"
-    expect(buildMcpServerCreatePayload(stdio(JSON.stringify({ command: "x", args: [], env: manyEnv })))).toBeNull()
-    expect(buildMcpServerCreatePayload(stdio("x".repeat(65_537)))).toBeNull()
+    expect(buildMcpServerCreatePayload(form({ transport: "sse", url: "" }))).toBeNull()
   })
 })
 

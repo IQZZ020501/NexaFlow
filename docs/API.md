@@ -45,7 +45,7 @@ HTTP → api/deps.py（Bearer 校验、WorkspaceContext、角色守卫）
 - `backend/app/api/v1/knowledge/retrieval.py` — 同前缀 RAG 检索接口：兼容结果列表 `POST /{kb_id}/query` 与带生产链路 trace 的 `POST /{kb_id}/query/inspect`
 - `backend/app/api/v1/knowledge/evaluation.py` — 同前缀 `/evaluations`：评测用例列表/创建/删除、异步运行、运行列表/详情、指定运行与最近运行指标汇总；读取要求 view/edit，写入要求 edit
 - `backend/app/api/v1/models/routes.py` — 供应商目录接口（`/model-providers` 系列）与 `/workspaces/{workspace_id}/models` 已注册模型 CRUD
-- `backend/app/api/v1/tools/sources.py` — `/workspaces/{workspace_id}/tool-sources`：MCP Source 创建、分页、刷新、启停和删除；普通成员限公网 HTTP/SSE，stdio 与私网配置要求工作空间管理员
+- `backend/app/api/v1/tools/sources.py` — `/workspaces/{workspace_id}/tool-sources`：MCP Source 创建、分页、刷新、启停和删除；仅支持 Streamable HTTP 与 SSE（普通成员限公网地址，私网配置要求工作空间管理员；已退役历史 stdio 记录可列出与删除，不能刷新、启用、绑定或执行）
 - `backend/app/api/v1/tools/routes.py` — `/workspaces/{workspace_id}/tools`：builtin/MCP 目录、详情、策略及 `view/use` 授权；Python Tool 生命周期接口已移除
 - `backend/app/api/v1/tools/mcp.py` — 旧 MCP Server 契约兼容接口；新工具中心使用 `tool-sources` 与 `tools` 路由
 - `backend/app/api/v1/agents/routes.py` — `/workspaces/{workspace_id}/agents`：Agent CRUD、发布、API 凭据、指令生成（`/generate-instructions`）、监控统计（`/monitoring`）、附件上传（`/uploads`）、跨来源对话日志/用户/统计，以及登录态 Run 提交（`POST /runs` 与兼容的 `POST /runs/stream`）、会话输入（`/runs/{run_id}/inputs`）、工具账本、审批/拒绝、反馈与游标 NDJSON 订阅

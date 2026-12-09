@@ -18,20 +18,47 @@ APP_DOCKERFILE = ROOT / "deploy" / "dockerfiles" / "app.Dockerfile"
 class ComposeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        cls.config = cls._load_config()
+        cls.sandbox_config = cls._load_config("--profile", "sandbox")
+
+    @staticmethod
+    def _load_config(*extra_args: str) -> dict:
         rendered = subprocess.run(
-            ["docker", "compose", "config", "--format", "json"],
+            ["docker", "compose", *extra_args, "config", "--format", "json"],
             cwd=ROOT,
             check=True,
             capture_output=True,
             text=True,
         )
-        cls.config = json.loads(rendered.stdout)
+        return json.loads(rendered.stdout)
 
     def test_only_opensandbox_config_remains_inline(self) -> None:
-        self.assertEqual(set(self.config.get("configs", {})), {"opensandbox"})
+        self.assertEqual(set(self.sandbox_config.get("configs", {})), {"opensandbox"})
 
-    def test_eight_resident_and_four_oneshot_services(self) -> None:
+    def test_default_topology_runs_without_sandbox_containers(self) -> None:
         services = self.config["services"]
+        resident = {
+            name for name, service in services.items() if service["restart"] != "no"
+        }
+        oneshot = {
+            name for name, service in services.items() if service["restart"] == "no"
+        }
+        self.assertEqual(
+            resident,
+            {"api", "frontend", "worker", "agent-worker", "db", "redis", "qdrant"},
+        )
+        self.assertEqual(oneshot, {"migrate"})
+        self.assertEqual(services["api"]["environment"]["OPENSANDBOX_API_KEY"], "")
+        for name in ("api", "worker", "agent-worker"):
+            with self.subTest(service=name):
+                self.assertNotIn("opensandbox", services[name]["depends_on"])
+                volumes = services[name].get("volumes", [])
+                self.assertFalse(
+                    any("docker.sock" in volume["target"] for volume in volumes)
+                )
+
+    def test_sandbox_profile_adds_isolated_opensandbox_and_preloads(self) -> None:
+        services = self.sandbox_config["services"]
         resident = {
             name for name, service in services.items() if service["restart"] != "no"
         }
@@ -55,6 +82,21 @@ class ComposeTests(unittest.TestCase):
             oneshot,
             {"execution-image", "execd-image", "egress-image", "migrate"},
         )
+        sandbox_service = services["opensandbox"]
+        self.assertTrue(
+            any(
+                volume["target"] == "/var/run/docker.sock"
+                for volume in sandbox_service.get("volumes", [])
+            )
+        )
+        for image_service in ("execution-image", "execd-image", "egress-image"):
+            self.assertEqual(
+                sandbox_service["depends_on"][image_service]["condition"],
+                "service_completed_successfully",
+            )
+        for name in ("api", "worker", "agent-worker"):
+            with self.subTest(service=name):
+                self.assertNotIn("opensandbox", services[name]["depends_on"])
 
     def test_backend_services_dependencies_isolation_and_commands(self) -> None:
         services = self.config["services"]
@@ -65,7 +107,7 @@ class ComposeTests(unittest.TestCase):
                 self.assertEqual(
                     depends["migrate"]["condition"], "service_completed_successfully"
                 )
-                for dep in ("opensandbox", "redis", "qdrant"):
+                for dep in ("redis", "qdrant"):
                     self.assertEqual(depends[dep]["condition"], "service_healthy")
                 self.assertEqual(service["cap_drop"], ["ALL"])
                 self.assertIn("no-new-privileges:true", service["security_opt"])
@@ -109,7 +151,7 @@ class ComposeTests(unittest.TestCase):
         )
 
     def test_service_images_are_pinned_by_digest(self) -> None:
-        for name, service in self.config["services"].items():
+        for name, service in self.sandbox_config["services"].items():
             with self.subTest(service=name):
                 self.assertRegex(service["image"], r"@sha256:[0-9a-f]{64}$")
 
@@ -187,19 +229,22 @@ class ComposeTests(unittest.TestCase):
             "db",
             "redis",
             "qdrant",
-            "opensandbox",
         ):
             self.assertEqual(
                 self.config["services"][name]["environment"]["TZ"], "Asia/Shanghai"
             )
+        self.assertEqual(
+            self.sandbox_config["services"]["opensandbox"]["environment"]["TZ"],
+            "Asia/Shanghai",
+        )
         command = self.config["services"]["db"]["command"]
         self.assertIn("timezone=Asia/Shanghai", command)
         self.assertIn("log_timezone=Asia/Shanghai", command)
         self.assertIn("shared_preload_libraries=pg_search", command)
 
     def test_execd_preload_matches_generated_and_deployed_configuration(self) -> None:
-        image = self.config["services"]["execd-image"]["image"]
-        deployed = tomllib.loads(self.config["configs"]["opensandbox"]["content"])
+        image = self.sandbox_config["services"]["execd-image"]["image"]
+        deployed = tomllib.loads(self.sandbox_config["configs"]["opensandbox"]["content"])
         self.assertEqual(deployed["runtime"]["execd_image"], image)
         with tempfile.TemporaryDirectory(prefix="nexaflow-compose-test-") as directory:
             for development in (True, False):

@@ -22,23 +22,29 @@ class RemoteTaskOwnershipLost(McpClientError):
     pass
 
 
-async def _owned(db, snapshot, context, settings):
+async def _owned(db, snapshot, context, settings, *, request_sent: bool = True):
     from app.application.tools.runtime.service import _validate_live_state
 
     invocation = await repository.owned_invocation(db, context, settings)
     if invocation is None:
         raise RemoteTaskOwnershipLost(
-            "Remote task worker no longer owns the invocation."
+            "Remote task worker no longer owns the invocation.",
+            request_sent=request_sent,
         )
     error, server = await _validate_live_state(db, invocation, snapshot)
     if error:
-        raise McpClientError("Remote task authorization is no longer valid.")
+        raise McpClientError(
+            error.error_message or "Remote task authorization is no longer valid.",
+            request_sent=request_sent,
+        )
     return invocation, server
 
 
 async def _begin(snapshot, context, settings):
     async with get_session_factory()() as db:
-        invocation, server = await _owned(db, snapshot, context, settings)
+        invocation, server = await _owned(
+            db, snapshot, context, settings, request_sent=False
+        )
         task = await repository.get(db, invocation.id, lock=True)
         if task is None:
             task = McpRemoteTask(
@@ -66,12 +72,26 @@ async def _begin(snapshot, context, settings):
         return task
 
 
-async def _progress(snapshot, context, settings, task, *, status=None, remote_id=None):
+async def _progress(
+    snapshot,
+    context,
+    settings,
+    task,
+    *,
+    status=None,
+    remote_id=None,
+    request_sent: bool = True,
+):
     async with get_session_factory()() as db:
-        invocation, _server = await _owned(db, snapshot, context, settings)
+        invocation, _server = await _owned(
+            db, snapshot, context, settings, request_sent=request_sent
+        )
         current = await repository.by_id(db, task.id, lock=True)
         if current is None or current.cancel_requested:
-            raise RemoteTaskOwnershipLost("Remote task cancellation was requested.")
+            raise RemoteTaskOwnershipLost(
+                "Remote task cancellation was requested.",
+                request_sent=request_sent,
+            )
         if remote_id is not None:
             if current.remote_id is not None and current.remote_id != remote_id:
                 raise McpClientError("Remote task identity changed.")
@@ -85,9 +105,11 @@ async def _progress(snapshot, context, settings, task, *, status=None, remote_id
         return current
 
 
-async def _connection(snapshot, context, settings):
+async def _connection(snapshot, context, settings, *, request_sent: bool = True):
     async with get_session_factory()() as db:
-        _invocation, server = await _owned(db, snapshot, context, settings)
+        _invocation, server = await _owned(
+            db, snapshot, context, settings, request_sent=request_sent
+        )
         await db.commit()
     return await resolved_mcp_server_connection(server, settings)
 
@@ -133,9 +155,16 @@ async def _drive(snapshot, arguments, context, settings, task):
     received_id = None
     try:
         if task.status == "ready":
-            connection = await _connection(snapshot, context, settings)
+            connection = await _connection(
+                snapshot, context, settings, request_sent=False
+            )
             task = await _progress(
-                snapshot, context, settings, task, status="submitting"
+                snapshot,
+                context,
+                settings,
+                task,
+                status="submitting",
+                request_sent=False,
             )
             if scope:
                 scope.attempt.unconfirmed = True

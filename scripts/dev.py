@@ -335,16 +335,37 @@ def require_commands(*, infrastructure_only: bool = False) -> None:
         ) from exc
 
 
-def ensure_local_opensandbox(values: dict[str, str]) -> tuple[dict[str, str], bool]:
-    url = values.get("OPENSANDBOX_URL", "").strip() or OPEN_SANDBOX_DEFAULT_URL
+def ensure_local_opensandbox(
+    values: dict[str, str],
+    *,
+    enable_sandbox: bool = False,
+    disable_sandbox: bool = False,
+) -> tuple[dict[str, str], str]:
+    if disable_sandbox:
+        return values, "disabled"
+    hosts = (os.environ.get("OPENSANDBOX_HOSTS") or values.get("OPENSANDBOX_HOSTS", "")).strip()
+    if hosts:
+        return values, "external"
+    url = (os.environ.get("OPENSANDBOX_URL") or values.get("OPENSANDBOX_URL", "")).strip()
+    if not url and enable_sandbox:
+        url = OPEN_SANDBOX_DEFAULT_URL
+    if not url:
+        return values, "disabled"
     managed = is_managed_opensandbox_url(url)
     if not managed:
-        if not values.get("OPENSANDBOX_API_KEY", "").strip():
+        key = (
+            os.environ.get("OPENSANDBOX_API_KEY")
+            or values.get("OPENSANDBOX_API_KEY", "")
+        ).strip()
+        if not key:
             raise DevError("OPENSANDBOX_API_KEY is required for the configured external OpenSandbox.")
-        return values, False
+        return values, "external"
 
     configured_key = _configured_server_key(OPEN_SANDBOX_CONFIG) if OPEN_SANDBOX_CONFIG.exists() else ""
-    environment_key = values.get("OPENSANDBOX_API_KEY", "").strip()
+    environment_key = (
+        os.environ.get("OPENSANDBOX_API_KEY")
+        or values.get("OPENSANDBOX_API_KEY", "")
+    ).strip()
     if configured_key and environment_key and configured_key != environment_key:
         raise DevError(
             "The local OpenSandbox key does not match .env. Keep the existing private "
@@ -397,7 +418,7 @@ def ensure_local_opensandbox(values: dict[str, str]) -> tuple[dict[str, str], bo
                     "[setup] Updated the generated OpenSandbox configuration; "
                     "restart OpenSandbox if it is already running."
                 )
-    return read_env(ENV_FILE), True
+    return read_env(ENV_FILE), "local"
 
 
 def infrastructure_configuration(values: dict[str, str]) -> dict:
@@ -630,20 +651,29 @@ def wait_for_http(
 def start_stack(
     values: dict[str, str],
     *,
-    local_opensandbox: bool,
+    local_opensandbox: bool | None = None,
+    sandbox_mode: str | None = None,
     api_port: int,
     frontend_port: int,
 ) -> int:
+    if sandbox_mode is None:
+        sandbox_mode = "local" if local_opensandbox else "disabled"
     log_level = development_log_level(values)
     backend_env = os.environ.copy()
-    for key in (
-        "OPENSANDBOX_URL",
-        "OPENSANDBOX_API_KEY",
-        "OPENSANDBOX_IMAGE",
-        "OPENSANDBOX_EGRESS_DOMAINS",
-    ):
-        if key in values:
-            backend_env[key] = values[key]
+    if sandbox_mode == "disabled":
+        backend_env["OPENSANDBOX_URL"] = ""
+        backend_env["OPENSANDBOX_API_KEY"] = ""
+        backend_env["OPENSANDBOX_HOSTS"] = ""
+    else:
+        for key in (
+            "OPENSANDBOX_URL",
+            "OPENSANDBOX_API_KEY",
+            "OPENSANDBOX_IMAGE",
+            "OPENSANDBOX_EGRESS_DOMAINS",
+            "OPENSANDBOX_HOSTS",
+        ):
+            if key in values and key not in os.environ:
+                backend_env[key] = values[key]
     backend_env["PYTHONUNBUFFERED"] = "1"
     backend_env["TZ"] = "Asia/Shanghai"
     public_process_env = os.environ.copy()
@@ -659,45 +689,64 @@ def start_stack(
     public_process_env["NEXAFLOW_API_PROXY"] = api_url
     public_process_env["PORT"] = str(frontend_port)
 
-    opensandbox_url = values.get("OPENSANDBOX_URL", OPEN_SANDBOX_DEFAULT_URL).rstrip("/")
-    opensandbox_key = values.get("OPENSANDBOX_API_KEY", "")
-    sandbox_list_url = f"{opensandbox_url}/v1/sandboxes"
-    sandbox_headers = {OPEN_SANDBOX_HEADER: opensandbox_key}
+    opensandbox_url = backend_env.get("OPENSANDBOX_URL", "").rstrip("/")
+    opensandbox_key = backend_env.get("OPENSANDBOX_API_KEY", "")
+    opensandbox_hosts = backend_env.get("OPENSANDBOX_HOSTS", "").strip()
     managed: list[ManagedProcess] = []
     try:
-        sandbox_status = _request_status(sandbox_list_url, headers=sandbox_headers)
-        if sandbox_status in {401, 403}:
-            raise DevError("The running OpenSandbox rejected OPENSANDBOX_API_KEY.")
-        if sandbox_status is None:
-            if not local_opensandbox:
-                raise DevError(f"Configured OpenSandbox is unavailable: {opensandbox_url}")
-            sandbox = ManagedProcess.start(
-                "sandbox",
-                [
-                    "uv",
-                    "tool",
-                    "run",
-                    "--from",
-                    "opensandbox-server==0.2.3",
-                    "opensandbox-server",
-                    "--config",
-                    str(OPEN_SANDBOX_CONFIG),
-                ],
-                cwd=ROOT,
-                env=public_process_env,
-                log_level=log_level,
+        if sandbox_mode == "local":
+            sandbox_list_url = f"{opensandbox_url or OPEN_SANDBOX_DEFAULT_URL}/v1/sandboxes"
+            sandbox_headers = {OPEN_SANDBOX_HEADER: opensandbox_key}
+            sandbox_status = _request_status(sandbox_list_url, headers=sandbox_headers)
+            if sandbox_status in {401, 403}:
+                raise DevError("The running OpenSandbox rejected OPENSANDBOX_API_KEY.")
+            if sandbox_status is None:
+                sandbox = ManagedProcess.start(
+                    "sandbox",
+                    [
+                        "uv",
+                        "tool",
+                        "run",
+                        "--from",
+                        "opensandbox-server==0.2.3",
+                        "opensandbox-server",
+                        "--config",
+                        str(OPEN_SANDBOX_CONFIG),
+                    ],
+                    cwd=ROOT,
+                    env=public_process_env,
+                    log_level=log_level,
+                )
+                managed.append(sandbox)
+                wait_for_http(
+                    "OpenSandbox",
+                    sandbox_list_url,
+                    process=sandbox,
+                    headers=sandbox_headers,
+                )
+            elif not 200 <= sandbox_status < 300:
+                raise DevError(f"OpenSandbox readiness check returned HTTP {sandbox_status}.")
+            else:
+                log("[setup] Reusing the running OpenSandbox control plane")
+        elif sandbox_mode == "external" and opensandbox_url and not opensandbox_hosts:
+            sandbox_list_url = f"{opensandbox_url}/v1/sandboxes"
+            sandbox_status = _request_status(
+                sandbox_list_url, headers={OPEN_SANDBOX_HEADER: opensandbox_key}
             )
-            managed.append(sandbox)
-            wait_for_http(
-                "OpenSandbox",
-                sandbox_list_url,
-                process=sandbox,
-                headers=sandbox_headers,
-            )
-        elif not 200 <= sandbox_status < 300:
-            raise DevError(f"OpenSandbox readiness check returned HTTP {sandbox_status}.")
-        else:
-            log("[setup] Reusing the running OpenSandbox control plane")
+            if sandbox_status in {401, 403}:
+                raise DevError("The running OpenSandbox rejected OPENSANDBOX_API_KEY.")
+            if sandbox_status is None:
+                log(
+                    f"[setup] Warning: configured OpenSandbox is unreachable at "
+                    f"{opensandbox_url}; continuing without blocking startup"
+                )
+            elif not 200 <= sandbox_status < 300:
+                log(
+                    f"[setup] Warning: configured OpenSandbox returned HTTP "
+                    f"{sandbox_status}; continuing without blocking startup"
+                )
+            else:
+                log("[setup] Reusing the configured OpenSandbox control plane")
 
         if not _port_available(api_port):
             raise DevError(f"API port 127.0.0.1:{api_port} is already in use.")
@@ -747,7 +796,17 @@ def start_stack(
         log(f"  Web:      {frontend_url}")
         log(f"  API:      {api_url}")
         log(f"  OpenAPI:  {api_url}/docs")
-        log("Press Ctrl+C to stop OpenSandbox, API, Worker and Frontend.")
+        if sandbox_mode == "disabled":
+            log(
+                "  Sandbox:  disabled (use 'make dev-sandbox' or configure OPENSANDBOX_URL to enable)"
+            )
+            log("Press Ctrl+C to stop API, Worker and Frontend.")
+        elif sandbox_mode == "external":
+            target = opensandbox_url or "hosts fleet"
+            log(f"  Sandbox:  external ({target})")
+            log("Press Ctrl+C to stop API, Worker and Frontend.")
+        else:
+            log("Press Ctrl+C to stop OpenSandbox, API, Worker and Frontend.")
 
         while True:
             for item in managed:
@@ -775,6 +834,17 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="start only host-development PostgreSQL, Redis and Qdrant",
     )
+    sandbox_group = parser.add_mutually_exclusive_group()
+    sandbox_group.add_argument(
+        "--sandbox",
+        action="store_true",
+        help="enable and start the OpenSandbox execution control plane",
+    )
+    sandbox_group.add_argument(
+        "--no-sandbox",
+        action="store_true",
+        help="disable OpenSandbox for this run without changing .env",
+    )
     args = parser.parse_args(argv)
     if sys.platform == "win32":
         log("Native Windows is unsupported; run make dev inside WSL2.")
@@ -793,15 +863,19 @@ def main(argv: list[str] | None = None) -> int:
         frontend_port = development_port("NEXAFLOW_DEV_FRONTEND_PORT", 3000)
         require_development_ports(api_port, frontend_port)
         values = ensure_env_file()
-        values, local_opensandbox = ensure_local_opensandbox(values)
+        values, sandbox_mode = ensure_local_opensandbox(
+            values,
+            enable_sandbox=args.sandbox,
+            disable_sandbox=args.no_sandbox,
+        )
         prepare(
             values,
-            local_opensandbox=local_opensandbox,
+            local_opensandbox=sandbox_mode == "local",
             rebuild_images=args.rebuild_images,
         )
         return start_stack(
             values,
-            local_opensandbox=local_opensandbox,
+            sandbox_mode=sandbox_mode,
             api_port=api_port,
             frontend_port=frontend_port,
         )

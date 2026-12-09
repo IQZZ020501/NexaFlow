@@ -37,7 +37,7 @@ async def check(database, redis_url):
         celery_broker_url=redis_url,
         opensandbox_max_sandboxes_per_workspace=8,
         opensandbox_hosts=tuple(
-            SandboxHost(name, f"http://{name}-{label}.example", "test-key", 2)
+            SandboxHost(name, f"http://{name}-{label}.example", "test-key", 1)
             for name in ("first", "second")
         ),
     )
@@ -105,7 +105,7 @@ async def check(database, redis_url):
                     execution_deadline_at=utc_now() + timedelta(seconds=300),
                     application_snapshot={
                         "execution_profile": execution_profile(config),
-                        "sandbox_requirements": {"profiles": ["standard", "standard"]},
+                        "sandbox_requirements": {"profiles": ["standard"]},
                     },
                 )
                 await runs.create_agent_run(db, run)
@@ -141,7 +141,7 @@ async def check(database, redis_url):
             ), outcomes
             for capacity in capacities:
                 async with capacity._redis() as redis:
-                    assert await redis.zcard(capacity.key) == 2
+                    assert await redis.zcard(capacity.key) == 1
                     keys = [key async for key in redis.scan_iter(capacity.key + "*")]
                     if keys:
                         await redis.delete(*keys)

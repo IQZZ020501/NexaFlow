@@ -15,13 +15,11 @@ from app.infra.db.base import Base
 from app.infra.db.repositories.agents import repository as runs
 from app.infra.execution import placement, sessions
 from app.infra.execution.profile import execution_profile
-from app.infra.tools.mcp_stdio import parse_mcp_stdio_config
 from app.ports.execution import (
     ExecutionScope,
     build_execution_platform,
     execution_scope,
 )
-from app.ports.mcp import McpConnection, call_mcp_tool, close_mcp_run_sessions
 
 
 async def check(config, outage=None):
@@ -51,7 +49,7 @@ async def check(config, outage=None):
                         application_snapshot={
                             "execution_profile": execution_profile(config),
                             "sandbox_requirements": {
-                                "profiles": ["standard", "standard"]
+                                "profiles": ["standard"]
                             },
                         },
                     )
@@ -88,39 +86,6 @@ async def check(config, outage=None):
                     for run in created
                 ]
                 assert records[0].host_id != records[1].host_id
-
-                source = "from mcp.server.mcpserver import MCPServer\nserver = MCPServer('placement', log_level='ERROR')\n@server.tool()\ndef echo(value: str) -> str:\n return value\nserver.run('stdio')\n"
-                run = created[0]
-                token = execution_scope.set(
-                    ExecutionScope(run.workspace_id, "stdio", run.id, "worker")
-                )
-                try:
-                    result = await call_mcp_tool(
-                        McpConnection(
-                            transport="stdio",
-                            workspace_id=run.workspace_id,
-                            stdio_config=parse_mcp_stdio_config(
-                                {
-                                    "command": "python",
-                                    "args": ["-c", source],
-                                    "egress_domains": [],
-                                }
-                            ),
-                        ),
-                        config,
-                        "echo",
-                        {"value": "placed"},
-                        "stdio-identity",
-                    )
-                    assert not result.is_error and "placed" in str(result.content), (
-                        result
-                    )
-                    group = await store.for_run(run.workspace_id, run.id)
-                    assert {record.purpose for record in group} == {"run", "mcp"}
-                    assert {record.host_id for record in group} == {records[0].host_id}
-                finally:
-                    await close_mcp_run_sessions(run.id)
-                    execution_scope.reset(token)
 
                 if outage is not None:
                     target = created[1]
@@ -160,7 +125,6 @@ async def check(config, outage=None):
                             .values(status="cancelled")
                         )
                         await db.commit()
-                    await close_mcp_run_sessions(run.id)
                     await platform.close_session(run.workspace_id, run.id)
                     assert not await sessions.SessionStore().for_run(
                         run.workspace_id, run.id

@@ -489,7 +489,7 @@ async def _execute_claimed_agent_run(
     run = scope.run
     from app.infra.execution.profile import require_execution_profile
 
-    if "execution_profile" in run.application_snapshot:
+    if settings.execution_enabled and "execution_profile" in run.application_snapshot:
         try:
             require_execution_profile(settings, run.application_snapshot["execution_profile"])
         except ValueError as exc:

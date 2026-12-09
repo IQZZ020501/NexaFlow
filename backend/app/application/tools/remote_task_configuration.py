@@ -21,7 +21,7 @@ async def configuration(db, workspace_id, server_id, actor, role):
 async def configure(db, workspace_id, server_id, actor, role, payload):
     await workspaces.lock_workspace(db, workspace_id)
     server = await get_mcp_server(db, workspace_id, server_id, actor, role)
-    if server.transport == "stdio":
+    if server.transport not in {"streamable_http", "sse"}:
         raise HTTPException(
             422, "Durable remote jobs require a remote HTTP MCP source."
         )

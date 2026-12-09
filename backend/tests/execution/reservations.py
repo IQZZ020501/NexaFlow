@@ -12,7 +12,7 @@ from tests.support import settings
 from app.adapters.execution.capacity import CapacityScope, SandboxCapacity
 from app.entities.defaults import utc_now
 from app.entities.execution import ExecutionSession
-from app.ports.execution import ExecutionBusy
+from app.ports.execution import ExecutionBusy, ExecutionNotStarted
 
 
 async def check(url):
@@ -25,7 +25,7 @@ async def check(url):
     capacity = SandboxCapacity(config)
 
     def scope(
-        run, workspace="a", member="run", owner=None, profiles=("standard", "standard")
+        run, workspace="a", member="run", owner=None, profiles=("standard",)
     ):
         return CapacityScope(
             workspace_key=workspace,
@@ -39,20 +39,19 @@ async def check(url):
         )
 
     async def close_bundle(request):
-        # Simulate confirmed shutdown of each host in this Run.
-        for member in ("run", "mcp"):
-            current = replace(
-                request, reservation={**request.reservation, "member": member}
+        # Simulate confirmed shutdown of the Run's execution host.
+        current = replace(
+            request, reservation={**request.reservation, "member": "run"}
+        )
+        async with capacity._redis() as redis:
+            owner = await redis.hget(
+                f"{capacity.key}:reservation:{request.reservation['id']}", "run"
             )
-            async with capacity._redis() as redis:
-                owner = await redis.hget(
-                    f"{capacity.key}:reservation:{request.reservation['id']}", member
-                )
-            if owner:
-                current = replace(
-                    current, reservation={**current.reservation, "owner": owner}
-                )
-                await capacity.release("tracked", current)
+        if owner:
+            current = replace(
+                current, reservation={**current.reservation, "owner": owner}
+            )
+            await capacity.release("tracked", current)
         await capacity.release_reservation(request.reservation["id"], request)
 
     async def busy(request, reason=None):
@@ -71,35 +70,26 @@ async def check(url):
         for token in legacy_tokens:
             await capacity.release(token, legacy)
 
-        a, b = scope("run-a"), scope("run-b")
+        a, a2, b = scope("run-a"), scope("run-a-2"), scope("run-b")
         assert await capacity.acquire(60, a) == "run-a:1"
         assert await capacity.acquire(60, a) == "run-a:1"
+        assert await capacity.acquire(60, a2) == "run-a-2:1"
         await busy(b, "consumer_quota")
-        mcp = scope("run-a", member="mcp", owner="host-1")
-        assert await capacity.acquire(60, mcp) == "run-a:2"
-        await busy(scope("run-a", member="mcp", owner="host-2"), "environment_owned")
-        await capacity.release("run-a:2", mcp)
-        assert (
-            await capacity.acquire(60, scope("run-a", member="mcp", owner="host-2"))
-            == "run-a:2"
-        )
-        await capacity.release("run-a:2", mcp)
+        await busy(scope("run-a", owner="other-owner"), "environment_owned")
         await capacity.release_reservation("run-a", a)
-        async with capacity._redis() as redis:
-            assert await redis.zcard(capacity.key) == 2
-        # A confirmed MCP shutdown keeps its unused promise while code lives.
         async with capacity._redis() as redis:
             assert await redis.zcard(capacity.key) == 2
         # A workspace at quota cannot block a different workspace's queue.
         c = scope("run-c", "c")
         assert await capacity.acquire(60, c) == "run-c:1"
         await close_bundle(a)
+        await close_bundle(a2)
         assert await capacity.acquire(60, b) == "run-b:1"
         await close_bundle(b)
         await close_bundle(c)
 
-        # A Redis restart must recover both consumed and promised slots from
-        # the committed session before admitting another Run.
+        # A Redis restart must recover active slots from the committed session
+        # before admitting another Run.
         await capacity.restore(
             [
                 ExecutionSession(
@@ -113,10 +103,10 @@ async def check(url):
                 )
             ]
         )
-        capacity.limit = 2
+        capacity.limit = 1
         await busy(scope("after-restart", "other"), "host_capacity")
         async with capacity._redis() as redis:
-            assert await redis.zcard(capacity.key) == 2
+            assert await redis.zcard(capacity.key) == 1
             assert (
                 await redis.hget(f"{capacity.key}:reservation:run-a", "run") == "run-a"
             )
@@ -126,11 +116,11 @@ async def check(url):
         )
         capacity.limit = 4
 
-        # Multiple workers racing the same identity reserve exactly one bundle.
+        # Multiple workers racing the same identity reserve exactly one slot.
         results = await asyncio.gather(*(capacity.acquire(60, a) for _ in range(8)))
         assert len(set(results)) == 1
         async with capacity._redis() as redis:
-            assert await redis.zcard(capacity.key) == 2
+            assert await redis.zcard(capacity.key) == 1
         await close_bundle(a)
 
         capacity.memory_limit = 2048
@@ -153,6 +143,16 @@ async def check(url):
         await capacity.release(token, ephemeral)
         async with capacity._redis() as redis:
             assert await redis.zcard(capacity.key) == 0
+        for bad_scope in (
+            scope("bad-2", profiles=("standard", "standard")),
+            scope("bad-mcp", member="mcp"),
+        ):
+            try:
+                await capacity.acquire(60, bad_scope)
+            except ExecutionNotStarted:
+                pass
+            else:
+                raise AssertionError(f"Invalid reservation scope accepted: {bad_scope}")
     finally:
         async with capacity._redis() as redis:
             keys = [key async for key in redis.scan_iter(match=f"{capacity.key}*")]

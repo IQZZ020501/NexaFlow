@@ -1,7 +1,10 @@
-.PHONY: dev dev-rebuild sandbox-image
+.PHONY: dev dev-sandbox dev-rebuild sandbox-image
 
 dev:
 	uv run --python 3.11 python scripts/dev.py
+
+dev-sandbox:
+	uv run --python 3.11 python scripts/dev.py --sandbox
 
 dev-rebuild:
 	uv run --python 3.11 python scripts/dev.py --rebuild-images

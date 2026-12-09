@@ -265,11 +265,14 @@ async def execute_tool_invocation(
             return await _fail_pending(db, invocation, live_error)
         try:
             validate_tool_arguments(snapshot, invocation.arguments)
-        except ValueError:
+        except ValueError as exc:
             return await _fail_pending(
                 db,
                 invocation,
-                _failure("invalid_tool_arguments", "Tool arguments are invalid."),
+                _failure(
+                    "invalid_tool_arguments",
+                    str(exc)[:1000] or "Tool arguments are invalid.",
+                ),
             )
 
         if context.deadline_at <= now:
@@ -652,6 +655,7 @@ async def _validate_live_state(
             server is None
             or server.workspace_id != invocation.workspace_id
             or server.status != "active"
+            or server.transport not in {"streamable_http", "sse"}
         ):
             return _failure("tool_unavailable", "Tool is unavailable."), None
     return None, server
