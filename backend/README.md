@@ -34,7 +34,7 @@ make worker
 | `background` | 只消费 `celery`，内嵌唯一 Beat |
 | `agents` | 消费两个 Agent 队列，使用线程池，不启动 Beat |
 
-按角色启动示例：`uv run python scripts/worker.py --role agents`。部署的 `app` 容器分别运行 `background` 和 `agents` 两个进程；包含 Beat 的进程只能有一个，不能横向扩容整个 `app` 容器。
+按角色启动示例：`uv run python scripts/worker.py --role agents`。Compose 的 `worker` 和 `agent-worker` 容器分别运行 `background` 和 `agents` 角色；`worker` 保持单例，`agent-worker` 可独立扩容，见[部署说明](../docs/DEPLOYMENT.md)。
 
 API 和 Worker 必须共用 PostgreSQL、Redis、`KNOWLEDGE_STORAGE_DIR` 和 `QDRANT_URL`。配置启用 OpenSandbox 后，bash、文件渲染和 Skill 脚本通过独立 OpenSandbox 执行；业务进程没有宿主执行回退，未配置或控制面不可达时执行路径明确失败，普通对话、知识检索与远程 MCP 不受影响。配置与检查见 [OpenSandbox README](../deploy/opensandbox/README.md)。
 

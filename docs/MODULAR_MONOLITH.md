@@ -1,6 +1,6 @@
 # 分层模块化单体
 
-NexaFlow 采用分层模块化单体（Layered Modular Monolith）：按业务职责划分模块，在同一个后端产品中通过 Python 接口协作，共用 PostgreSQL、事务和发布版本。前端继续独立使用 Next.js；API、后台 Worker 和 Agent Worker 是同一产品的不同执行进程。Redis、Qdrant 和 OpenSandbox 提供基础能力，容器数量不代表业务微服务数量。
+NexaFlow 采用分层模块化单体（Layered Modular Monolith）：按业务职责划分模块，在同一个后端产品中通过 Python 接口协作，共用 PostgreSQL、事务和发布版本。前端独立使用 Next.js；根 Compose 分别运行 API、前端、后台 Worker 和 Agent Worker，依赖 PostgreSQL、Redis 和 Qdrant。OpenSandbox 通过可选 `sandbox` profile 或外部执行主机提供代码执行能力，未配置时不阻塞普通对话、知识检索和远程 MCP。部署配置见[部署说明](DEPLOYMENT.md)。
 
 ## 代码组织与调用方向
 
@@ -28,6 +28,7 @@ flowchart TD
 - `entities/` 保存不依赖框架的 dataclass；`schemas/` 保存 Pydantic 请求和响应契约。
 - `infra/db/repositories/` 负责 ORM 与实体映射、持久化操作；用例和领域服务协调现有 `AsyncSession` 事务。ORM 仍保留在各领域的 models 文件。
 - `ports/` 定义可替换能力；适配器工厂保留函数内组合。统一 Tool 的值对象与协议位于 `ports/tools.py`，Run 入队能力位于 `ports/runs.py`。
+- `adapters/` 实现端口并组合基础设施，不在运行时导入 `domain/`、`schemas/` 或 `application/`；既有模型类型标注例外以架构守卫为准。
 - `bootstrap/runs.py` 组合 Agent 与 Workflow 的执行器；任务入口调用它，用例通过入队端口发布任务。既有队列名、任务名、eager 执行和恢复语义保持一致。
 
 这套约束覆盖用例公开边界、技术分层及应用层和领域层各自的循环依赖。领域服务仍沿用现有 FastAPI 异常、schemas 和仓储调用方式；数据库也仍由产品统一管理，没有逐模块私有数据库或独立部署约定。
@@ -51,6 +52,8 @@ flowchart TD
 | governance | 配额、治理设置与健康检查；`governance/service.py` |
 | resource_folders | 资源文件夹；`resource_folders/service.py` |
 | announcements | 公告、消息和通知流；`announcements/__init__.py` |
+| automations / notifications | 定时与 Webhook 触发、执行回执和个人任务通知；各模块 `__init__.py` |
+| memories | 用户记忆管理与提取；`memories/__init__.py`、`memories/extraction.py` |
 | audit / analytics | 审计、系统日志和使用分析；各模块门面及 `audit/system_logs.py` |
 | email | SMTP 配置及可恢复邮件投递；`email/{smtp,delivery}.py` |
 | publications | 共用的发布上下文、发布者有效性和工作空间成员校验；`publications/service.py` |
@@ -64,6 +67,37 @@ flowchart TD
 - 模型配置指纹归 `domain/models/runtime.py`；已授权 Skill 目录文本归 `domain/agent_skills/catalog.py`。
 - 应用创建与 Workflow 编辑共用的默认图及规范化哈希归 `domain/applications/definitions.py`，无需装载 Workflow 执行引擎。
 - 上传持久清理归 `domain/uploads/service.py`；原有 `workflow_uploads` 数据表、清理意图和 Beat 恢复链保持兼容。
+
+## 应用服务与能力接入
+
+应用服务协调权限、跨模块流程、审计和事务；HTTP 路由只负责请求、依赖与响应。大的用例包按 access、runs、tools 等职责拆分，以门面保持公开入口稳定。Workflow 使用 `agents/integration.py` 调用 Agent；统一工具的审批、幂等、租约与结果保存由 `application/tools/runtime/service.py` 编排。
+
+业务层通过 `ports/` 的 Protocol、委托函数和工厂访问可替换的能力。工厂是实现选择的组合点，更换供应商或执行平台应只影响适配器及对应工厂。端口按能力分别导入，`ports/__init__.py` 不汇总导出全部契约。
+
+| 能力 | 契约位置（相对于 `backend/app/`） | 当前实现或归属 |
+| --- | --- | --- |
+| 模型、向量化、重排、视觉与生图 | `ports/llm.py` | `adapters/llm/`；供应商与输出预算见[模型接入](model-providers.md) |
+| 向量存储 | `ports/vector_store.py` | `adapters/rag/vector_store.py`，当前使用 Qdrant |
+| MCP 与令牌交换 | `ports/mcp.py`、`ports/oauth.py` | `adapters/mcp/`；授权和长任务见 [MCP](MCP.md) |
+| 私有代码执行 | `ports/execution.py` | `adapters/execution/`；独立运行代码在 `sandbox/runtime/` |
+| 企业身份 | `ports/enterprise_identity.py` | `adapters/identity/`；配置见[企业登录](ENTERPRISE_IDENTITY.md) |
+| 公告实时投递 | `ports/announcements.py` | `adapters/announcements/` |
+| 统一 Tool 与 Run 入队 | `ports/tools.py`、`ports/runs.py` | Tool 适配器归 `application/tools/runtime/adapters/`，Worker 派发归 `bootstrap/runs.py` |
+
+文档解析、QA 导入和检索评分由知识域拥有；检索编排在 `application/knowledge/retrieval/service.py`。这些纯算法与校验不需要额外的能力端口。模型凭据规范化与供应商目录由 `application/models/registry.py` 直接组合既有 LLM 模块，这是明确保留的组合例外，不能推广为其他业务模块直达适配器的惯例。
+
+## 基础设施与持久化
+
+`infra/` 提供配置、数据库、队列、存储、安全和观测能力，业务编排归应用层，状态规则归领域层。
+
+- **配置与密钥**：稳定运行默认值在 `infra/config/settings.py`；本地开发读取私有根 `.env`，部署由根 Compose 显式注入配置。`infra/security/keyring.py` 从 `platform_secrets` 解析部署密钥，缺失才创建，已有值永远优先且不改写。密码、JWT、限流和加解密归 `infra/security/`，不在日志中输出密钥。
+- **数据库与实体**：`infra/db/session.py` 提供异步会话，Worker 拒绝内存 SQLite。ORM 留在各领域的 models 模块，跨领域共享 ORM 在 `domain/platform/`；业务服务使用 `entities/` 的 dataclass。仓储通过 `infra/db/mapping.py` 映射 ORM 与实体，拥有 `add/delete/refresh/flush`；应用层和领域服务协调 `commit/rollback`。手写 SQL 按特性放入 `infra/db/sql/`，参数绑定留在 Python。
+- **任务与恢复**：`infra/queue/celery.py` 注册 `tasks/` 入口，每个 Worker 进程通过 `tasks/runtime.py` 共享任务事件循环。`background` 只消费后台队列并运行唯一 Beat；`agents` 使用线程池消费 Agent 队列，不启动 Beat；`all` 用于本地混合运行。阻塞操作需卸载到线程，清理与重派发依赖持久意图和租约，具体边界见[运行可靠性](RUN_RELIABILITY.md)。
+- **存储**：`infra/storage/object_storage.py` 定义知识原件、资产和临时上传的存储接口，支持本地目录与私有 S3；解析需要本地文件时通过有界 materialize，不要求所有实现提供本地路径。S3 健康探针实际写入、回读并清理对象。API 与 Worker 共享相同存储和 Qdrant 配置，迁移操作见[私有对象存储与迁移](DEPLOYMENT.md#私有对象存储与迁移)。会话工作文件和生成物的字节另存 PostgreSQL，身份与恢复见[对话文件](PROJECT_FILES.md)。
+- **日志与实时更新**：`infra/observability/` 统一结构化日志、内部/上游错误分类、脱敏系统日志和 OTLP 追踪；端口异常的公共基类在 `ports/errors.py`。Redis 实时流用于答案增量和消息提示，持久状态仍以数据库为准。系统 SMTP 通过 `infra/email/` 发送，投递意图与恢复由邮件用例管理。
+- **执行与时间**：执行生命周期通过 execution port 交给 OpenSandbox；旧 DOCX/PDF/XLSX 渲染契约由 `infra/sandbox/client.py` 保留，新任务使用 bash 或 Skill 脚本，无宿主执行回退。共享 UUID、UTC 时间和应用时区 `Asia/Shanghai` 在 `entities/defaults.py`；Windows 的异步运行兼容在 `infra/runtime/`。
+
+`backend/alembic/env.py` 注册模型并加载数据库配置，`alembic/versions/` 保留完整升级链。移除某项功能不代表其历史迁移可以删除；当前 head 与升级命令以[后端 README](../backend/README.md#数据库迁移)为入口。涉及数据清除或不可逆降级的步骤须查看对应功能文档，不能只回滚应用镜像。
 
 ## 开发与检查
 
@@ -88,3 +122,5 @@ uv run python scripts/dependency_matrix.py --json /tmp/nexaflow-dependencies.jso
 这是静态检查，不推断通过反射或计算字符串构造的动态调用。任务入口和 bootstrap 可以组合内部执行器；端口工厂的延迟适配器导入及 Run 派发委托是明确的组合点，不构成业务模块通用例外。
 
 改动对应业务后，还应运行相应的 `tests.<feature>.<suite>` 回归。模块整理不改变租户隔离、授权、不可变快照、统一 Tool 账本、Run 租约和清理恢复约束；涉及这些行为时使用已有端到端测试验证。
+
+本地启动、编译与检查命令集中在[后端 README](../backend/README.md)，测试套件范围见 `backend/scripts/coverage.py` 和 [CI 配置](../.github/workflows/ci.yml)。配置、存储和日志回归归 `tests.infra`，身份与平台规则分别归 `tests.identity`、`tests.platform`，能力调用按对应特性选择套件。文档保留职责、关键入口和行为契约，完整文件列表直接查看所属源码目录。
