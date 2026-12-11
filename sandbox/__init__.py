@@ -1,1 +1,1 @@
-"""Minimal Unix-socket code execution sandbox."""
+"""Independent OpenSandbox runtime, bundled Skills and regression tests."""

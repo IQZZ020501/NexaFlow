@@ -535,6 +535,95 @@ function PublicExecutionProcess({
   )
 }
 
+function mergePublicRunSnapshot(
+  current: ExternalAgentRun,
+  incoming: ExternalAgentRun
+): ExternalAgentRun {
+  if (isStaleRunSnapshot(current, incoming)) return current
+  const active = ["queued", "running", "awaiting_approval"].includes(
+    incoming.status
+  )
+  const sameStream =
+    !incoming.live_stream_epoch ||
+    !current.live_stream_epoch ||
+    incoming.live_stream_epoch === current.live_stream_epoch
+  const handoffs = (run: ExternalAgentRun) =>
+    new Set(
+      (run.session_inputs ?? [])
+        .filter(
+          (input) => input.previous_answer || input.previous_answer_turn != null
+        )
+        .map((input) => input.input_id)
+    )
+  const currentHandoffs = handoffs(current)
+  const incomingHandoffs = handoffs(incoming)
+  const newHandoff = [...incomingHandoffs].some(
+    (id) => !currentHandoffs.has(id)
+  )
+  const oldHandoff = [...currentHandoffs].some(
+    (id) => !incomingHandoffs.has(id)
+  )
+  const olderWatermark = Boolean(
+    current.live_stream_cursor &&
+    (!incoming.live_stream_cursor ||
+      compareLiveStreamIds(
+        incoming.live_stream_cursor,
+        current.live_stream_cursor
+      ) <= 0)
+  )
+  // HTTP responses and reconnect snapshots may predate deltas or a completed
+  // answer handoff. Only an explicit reset, new worker, or newer answer wins.
+  const keepLiveAnswer =
+    active &&
+    sameStream &&
+    !newHandoff &&
+    (oldHandoff ||
+      olderWatermark ||
+      (!incoming.live_stream_cursor &&
+        current.result.startsWith(incoming.result)))
+  const sessionInputs = active
+    ? (incoming.session_inputs ?? [])
+        .reduce(
+          (inputs, input) => mergeAgentSessionInputReceipt(inputs, input),
+          [...(current.session_inputs ?? [])]
+        )
+        .sort((left, right) => left.sequence - right.sequence)
+    : incoming.session_inputs?.length
+      ? incoming.session_inputs
+      : current.session_inputs
+  return {
+    ...incoming,
+    attachments: incoming.attachments?.length
+      ? incoming.attachments
+      : current.attachments,
+    sources: incoming.sources ?? current.sources,
+    result:
+      incoming.status === "cancelled"
+        ? ""
+        : keepLiveAnswer
+          ? current.result
+          : !sameStream || newHandoff
+            ? incoming.result
+            : incoming.result || current.result,
+    live_stream_epoch: incoming.live_stream_epoch ?? current.live_stream_epoch,
+    live_stream_cursor:
+      sameStream && olderWatermark
+        ? current.live_stream_cursor
+        : (incoming.live_stream_cursor ??
+          (sameStream ? current.live_stream_cursor : undefined)),
+    progress: active
+      ? mergeAgentProcessSnapshot(
+          current.progress,
+          incoming.progress,
+          (item) => item.id
+        )
+      : incoming.progress.length > 0
+        ? incoming.progress
+        : current.progress,
+    session_inputs: sessionInputs,
+  }
+}
+
 /**
  * Applies a streamed Agent run event to the corresponding run state.
  *
@@ -553,31 +642,11 @@ export function mergePublicRunEvent(
   if (event.type === "run" || event.type === "recovering") {
     const next = runs.map((run) =>
       run.id === placeholderId || run.id === event.run.id
-        ? isStaleRunSnapshot(run, event.run)
-          ? run
-          : {
-              ...event.run,
-              attachments: event.run.attachments?.length
-                ? event.run.attachments
-                : run.attachments,
-              result: event.run.result || run.result,
-              live_stream_epoch: event.stream_epoch ?? run.live_stream_epoch,
-              live_stream_cursor: event.live_sequence ?? run.live_stream_cursor,
-              progress: ["queued", "running", "awaiting_approval"].includes(
-                event.run.status
-              )
-                ? mergeAgentProcessSnapshot(
-                    run.progress,
-                    event.run.progress,
-                    (item) => item.id
-                  )
-                : event.run.progress.length > 0
-                  ? event.run.progress
-                  : run.progress,
-              session_inputs: event.run.session_inputs?.length
-                ? event.run.session_inputs
-                : run.session_inputs,
-            }
+        ? mergePublicRunSnapshot(run, {
+            ...event.run,
+            live_stream_epoch: event.stream_epoch ?? event.run.live_stream_epoch,
+            live_stream_cursor: event.live_sequence ?? event.run.live_stream_cursor,
+          })
         : run
     )
     return next.some((run) => run.id === event.run.id)
@@ -2007,16 +2076,7 @@ export function PublicAgentChat({
       setRuns((current) =>
         current.map((item) =>
           item.id === runId
-            ? isStaleRunSnapshot(item, run)
-              ? item
-              : {
-                  ...run,
-                  progress:
-                    run.progress.length > 0 ? run.progress : item.progress,
-                  session_inputs: run.session_inputs?.length
-                    ? run.session_inputs
-                    : item.session_inputs,
-                }
+            ? mergePublicRunSnapshot(item, run)
             : item
         )
       )

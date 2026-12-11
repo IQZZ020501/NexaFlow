@@ -118,7 +118,12 @@ async def restore_project_files(run, platform, *, timeout_seconds):
                 "Project restoration failed before command execution."
             ) from exc
         if response.get("ok") is not True:
-            raise ExecutionNotStarted("Project file could not be restored.")
+            detail = str(response.get("error") or "").strip()[:300]
+            raise ExecutionNotStarted(
+                f"Project file could not be restored: {detail}"
+                if detail
+                else "Project file could not be restored."
+            )
         reset = reset or bool(response.get("workspace_reset"))
     return {"workspace_reset": reset}
 

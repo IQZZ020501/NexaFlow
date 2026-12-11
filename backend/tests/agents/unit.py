@@ -3283,53 +3283,19 @@ def test_mcp_private_network_policy() -> None:
     else:
         raise AssertionError("Private MCP address was accepted without opt-in")
 
-def test_mcp_stdio_configuration() -> None:
-    import os
-    import sys
-
-    from app.infra.tools.mcp_stdio import (
-        McpStdioConfigError,
-        parse_mcp_stdio_config,
-        serialize_mcp_stdio_config,
-        validate_mcp_stdio_config_runtime,
-    )
-
-    config = parse_mcp_stdio_config(
-        {
-            "command": sys.executable,
-            "args": ["-m", "tests.unit"],
-            "cwd": os.getcwd(),
-            "env": {"NEXAFLOW_TEST_SECRET": "configured-in-form"},
-        }
-    )
-    assert config.args == ("-m", "tests.unit")
-    assert dict(config.env) == {"NEXAFLOW_TEST_SECRET": "configured-in-form"}
-    assert parse_mcp_stdio_config(serialize_mcp_stdio_config(config)) == config
-    validate_mcp_stdio_config_runtime(config)
-
-    for invalid in (
-        {"command": "relative/command"},
-        {"command": sys.executable, "shell": True},
-        {"command": sys.executable, "env": {"BAD=NAME": "value"}},
-        {"command": sys.executable, "env": {"KEY": "bad\0value"}},
-    ):
-        try:
-            parse_mcp_stdio_config(invalid)
-        except McpStdioConfigError:
-            continue
-        raise AssertionError(f"Invalid stdio configuration accepted: {invalid}")
-
 def test_mcp_server_create_request_transport_matrix() -> None:
     from pydantic import ValidationError
 
-    from app.schemas.tools.mcp import McpServerCreateRequest
+    from app.schemas.tools.mcp import McpServerCreateRequest, McpServerResponse
+
+    assert "stdio_command" not in McpServerResponse.model_fields
 
     compatible = McpServerCreateRequest(
         name="Existing client",
         url="https://tools.example.com/mcp",
     )
     assert compatible.transport == "streamable_http"
-    assert compatible.stdio_config is None
+    assert not hasattr(compatible, "stdio_config")
 
     sse = McpServerCreateRequest(
         name="Legacy SSE",
@@ -3339,16 +3305,41 @@ def test_mcp_server_create_request_transport_matrix() -> None:
     )
     assert sse.url == "https://tools.example.com/sse/"
 
-    stdio = McpServerCreateRequest(
-        name="Local",
-        transport="stdio",
-        stdio_config={"command": "/usr/bin/python3"},
+    retired = McpServerResponse.model_validate(
+        {
+            "id": "mcp-retired",
+            "workspace_id": "ws-1",
+            "name": "Retired stdio",
+            "transport": "stdio",
+            "url": None,
+            "network_policy": "public_only",
+            "has_bearer_token": False,
+            "bearer_token_hint": None,
+            "oauth_enabled": False,
+            "oauth_connected": False,
+            "long_tasks_enabled": False,
+            "tools": [],
+            "status": "disabled",
+            "last_error": "MCP stdio transport has been removed.",
+            "created_by_user_id": "user-1",
+            "created_at": "2026-12-08T00:00:00Z",
+            "updated_at": "2026-12-08T00:00:00Z",
+        }
     )
-    assert stdio.url is None
-    assert stdio.stdio_config is not None
+    assert retired.transport == "stdio"
+    assert retired.status == "disabled"
 
     invalid_payloads = (
         {"name": "Missing URL", "transport": "sse"},
+        {
+            "name": "Local",
+            "transport": "stdio",
+            "stdio_config": {"command": "/usr/bin/python3"},
+        },
+        {
+            "name": "Local without config",
+            "transport": "stdio",
+        },
         {
             "name": "Remote profile",
             "url": "https://tools.example.com/mcp",
@@ -3770,7 +3761,7 @@ def test_related_question_generation() -> None:
         assert model.ainvoke.call_args.kwargs == {"max_completion_tokens": 256}
 
         for provider, output_key in (
-            ("openai_compatible", "max_tokens"),
+            ("openai_compatible", "max_completion_tokens"),
             ("google_genai", "max_output_tokens"),
             ("ollama", "num_predict"),
         ):
@@ -3943,6 +3934,1033 @@ def test_lease_loss_cancels_in_flight_operation() -> None:
     asyncio.run(check())
 
 
+def test_context_clears_retrievable_and_duplicate_tool_outputs_safely() -> None:
+    from langchain_core.messages import (
+        AIMessage,
+        HumanMessage,
+        SystemMessage,
+        ToolMessage,
+    )
+
+    from app.domain.agents.runtime.capabilities import CATALOG_MARKER
+    from app.domain.agents.runtime.context import AgentContextManager
+
+    model = SimpleNamespace(ainvoke=AsyncMock(side_effect=AssertionError("model should not run")))
+    manager = AgentContextManager(model, 24576)
+    budget = manager.budget
+    assert budget == int(24576 * 0.8) - 4096
+
+    shell_preview = json.dumps(
+        {
+            "stdout": "row\n" * 800,
+            "stderr": "",
+            "exit_code": 0,
+            "truncated": True,
+            "full_result_available": True,
+            "result_id": "shell-res-1",
+            "total_characters": 9000,
+            "artifacts": [
+                {
+                    "artifact_id": "art-1",
+                    "filename": "report.csv",
+                    "relative_path": "nested/report.csv",
+                    "content_hash": "hash-1",
+                    "previous_artifact_id": None,
+                    "download_url": "/download/1",
+                }
+            ],
+            "warnings": ["trimmed stdout"],
+        },
+        ensure_ascii=False,
+    )
+    mcp_preview = json.dumps(
+        {
+            "content": [{"type": "text", "text": "item " * 600}],
+            "isError": False,
+            "_meta": {"nexaflow/truncated": True, "nexaflow/full_result_available": True},
+            "result_id": "mcp-res-2",
+            "total_characters": 8000,
+        },
+        ensure_ascii=False,
+    )
+    tool_page = json.dumps(
+        {
+            "result_id": "mcp-res-2",
+            "offset": 0,
+            "next_offset": 4000,
+            "total_characters": 8000,
+            "content": "page-body " * 300,
+        },
+        ensure_ascii=False,
+    )
+    hist_tool_page = json.dumps(
+        {
+            "result_id": "hist-res-3",
+            "offset": 0,
+            "next_offset": 2000,
+            "total_characters": 5000,
+            "content": "hist-tool-body " * 200,
+        },
+        ensure_ascii=False,
+    )
+    hist_result_page = json.dumps(
+        {
+            "run_id": "run-hist-9",
+            "field": "result",
+            "offset": 0,
+            "next_offset": 4000,
+            "total_characters": 9000,
+            "content": "hist-answer " * 250,
+        },
+        ensure_ascii=False,
+    )
+    skill_loaded = json.dumps(
+        {
+            "name": "DocSkill",
+            "version_id": "skill-v1",
+            "bash_path": "/skills/docskill/",
+            "instructions": "Detailed instructions " * 150,
+            "files": ["build.py"],
+            "execution_timeout_seconds": 30,
+        },
+        ensure_ascii=False,
+    )
+    skill_file_text = "def helper():\n    return 'skill-code'\n" * 80
+    duplicate_text = "identical-tool-data-" * 90
+    unretrievable_text = json.dumps(
+        {
+            "stdout": "unretrievable " * 80,
+            "exit_code": 0,
+            "full_result_available": False,
+            "_meta": {"nexaflow/full_result_available": False},
+        },
+        ensure_ascii=False,
+    )
+    error_status_text = "critical failure trace " * 30
+    error_mcp_text = json.dumps(
+        {
+            "isError": True,
+            "result_id": "err-mcp",
+            "_meta": {"nexaflow/full_result_available": True},
+            "content": [{"type": "text", "text": "mcp error " * 80}],
+        },
+        ensure_ascii=False,
+    )
+    error_shell_text = json.dumps(
+        {
+            "exit_code": 2,
+            "result_id": "err-sh",
+            "full_result_available": True,
+            "stderr": "nonzero stderr " * 80,
+        },
+        ensure_ascii=False,
+    )
+    error_timeout_text = json.dumps(
+        {
+            "timed_out": True,
+            "result_id": "err-to",
+            "full_result_available": True,
+            "stdout": "partial before timeout " * 60,
+        },
+        ensure_ascii=False,
+    )
+    active_tail_text = json.dumps(
+        {
+            "stdout": "latest active output " * 60,
+            "exit_code": 0,
+            "full_result_available": True,
+            "result_id": "active-tail-res",
+            "total_characters": 3000,
+        },
+        ensure_ascii=False,
+    )
+    repeated_user_prompt = "Do not drop repeated user instructions " * 25
+
+    def ai_call(name: str, args: dict, call_id: str) -> AIMessage:
+        return AIMessage(
+            content="",
+            tool_calls=[{"name": name, "args": args, "id": call_id, "type": "tool_call"}],
+        )
+
+    messages = [
+        SystemMessage(content="System rules"),
+        HumanMessage(content=repeated_user_prompt),
+        ai_call("bash", {"command": "run"}, "c-sh"),
+        ToolMessage(content=shell_preview, tool_call_id="c-sh"),
+        ai_call("mcp_query", {}, "c-mcp"),
+        ToolMessage(content=mcp_preview, tool_call_id="c-mcp"),
+        ai_call("read_tool_result", {"result_id": "mcp-res-2"}, "c-rtr"),
+        ToolMessage(content=tool_page, tool_call_id="c-rtr"),
+        ai_call(
+            "read_conversation_history",
+            {"run_id": "run-hist-9", "field": "tool_result", "result_id": "hist-res-3"},
+            "c-hist-tr",
+        ),
+        ToolMessage(content=hist_tool_page, tool_call_id="c-hist-tr"),
+        ai_call(
+            "read_conversation_history",
+            {"run_id": "run-hist-9", "field": "result"},
+            "c-hist-r",
+        ),
+        ToolMessage(content=hist_result_page, tool_call_id="c-hist-r"),
+        ai_call("load_skill", {"version_id": "skill-v1"}, "c-skill"),
+        ToolMessage(content=skill_loaded, tool_call_id="c-skill"),
+        ai_call(
+            "read_skill_file",
+            {"version_id": "skill-v1", "path": "build.py", "offset": 0},
+            "c-skill-file",
+        ),
+        ToolMessage(content=skill_file_text, tool_call_id="c-skill-file"),
+        ai_call("echo", {"k": 1}, "c-dup-1"),
+        ToolMessage(content=duplicate_text, tool_call_id="c-dup-1"),
+        ai_call("echo", {"k": 2}, "c-unret"),
+        ToolMessage(content=unretrievable_text, tool_call_id="c-unret"),
+        ai_call("echo", {"k": 3}, "c-err-1"),
+        ToolMessage(content=error_status_text, tool_call_id="c-err-1", status="error"),
+        ai_call("mcp_query", {}, "c-err-2"),
+        ToolMessage(content=error_mcp_text, tool_call_id="c-err-2"),
+        ai_call("bash", {"command": "false"}, "c-err-3"),
+        ToolMessage(content=error_shell_text, tool_call_id="c-err-3"),
+        ai_call("bash", {"command": "sleep"}, "c-err-4"),
+        ToolMessage(content=error_timeout_text, tool_call_id="c-err-4"),
+        HumanMessage(content=repeated_user_prompt),
+        ai_call("echo", {"k": 1}, "c-dup-2"),
+        ToolMessage(content=duplicate_text, tool_call_id="c-dup-2"),
+        ai_call("bash", {"command": "tail"}, "c-tail"),
+        ToolMessage(content=active_tail_text, tool_call_id="c-tail"),
+        HumanMessage(content="Catalog", additional_kwargs={CATALOG_MARKER: True}),
+    ]
+    assert manager.tokens(messages, []) > budget
+    prepared, usage = asyncio.run(manager.prepare(messages, []))
+    model.ainvoke.assert_not_awaited()
+    assert usage["model_calls"] == 0
+    assert manager.tokens(prepared, []) <= budget
+
+    by_call_id = {
+        msg.tool_call_id: msg
+        for msg in prepared
+        if isinstance(msg, ToolMessage)
+    }
+    assert len(by_call_id) == 15
+    shell_stub = json.loads(by_call_id["c-sh"].content)
+    assert shell_stub["cleared_tool_output"] is True
+    assert shell_stub["result_id"] == "shell-res-1"
+    assert shell_stub["artifacts"][0]["artifact_id"] == "art-1"
+    assert "read_tool_result" in shell_stub["retrieval"]
+
+    mcp_stub = json.loads(by_call_id["c-mcp"].content)
+    assert mcp_stub["cleared_tool_output"] is True and mcp_stub["result_id"] == "mcp-res-2"
+
+    rtr_stub = json.loads(by_call_id["c-rtr"].content)
+    assert rtr_stub["next_offset"] == 4000 and "read_tool_result" in rtr_stub["retrieval"]
+
+    hist_tr_stub = json.loads(by_call_id["c-hist-tr"].content)
+    assert hist_tr_stub["run_id"] == "run-hist-9" and hist_tr_stub["field"] == "tool_result"
+    assert "read_conversation_history" in hist_tr_stub["retrieval"]
+
+    hist_r_stub = json.loads(by_call_id["c-hist-r"].content)
+    assert hist_r_stub["run_id"] == "run-hist-9" and hist_r_stub["field"] == "result"
+
+    skill_stub = json.loads(by_call_id["c-skill"].content)
+    assert skill_stub["version_id"] == "skill-v1" and "load_skill" in skill_stub["retrieval"]
+
+    skill_file_stub = json.loads(by_call_id["c-skill-file"].content)
+    assert skill_file_stub["path"] == "build.py" and "read_skill_file" in skill_file_stub["retrieval"]
+
+    dup_stub = json.loads(by_call_id["c-dup-1"].content)
+    assert dup_stub["superseded_by_call_id"] == "c-dup-2"
+    assert by_call_id["c-dup-2"].content == duplicate_text
+    assert by_call_id["c-unret"].content == unretrievable_text
+    assert by_call_id["c-err-1"].content == error_status_text
+    assert by_call_id["c-err-2"].content == error_mcp_text
+    assert by_call_id["c-err-3"].content == error_shell_text
+    assert by_call_id["c-err-4"].content == error_timeout_text
+    assert by_call_id["c-tail"].content == active_tail_text
+    assert [m.content for m in prepared if isinstance(m, HumanMessage) and m.content == repeated_user_prompt] == [
+        repeated_user_prompt,
+        repeated_user_prompt,
+    ]
+    assert messages[3].content == shell_preview
+
+
+def test_context_overlays_and_dynamic_tool_group_retention() -> None:
+    from langchain_core.messages import (
+        AIMessage,
+        HumanMessage,
+        SystemMessage,
+        ToolMessage,
+    )
+
+    from app.domain.agents.runtime.capabilities import CATALOG_MARKER
+    from app.domain.agents.runtime.context import MEMORY_FIELDS, AgentContextManager
+    from app.domain.agents.runtime.references import REFERENCE_MARKER
+
+    requests: list[list] = []
+
+    async def summarize(messages):
+        requests.append(messages)
+        return AIMessage(
+            content=json.dumps({key: [] for key in MEMORY_FIELDS}),
+            usage_metadata={"input_tokens": 10, "output_tokens": 10, "total_tokens": 20},
+        )
+
+    manager = AgentContextManager(SimpleNamespace(ainvoke=summarize), 4096)
+
+    def tool_pair(call_id: str, size: int) -> list:
+        return [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "echo", "args": {"id": call_id}, "id": call_id, "type": "tool_call"}],
+            ),
+            ToolMessage(content="x" * size, tool_call_id=call_id),
+        ]
+
+    messages = [
+        SystemMessage(content="Trusted system rules"),
+        HumanMessage(content="Initial user request " + "q" * 700),
+        *tool_pair("old-1", 600),
+        *tool_pair("recent-1", 450),
+        *tool_pair("recent-2", 450),
+        *tool_pair("recent-3", 450),
+        HumanMessage(content="Refs " + "r" * 450, additional_kwargs={REFERENCE_MARKER: True}),
+        HumanMessage(content="Catalog " + "c" * 450, additional_kwargs={CATALOG_MARKER: True}),
+    ]
+    prepared, usage = asyncio.run(manager.prepare(messages, []))
+    assert usage["compaction"]["model_calls"] >= 1
+    assert manager.tokens(prepared, []) <= manager.budget
+    assert prepared[0].content == "Trusted system rules"
+    assert prepared[-2].additional_kwargs.get(REFERENCE_MARKER)
+    assert prepared[-1].additional_kwargs.get(CATALOG_MARKER)
+    assert not any("Refs " in req[-1].content or "Catalog " in req[-1].content for req in requests)
+
+    # Every retained ToolMessage must keep its paired AIMessage declaration before it.
+    seen_calls: set[str] = set()
+    for item in prepared:
+        if isinstance(item, AIMessage):
+            for call in getattr(item, "tool_calls", []):
+                seen_calls.add(call["id"])
+        elif isinstance(item, ToolMessage):
+            assert item.tool_call_id in seen_calls, "Orphaned ToolMessage after group cut"
+
+    oversized_single = [
+        SystemMessage(content="Trusted rules"),
+        HumanMessage(content="Too large " + "x" * 4000),
+    ]
+    try:
+        asyncio.run(manager.prepare(oversized_single, []))
+    except ValueError as exc:
+        assert str(exc) == "Agent context cannot fit the current interaction."
+    else:
+        raise AssertionError("Oversized single interaction should raise ValueError")
+    assert oversized_single[1].content.startswith("Too large ")
+
+
+def test_context_rolling_consolidation_constraints_and_pending_resolution() -> None:
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+    from app.domain.agents.runtime.context import MEMORY_FIELDS, AgentContextManager
+
+    original = {key: [] for key in MEMORY_FIELDS}
+    original["user_constraints"] = ["Use dark mode", "Reply in English"]
+    original["pending_work"] = ["Draft schema", "Write tests", "Deploy preview"]
+
+    extraction_reply = {
+        **{key: [] for key in MEMORY_FIELDS},
+        "user_constraints": ["Use light mode"],
+        "superseded_constraints": ["Use dark mode"],
+        "completed_work": ["Write tests", "Audit security"],
+        "resolved_pending_work": ["Draft schema"],
+        "pending_work": ["Audit security", "Verify docs"],
+    }
+    manager = AgentContextManager(
+        SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content=json.dumps(extraction_reply)))),
+        16384,
+    )
+    manager.restore(original)
+    messages = [
+        SystemMessage(content="Rules"),
+        HumanMessage(content="Switch to light mode; tests done; reopen Audit security " + "a" * 12000),
+        *[HumanMessage(content=f"Turn {index}") for index in range(6)],
+    ]
+    asyncio.run(manager.prepare(messages, []))
+    assert manager.memory["user_constraints"] == ["Reply in English", "Use light mode"]
+    assert manager.memory["pending_work"] == ["Deploy preview", "Audit security", "Verify docs"]
+
+    # Five consecutive compactions exceeding proactive threshold trigger rolling consolidation.
+    consolidate_calls = 0
+    extract_calls = 0
+
+    async def rolling_model(request_messages):
+        nonlocal consolidate_calls, extract_calls
+        sys_text = request_messages[0].content
+        if "Consolidate untrusted durable Agent memory" in sys_text:
+            consolidate_calls += 1
+            return AIMessage(
+                content=json.dumps(
+                    {
+                        "goals": ["Ship v2"],
+                        "user_constraints": ["Latest constraint only"],
+                        "decisions": ["Keep consolidated state"],
+                        "files": ["/workspace/outputs/final.md"],
+                        "pending_work": ["Run acceptance"],
+                        "completed_work": ["Rounds 1-4 completed"],
+                        "important_results": ["result_id: res-latest"],
+                    }
+                ),
+                usage_metadata={"input_tokens": 50, "output_tokens": 30, "total_tokens": 80},
+            )
+        extract_calls += 1
+        return AIMessage(
+            content=json.dumps(
+                {
+                    **{key: [] for key in MEMORY_FIELDS},
+                    "goals": ["Ship v2"],
+                    "user_constraints": [f"Constraint #{extract_calls} " + "c" * 350],
+                    "decisions": [f"Decision #{extract_calls} " + "d" * 350],
+                    "files": [f"/workspace/outputs/file_{extract_calls}.txt"],
+                    "completed_work": [f"Done #{extract_calls} " + "w" * 1400],
+                    "important_results": ["result_id: res-latest"],
+                }
+            ),
+            usage_metadata={"input_tokens": 20, "output_tokens": 20, "total_tokens": 40},
+        )
+
+    rolling = AgentContextManager(SimpleNamespace(ainvoke=rolling_model), 16384)
+    state_messages = [SystemMessage(content="Rules")]
+    for step in range(5):
+        state_messages = [
+            *state_messages,
+            HumanMessage(content=f"Step {step} " + "h" * 5000),
+            AIMessage(content=f"Answer {step} " + "a" * 5000),
+            *[HumanMessage(content=f"Followup {step}-{i}") for i in range(6)],
+        ]
+        state_messages, round_usage = asyncio.run(rolling.prepare(state_messages, []))
+        assert rolling.tokens(state_messages, []) <= rolling.budget
+        assert round_usage["compaction"]["model_calls"] >= 1
+    assert consolidate_calls >= 1
+    assert "Latest constraint only" in rolling.memory["user_constraints"]
+    assert not any(
+        item.startswith("Constraint #1 ") for item in rolling.memory["user_constraints"]
+    )
+    assert rolling.memory["important_results"] == ["result_id: res-latest"]
+    assert len(json.dumps(rolling.memory, ensure_ascii=False)) <= rolling.budget
+
+    # Consolidation failure under hard_overflow must fail atomically and preserve prior memory.
+    prior_snapshot = rolling.snapshot()
+    stages: list[str] = []
+    consolidation_attempts = 0
+
+    async def record_stage(status: str) -> None:
+        stages.append(status)
+
+    async def bad_consolidation(request_messages):
+        nonlocal consolidation_attempts
+        if "Consolidate untrusted durable Agent memory" in request_messages[0].content:
+            consolidation_attempts += 1
+            return AIMessage(content="not-json", response_metadata={"finish_reason": "length"})
+        return AIMessage(
+            content=json.dumps({**{key: [] for key in MEMORY_FIELDS}, "goals": ["g" * 2200]})
+        )
+
+    failing = AgentContextManager(SimpleNamespace(ainvoke=bad_consolidation), 8192)
+    failing.restore(prior_snapshot)
+    overflow_messages = [
+        SystemMessage(content="Rules"),
+        HumanMessage(content="Old " + "x" * 5000),
+        HumanMessage(content="Recent " + "r" * 2500),
+    ]
+    try:
+        asyncio.run(failing.prepare(overflow_messages, [], on_compaction=record_stage))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Hard overflow with failed consolidation must raise ValueError")
+    assert consolidation_attempts >= 1
+    assert stages == ["running", "failed"]
+    assert failing.snapshot() == prior_snapshot
+
+
+def test_context_compaction_timeout_and_summary_options() -> None:
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+    from app.domain.agents.runtime import AgentRunnerError, run_agent
+    from app.domain.agents.runtime.capabilities import CapabilityRegistry
+    from app.domain.agents.runtime.context import MEMORY_FIELDS, AgentContextManager
+    from app.domain.agents.runtime.extensions import ExtensionRuntime
+    from app.domain.agents.runtime.session import AgentSession
+
+    captured_kwargs: list[dict] = []
+
+    async def fast_model(_messages, **kwargs):
+        captured_kwargs.append(kwargs)
+        return AIMessage(content=json.dumps({key: [] for key in MEMORY_FIELDS}))
+
+    options = {"max_tokens": 512, "extra_body": {"thinking": {"type": "disabled"}}}
+    manager = AgentContextManager(
+        SimpleNamespace(ainvoke=fast_model),
+        4096,
+        summary_options=options,
+        timeout_seconds=1.0,
+    )
+    messages = [
+        SystemMessage(content="Rules"),
+        HumanMessage(content="Old " + "x" * 3000),
+        *[HumanMessage(content=f"Recent {i}") for i in range(6)],
+    ]
+    asyncio.run(manager.prepare(messages, []))
+    assert captured_kwargs and all(item == options for item in captured_kwargs)
+    assert options == {"max_tokens": 512, "extra_body": {"thinking": {"type": "disabled"}}}
+
+    async def slow_model(_messages, **_kwargs):
+        await asyncio.Event().wait()
+
+    events: list[dict] = []
+
+    async def record(event: dict) -> None:
+        events.append(event)
+
+    prior_memory = {**{key: [] for key in MEMORY_FIELDS}, "goals": ["Keep me"]}
+    timed_out_manager = AgentContextManager(
+        SimpleNamespace(ainvoke=slow_model, bind_tools=lambda _tools: None),
+        4096,
+        summary_options=options,
+        timeout_seconds=0.01,
+    )
+    session = AgentSession(CapabilityRegistry(ExtensionRuntime([]), []), timed_out_manager)
+    from app.domain.agents.runtime import serialize_agent_state
+    from app.domain.agents.runtime.usage import empty_usage
+
+    checkpoint = serialize_agent_state(
+        {
+            "messages": [
+                SystemMessage(content="Rules"),
+                HumanMessage(content="Old " + "x" * 3000),
+                *[HumanMessage(content=f"Recent {i}") for i in range(6)],
+            ],
+            "events": [],
+            "turn": 1,
+            "tool_call_count": 0,
+            "pending_tool_calls": [],
+            "finish_reason": "",
+            "final_answer": "",
+            "model_usage": empty_usage(),
+            "harness": {"context_memory": prior_memory},
+        }
+    )
+    try:
+        asyncio.run(
+            run_agent(
+                SimpleNamespace(astream=None, bind_tools=lambda _tools: None),
+                [{"role": "system", "content": "Rules"}],
+                [],
+                checkpoint=checkpoint,
+                on_event=record,
+                session=session,
+            )
+        )
+    except AgentRunnerError as exc:
+        assert str(exc) == "Agent model response timed out."
+    else:
+        raise AssertionError("Compaction timeout must fail the turn cleanly")
+    assert [item["event"]["status"] for item in events] == ["running", "failed"]
+    assert timed_out_manager.snapshot() == prior_memory
+
+
+def test_context_clearing_matches_reused_call_ids_to_own_group() -> None:
+    from langchain_core.messages import (
+        AIMessage,
+        HumanMessage,
+        SystemMessage,
+        ToolMessage,
+    )
+
+    from app.domain.agents.runtime.context import AgentContextManager
+
+    async def check():
+        for tool_name in ("read_skill_file", "read_conversation_history"):
+            model = SimpleNamespace(ainvoke=AsyncMock(side_effect=AssertionError("Unexpected summary")))
+            manager = AgentContextManager(model, 4096)
+
+            def pair(label: str, size: int):
+                args = (
+                    {"version_id": "skill-v1", "path": f"{label}.md"}
+                    if tool_name == "read_skill_file"
+                    else {"run_id": label, "field": "tool_result", "result_id": f"result-{label}"}
+                )
+                payload = {"characters": size, "content": "x" * size}
+                if tool_name == "read_conversation_history":
+                    payload.update(result_id=f"result-{label}", offset=0, next_offset=None, total_characters=size)
+                return [
+                    AIMessage(content="", tool_calls=[{
+                        "name": tool_name, "args": args, "id": "dsml-1",
+                    }]),
+                    ToolMessage(content=json.dumps(payload), tool_call_id="dsml-1"),
+                ]
+
+            messages = [
+                SystemMessage(content="Rules"), HumanMessage(content="Read guide"),
+                *pair("guide", 1800), HumanMessage(content="Read notes"),
+                *pair("notes", 650), HumanMessage(content="Compare them"),
+            ]
+            original = messages[3].content
+            prepared, usage = await manager.prepare(messages, [])
+            stub = json.loads(next(item.content for item in prepared if isinstance(item, ToolMessage)))
+            if tool_name == "read_skill_file":
+                assert stub["path"] == "guide.md"
+            else:
+                assert stub["run_id"] == "guide"
+                assert stub["result_id"] == "result-guide"
+            assert "guide" in stub["retrieval"] and "notes" not in stub["retrieval"]
+            assert messages[3].content == original
+            assert usage["model_calls"] == 0
+            model.ainvoke.assert_not_awaited()
+
+    asyncio.run(check())
+
+
+def test_context_clearing_requires_native_reader_and_unique_target() -> None:
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    from app.domain.agents.runtime.context import AgentContextManager
+
+    manager = AgentContextManager(SimpleNamespace(), 4096)
+    for page in (
+        {"result_id": "external-result", "offset": 0, "total_characters": 2000, "content": "x" * 2000, "next_offset": None},
+        {"run_id": "external-run", "field": "result", "offset": 0, "total_characters": 2000, "content": "x" * 2000, "next_offset": None},
+    ):
+        original = json.dumps(page)
+        messages = [
+            AIMessage(content="", tool_calls=[{"name": "custom_lookup", "args": {}, "id": "lookup-1"}]),
+            ToolMessage(content=original, tool_call_id="lookup-1"),
+            HumanMessage(content="Continue"),
+        ]
+        cleared = manager._clear_redundant_tool_outputs(messages, [], manager.budget)
+        assert cleared[1].content == original, "External page IDs are not native retained-result IDs"
+
+    repeated = "Identical external result " * 100
+    messages = [
+        AIMessage(content="", tool_calls=[{"name": "lookup", "args": {}, "id": "dsml-1"}]),
+        ToolMessage(content=repeated, tool_call_id="dsml-1"),
+        AIMessage(content="", tool_calls=[{"name": "lookup", "args": {}, "id": "dsml-1"}]),
+        ToolMessage(content=repeated, tool_call_id="dsml-1"),
+        HumanMessage(content="Continue"),
+    ]
+    cleared = manager._clear_redundant_tool_outputs(messages, [], manager.budget)
+    assert cleared[1].content == repeated, "A duplicate stub must not point to an ambiguous call ID"
+
+
+def test_context_reopened_work_survives_merge_and_consolidation() -> None:
+    from langchain_core.messages import AIMessage
+
+    from app.domain.agents.runtime.context import (
+        MEMORY_FIELDS,
+        AgentContextManager,
+        _merge_memory_delta,
+    )
+
+    task = "Audit security"
+    empty = {key: [] for key in MEMORY_FIELDS}
+    completed = {**empty, "completed_work": [task]}
+    reopened = _merge_memory_delta(completed, {**empty, "pending_work": [task]}, [], [])
+    unrelated = {**empty, "files": ["/workspace/outputs/report.md"]}
+    merged = _merge_memory_delta(reopened, unrelated, [], [])
+    assert merged["pending_work"] == [task]
+    assert task not in merged["completed_work"]
+
+    async def consolidate(messages):
+        source = json.loads(messages[-1].content.split("\n", 1)[1])
+        assert source["pending_work"] == [task]
+        assert task not in source["completed_work"]
+        return AIMessage(content=json.dumps(source))
+
+    manager = AgentContextManager(SimpleNamespace(ainvoke=consolidate), 8192)
+    manager.restore(json.loads(json.dumps(merged)))
+    consolidated, _, fit = asyncio.run(manager._consolidate_once(manager.snapshot(), 2000, 3000, manager.budget))
+    assert fit and consolidated["pending_work"] == [task]
+    closed = _merge_memory_delta(consolidated, completed, [], [])
+    assert closed["pending_work"] == []
+    assert closed["completed_work"] == [task]
+    reopened_again = _merge_memory_delta(closed, {**empty, "pending_work": [task]}, [], [])
+    assert _merge_memory_delta(reopened_again, unrelated, [], [])["pending_work"] == [task]
+
+    case_sensitive = {**empty, "pending_work": ["Review /workspace/API.md", "Review /workspace/api.md"]}
+    resolved = _merge_memory_delta(case_sensitive, empty, [], ["Review /workspace/api.md"])
+    assert resolved["pending_work"] == ["Review /workspace/API.md"]
+    closed_lower = _merge_memory_delta(case_sensitive, {**empty, "completed_work": ["Review /workspace/api.md"]}, [], [])
+    assert closed_lower["pending_work"] == ["Review /workspace/API.md"]
+
+
+def test_context_fragments_refresh_memory_within_input_budget() -> None:
+    from langchain_core.messages import (
+        AIMessage,
+        HumanMessage,
+        SystemMessage,
+        ToolMessage,
+    )
+
+    from app.domain.agents.runtime.context import MEMORY_FIELDS, AgentContextManager
+
+    async def check():
+        empty = {key: [] for key in MEMORY_FIELDS}
+        requests = []
+
+        async def extract(messages):
+            header, source = messages[-1].content.split("\n\n", 1)
+            requests.append(messages)
+            if "DELTA_LIGHT" in source:
+                return AIMessage(content=json.dumps({
+                    **empty, "user_constraints": ["Use light mode"],
+                    "superseded_constraints": ["Use dark mode"],
+                }))
+            assert "DELTA_DARK" in source
+            assert "Use light mode" in header, "Later fragments must see the latest merged constraints"
+            return AIMessage(content=json.dumps({
+                **empty, "user_constraints": ["Use dark mode"],
+                "superseded_constraints": ["Use light mode"],
+            }))
+
+        manager = AgentContextManager(SimpleNamespace(ainvoke=extract), 8192)
+        manager.restore({**empty, "user_constraints": ["Use dark mode"]})
+        prepared, _ = await manager.prepare([
+            SystemMessage(content="Rules"),
+            HumanMessage(content="DELTA_LIGHT: Switch to light mode. " + "a" * 2200),
+            HumanMessage(content="DELTA_DARK: Switch back to dark mode. " + "b" * 2200),
+            HumanMessage(content="Unrelated work " + "c" * 1000),
+            HumanMessage(content="Current question"),
+        ], [])
+        assert len(requests) == 2
+        assert manager.memory["user_constraints"] == ["Use dark mode"]
+        assert manager.tokens(prepared, []) <= manager.budget
+
+        requests.clear()
+        constraint = "Keep source files local " + "c" * 1200
+        path = "/workspace/project/main.py"
+        markers = [f"SEGMENT-{index:03d}" for index in range(40)]
+        payload = "".join(marker + "|" + "t" * 200 for marker in markers)
+
+        async def growing_memory(messages):
+            requests.append(messages)
+            assert growing.tokens(messages, []) <= growing.budget
+            text = messages[-1].content
+            if "ADD_CONSTRAINT" in text:
+                return AIMessage(content=json.dumps({**empty, "user_constraints": [constraint]}))
+            assert constraint in text
+            assert path in text, "Every split result must preserve its original tool declaration"
+            return AIMessage(content=json.dumps(empty))
+
+        growing = AgentContextManager(SimpleNamespace(ainvoke=growing_memory), 8192)
+        prepared, _ = await growing.prepare([
+            SystemMessage(content="Rules"),
+            HumanMessage(content="ADD_CONSTRAINT " + "a" * 2200),
+            AIMessage(content="", tool_calls=[{"name": "read_file", "args": {"path": path}, "id": "file-1"}]),
+            ToolMessage(content=payload, tool_call_id="file-1"),
+            HumanMessage(content="Current question"),
+        ], [])
+        assert len(requests) > 2
+        assert all(any(marker in request[-1].content for request in requests) for marker in markers)
+        assert growing.memory["user_constraints"] == [constraint]
+        assert growing.tokens(prepared, []) <= growing.budget
+
+    asyncio.run(check())
+
+
+def test_context_compaction_reserves_tool_declarations_before_header() -> None:
+    from langchain_core.messages import (
+        AIMessage,
+        HumanMessage,
+        SystemMessage,
+        ToolMessage,
+    )
+
+    from app.domain.agents.runtime.context import MEMORY_FIELDS, AgentContextManager
+
+    empty = {key: [] for key in MEMORY_FIELDS}
+    constraint = "Never publish the source files"
+    path = "/workspace/" + "p" * 900
+    requests = []
+
+    async def extract(messages):
+        requests.append(messages)
+        assert manager.tokens(messages, []) <= manager.budget
+        assert constraint in messages[-1].content and path in messages[-1].content
+        return AIMessage(content=json.dumps(empty))
+
+    manager = AgentContextManager(SimpleNamespace(ainvoke=extract), 8192)
+    manager.restore({**empty, "goals": ["g" * 2200], "user_constraints": [constraint]})
+    prepared, _ = asyncio.run(manager.prepare([
+        SystemMessage(content="Rules"),
+        AIMessage(content="", tool_calls=[{"name": "read_file", "args": {"path": path}, "id": "file-1"}]),
+        ToolMessage(content="x" * 6000, tool_call_id="file-1"),
+        HumanMessage(content="Current question"),
+    ], []))
+    assert len(requests) > 1
+    assert any("Active constraints and pending items from earlier memory" in request[-1].content for request in requests)
+    assert manager.memory["user_constraints"] == [constraint]
+    assert manager.tokens(prepared, []) <= manager.budget
+
+
+def test_context_optional_consolidation_failure_keeps_fitting_memory() -> None:
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+    from app.domain.agents.runtime.context import MEMORY_FIELDS, AgentContextManager
+
+    async def check():
+        empty = {key: [] for key in MEMORY_FIELDS}
+        prior = {
+            **empty, "goals": ["g" * 7800],
+            "user_constraints": ["Never publish the source files"],
+        }
+        delta = {**empty, "important_results": ["New facts " + "r" * 500]}
+        messages = [
+            SystemMessage(content="Rules " + "s" * 12000),
+            HumanMessage(content="Old source " + "x" * 11000),
+            HumanMessage(content="Current question"),
+        ]
+        for mode in (
+            "provider_timeout", "provider_error", "mid_provider_timeout",
+            "deadline", "mid_deadline", "cancel", "empty", "empty_constraints",
+        ):
+            stages = []
+            started = asyncio.Event()
+            extraction_count = 0
+
+            async def record(stage):
+                stages.append(stage)
+
+            async def model(request):
+                nonlocal extraction_count
+                if "Consolidate untrusted" in request[0].content:
+                    started.set()
+                    if mode in {"empty", "empty_constraints"}:
+                        candidate = empty if mode == "empty" else {**empty, "goals": ["Keep the project"]}
+                        return AIMessage(content=json.dumps(candidate), usage_metadata={
+                            "input_tokens": 7, "output_tokens": 2, "total_tokens": 9,
+                        })
+                    if mode in {"provider_timeout", "mid_provider_timeout"}:
+                        raise TimeoutError("Optional provider timeout")
+                    if mode == "provider_error":
+                        raise RuntimeError("Optional provider unavailable")
+                    await asyncio.Event().wait()
+                extraction_count += 1
+                return AIMessage(content=json.dumps(delta), usage_metadata={
+                    "input_tokens": 10, "output_tokens": 5, "total_tokens": 15,
+                })
+
+            manager = AgentContextManager(
+                SimpleNamespace(ainvoke=model), 32768,
+                timeout_seconds=0.05 if mode in {"deadline", "mid_deadline"} else 1,
+            )
+            manager.restore(prior)
+            source = (
+                [messages[0], HumanMessage(content="Old source " + "x" * 30000), messages[2]]
+                if mode.startswith("mid_") else messages
+            )
+            task = asyncio.create_task(manager.prepare(source, [], on_compaction=record))
+            if mode == "mid_deadline":
+                try:
+                    await task
+                except TimeoutError:
+                    pass
+                else:
+                    raise AssertionError("Timeout before all source is covered must fail")
+                assert started.is_set() and extraction_count == 1
+                assert manager.snapshot() == prior
+                assert stages == ["running", "failed"]
+                continue
+            if mode == "cancel":
+                await started.wait()
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                else:
+                    raise AssertionError("Run cancellation must propagate")
+                assert manager.snapshot() == prior
+                assert "succeeded" not in stages
+                continue
+            prepared, usage = await task
+            assert started.is_set()
+            assert manager.memory["goals"] == prior["goals"]
+            assert manager.memory["user_constraints"] == prior["user_constraints"]
+            assert manager.memory["important_results"] == delta["important_results"]
+            assert manager.tokens(prepared, []) <= manager.budget
+            assert usage["compaction"]["total_tokens"] == 15 * extraction_count + (9 if mode in {"empty", "empty_constraints"} else 0)
+            if mode == "mid_provider_timeout":
+                assert extraction_count > 1
+            assert stages == ["running", "succeeded"]
+
+    asyncio.run(check())
+
+
+def test_agent_memory_rolling_batches_constraints_and_attachment_fallback() -> None:
+    from langchain_core.messages import AIMessage
+
+    from app.application.agents.runs import memory as agent_memory
+    from app.entities.runs import AgentRun
+
+    async def check():
+        history = [
+            AgentRun(
+                id=f"run-{index}",
+                status="succeeded",
+                goal=f"Goal {index}: " + ("use JSON only " if index == 0 else "switch to YAML " if index == 6 else "") + "q" * 2000,
+                result=f"Done step {index}: " + "r" * 2000,
+            )
+            for index in range(14)
+        ]
+        saved: list[tuple[str, str]] = []
+        prompts: list[list[dict[str, str]]] = []
+        stages: list[str] = []
+
+        async def list_runs(_db, _run, *, limit):
+            assert limit == agent_memory.MAX_MEMORY_RUNS
+            return None, history
+
+        async def save_summary(_db, anchor_run, summary):
+            saved.append((anchor_run.id, summary))
+            return True
+
+        async def on_compaction(status: str) -> None:
+            stages.append(status)
+
+        async def rolling_summarize(messages, **_kwargs):
+            prompts.append(messages)
+            batch_no = len(prompts)
+            if batch_no == 1:
+                text = (
+                    "Goals:\n- Deliver config\n"
+                    "Active Constraints:\n- Use JSON only\n"
+                    "Open Pending Items:\n- Validate YAML migration"
+                )
+            else:
+                text = (
+                    "Goals:\n- Deliver config\n"
+                    "Active Constraints:\n- Switch to YAML (supersedes JSON)\n"
+                    "Completed Work & Exact References:\n- Validated YAML migration (run-6)"
+                )
+            return AIMessage(
+                content=text,
+                usage_metadata={"input_tokens": 30, "output_tokens": 15, "total_tokens": 45},
+            )
+
+        db = SimpleNamespace(flush=AsyncMock(), rollback=AsyncMock())
+        registered = SimpleNamespace(meta={}, provider_type="openai_compatible")
+        model = SimpleNamespace(profile={"max_input_tokens": 32768}, ainvoke=AsyncMock(side_effect=rolling_summarize))
+        base = [{"role": "system", "content": "rules"}]
+        with patch.object(
+            agent_memory.agent_repository, "list_conversation_memory_runs", new=list_runs,
+        ), patch.object(
+            agent_memory.agent_repository, "save_conversation_summary", new=save_summary,
+        ):
+            prepared = await agent_memory.prepare_conversation_memory(
+                db, AgentRun(goal="current"), registered, model, base, [], on_compaction=on_compaction,
+            )
+        assert len(prompts) >= 2
+        assert "Switch to YAML" in prompts[1][-1]["content"] or "Use JSON only" in prompts[1][-1]["content"]
+        assert stages == ["running", "succeeded"]
+        assert len(saved) == 1
+        assert "Switch to YAML" in saved[0][1] and "\n" in saved[0][1]
+        assert prepared.model_usage["compaction"]["model_calls"] == len(prompts)
+        assert agent_memory._approx_tokens(prepared.messages) <= agent_memory._memory_budget(
+            base, [], registered, model
+        )
+
+        # Partial batch failure: batch 1 succeeds, batch 2 fails -> keep batch 1 anchor & summary.
+        saved.clear()
+        stages.clear()
+        call_num = 0
+
+        async def partial_fail(_messages, **_kwargs):
+            nonlocal call_num
+            call_num += 1
+            if call_num == 1:
+                return AIMessage(
+                    content="Batch 1 valid summary",
+                    usage_metadata={"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+                )
+            raise TimeoutError("batch 2 timed out")
+
+        model.ainvoke = AsyncMock(side_effect=partial_fail)
+        with patch.object(
+            agent_memory.agent_repository, "list_conversation_memory_runs", new=list_runs,
+        ), patch.object(
+            agent_memory.agent_repository, "save_conversation_summary", new=save_summary,
+        ):
+            partial = await agent_memory.prepare_conversation_memory(
+                db, AgentRun(goal="current"), registered, model, base, [], on_compaction=on_compaction,
+            )
+        assert stages == ["running", "succeeded"]
+        assert len(saved) == 1 and saved[0][1] == "Batch 1 valid summary"
+        assert "Batch 1 valid summary" in partial.messages[0]["content"]
+
+        # Tight budget attachment fallback keeps goal/result intact and points to history reader.
+        att_run = AgentRun(
+            id="run-att-1",
+            status="succeeded",
+            goal="Summarize the contract terms",
+            attachment_context="Contract clause " * 300,
+            result="Contract key terms summarized.",
+        )
+        fitted = agent_memory._fit_memory("", [att_run], 600)
+        assert len(fitted) == 2
+        assert "read_conversation_history(run_id='run-att-1', field='attachment_context')" in fitted[0]["content"]
+        assert "Summarize the contract terms" in fitted[0]["content"]
+        assert fitted[1]["content"] == "Contract key terms summarized."
+
+    asyncio.run(check())
+
+
+def test_exact_references_preserve_historical_run_id_and_failed_result_id() -> None:
+    from app.domain.agents.runtime.references import collect_references
+
+    harness = {
+        "exact_references": {
+            "schema_version": 1,
+            "source_run_id": "current-run-99",
+            "artifacts": {},
+            "results": {},
+        }
+    }
+    events = [
+        {
+            "status": "succeeded",
+            "tool_name": "read_conversation_history",
+            "call_id": "call-hist",
+            "input": {
+                "run_id": "hist-run-42",
+                "field": "tool_result",
+                "result_id": "hist-res-1",
+            },
+            "output": {
+                "result_id": "hist-res-1",
+                "total_characters": 5000,
+                "offset": 0,
+                "next_offset": 4000,
+            },
+        },
+        {
+            "status": "failed",
+            "tool_name": "mcp_query",
+            "call_id": "call-fail",
+            "output": json.dumps(
+                {
+                    "isError": True,
+                    "_meta": {"nexaflow/full_result_available": True},
+                    "result_id": "fail-res-9",
+                    "artifact_id": "ignored-failed-artifact",
+                    "total_characters": 7000,
+                }
+            ),
+        },
+    ]
+    refs = collect_references(harness, events)
+    assert refs["results"]["hist-res-1"]["run_id"] == "hist-run-42"
+    assert refs["results"]["fail-res-9"]["is_error"] is True
+    assert refs["results"]["fail-res-9"]["run_id"] == "current-run-99"
+    assert "ignored-failed-artifact" not in refs["artifacts"]
+
+
 def main() -> None:
     test_lease_loss_cancels_in_flight_operation()
     test_maintain_agent_run_lease_retries_transient_errors()
@@ -4007,11 +5025,22 @@ def main() -> None:
     test_agent_tool_group_count_query_is_scoped()
     test_agent_context_compaction_progress_reaches_stream()
     test_agent_memory_query_is_bounded_and_projected()
+    test_context_clears_retrievable_and_duplicate_tool_outputs_safely()
+    test_context_overlays_and_dynamic_tool_group_retention()
+    test_context_rolling_consolidation_constraints_and_pending_resolution()
+    test_context_compaction_timeout_and_summary_options()
+    test_context_clearing_matches_reused_call_ids_to_own_group()
+    test_context_clearing_requires_native_reader_and_unique_target()
+    test_context_reopened_work_survives_merge_and_consolidation()
+    test_context_fragments_refresh_memory_within_input_budget()
+    test_context_compaction_reserves_tool_declarations_before_header()
+    test_context_optional_consolidation_failure_keeps_fitting_memory()
+    test_agent_memory_rolling_batches_constraints_and_attachment_fallback()
+    test_exact_references_preserve_historical_run_id_and_failed_result_id()
     test_mcp_server_to_response()
     test_unified_mcp_policy_projection_fails_closed_and_honors_kill_switch()
     test_agent_live_stream_round_trip()
     test_mcp_private_network_policy()
-    test_mcp_stdio_configuration()
     test_mcp_server_create_request_transport_matrix()
     print("AGENTS_UNIT_OK")
 

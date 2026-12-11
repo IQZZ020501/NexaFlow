@@ -317,4 +317,57 @@ describe("API error localization", () => {
       expect(getErrorMessage(new Error(message), tFor(language))).toBe(expected)
     }
   })
+
+  test.each([
+    [
+      "OpenSandbox is not configured; local execution is disabled.",
+      "代码执行沙箱未启用，当前环境不支持命令或脚本执行",
+      "程式碼執行沙箱未啟用，目前環境不支援命令或指令碼執行",
+      "Code execution sandbox is not enabled in this environment.",
+    ],
+    [
+      "OpenSandbox execution is unavailable or failed.",
+      "代码执行沙箱暂时不可用，请稍后重试",
+      "程式碼執行沙箱暫時無法使用，請稍後重試",
+      "Code execution sandbox is temporarily unavailable. Please retry later.",
+    ],
+    [
+      "Code sandbox is unavailable.",
+      "代码执行沙箱暂时不可用，请稍后重试",
+      "程式碼執行沙箱暫時無法使用，請稍後重試",
+      "Code execution sandbox is temporarily unavailable. Please retry later.",
+    ],
+    [
+      "Execution deadline expired before dispatch.",
+      "代码执行等待超时，尚未开始执行，请稍后重试",
+      "程式碼執行等待逾時，尚未開始執行，請稍後重試",
+      "Execution timed out before dispatch. Please retry.",
+    ],
+    [
+      "Execution image or network profile changed after run creation.",
+      "执行环境配置已变更，请重新发起任务",
+      "執行環境設定已變更，請重新發起任務",
+      "Execution environment configuration changed. Please start a new run.",
+    ],
+    [
+      "Previous sandbox creation could not be confirmed. Execution is unavailable for this Run; continue with other tools.",
+      "上次沙箱创建结果未确认，本次运行暂不可执行代码，可继续使用其他工具",
+      "上次沙箱建立結果未確認，本次執行暫時無法執行程式碼，可繼續使用其他工具",
+      "Previous sandbox creation could not be confirmed. Code execution is unavailable for this run; continue with other tools.",
+    ],
+  ] as const)(
+    "localizes sandbox availability and profile errors: %s",
+    (message, hans, hant, en) => {
+      for (const [language, expected] of [
+        ["zh-Hans", hans],
+        ["zh-Hant", hant],
+        ["en", en],
+      ] as const) {
+        expect(getErrorMessage(new ApiError(409, message), tFor(language))).toBe(
+          expected
+        )
+        expect(getErrorMessage(new Error(message), tFor(language))).toBe(expected)
+      }
+    }
+  )
 })

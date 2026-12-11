@@ -205,6 +205,24 @@ def main():
             call.args[0]["restore_project_files"]["role"] == "work"
             for call in imports.execute.await_args_list
         )
+        failing_imports = SimpleNamespace(
+            execute=AsyncMock(
+                return_value={
+                    "ok": False,
+                    "error": "ValueError: Source project file differs from its frozen version.",
+                }
+            )
+        )
+        from app.ports.execution import ExecutionNotStarted
+
+        try:
+            asyncio.run(
+                runtime.restore_project_files(first, failing_imports, timeout_seconds=20)
+            )
+        except ExecutionNotStarted as exc:
+            assert "frozen version" in str(exc), str(exc)
+        else:
+            raise AssertionError("Failed project file restoration did not preserve detail")
         changed = {
             "quarterly/data.csv": b"amount\n24\n",
             "scripts/renamed.py": b"print(24)",

@@ -6,7 +6,6 @@ export type McpForm = {
   transport: McpTransport
   url: string
   bearerToken: string
-  stdioConfig: string
   oauth?: McpOAuthConfiguration
 }
 
@@ -15,18 +14,7 @@ export const EMPTY_MCP_FORM: McpForm = {
   transport: "streamable_http",
   url: "",
   bearerToken: "",
-  stdioConfig: "",
 }
-
-const STDIO_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
-const STDIO_CONFIG_FIELDS = new Set([
-  "command",
-  "args",
-  "cwd",
-  "env",
-  "egress_domains",
-  "transport",
-])
 
 /**
  * Determines whether a hostname is a valid IPv4 address in a private or local-use range.
@@ -52,15 +40,6 @@ function isPrivateIpv4(hostname: string) {
     (first === 192 && second === 168)
   )
 }
-
-export const STDIO_CONFIG_EXAMPLE = `{
-  "command": "/usr/local/bin/node",
-  "args": ["/opt/mcp/server.js"],
-  "cwd": "/tmp",
-  "env": {
-    "API_KEY": "secret"
-  }
-}`
 
 /**
  * Determines whether a URL targets a private or local network address.
@@ -102,99 +81,16 @@ export function isPrivateMcpUrl(value: string) {
 }
 
 /**
- * Parses and normalizes a JSON stdio configuration.
- *
- * @param value - The JSON configuration text to parse
- * @returns The normalized stdio configuration, or `null` when the input is invalid
- */
-export function parseStdioConfig(
-  value: string
-):
-  | Extract<McpSourceCreatePayload, { transport: "stdio" }>["stdio_config"]
-  | null {
-  if (!value.trim() || value.length > 65_536) return null
-  let config: unknown
-  try {
-    config = JSON.parse(value)
-  } catch {
-    return null
-  }
-  if (!config || typeof config !== "object" || Array.isArray(config))
-    return null
-
-  const record = config as Record<string, unknown>
-  if (Object.keys(record).some((key) => !STDIO_CONFIG_FIELDS.has(key)))
-    return null
-  if (record.transport !== undefined && record.transport !== "stdio")
-    return null
-
-  const command =
-    typeof record.command === "string" ? record.command.trim() : ""
-  const args = record.args ?? []
-  const cwd = record.cwd
-  const env = record.env ?? {}
-  const domains = record.egress_domains ?? []
-  if (
-    !command ||
-    command.length > 1000 ||
-    (!command.startsWith("/") &&
-      !/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(command)) ||
-    !Array.isArray(args) ||
-    args.length > 64 ||
-    args.some(
-      (argument) => typeof argument !== "string" || argument.length > 2000
-    ) ||
-    (cwd !== undefined && cwd !== null && typeof cwd !== "string") ||
-    !env ||
-    typeof env !== "object" ||
-    Array.isArray(env) ||
-    !Array.isArray(domains) ||
-    domains.length > 32 ||
-    domains.some((domain) => typeof domain !== "string" || domain.length > 253)
-  ) {
-    return null
-  }
-
-  const environment = Object.entries(env as Record<string, unknown>)
-  if (
-    environment.length > 32 ||
-    environment.some(
-      ([name, envValue]) =>
-        name.length > 255 ||
-        !STDIO_ENV_NAME.test(name) ||
-        typeof envValue !== "string" ||
-        envValue.length > 8000
-    )
-  ) {
-    return null
-  }
-
-  const normalizedCwd = typeof cwd === "string" ? cwd.trim() : ""
-  return {
-    command,
-    args: args as string[],
-    ...(normalizedCwd ? { cwd: normalizedCwd } : {}),
-    env: Object.fromEntries(environment) as Record<string, string>,
-    ...(domains.length ? { egress_domains: domains as string[] } : {}),
-  }
-}
-
-/**
  * Builds an MCP server creation payload from form values.
  *
  * @param form - The MCP server form data to validate and convert
- * @returns The creation payload, or `null` if required values are missing or the stdio configuration is invalid
+ * @returns The creation payload, or `null` if required values are missing or invalid
  */
 export function buildMcpServerCreatePayload(
   form: McpForm
 ): McpSourceCreatePayload | null {
   const name = form.name.trim()
   if (!name) return null
-  if (form.transport === "stdio") {
-    const stdioConfig = parseStdioConfig(form.stdioConfig)
-    if (!stdioConfig) return null
-    return { name, transport: "stdio", stdio_config: stdioConfig }
-  }
   const url = form.url.trim()
   if (!url) return null
   const bearerToken = form.bearerToken.trim()

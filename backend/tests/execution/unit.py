@@ -31,7 +31,6 @@ from app.entities.execution import ExecutionRun, ExecutionSession
 from app.infra.execution.network import DENIED_NETWORKS, validate_egress_domain
 from app.infra.execution.profile import execution_profile, require_execution_profile
 from app.infra.sandbox import client
-from app.infra.tools.mcp_stdio import parse_mcp_stdio_config
 from app.ports.execution import (
     ExecutionBusy,
     ExecutionError,
@@ -40,7 +39,7 @@ from app.ports.execution import (
     ExecutionScope,
     execution_scope,
 )
-from app.ports.mcp import McpConnection, McpServerBusy
+from app.ports.mcp import McpConnection
 
 
 def _host_slots(fake):
@@ -1321,113 +1320,33 @@ async def assert_conversation_files_stage_once_per_guest():
         execution_scope.reset(scope)
 
 
-@patch.object(adapter.OpenSandboxExecution, "_require_enforcement", new=AsyncMock())
-@patch.object(
-    adapter.OpenSandboxExecution,
-    "_fetch_policy",
-    new=AsyncMock(return_value=policy_state()),
-)
-async def assert_lost_mcp_owner_never_stages_secrets_or_starts_bridge():
-    platform = adapter.OpenSandboxExecution(runtime_settings())
-    platform.store.current = AsyncMock(return_value=False)
-    guest = sandbox()
-    scope = execution_scope.set(
-        ExecutionScope("mcp-fence-workspace", "late", "mcp-fence-run")
-    )
-    try:
-        with patch.object(adapter.Sandbox, "create", AsyncMock(return_value=guest)):
-            try:
-                async with platform.mcp_host(
-                    {"command": "python", "env": {"TOKEN": "fixture"}},
-                    [],
-                    "registration",
-                ):
-                    raise AssertionError("A lost lease opened an MCP bridge")
-            except ExecutionBusy:
-                pass
-        assert not guest.files.entries
-        guest.commands.run.assert_not_awaited()
-    finally:
-        execution_scope.reset(scope)
+async def assert_stdio_and_mcp_host_removed():
+    from app.adapters.execution.placement import PlacedExecution
+    from app.domain.tools.execution import sandbox_requirements
 
-
-async def assert_stdio_dispatch():
-    platform = SimpleNamespace(
-        execute=AsyncMock(
-            return_value={
-                "ok": True,
-                "mcp": {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]},
-            }
-        )
+    assert not hasattr(adapter.OpenSandboxExecution, "mcp_host")
+    assert not hasattr(PlacedExecution, "mcp_host")
+    assert await sandbox_requirements(None, [], []) == {
+        "schema_version": 1,
+        "profiles": ["small"],
+    }
+    reqs = await sandbox_requirements(
+        None, [{"execution_spec": {"builtin": "shell"}}], []
     )
-    connection = McpConnection(
-        transport="stdio",
-        stdio_config=parse_mcp_stdio_config(
-            {
-                "command": "/image-only/bin/server",
-                "env": {"ONLY_THIS_TOKEN": "integration-test"},
-                "egress_domains": [],
-            }
-        ),
-    )
-    with patch.object(mcp, "build_execution_platform", return_value=platform):
-        discovered = await mcp.discover_mcp_tools(connection, settings())
-        assert discovered.tools[0]["name"] == "echo"
-        request = platform.execute.call_args.args[0]
-        assert request["mcp"]["config"]["env"] == {
-            "ONLY_THIS_TOKEN": "integration-test"
-        }
-        assert request["network_domains"] == []
-        platform.execute.return_value = {
-            "ok": True,
-            "mcp": {
-                "content": [{"type": "text", "text": "hello"}],
-                "structuredContent": {"answer": 1},
-            },
-        }
-        result = await mcp.call_mcp_tool(connection, settings(), "echo", {}, "call-key")
-        assert result.structured_content == {"answer": 1} and not result.is_error
-        assert result.content == [{"type": "text", "text": "hello"}]
-        assert (
-            platform.execute.call_args.args[0]["mcp"]["meta"]["nexaflow/idempotencyKey"]
-            == "call-key"
-        )
-        platform.execute.return_value = {
-            "ok": True,
-            "mcp": {"content": [], "structuredContent": {"big": "中" * 21000}},
-        }
-        result = await mcp.call_mcp_tool(connection, settings(), "echo", {})
-        assert result.structured_content == {"big": "中" * 21000}
-        assert result.meta is None
-        # The transport preserves complete data for the application ledger;
-        # only the model-facing projection is reduced to 24 KiB.
-        platform.execute.return_value = {
-            "ok": True,
-            "mcp": {"content": [], "structuredContent": {"big": "x" * mcp.MAX_MCP_STORED_RESULT_BYTES}},
-        }
-        result = await mcp.call_mcp_tool(connection, settings(), "echo", {})
-        assert result.structured_content is None
-        assert result.meta["nexaflow/full_result_available"] is False
-        assert "full result was not saved" in result.content[0]["text"]
-        assert (
-            len(json.dumps(result.payload(), ensure_ascii=False).encode())
-            <= mcp.MAX_MCP_RESULT_BYTES
-        )
+    assert reqs == {"schema_version": 1, "profiles": ["standard"]}
+    assert "max_stdio_hosts" not in reqs
 
-        for failure, expected, request_sent in (
-            (ExecutionBusy("full"), McpServerBusy, False),
-            (ExecutionNotStarted("create failed"), mcp.McpClientError, False),
-            (ExecutionError("job failed"), mcp.McpClientError, True),
-        ):
-            platform.execute.side_effect = failure
-            try:
-                await mcp.call_mcp_tool(connection, settings(), "echo", {})
-            except mcp.McpClientError as exc:
-                assert isinstance(exc, expected)
-                assert exc.request_sent is request_sent
-            else:
-                raise AssertionError("A failed stdio MCP call was accepted")
-        platform.execute.side_effect = None
+    for action in (
+        lambda: mcp.discover_mcp_tools(McpConnection(transport="stdio"), settings()),
+        lambda: mcp.call_mcp_tool(McpConnection(transport="stdio"), settings(), "echo", {}),
+    ):
+        try:
+            await action()
+        except mcp.McpClientError as exc:
+            assert not exc.request_sent
+            assert "Unsupported MCP transport" in str(exc)
+        else:
+            raise AssertionError("Unsupported stdio MCP transport was accepted")
 
 
 async def assert_execution_response_contracts():
@@ -1672,6 +1591,191 @@ async def assert_egress_reconciliation_keeps_the_workspace():
             raise AssertionError("A guest without dns+nft enforcement was accepted")
 
 
+async def assert_disabled_and_unreachable_control_plane_behavior():
+    from app.adapters.execution.placement import PlacedExecution
+    from app.infra.config.execution_hosts import SandboxHost
+
+    disabled = replace(runtime_settings(), opensandbox_url="", opensandbox_api_key="")
+    for platform in (
+        adapter.OpenSandboxExecution(disabled),
+        PlacedExecution(
+            replace(
+                disabled,
+                opensandbox_image="",
+                opensandbox_hosts=(
+                    SandboxHost(
+                        id="east",
+                        url="https://east.example.com",
+                        api_key="east-key",
+                    ),
+                ),
+            )
+        ),
+    ):
+        try:
+            await platform.execute({}, timeout_seconds=5, max_output_bytes=1000)
+        except ExecutionNotStarted:
+            pass
+        else:
+            raise AssertionError("Disabled execution platform ran a request")
+        try:
+            await platform.read_session_file(
+                "ws",
+                "run",
+                "/tmp/nexaflow-exports/" + "a" * 32 + "/0",
+                1000,
+            )
+        except ExecutionNotStarted:
+            pass
+        else:
+            raise AssertionError("Disabled execution platform read a session file")
+        platform.store = SimpleNamespace(
+            for_run=AsyncMock(side_effect=AssertionError("Touched store on close")),
+            reclaimable=AsyncMock(side_effect=AssertionError("Touched store on reclaim")),
+            due_admissions=AsyncMock(side_effect=AssertionError("Touched store on reclaim")),
+            tracked=AsyncMock(side_effect=AssertionError("Touched store on reclaim")),
+        )
+        await platform.close_session("ws", "run")
+        await platform.reclaim_sessions()
+
+    unreachable = adapter.OpenSandboxExecution(runtime_settings())
+    unreachable.store = SimpleNamespace(
+        reclaimable=AsyncMock(return_value=[]),
+        due_admissions=AsyncMock(return_value=[]),
+        tracked=AsyncMock(return_value={}),
+    )
+    with patch.object(
+        adapter.SandboxManager,
+        "create",
+        AsyncMock(side_effect=httpx.ConnectError("control plane offline")),
+    ):
+        await unreachable.reclaim_sessions()
+
+
+@patch.object(adapter.OpenSandboxExecution, "_require_enforcement", new=AsyncMock())
+@patch.object(
+    adapter.OpenSandboxExecution,
+    "_fetch_policy",
+    new=AsyncMock(return_value=policy_state()),
+)
+async def assert_cached_dependency_replay_skips_egress_and_replays_on_rebuild():
+    digest = "c" * 64
+    response = json.dumps(
+        {"ok": True, "environment_hash": digest, "environment_lock": {"packages": []}}
+    ).encode()
+    first = sandbox(files=Files(response))
+    replacement = sandbox(files=Files(response))
+    replacement.id = "replacement-egress-guest"
+    allowed_config = replace(
+        runtime_settings(), opensandbox_egress_domains=("packages.example",)
+    )
+    offline_config = replace(runtime_settings(), opensandbox_egress_domains=())
+    platform = adapter.OpenSandboxExecution(allowed_config)
+    scope = execution_scope.set(ExecutionScope("tenant-dep", "install", "run-dep"))
+    request = {
+        "execution_session": "agent_run",
+        "skill_environment": "d" * 32,
+        "network_domains": ["packages.example"],
+        "shell": {
+            "manager": "python",
+            "command": "uv pip install demo==1.0.0",
+            "bootstrap_id": "e" * 64,
+        },
+        "expected_environment_hash": digest,
+    }
+    try:
+        with (
+            patch.object(
+                adapter.Sandbox, "create", AsyncMock(side_effect=[first, replacement])
+            ) as create,
+            patch.object(
+                adapter.Sandbox, "connect", AsyncMock(return_value=first)
+            ),
+        ):
+            # Initial install opens and revokes egress once.
+            installed = await platform.execute(
+                request, timeout_seconds=10, max_output_bytes=1000
+            )
+            assert installed["environment_hash"] == digest
+            assert first.commands.run.await_count == 1
+            assert first.patch_egress_rules.await_count == 1
+            assert first.delete_egress_rules.await_count == 1
+
+            # Cached reconnect in live guest skips egress mutations even offline.
+            cached_result = await adapter.OpenSandboxExecution(offline_config).execute(
+                request, timeout_seconds=10, max_output_bytes=1000
+            )
+            assert cached_result["environment_hash"] == digest
+            assert first.commands.run.await_count == 1
+            assert first.patch_egress_rules.await_count == 1
+            assert first.delete_egress_rules.await_count == 1
+
+            # When guest is missing (404), rebuild clears environments and enforces
+            # egress allowlist again: offline fails closed, allowed replays.
+            missing = RuntimeError("guest removed")
+            missing.status_code = 404
+            first.renew.side_effect = missing
+            rebuilt = await platform.execute(
+                request, timeout_seconds=10, max_output_bytes=1000
+            )
+            assert rebuilt["workspace_reset"] is True
+            assert rebuilt["environment_hash"] == digest
+            assert create.await_count == 2
+            assert replacement.commands.run.await_count == 1
+            assert replacement.patch_egress_rules.await_count == 1
+            assert replacement.delete_egress_rules.await_count == 1
+    finally:
+        execution_scope.reset(scope)
+
+
+async def assert_placed_release_due_isolates_host_mismatch():
+    from app.adapters.execution.placement import PlacedExecution
+    from app.infra.config.execution_hosts import SandboxHost
+    from app.infra.execution.placement import host_fingerprint
+
+    host = SandboxHost(
+        id="east",
+        url="https://sandbox-east.internal.example",
+        api_key="east-key",
+        max_sandboxes=2,
+    )
+    config = replace(
+        runtime_settings(),
+        opensandbox_url="",
+        opensandbox_api_key="",
+        opensandbox_hosts=(host,),
+    )
+    from app.infra.config.execution_hosts import host_settings
+
+    selected = next(iter(host_settings(config)))
+    stale = SimpleNamespace(
+        id="adm-stale",
+        host_id="east",
+        host_fingerprint="stale-fingerprint",
+        workspace_id="ws-1",
+        consumer_key=None,
+    )
+    valid = SimpleNamespace(
+        id="adm-valid",
+        host_id="east",
+        host_fingerprint=host_fingerprint(selected),
+        workspace_id="ws-1",
+        consumer_key=None,
+    )
+    placed = PlacedExecution(config)
+    placed.store = SimpleNamespace(release_due=AsyncMock(return_value=[stale, valid]))
+    released = []
+
+    async def fake_release(self, admission_id, scope):
+        released.append((admission_id, scope.workspace_key))
+
+    with patch.object(
+        adapter.SandboxCapacity, "release_reservation", new=fake_release
+    ):
+        await placed._release_due()
+    assert released == [("adm-valid", "ws-1")], released
+
+
 def main():
     assert_private_server_configuration()
     original = runtime_settings()
@@ -1708,11 +1812,13 @@ def main():
         assert_orphan_cleanup_respects_live_work,
         assert_lease_loss_during_staging_never_starts_program,
         assert_conversation_files_stage_once_per_guest,
-        assert_lost_mcp_owner_never_stages_secrets_or_starts_bridge,
-        assert_stdio_dispatch,
+        assert_stdio_and_mcp_host_removed,
         assert_execution_response_contracts,
         assert_network_enforcement,
         assert_egress_reconciliation_keeps_the_workspace,
+        assert_disabled_and_unreachable_control_plane_behavior,
+        assert_cached_dependency_replay_skips_egress_and_replays_on_rebuild,
+        assert_placed_release_due_isolates_host_mismatch,
     ):
         with patch.object(adapter, "SessionStore", FakeSessionStore):
             asyncio.run(check())

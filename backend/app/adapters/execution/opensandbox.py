@@ -6,10 +6,8 @@ import hashlib
 import json
 import logging
 import re
-import secrets
 import time
 from collections.abc import Hashable
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
@@ -40,7 +38,6 @@ from app.infra.http_clients import (
 )
 from app.infra.observability.logger import log_event
 from app.ports.execution import (
-    ExecutionBridge,
     ExecutionBusy,
     ExecutionError,
     ExecutionNotStarted,
@@ -139,7 +136,7 @@ class OpenSandboxExecution:
 
     async def execute(self, request, *, timeout_seconds, max_output_bytes):
         settings = self.settings
-        if not settings.opensandbox_api_key or not settings.opensandbox_image:
+        if not settings.execution_enabled:
             raise ExecutionNotStarted(
                 "OpenSandbox is not configured; local execution is disabled."
             )
@@ -182,9 +179,9 @@ class OpenSandboxExecution:
         try:
             async with asyncio.timeout_at(work_deadline):
                 await self._close_expired_handles()
-                domains = self._network_domains(request)
                 session_key = self._session_key(request, scope)
                 if session_key is None:
+                    domains = self._network_domains(request)
                     sandbox = await self._create_sandbox(
                         scope,
                         domains,
@@ -203,9 +200,13 @@ class OpenSandboxExecution:
                     record, run, reset, stale = await self.store.acquire(
                         self.settings, scope, timeout
                     )
+                    if self._cached_environment(record, request) is None:
+                        # Fail closed on disallowed egress before creating or
+                        # connecting to a guest. Cached replays skip egress.
+                        self._network_domains(request)
 
                     async def perform():
-                        nonlocal sandbox, reset
+                        nonlocal sandbox, reset, domains
                         sandbox, reset = await self._connect_record(
                             record,
                             scope,
@@ -218,6 +219,10 @@ class OpenSandboxExecution:
                             await self._stop_stale_processes(sandbox)
                         if not await self.store.current(record, scope):
                             raise ExecutionBusy("Run sandbox lease was lost.")
+                        cached = self._cached_environment(record, request)
+                        if cached is not None:
+                            return cached
+                        domains = self._network_domains(request)
                         await self._reconcile_egress(sandbox, domains)
                         return await self._execute_record(
                             sandbox, record, request, timeout, max_bytes, progress
@@ -263,6 +268,28 @@ class OpenSandboxExecution:
             finally:
                 if locked:
                     lock.release()
+
+    def _cached_environment(self, record, request) -> dict | None:
+        shell = request.get("shell")
+        if not isinstance(shell, dict):
+            return None
+        bootstrap_id = shell.get("bootstrap_id")
+        if not isinstance(bootstrap_id, str) or not bootstrap_id:
+            return None
+        environment_key = f"{request.get('skill_environment', '')}:{bootstrap_id}"
+        installed = record.environments.get(environment_key)
+        expected = request.get("expected_environment_hash")
+        if installed and (
+            expected is None or expected == installed.get("environment_hash")
+        ):
+            return {
+                "ok": True,
+                "stdout": "",
+                "stderr": "",
+                "exit_code": 0,
+                **installed,
+            }
+        return None
 
     async def _execute_record(
         self, sandbox, record, request, timeout, max_bytes, progress
@@ -313,22 +340,13 @@ class OpenSandboxExecution:
             request = {**request, "restore_files": restore}
         shell = request.get("shell")
         environment_key = None
-        if shell:
+        if isinstance(shell, dict) and isinstance(shell.get("bootstrap_id"), str):
             environment_key = (
                 f"{request.get('skill_environment', '')}:{shell['bootstrap_id']}"
             )
-            installed = record.environments.get(environment_key)
-            expected = request.get("expected_environment_hash")
-            if installed and (
-                expected is None or expected == installed.get("environment_hash")
-            ):
-                return {
-                    "ok": True,
-                    "stdout": "",
-                    "stderr": "",
-                    "exit_code": 0,
-                    **installed,
-                }
+            cached = self._cached_environment(record, request)
+            if cached is not None:
+                return cached
         response = await self._run_request(
             sandbox,
             request,
@@ -555,14 +573,24 @@ class OpenSandboxExecution:
             ),
         )
 
-    def _connection_config(self, timeout_seconds):
+    def _connection_config(
+        self,
+        timeout_seconds,
+        *,
+        request_timeout_seconds: float | None = None,
+    ):
         endpoint = urlparse(self.settings.opensandbox_url)
+        effective_timeout = (
+            request_timeout_seconds
+            if request_timeout_seconds is not None
+            else timeout_seconds + 30
+        )
         return ConnectionConfig(
             domain=endpoint.netloc + endpoint.path.rstrip("/"),
             protocol=endpoint.scheme,
             api_key=self.settings.opensandbox_api_key,
             use_server_proxy=True,
-            request_timeout=timedelta(seconds=timeout_seconds + 30),
+            request_timeout=timedelta(seconds=effective_timeout),
             retry_policy=RetryPolicy.disabled(),
             disable_metrics=True,
             transport=_sandbox_transport(),
@@ -944,6 +972,8 @@ class OpenSandboxExecution:
             return value
 
     async def close_session(self, workspace_id: str, run_id: str) -> None:
+        if not self.settings.execution_enabled:
+            return
         from app.infra.execution.placement import placement_id
 
         await self.capacity.discard_waiter(placement_id(workspace_id, run_id))
@@ -952,112 +982,8 @@ class OpenSandboxExecution:
         ):
             await self._close_record(record)
 
-    @asynccontextmanager
-    async def mcp_host(self, config, domains, owner_key):
-        scope = execution_scope.get()
-        if not scope or not scope.run_id:
-            raise ExecutionNotStarted("MCP hosting requires a Run scope.")
-        self._network_domains({"network_domains": domains})
-        record, _, _, _ = await self.store.acquire(
-            self.settings, scope, 60, purpose="mcp", owner_key=owner_key
-        )
-        sandbox = None
-        watcher = None
-        try:
-            # Credentials live only in the owner process. A restarted owner
-            # retires the previous guest before starting a fresh bridge.
-            if record.sandbox_id:
-                await self._close_record(record, owned=True)
-                record, _, _, _ = await self.store.acquire(
-                    self.settings, scope, 60, purpose="mcp", owner_key=owner_key
-                )
-            sandbox, _ = await self._connect_record(
-                record, scope, 60, profile="standard"
-            )
-            if domains:
-                await self._allow_egress(sandbox, domains)
-            else:
-                await self._require_enforcement(sandbox, [])
-            if not await self.store.current(record, scope):
-                raise ExecutionBusy("MCP host lease was lost.")
-            token = secrets.token_urlsafe(32)
-            await sandbox.files.write_files(
-                [
-                    WriteEntry(
-                        path="/tmp/nexaflow-mcp-bridge.json",
-                        data=json.dumps(
-                            {
-                                "config": config,
-                                "token": token,
-                                "timeout_seconds": self.settings.mcp_request_timeout_seconds,
-                            },
-                            ensure_ascii=False,
-                        ).encode(),
-                        mode=400,
-                        owner="nexaflow",
-                        group="nexaflow",
-                    )
-                ]
-            )
-            if not await self.store.current(record, scope):
-                raise ExecutionBusy("MCP host lease was lost.")
-            result = await sandbox.commands.run(
-                "/opt/nexaflow/.venv/bin/python -I /opt/nexaflow/mcp_bridge.py /tmp/nexaflow-mcp-bridge.json",
-                opts=RunCommandOpts(background=True, uid=65532, gid=65532),
-            )
-            if result.error:
-                raise ExecutionNotStarted("MCP bridge could not start.")
-            base = f"{self.settings.opensandbox_url.rstrip('/')}/v1/sandboxes/{sandbox.id}/proxy/18081"
-            headers = {
-                "OPEN-SANDBOX-API-KEY": self.settings.opensandbox_api_key,
-                "X-NexaFlow-MCP-Token": f"Bearer {token}",
-            }
-            client = _sandbox_http_client()
-            async with asyncio.timeout(45):
-                while True:
-                    if not await self.store.current(record, scope):
-                        raise ExecutionBusy("MCP host lease was lost.")
-                    try:
-                        ready = await client.get(f"{base}/health", headers=headers, timeout=3)
-                        payload = ready.json() if ready.status_code == 200 else None
-                        if isinstance(payload, dict) and payload.get("ready") is True:
-                            break
-                    except (httpx.HTTPError, ValueError):
-                        pass
-                    await asyncio.sleep(0.2)
-            owner = asyncio.current_task()
-            if owner is None:
-                raise ExecutionNotStarted("MCP host has no owning task.")
-
-            async def watch():
-                errors = 0
-                while True:
-                    await asyncio.sleep(2)
-                    try:
-                        if not await self.store.current(record, scope):
-                            break
-                    except Exception:
-                        errors += 1
-                        if errors >= 3:
-                            break
-                    else:
-                        errors = 0
-                owner.cancel()
-
-            watcher = asyncio.create_task(watch())
-            yield ExecutionBridge(f"{base}/mcp", headers)
-        finally:
-            if watcher:
-                watcher.cancel()
-                await asyncio.gather(watcher, return_exceptions=True)
-            try:
-                if sandbox is not None:
-                    await self._close_record(record, owned=True)
-            finally:
-                await self.store.release(record)
-
     async def reclaim_sessions(self) -> None:
-        if not self.settings.opensandbox_api_key:
+        if not self.settings.execution_enabled:
             return
         for record in await self.store.reclaimable(self.settings.opensandbox_host_id):
             try:
@@ -1077,10 +1003,11 @@ class OpenSandboxExecution:
                         "OpenSandbox quota cleanup deferred", extra={"admission_id": admission.id}
                     )
         tracked = await self.store.tracked(self.settings.opensandbox_host_id)
-        manager = await SandboxManager.create(
-            connection_config=self._connection_config(10)
-        )
+        manager = None
         try:
+            manager = await SandboxManager.create(
+                connection_config=self._connection_config(10, request_timeout_seconds=10)
+            )
             page = 1
             orphans = []
             while True:
@@ -1129,8 +1056,15 @@ class OpenSandboxExecution:
                         logger.warning(
                             "OpenSandbox orphan cleanup deferred", extra={"sandbox_id": sandbox_id}
                         )
+        except ExecutionError:
+            raise
+        except Exception:
+            logger.warning(
+                "OpenSandbox orphan reconciliation deferred; control plane is unavailable."
+            )
         finally:
-            await manager.close()
+            if manager is not None:
+                await manager.close()
 
     async def read_session_file(self, workspace_id, run_id, path, max_bytes):
         if (
@@ -1143,6 +1077,10 @@ class OpenSandboxExecution:
             or not 0 < max_bytes <= 5 * 1024 * 1024
         ):
             raise ExecutionError("Invalid sandbox export path.")
+        if not self.settings.execution_enabled:
+            raise ExecutionNotStarted(
+                "OpenSandbox is not configured; local execution is disabled."
+            )
         scope = execution_scope.get()
         if not scope or (scope.workspace_id, scope.run_id) != (workspace_id, run_id):
             raise ExecutionNotStarted("Run execution scope is unavailable.")
@@ -1197,7 +1135,9 @@ class OpenSandboxExecution:
                 if cached
                 else await Sandbox.connect(
                     record.sandbox_id,
-                    connection_config=self._connection_config(10),
+                    connection_config=self._connection_config(
+                        10, request_timeout_seconds=10
+                    ),
                 )
             )
         except Exception as exc:

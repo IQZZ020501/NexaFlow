@@ -112,12 +112,13 @@ class OpenSandboxConfigurationTests(unittest.TestCase):
                 server_config(Path(directory), "local-test-key", development=True)
             )["runtime"]["execd_image"]
             with (
+                patch.dict(os.environ, {}, clear=True),
                 patch("scripts.dev.OPEN_SANDBOX_CONFIG", path),
                 patch("scripts.dev.read_env", return_value=values),
                 patch("scripts.dev.run") as run_mock,
                 patch("scripts.dev.log") as log_mock,
             ):
-                self.assertEqual(ensure_local_opensandbox(values), (values, True))
+                self.assertEqual(ensure_local_opensandbox(values), (values, "local"))
                 updated = path.read_text(encoding="utf-8")
                 self.assertNotIn("opensandbox/execd:v1.0.22", updated)
                 self.assertEqual(
@@ -154,6 +155,7 @@ class OpenSandboxConfigurationTests(unittest.TestCase):
                     "OPENSANDBOX_IMAGE": "nexaflow/execution:local",
                 }
                 with (
+                    patch.dict(os.environ, {}, clear=True),
                     patch("scripts.dev.OPEN_SANDBOX_CONFIG", path),
                     patch("scripts.dev.read_env", return_value=values),
                     patch("scripts.dev.run") as run_mock,
@@ -180,12 +182,13 @@ class OpenSandboxConfigurationTests(unittest.TestCase):
                 "OPENSANDBOX_IMAGE": "nexaflow/execution:local",
             }
             with (
+                patch.dict(os.environ, {}, clear=True),
                 patch("scripts.dev.OPEN_SANDBOX_CONFIG", path),
                 patch("scripts.dev.read_env", return_value=values),
                 patch("scripts.dev.run") as run_mock,
                 patch("scripts.dev.log"),
             ):
-                self.assertEqual(ensure_local_opensandbox(values), (values, True))
+                self.assertEqual(ensure_local_opensandbox(values), (values, "local"))
                 updated = path.read_text(encoding="utf-8")
                 self.assertEqual(updated, original.replace("= 360\n", "= 1860\n"))
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
@@ -221,6 +224,7 @@ class OpenSandboxConfigurationTests(unittest.TestCase):
                     "OPENSANDBOX_IMAGE": "nexaflow/execution:local",
                 }
                 with (
+                    patch.dict(os.environ, {}, clear=True),
                     patch("scripts.dev.OPEN_SANDBOX_CONFIG", path),
                     patch("scripts.dev.read_env", return_value=values),
                     patch("scripts.dev.run") as run_mock,
@@ -228,6 +232,110 @@ class OpenSandboxConfigurationTests(unittest.TestCase):
                     ensure_local_opensandbox(values)
                 self.assertEqual(path.read_text(encoding="utf-8"), original)
                 run_mock.assert_not_called()
+
+    def test_optional_sandbox_modes_and_external_unreachable_tolerance(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            env_path = Path(directory) / ".env"
+            env_path.write_text("OPENSANDBOX_URL=\nOPENSANDBOX_API_KEY=\n", encoding="utf-8")
+            config_path = Path(directory) / "server.toml"
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                patch("scripts.dev.ENV_FILE", env_path),
+                patch("scripts.dev.OPEN_SANDBOX_CONFIG", config_path),
+                patch("scripts.dev.OPEN_SANDBOX_STATE_DIR", Path(directory)),
+                patch("scripts.dev.run") as run_mock,
+            ):
+                self.assertEqual(ensure_local_opensandbox({"OPENSANDBOX_URL": ""}), ({"OPENSANDBOX_URL": ""}, "disabled"))
+                run_mock.assert_not_called()
+                self.assertEqual(
+                    ensure_local_opensandbox(
+                        {"OPENSANDBOX_URL": "http://127.0.0.1:8088", "OPENSANDBOX_API_KEY": "k"},
+                        disable_sandbox=True,
+                    ),
+                    ({"OPENSANDBOX_URL": "http://127.0.0.1:8088", "OPENSANDBOX_API_KEY": "k"}, "disabled"),
+                )
+                self.assertIn("OPENSANDBOX_URL=\n", env_path.read_text(encoding="utf-8"))
+
+                env_values = {
+                    "OPENSANDBOX_URL": "",
+                    "OPENSANDBOX_API_KEY": "",
+                    "OPENSANDBOX_IMAGE": "",
+                }
+                with patch("scripts.dev.read_env", return_value=env_values), patch("scripts.dev.log"):
+                    updated, mode = ensure_local_opensandbox(env_values, enable_sandbox=True)
+                self.assertEqual(mode, "local")
+                self.assertEqual(updated, env_values)
+                run_mock.assert_called_once()
+
+                self.assertEqual(
+                    ensure_local_opensandbox(
+                        {"OPENSANDBOX_HOSTS": '[{"id":"east","url":"https://east.example","api_key_env":"EAST_KEY"}]'}
+                    )[1],
+                    "external",
+                )
+
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("scripts.dev._request_status", return_value=None),
+            patch("scripts.dev._port_available", return_value=True),
+            patch("scripts.dev.wait_for_http"),
+            patch("scripts.dev.time.sleep", side_effect=KeyboardInterrupt),
+            patch("scripts.dev.log") as log_mock,
+            patch("scripts.dev.ManagedProcess.start") as start_mock,
+        ):
+            start_mock.return_value = SimpleNamespace(
+                process=SimpleNamespace(poll=lambda: None), stop=Mock(),
+            )
+            self.assertEqual(
+                start_stack(
+                    {"OPENSANDBOX_URL": "http://127.0.0.1:8088", "OPENSANDBOX_API_KEY": "stale-key"},
+                    sandbox_mode="disabled",
+                    api_port=8000,
+                    frontend_port=3000,
+                ),
+                0,
+            )
+            self.assertEqual([call.args[0] for call in start_mock.call_args_list], ["api", "worker", "web"])
+            for call in start_mock.call_args_list:
+                if call.args[0] in {"api", "worker"}:
+                    self.assertEqual(call.kwargs["env"]["OPENSANDBOX_URL"], "")
+                    self.assertEqual(call.kwargs["env"]["OPENSANDBOX_API_KEY"], "")
+                    self.assertEqual(call.kwargs["env"]["OPENSANDBOX_HOSTS"], "")
+
+            start_mock.reset_mock()
+            log_mock.reset_mock()
+            self.assertEqual(
+                start_stack(
+                    {
+                        "OPENSANDBOX_URL": "https://sandbox.internal.example",
+                        "OPENSANDBOX_API_KEY": "external-key",
+                    },
+                    sandbox_mode="external",
+                    api_port=8000,
+                    frontend_port=3000,
+                ),
+                0,
+            )
+            self.assertEqual([call.args[0] for call in start_mock.call_args_list], ["api", "worker", "web"])
+            logged = [str(call.args[0]) for call in log_mock.call_args_list]
+            self.assertTrue(any("unreachable" in line.lower() for line in logged))
+            self.assertTrue(any("Sandbox:  external (https://sandbox.internal.example)" in line for line in logged))
+            self.assertIn("Press Ctrl+C to stop API, Worker and Frontend.", logged)
+
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("scripts.dev._request_status", return_value=401),
+            self.assertRaisesRegex(DevError, "rejected OPENSANDBOX_API_KEY"),
+        ):
+            start_stack(
+                {
+                    "OPENSANDBOX_URL": "https://sandbox.internal.example",
+                    "OPENSANDBOX_API_KEY": "bad-key",
+                },
+                sandbox_mode="external",
+                api_port=8000,
+                frontend_port=3000,
+            )
 
 
 class DevelopmentPortTests(unittest.TestCase):

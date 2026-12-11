@@ -1170,10 +1170,15 @@ def test_normalize_mcp_url() -> None:
         "https://tools.example.com/mcp#frag",
         "https://user:pass@tools.example.com/mcp",
         "ftp://tools.example.com/mcp",
+        "https://tools.example.com/mcp path",
+        "https://tools.example.com/mcp\nX-Injected: 1",
+        "https://tools.example.com\\@evil.example/mcp",
+        "   ",
     ):
         try:
             normalize_mcp_url(invalid)
-        except McpClientError:
+        except McpClientError as exc:
+            assert exc.request_sent is False
             continue
         raise AssertionError(f"Invalid MCP URL accepted: {invalid}")
 
@@ -1349,6 +1354,214 @@ def test_integration_browser_redirects_stay_on_the_trusted_frontend() -> None:
     expect_http_error(lambda: browser_redirect_uri(local, "http://localhost:3001"), 400)
 
 
+def test_mcp_error_unwrapping_policy_and_presubmit_auth() -> None:
+    import httpcore2
+    import httpx2
+    from tests.support import settings as build_settings
+
+    from app.adapters.mcp import client as mcp_client_module
+    from app.application.tools import remote_tasks
+    from app.domain.tools.mcp import oauth as mcp_oauth
+    from app.domain.tools.mcp import service as mcp_service
+    from app.entities.tools import McpServer, Tool, ToolPolicy, ToolSource, ToolVersion
+    from app.ports.mcp import McpClientError, McpConnection, McpServerBusy
+
+    # 1. ExceptionGroup wrapping McpServerBusy / McpClientError preserves original semantics.
+    busy_group = ExceptionGroup("taskgroup", [McpServerBusy("oauth refreshing")])
+    assert isinstance(mcp_client_module._extract_mcp_error(busy_group), McpServerBusy)
+    oauth_group = ExceptionGroup(
+        "taskgroup",
+        [McpClientError("MCP OAuth refresh failed; reconnect the source.", request_sent=False)],
+    )
+    extracted = mcp_client_module._extract_mcp_error(oauth_group)
+    assert isinstance(extracted, McpClientError) and extracted.request_sent is False
+
+    # 2. Pre-send connect errors in pooled run sessions stay request_sent=False.
+    assert mcp_client_module._is_pre_send_connect_error(
+        ExceptionGroup("taskgroup", [httpx2.ConnectError("refused")])
+    )
+    assert mcp_client_module._is_pre_send_connect_error(
+        httpcore2.ConnectError("MCP request destination changed.")
+    )
+    assert not mcp_client_module._is_pre_send_connect_error(TimeoutError("read timed out"))
+
+    conn = McpConnection(
+        transport="streamable_http",
+        url="https://tools.example.com/mcp",
+        network_policy="public_only",
+    )
+    fake_pool = SimpleNamespace(
+        call=AsyncMock(side_effect=ExceptionGroup("tg", [httpx2.ConnectError("down")]))
+    )
+    with patch.object(mcp_client_module, "session_pool", return_value=fake_pool):
+        try:
+            asyncio.run(
+                mcp_client_module._call_in_run_session(
+                    conn, build_settings(), "run-1", AsyncMock()
+                )
+            )
+        except McpClientError as exc:
+            assert exc.request_sent is False
+        else:
+            raise AssertionError("ConnectError did not raise McpClientError")
+
+    fake_pool_busy = SimpleNamespace(
+        call=AsyncMock(side_effect=ExceptionGroup("tg", [McpServerBusy("oauth busy")]))
+    )
+    with patch.object(mcp_client_module, "session_pool", return_value=fake_pool_busy):
+        try:
+            asyncio.run(
+                mcp_client_module._call_in_run_session(
+                    conn, build_settings(), "run-1", AsyncMock()
+                )
+            )
+        except McpServerBusy as exc:
+            assert exc.request_sent is False
+        else:
+            raise AssertionError("Wrapped McpServerBusy was not preserved")
+
+    # 3. Updating tool policy on a disabled MCP server keeps tool.status == "disabled".
+    disabled_server = McpServer(
+        id="srv-disabled",
+        workspace_id="ws-1",
+        name="Disabled HTTP MCP",
+        transport="streamable_http",
+        url="https://tools.example.com/mcp",
+        status="disabled",
+        created_by_user_id="owner-1",
+    )
+    disabled_source = ToolSource(
+        id="src-1",
+        workspace_id="ws-1",
+        mcp_server_id=disabled_server.id,
+        kind="mcp",
+        name=disabled_server.name,
+        status="disabled",
+        created_by_user_id="owner-1",
+    )
+    tool_row = Tool(
+        id="tool-1",
+        workspace_id="ws-1",
+        source_id=disabled_source.id,
+        kind="mcp",
+        stable_key="ping",
+        function_name="mcp_ping",
+        status="disabled",
+        availability="available",
+        created_by_user_id="owner-1",
+    )
+    version_row = ToolVersion(
+        id="ver-1",
+        workspace_id="ws-1",
+        tool_id=tool_row.id,
+        definition_hash="hash-1",
+    )
+    policy_row = ToolPolicy(
+        id="pol-1",
+        workspace_id="ws-1",
+        tool_id=tool_row.id,
+        tool_version_id=version_row.id,
+        definition_hash="hash-1",
+        revision=1,
+        approval="each_call",
+    )
+    leaf = mcp_service.McpCatalogLeaf(
+        source=disabled_source, tool=tool_row, version=version_row, policy=policy_row
+    )
+    actor = User(id="owner-1", username="owner")
+    saved_tools = []
+
+    async def capture_tool(_db, tool):
+        saved_tools.append(tool.status)
+        return tool
+
+    with (
+        patch.object(
+            mcp_service, "_require_mcp_source_manager", AsyncMock(return_value=disabled_source)
+        ),
+        patch.object(mcp_service, "get_mcp_catalog_leaf", AsyncMock(return_value=leaf)),
+        patch.object(
+            mcp_service.tools_repository,
+            "update_tool_policy_if_revision",
+            AsyncMock(return_value=policy_row),
+        ),
+        patch.object(mcp_service.tools_repository, "save_tool", side_effect=capture_tool),
+        patch.object(mcp_service, "record_audit_log"),
+    ):
+        asyncio.run(
+            mcp_service.set_mcp_tool_policy(
+                SimpleNamespace(), disabled_server, "ping", "read_only", actor, "member"
+            )
+        )
+    assert saved_tools == ["disabled"], saved_tools
+
+    # 4. Pre-submit remote task authorization failure stays request_sent=False.
+    async def fake_validate(*_args, **_kwargs):
+        return SimpleNamespace(error_message="Tool access was revoked."), None
+
+    with (
+        patch.object(
+            remote_tasks.repository,
+            "owned_invocation",
+            AsyncMock(return_value=SimpleNamespace(id="inv-1")),
+        ),
+        patch(
+            "app.application.tools.runtime.service._validate_live_state",
+            side_effect=fake_validate,
+        ),
+    ):
+        try:
+            asyncio.run(
+                remote_tasks._owned(
+                    SimpleNamespace(),
+                    SimpleNamespace(),
+                    SimpleNamespace(),
+                    build_settings(),
+                    request_sent=False,
+                )
+            )
+        except McpClientError as exc:
+            assert exc.request_sent is False
+            assert "revoked" in str(exc)
+        else:
+            raise AssertionError("Pre-submit auth failure did not raise McpClientError")
+
+    # 5. OAuth access_token handles missing access_token key without KeyError.
+    broken_conn = SimpleNamespace(
+        id="oauth-1",
+        status="connected",
+        access_expires_at=None,
+        refresh_owner=None,
+        refresh_expires_at=None,
+        secrets_ciphertext="",
+    )
+
+    class _FakeDb:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def commit(self):
+            return None
+
+    with (
+        patch.object(mcp_oauth, "get_session_factory", return_value=lambda: _FakeDb()),
+        patch.object(
+            mcp_oauth.repository, "get_connection", AsyncMock(return_value=broken_conn)
+        ),
+        patch.object(mcp_oauth.repository, "save_connection", AsyncMock()),
+    ):
+        try:
+            asyncio.run(mcp_oauth.access_token(SimpleNamespace(id="srv-1"), build_settings()))
+        except McpClientError as exc:
+            assert exc.request_sent is False
+            assert "reconnect" in str(exc).lower()
+        else:
+            raise AssertionError("Missing access_token did not raise McpClientError")
+
+
 def main() -> None:
     test_integration_browser_redirects_stay_on_the_trusted_frontend()
     test_mcp_result_previews_and_pages_are_bounded_and_lossless()
@@ -1375,6 +1588,7 @@ def main() -> None:
     test_builtin_skill_guides_are_frozen_and_read_only()
     test_normalize_mcp_url()
     test_mcp_adapter_marks_only_sent_writes_uncertain()
+    test_mcp_error_unwrapping_policy_and_presubmit_auth()
     test_skill_runtime_capacity_requeues_instead_of_failing()
     test_execution_tools_preserve_uncertain_outcomes()
     print("TOOLS_UNIT_OK")

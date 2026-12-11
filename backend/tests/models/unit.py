@@ -347,6 +347,287 @@ def test_metered_chat_preserves_context_window_through_binding() -> None:
     assert MeteredChatModel(provider, registered).profile is None
 
 
+def test_output_budget_matches_request_with_and_without_quotas() -> None:
+    import json
+
+    from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
+
+    from app.infra.models import metering
+
+    class Provider:
+        profile = None
+        parameters = {}
+
+        async def ainvoke(self, messages, **kwargs):
+            self.parameters = kwargs
+            return AIMessage(content="ok")
+
+        async def astream(self, messages, **kwargs):
+            self.parameters = kwargs
+            yield AIMessageChunk(content="ok")
+
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+    async def check():
+        session = AsyncMock()
+        session.__aenter__.return_value = session
+        messages = [HumanMessage(content="hello")]
+        input_bound = (
+            len(
+                json.dumps(
+                    [[message.model_dump() for message in messages], []],
+                    ensure_ascii=False,
+                    default=str,
+                ).encode()
+            )
+            + 4096
+        )
+        for enforced in (False, True):
+            provider = Provider()
+            registered = SimpleNamespace(
+                id="model",
+                workspace_id="workspace",
+                provider_type="openai_compatible",
+                meta={},
+            )
+            reserve = AsyncMock(return_value=enforced)
+            with (
+                patch.object(
+                    metering, "get_session_factory", return_value=lambda: session
+                ),
+                patch.object(metering.tokens, "reserve", reserve),
+                patch.object(metering.tokens, "settle", AsyncMock()),
+            ):
+                model = metering.MeteredChatModel(provider, registered)
+                await model.ainvoke(messages)
+                assert provider.parameters == {"max_completion_tokens": 16384}
+                assert reserve.await_args.args[-1] == input_bound + 16384
+
+                registered.meta = {"request_params": {"max_completion_tokens": 32768}}
+                await model.bind_tools([]).ainvoke(messages)
+                assert provider.parameters == {"max_completion_tokens": 32768}
+                assert reserve.await_args.args[-1] == input_bound + 32768
+
+                chunks = [
+                    chunk
+                    async for chunk in model.bind(max_tokens=512).astream(messages)
+                ]
+                assert chunks[0].content == "ok"
+                assert provider.parameters == {"max_completion_tokens": 512}
+                assert reserve.await_args.args[-1] == input_bound + 512
+
+    asyncio.run(check())
+
+
+def test_ollama_output_budget_reaches_native_options() -> None:
+    from langchain_core.messages import HumanMessage
+
+    from app.adapters.llm.runtime import build_chat_model
+
+    model = build_chat_model(
+        "ollama",
+        {"api_base": "http://localhost:11434"},
+        "unit-model",
+        request_params={"num_predict": 32768, "temperature": 0.2},
+    )
+    payload = model._chat_params([HumanMessage(content="hello")], num_predict=512)
+    assert payload["options"]["num_predict"] == 512
+    assert payload["options"]["temperature"] == 0.2
+    assert "num_predict" not in payload
+
+
+def test_output_limits_validate_aliases_and_preserve_other_parameters() -> None:
+    from copy import deepcopy
+
+    from app.application.models.registry import normalize_model_request_params
+    from app.infra.models.output import (
+        OUTPUT_KEYS,
+        normalize_output_parameters,
+        output_limit,
+    )
+
+    parameters = {
+        "max_tokens": 32768,
+        "max_completion_tokens": 16384,
+        "extra_body": {"max_tokens": 8192, "thinking": {"type": "enabled"}},
+        "model_kwargs": {"max_completion_tokens": 4096},
+        "temperature": 0.2,
+    }
+    original = deepcopy(parameters)
+    for provider, key in (
+        ("openai_compatible", "max_completion_tokens"),
+        ("azure_openai", "max_completion_tokens"),
+        ("deepseek", "max_tokens"),
+        ("anthropic", "max_tokens"),
+        ("bedrock", "max_tokens"),
+        ("google_genai", "max_output_tokens"),
+        ("ollama", "num_predict"),
+    ):
+        normalized = normalize_output_parameters(provider, parameters)
+        assert {
+            name: normalized[name] for name in OUTPUT_KEYS if name in normalized
+        } == {key: 4096}
+        assert normalized["extra_body"] == {"thinking": {"type": "enabled"}}
+        assert normalized["model_kwargs"] == {}
+        assert normalized["temperature"] == 0.2
+        assert parameters == original
+        assert output_limit(provider, {}, default=16384, ceiling=2048) == {key: 2048}
+    for key in OUTPUT_KEYS:
+        assert normalize_model_request_params({key: 32768}, "LLM") == {key: 32768}
+        for value in (True, 0, -1, "4096", 1.5):
+            expect_http_error(
+                lambda: normalize_model_request_params({key: value}, "LLM"), 422
+            )
+    assert output_limit("ollama", {"options": {"num_predict": 512}}) == {
+        "num_predict": 512
+    }
+    assert output_limit(
+        "google_genai", {"generation_config": {"maxOutputTokens": 512}}
+    ) == {"max_output_tokens": 512}
+
+
+def test_output_budget_respects_model_and_context_limits() -> None:
+    from langchain_core.messages import HumanMessage
+    from langchain_core.messages.utils import count_tokens_approximately
+
+    from app.infra.models import metering
+    from app.ports.llm import ModelProviderError
+
+    async def check():
+        session = AsyncMock()
+        session.__aenter__.return_value = session
+        provider = SimpleNamespace(profile={"max_output_tokens": 8192})
+        registered = SimpleNamespace(
+            id="model",
+            workspace_id="workspace",
+            provider_type="deepseek",
+            meta={"request_params": {"max_tokens": 32768}},
+        )
+        messages = [HumanMessage(content="hello")]
+        with (
+            patch.object(metering, "get_session_factory", return_value=lambda: session),
+            patch.object(metering.tokens, "reserve", AsyncMock()) as reserve,
+        ):
+            model = metering.MeteredChatModel(provider, registered)
+            _, parameters = await model._reserve(messages, {})
+            assert parameters == {"max_tokens": 8192}
+            _, parameters = await model._reserve(messages, {"max_output_tokens": 512})
+            assert parameters == {"max_tokens": 512}
+            registered.meta = {"request_params": {"max_completion_tokens": 256}}
+            _, parameters = await model._reserve(messages, {"max_tokens": 65536})
+            assert parameters == {"max_tokens": 256}
+
+            registered.meta = {"context_window_tokens": 4096}
+            messages = [HumanMessage(content="x" * 3000)]
+            _, parameters = await model._reserve(messages, {})
+            assert parameters == {
+                "max_tokens": 4096
+                - count_tokens_approximately(messages, chars_per_token=1.0)
+            }
+
+            calls = reserve.await_count
+            try:
+                await model._reserve([HumanMessage(content="x" * 5000)], {})
+            except ModelProviderError as exc:
+                assert "context window exceeded" in str(exc)
+            else:
+                raise AssertionError("Oversized input reached quota reservation")
+            assert reserve.await_count == calls
+
+    asyncio.run(check())
+
+
+def test_output_budget_reaches_each_provider_payload() -> None:
+    from langchain_core.messages import HumanMessage
+
+    from app.adapters.llm.runtime import build_chat_model
+    from app.infra.models.output import output_limit
+    from app.ports.llm import ModelProviderError
+
+    messages = [HumanMessage(content="hello")]
+    credentials = {
+        "api_base": "https://example.invalid/v1",
+        "api_key": "test",
+        "azure_endpoint": "https://example.invalid",
+        "api_version": "2024-10-21",
+        "region_name": "us-east-1",
+        "aws_access_key_id": "test",
+        "aws_secret_access_key": "test",
+    }
+    for provider in (
+        "openai_compatible",
+        "azure_openai",
+        "deepseek",
+        "anthropic",
+        "google_genai",
+        "ollama",
+        "bedrock",
+    ):
+        model = build_chat_model(
+            provider,
+            credentials,
+            "unit-model",
+            request_params={"max_completion_tokens": 512},
+        )
+        options = output_limit(provider, {"max_output_tokens": 128})
+        if provider in {"openai_compatible", "azure_openai", "deepseek", "anthropic"}:
+            payload = model._get_request_payload(messages, **options)
+            key = (
+                "max_completion_tokens"
+                if provider in {"openai_compatible", "azure_openai"}
+                else "max_tokens"
+            )
+            assert {
+                key: value
+                for key, value in payload.items()
+                if key in {"max_tokens", "max_completion_tokens"}
+            } == {key: 128}
+        elif provider == "google_genai":
+            assert (
+                model._prepare_request(messages, **options)["config"].max_output_tokens
+                == 128
+            )
+        elif provider == "ollama":
+            payload = model._chat_params(messages, **options)
+            assert payload["options"]["num_predict"] == 128
+            assert "num_predict" not in payload
+        else:
+            assert (
+                model._converse_params(maxTokens=options["max_tokens"])[
+                    "inferenceConfig"
+                ]["maxTokens"]
+                == 128
+            )
+            assert model._converse_params(
+                maxTokens=128, inferenceConfig={"temperature": 0.2}
+            )["inferenceConfig"] == {"temperature": 0.2, "maxTokens": 128}
+            try:
+                model._converse_params(
+                    maxTokens=128,
+                    additionalModelRequestFields={
+                        "reasoningConfig": {"type": "enabled", "maxReasoningEffort": "high"}
+                    },
+                )
+            except ModelProviderError:
+                pass
+            else:
+                raise AssertionError("Bedrock silently discarded the output budget")
+
+    for provider in ("openai_compatible", "azure_openai"):
+        model = build_chat_model(
+            provider,
+            credentials,
+            "unit-model",
+            request_params={"max_tokens": 512, "use_responses_api": True},
+        )
+        payload = model._get_request_payload(
+            messages, **output_limit(provider, {"max_tokens": 128})
+        )
+        assert payload["max_output_tokens"] == 128
+        assert "max_tokens" not in payload and "max_completion_tokens" not in payload
+
+
 def test_embedding_rate_limit_preserves_provider_retry_headers() -> None:
     from datetime import UTC, datetime, timedelta
     from email.utils import format_datetime
@@ -457,6 +738,20 @@ def test_embedding_cooldown_shares_waits_and_falls_back_locally() -> None:
 
 
 def main() -> None:
+    from tests.models.reliability import (
+        assert_cancellation_during_model_backoff,
+        assert_concurrent_model_requests,
+        assert_model_request_reliability,
+    )
+
+    asyncio.run(assert_model_request_reliability())
+    asyncio.run(assert_cancellation_during_model_backoff())
+    asyncio.run(assert_concurrent_model_requests())
+    test_output_budget_reaches_each_provider_payload()
+    test_output_limits_validate_aliases_and_preserve_other_parameters()
+    test_output_budget_respects_model_and_context_limits()
+    test_output_budget_matches_request_with_and_without_quotas()
+    test_ollama_output_budget_reaches_native_options()
     test_embedding_rate_limit_preserves_provider_retry_headers()
     test_embedding_cooldown_shares_waits_and_falls_back_locally()
     test_metered_chat_preserves_context_window_through_binding()

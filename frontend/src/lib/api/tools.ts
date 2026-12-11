@@ -13,7 +13,7 @@ export type ToolSourceSummary = {
   id: string
   name: string
   kind: ToolKind
-  transport: "streamable_http" | "sse" | "stdio" | null
+  transport: McpTransport | "stdio" | null
 }
 
 export type ToolSourceDetail = ToolSourceSummary & {
@@ -22,7 +22,6 @@ export type ToolSourceDetail = ToolSourceSummary & {
   workspace_id: string
   status: "active" | "disabled" | string
   url: string | null
-  stdio_command: string | null
   has_bearer_token: boolean
   bearer_token_hint: string | null
   last_error: string | null
@@ -32,27 +31,15 @@ export type ToolSourceDetail = ToolSourceSummary & {
   tool_count: number
 }
 
-export type McpTransport = "streamable_http" | "sse" | "stdio"
+export type McpTransport = "streamable_http" | "sse"
 
-export type McpSourceCreatePayload =
-  | {
-      name: string
-      transport: "streamable_http" | "sse"
-      url: string
-      bearer_token?: string
-      oauth?: McpOAuthConfiguration
-    }
-  | {
-      name: string
-      transport: "stdio"
-      stdio_config: {
-        command: string
-        args: string[]
-        cwd?: string
-        env: Record<string, string>
-        egress_domains?: string[]
-      }
-    }
+export type McpSourceCreatePayload = {
+  name: string
+  transport: McpTransport
+  url: string
+  bearer_token?: string
+  oauth?: McpOAuthConfiguration
+}
 
 export type ToolSummary = {
   id: string

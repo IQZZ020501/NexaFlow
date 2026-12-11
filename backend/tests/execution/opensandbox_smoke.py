@@ -40,7 +40,6 @@ from app.infra.db.repositories.agents import repository as runs
 from app.infra.execution import sessions
 from app.infra.execution.network import DENIED_NETWORKS
 from app.infra.execution.profile import execution_profile
-from app.infra.tools.mcp_stdio import parse_mcp_stdio_config
 from app.ports.execution import (
     ExecutionBusy,
     ExecutionNotStarted,
@@ -48,60 +47,11 @@ from app.ports.execution import (
     ExecutionScope,
     execution_scope,
 )
-from app.ports.mcp import (
-    McpConnection,
-    call_mcp_tool,
-    close_mcp_run_sessions,
-    discover_mcp_tools,
-)
+from app.ports.mcp import close_mcp_run_sessions
 
 
 def encoded(value: str) -> str:
     return base64.b64encode(value.encode()).decode()
-
-
-async def assert_live_stdio_mcp(runtime):
-    source = (
-        "import os\nfrom mcp.server.mcpserver import MCPServer\nfrom pydantic import BaseModel\n"
-        "class Echo(BaseModel):\n value: str\n token: str\n business_env_absent: bool\n count: int\n"
-        "count = 0\n"
-        "server = MCPServer('smoke', log_level='ERROR')\n"
-        "@server.tool()\ndef echo(value: str) -> Echo:\n"
-        " global count\n count += 1\n"
-        " return Echo(value=value, count=count, token=os.environ['MCP_ONLY_TOKEN'], "
-        "business_env_absent=not any(k in os.environ for k in "
-        "['DATABASE_URL', 'OPENSANDBOX_API_KEY', 'MODEL_SECRET_KEY']))\n"
-        "server.run('stdio')\n"
-    )
-    connection = McpConnection(
-        transport="stdio",
-        workspace_id="smoke-workspace",
-        stdio_config=parse_mcp_stdio_config(
-            {
-                "command": "python",
-                "args": ["-c", source],
-                "env": {"MCP_ONLY_TOKEN": "integration-fixture"},
-                "egress_domains": [],
-            }
-        ),
-    )
-    discovery = await discover_mcp_tools(connection, runtime)
-    assert discovery.tools[0]["name"] == "echo", discovery
-    result = await call_mcp_tool(
-        connection, runtime, "echo", {"value": "isolated"}, "smoke-call"
-    )
-    assert not result.is_error and result.content
-    assert result.structured_content == {
-        "value": "isolated",
-        "token": "integration-fixture",
-        "business_env_absent": True,
-        "count": 1,
-    }, result
-    second = await call_mcp_tool(
-        connection, runtime, "echo", {"value": "second"}, "smoke-call-2"
-    )
-    assert second.structured_content["count"] == 2, second
-    await close_mcp_run_sessions("smoke-run")
 
 
 @asynccontextmanager
@@ -254,7 +204,7 @@ async def assert_live_shell(platform):
     assert rebuilt["exit_code"] == 0 and rebuilt["stdout"] == "artifact", rebuilt
     assert not rebuilt.get("workspace_reset"), rebuilt
     async with sessions.get_session_factory()() as db:
-        run = await runs.get_agent_run_by_id(db, "smoke-run")
+        run = await runs.get_agent_run_by_id(db, "smoke-run", include_events=True)
         assert any(event["type"] == "environment" for event in run.events)
     print("OPENSANDBOX_REBUILD_RECOVERY_OK")
 
@@ -425,7 +375,7 @@ async def assert_live_redis_restart(runtime, restart):
     """Restart an explicit disposable Redis with a live guest and unused slot."""
     from redis.asyncio import Redis
 
-    runtime = replace(runtime, opensandbox_warm_pool_size=0, opensandbox_max_sandboxes=2)
+    runtime = replace(runtime, opensandbox_warm_pool_size=0, opensandbox_max_sandboxes=1)
     platform = OpenSandboxExecution(runtime)
     token = execution_scope.set(ExecutionScope("smoke-workspace", "command", "smoke-run", "smoke-worker"))
     try:
@@ -434,13 +384,13 @@ async def assert_live_redis_restart(runtime, restart):
 
             snapshot = await db.get(AgentRunSnapshot, "smoke-run")
             snapshot.application_snapshot = {**snapshot.application_snapshot,
-                "sandbox_requirements": {"schema_version": 1, "profiles": ["standard", "standard"]}}
+                "sandbox_requirements": {"schema_version": 1, "profiles": ["standard"]}}
             await db.commit()
         command = {"execution_session": "agent_run", "command": {"command": "echo retained > redis-state", "timeout_seconds": 5}}
         result = await platform.execute(command, timeout_seconds=15, max_output_bytes=4096)
         assert result["exit_code"] == 0, result
         before = (await platform.store.for_run("smoke-workspace", "smoke-run"))[0]
-        assert len(before.capacity_reservation["profiles"]) == 2
+        assert len(before.capacity_reservation["profiles"]) == 1
         await restart()
         redis = Redis.from_url(runtime.celery_broker_url)
         try:
@@ -449,7 +399,7 @@ async def assert_live_redis_restart(runtime, restart):
 
             async def reserve(records):
                 await platform.capacity.restore(records)
-                assert await redis.zcard(platform.capacity.key) == 2
+                assert await redis.zcard(platform.capacity.key) == 1
                 return await platform.capacity.acquire(30, capacity_scope), {}
 
             try:
@@ -710,7 +660,6 @@ async def run_checks(runtime) -> None:
             max_output_bytes=10000,
         )
         assert not failed.get("ok"), failed
-        await assert_live_stdio_mcp(runtime)
         await assert_live_cleanup(runtime)
         print("OPENSANDBOX_SMOKE_OK")
     finally:

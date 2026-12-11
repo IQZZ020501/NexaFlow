@@ -134,7 +134,6 @@ function mcpServer(
     name,
     transport: "streamable_http",
     url: "http://localhost:8000",
-    stdio_command: null,
     tools: tools.map((tool) => ({
       name: tool.name,
       description: "MCP tool",

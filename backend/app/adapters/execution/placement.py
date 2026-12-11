@@ -1,7 +1,5 @@
 """Placement selects one adapter; lifecycle and unknown-outcome rules stay there."""
 
-from contextlib import asynccontextmanager
-
 from app.adapters.execution.capacity import CapacityScope
 from app.adapters.execution.opensandbox import OpenSandboxExecution
 from app.infra.config.execution_hosts import host_settings
@@ -48,6 +46,10 @@ class PlacedExecution:
         return OpenSandboxExecution(selected)
 
     async def execute(self, request, *, timeout_seconds, max_output_bytes):
+        if not self.settings.execution_enabled:
+            raise ExecutionNotStarted(
+                "OpenSandbox is not configured; local execution is disabled."
+            )
         scope = execution_scope.get()
         if scope and scope.run_id:
             adapter = await self._adapter()
@@ -73,13 +75,11 @@ class PlacedExecution:
             "No execution host has capacity.", reason="host_capacity"
         )
 
-    @asynccontextmanager
-    async def mcp_host(self, config, domains, owner_key):
-        adapter = await self._adapter()
-        async with adapter.mcp_host(config, domains, owner_key) as bridge:
-            yield bridge
-
     async def read_session_file(self, workspace_id, run_id, path, max_bytes):
+        if not self.settings.execution_enabled:
+            raise ExecutionNotStarted(
+                "OpenSandbox is not configured; local execution is disabled."
+            )
         selected = await self.store.existing(self.settings, workspace_id, run_id)
         if selected is None:
             raise ExecutionNotStarted("Run sandbox no longer exists.")
@@ -88,6 +88,9 @@ class PlacedExecution:
         )
 
     async def _release_due(self):
+        import logging
+
+        logger = logging.getLogger(__name__)
         for placement in await self.store.release_due():
             selected = next(
                 (
@@ -101,17 +104,25 @@ class PlacedExecution:
                 continue
             from app.infra.execution.placement import require_host
 
-            require_host(selected, placement)
-            capacity = OpenSandboxExecution(selected).capacity
-            await capacity.release_reservation(
-                placement.id,
-                CapacityScope(
-                    workspace_key=placement.workspace_id,
-                    consumer_key=placement.consumer_key,
-                ),
-            )
+            try:
+                require_host(selected, placement)
+                capacity = OpenSandboxExecution(selected).capacity
+                await capacity.release_reservation(
+                    placement.id,
+                    CapacityScope(
+                        workspace_key=placement.workspace_id,
+                        consumer_key=placement.consumer_key,
+                    ),
+                )
+            except Exception:
+                logger.warning(
+                    "OpenSandbox placement quota cleanup deferred",
+                    extra={"admission_id": placement.id, "host_id": placement.host_id},
+                )
 
     async def close_session(self, workspace_id, run_id):
+        if not self.settings.execution_enabled:
+            return
         from app.infra.execution.placement import placement_id
 
         for host in host_settings(self.settings):
@@ -124,6 +135,8 @@ class PlacedExecution:
         await self._release_due()
 
     async def reclaim_sessions(self):
+        if not self.settings.execution_enabled:
+            return
         import logging
 
         for host in host_settings(self.settings):

@@ -14,6 +14,7 @@ from app.adapters.llm.providers import PROVIDER_CATALOG
 from app.entities.defaults import utc_now
 from app.entities.models import RegisteredModel
 from app.infra.config.settings import Settings
+from app.infra.models.output import configured_output_tokens
 from app.infra.security.keyring import application_secret_key
 from app.infra.security.secrets import secret_hint
 from app.ports.llm import (
@@ -211,16 +212,13 @@ def normalize_model_request_params(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "Model request parameters are too large.",
         )
-    max_tokens = params.get("max_tokens")
-    if max_tokens is not None and (
-        isinstance(max_tokens, bool)
-        or not isinstance(max_tokens, int)
-        or max_tokens < 1
-    ):
+    try:
+        configured_output_tokens(params)
+    except ValueError as exc:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "Model request parameter max_tokens must be a positive integer.",
-        )
+            str(exc),
+        ) from exc
     return params
 
 

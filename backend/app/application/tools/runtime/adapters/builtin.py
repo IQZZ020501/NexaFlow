@@ -3,6 +3,8 @@
 import re
 from typing import Any
 
+from fastapi import HTTPException
+
 from app.application.artifacts.service import create_generated_artifact
 from app.application.tools.runtime.adapters._common import (
     DIRECT_ARTIFACT_CONTENT_FORMATS,
@@ -77,7 +79,15 @@ class BuiltinToolAdapter:
                 raise ToolAdapterBusy("Command runtime is busy.") from exc
             except ExecutionOutcomeUnknown as exc:
                 return _failure("shell_failed", str(exc)[:1000], uncertain=True)
-            except (ValueError, ExecutionError, OSError, TimeoutError) as exc:
+            except HTTPException as exc:
+                return _failure("shell_failed", str(exc.detail)[:1000])
+            except (
+                ValueError,
+                WorkflowSandboxError,
+                ExecutionError,
+                OSError,
+                TimeoutError,
+            ) as exc:
                 return _failure("shell_failed", str(exc)[:1000])
         if builtin == "image_generation":
             from app.application.tools.runtime.adapters.image_generation import (
@@ -109,7 +119,9 @@ class BuiltinToolAdapter:
                 raise ToolAdapterBusy("Skill runtime is busy.") from exc
             except ExecutionOutcomeUnknown as exc:
                 return _failure("skill_script_failed", str(exc)[:1000], uncertain=True)
-            except (ValueError, WorkflowSandboxError) as exc:
+            except HTTPException as exc:
+                return _failure("skill_script_failed", str(exc.detail)[:1000])
+            except (ValueError, WorkflowSandboxError, ExecutionError, OSError, TimeoutError) as exc:
                 return _failure("skill_script_failed", str(exc)[:1000])
         if builtin == "skill_dependency_install":
             from app.application.agent_skills.dependencies import (
@@ -126,7 +138,11 @@ class BuiltinToolAdapter:
                 raise ToolAdapterBusy("Skill runtime is busy.") from exc
             except ExecutionOutcomeUnknown as exc:
                 return _failure("skill_dependency_install_failed", str(exc)[:1000], uncertain=True)
-            except (ValueError, WorkflowSandboxError) as exc:
+            except HTTPException as exc:
+                return _failure(
+                    "skill_dependency_install_failed", str(exc.detail)[:1000]
+                )
+            except (ValueError, WorkflowSandboxError, ExecutionError, OSError, TimeoutError) as exc:
                 return _failure("skill_dependency_install_failed", str(exc)[:1000])
         if builtin in {"artifact", "python_artifact", "skill"}:
             failure_code = {

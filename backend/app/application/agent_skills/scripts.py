@@ -17,7 +17,12 @@ from app.infra.sandbox.client import (
     _artifact_result,
     _execution_fields,
 )
-from app.ports.execution import build_execution_platform
+from app.ports.execution import (
+    ExecutionNotStarted,
+    ExecutionOutcomeUnknown,
+    build_execution_platform,
+    execution_scope,
+)
 from app.ports.tools import ToolRuntimeResult
 
 
@@ -32,7 +37,7 @@ async def installed_dependency_plans(
         workspace_id,
         run_id,
     )
-    installed = []
+    deduplicated: dict[tuple[str, str], tuple] = {}
     for invocation in reversed(invocations):
         if (
             invocation.tool_id != tool.id
@@ -53,8 +58,10 @@ async def installed_dependency_plans(
             invocation.arguments.get("manager"),
             invocation.arguments.get("packages"),
         )
-        installed.append((plan, expected_hash))
-    return installed
+        key = (plan.manager, plan.bootstrap_id)
+        deduplicated.pop(key, None)
+        deduplicated[key] = (plan, expected_hash)
+    return list(deduplicated.values())
 
 
 async def restore_skill_dependencies(snapshot, installed, context, platform):
@@ -64,14 +71,22 @@ async def restore_skill_dependencies(snapshot, installed, context, platform):
     reset = False
     for plan, expected_hash in installed:
         expected_hashes[plan.manager] = expected_hash
-        replay = await platform.execute(
-            {
-                **dependency_shell_request(snapshot, plan),
-                "expected_environment_hash": expected_hash,
-            },
-            timeout_seconds=snapshot.definition.get("execution_timeout_seconds", 30),
-            max_output_bytes=256 * 1024,
-        )
+        try:
+            replay = await platform.execute(
+                {
+                    **dependency_shell_request(snapshot, plan),
+                    "expected_environment_hash": expected_hash,
+                },
+                timeout_seconds=snapshot.definition.get("execution_timeout_seconds", 30),
+                max_output_bytes=256 * 1024,
+            )
+        except ExecutionOutcomeUnknown as exc:
+            scope = execution_scope.get()
+            if scope is not None:
+                scope.attempt.unconfirmed = False
+            raise ExecutionNotStarted(
+                "Skill dependency restoration failed before execution."
+            ) from exc
         _execution_fields(replay)
         replay_hashes[plan.manager] = replay.get("environment_hash")
         reset = reset or bool(replay.get("workspace_reset"))
@@ -84,6 +99,10 @@ async def restore_skill_dependencies(snapshot, installed, context, platform):
 
 
 async def execute_skill_script(settings, arguments, context):
+    if not settings.execution_enabled:
+        raise ExecutionNotStarted(
+            "OpenSandbox is not configured; local execution is disabled."
+        )
     snapshot = await load_authorized_run_skill(
         settings,
         context,

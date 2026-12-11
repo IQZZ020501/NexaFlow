@@ -306,6 +306,17 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Skill runtime is busy.": "执行资源暂时不可用，请稍后重试",
   "MCP server host is busy.": "执行资源暂时不可用，请稍后重试",
   "Waiting for execution resources.": "执行资源暂时不可用，请稍后重试",
+  "OpenSandbox is not configured; local execution is disabled.":
+    "代码执行沙箱未启用，当前环境不支持命令或脚本执行",
+  "OpenSandbox execution is unavailable or failed.":
+    "代码执行沙箱暂时不可用，请稍后重试",
+  "Code sandbox is unavailable.": "代码执行沙箱暂时不可用，请稍后重试",
+  "Execution deadline expired before dispatch.":
+    "代码执行等待超时，尚未开始执行，请稍后重试",
+  "Execution image or network profile changed after run creation.":
+    "执行环境配置已变更，请重新发起任务",
+  "Previous sandbox creation could not be confirmed. Execution is unavailable for this Run; continue with other tools.":
+    "上次沙箱创建结果未确认，本次运行暂不可执行代码，可继续使用其他工具",
   "Workspace daily run quota exceeded.":
     "工作空间今日运行额度已用完，请联系管理员",
   "Workflow draft changed; reload it before saving.":
@@ -376,6 +387,14 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Upload files.": "请先选择要上传的文件",
   "Invalid MCP server URL.": "MCP 服务地址无效或无法解析，请检查配置",
   "MCP server URL is required.": "MCP 服务地址无效或无法解析，请检查配置",
+  "HTTP MCP transports require a URL.":
+    "MCP 服务地址无效或无法解析，请检查配置",
+  "MCP stdio transport is no longer supported.":
+    "本地 stdio MCP 已移除，请改用远程 HTTP 或 SSE MCP",
+  "MCP stdio transport has been removed.":
+    "本地 stdio MCP 已移除，请改用远程 HTTP 或 SSE MCP",
+  "Unsupported MCP transport.":
+    "本地 stdio MCP 已移除，请改用远程 HTTP 或 SSE MCP",
   "MCP server hostname could not be resolved.":
     "MCP 服务地址无效或无法解析，请检查配置",
   "MCP source is unavailable.": "MCP 服务不可用，请检查配置后重试",

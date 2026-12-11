@@ -14,7 +14,7 @@ from app.infra.config.execution_hosts import SandboxHost, host_settings
 from app.ports.execution import ExecutionBusy
 
 
-def scope(label, workspace, number=0, profiles=("standard", "standard")):
+def scope(label, workspace, number=0, profiles=("standard",)):
     identity = f"{label}-{workspace}-{number:03}"
     return CapacityScope(
         workspace_key=f"{label}-{workspace}",
@@ -46,7 +46,7 @@ async def check(redis_url):
     capacity = SandboxCapacity(config)
     fleet = replace(
         config,
-        opensandbox_max_sandboxes_per_workspace=2,
+        opensandbox_max_sandboxes_per_workspace=1,
         opensandbox_hosts=tuple(
             SandboxHost(name, f"http://{name}-{label}.example", "fixture", 4)
             for name in ("first", "second")
@@ -71,14 +71,14 @@ async def check(redis_url):
         await close(hosts[1], b)
         await close(hosts[1], other)
 
-        seeds = [scope(label, f"seed-{i}") for i in range(4)]
+        seeds = [scope(label, f"seed-{i}") for i in range(8)]
         await asyncio.gather(*(capacity.acquire(120, item) for item in seeds))
         requests = [
             scope(
                 label,
                 f"workspace-{workspace}",
                 number,
-                ("small",) if number % 2 else ("standard", "standard"),
+                ("small",) if number % 2 else ("standard",),
             )
             for workspace in range(5)
             for number in range(12)

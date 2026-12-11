@@ -47,6 +47,7 @@ from app.infra.db.repositories.workspaces import (
     resource_permissions as permission_repository,
 )
 from app.infra.db.session import get_session_factory
+from app.infra.observability.telemetry import execution_span, record_execution_outcome
 from app.ports.tools import (
     ToolAdapter,
     ToolAdapterBusy,
@@ -265,11 +266,14 @@ async def execute_tool_invocation(
             return await _fail_pending(db, invocation, live_error)
         try:
             validate_tool_arguments(snapshot, invocation.arguments)
-        except ValueError:
+        except ValueError as exc:
             return await _fail_pending(
                 db,
                 invocation,
-                _failure("invalid_tool_arguments", "Tool arguments are invalid."),
+                _failure(
+                    "invalid_tool_arguments",
+                    str(exc)[:1000] or "Tool arguments are invalid.",
+                ),
             )
 
         if context.deadline_at <= now:
@@ -327,14 +331,28 @@ async def execute_tool_invocation(
                     # replays return above without announcing a new execution.
                     if on_started is not None:
                         await on_started()
-                    result = await invoke_owned(
-                        selected_adapter,
-                        snapshot,
-                        invocation.arguments,
-                        context,
-                        settings,
-                        lease_lost,
-                    )
+                    with execution_span("tool.execute", {
+                        "workspace.id": invocation.workspace_id,
+                        "run.id": invocation.run_id or "",
+                        "tool.invocation_id": invocation.id,
+                        "tool.name": snapshot.function_name,
+                        "tool.kind": snapshot.kind,
+                    }) as span:
+                        result = await invoke_owned(
+                            selected_adapter,
+                            snapshot,
+                            invocation.arguments,
+                            context,
+                            settings,
+                            lease_lost,
+                        )
+                        span.set_attribute("tool.ok", result.ok)
+                        record_execution_outcome(
+                            "succeeded" if result.ok else result.outcome,
+                            failed=not result.ok,
+                        )
+                        if not result.ok:
+                            span.set_attribute("tool.outcome", result.error_code or "failed")
                 finally:
                     execution_scope.reset(scope_token)
         except ToolInvocationOwnershipLost:
@@ -652,6 +670,7 @@ async def _validate_live_state(
             server is None
             or server.workspace_id != invocation.workspace_id
             or server.status != "active"
+            or server.transport not in {"streamable_http", "sse"}
         ):
             return _failure("tool_unavailable", "Tool is unavailable."), None
     return None, server

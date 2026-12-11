@@ -63,6 +63,8 @@ class SessionStore:
         return token
 
     async def acquire(self, settings, scope, timeout, *, purpose="run", owner_key=""):
+        if purpose != "run":
+            raise ExecutionNotStarted("Only Run execution sessions are supported.")
         holder = uuid4().hex
         async with get_session_factory()() as db:
             now = await database_now(db)
@@ -143,7 +145,7 @@ class SessionStore:
                             f"{scope.workspace_id}:{scope.run_id}".encode()
                         ).hexdigest()[:32],
                         "profiles": list(run.reservation_profiles),
-                        "member": "run" if purpose == "run" else "mcp",
+                        "member": "run",
                         "owner": session.id,
                     }
                 try:
@@ -173,6 +175,8 @@ class SessionStore:
         the workspace is gone, and creating a fresh guest would only produce
         an empty workspace to fail in.
         """
+        if purpose != "run":
+            raise ExecutionNotStarted("Only Run execution sessions are supported.")
         holder = uuid4().hex
         async with get_session_factory()() as db:
             now = await database_now(db)

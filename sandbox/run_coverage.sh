@@ -6,6 +6,6 @@ cd "$(dirname "$0")"
 
 export PYTHONPATH="$(cd .. && pwd)"
 
-uv run --project . coverage run --source=sandbox --data-file=.coverage.sandbox \
-  --omit="$(pwd)/self_check.py,$(pwd)/tests.py,$(pwd)/renderer_checks/*" -m sandbox.tests
-uv run --project . coverage report --data-file=.coverage.sandbox -m
+uv run --project . python -m coverage run --source=sandbox.runtime --data-file=.coverage.sandbox \
+  --omit="$(pwd)/runtime/self_check.py,$(pwd)/runtime/renderer_checks/*" -m sandbox.tests
+uv run --project . python -m coverage report --data-file=.coverage.sandbox -m

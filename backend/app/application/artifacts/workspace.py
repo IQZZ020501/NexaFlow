@@ -48,7 +48,12 @@ async def restore_conversation_files(
                 "File restoration failed before command execution."
             ) from exc
         if response.get("ok") is not True:
-            raise ExecutionError("Conversation file could not be restored.")
+            detail = str(response.get("error") or "").strip()[:300]
+            raise ExecutionNotStarted(
+                f"Conversation file could not be restored: {detail}"
+                if detail
+                else "Conversation file could not be restored."
+            )
         reset = reset or bool(response.get("workspace_reset"))
     return reset
 

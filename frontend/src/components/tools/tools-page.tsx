@@ -841,23 +841,29 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
                             ) : null}
                             {detail ? (
                               <>
-                                <DropdownMenuItem
-                                  disabled={Boolean(busyId)}
-                                  onSelect={() => void refreshSource(detail)}
-                                >
-                                  <RefreshCwIcon />
-                                  {t("刷新工具")}
-                                </DropdownMenuItem>
-                                <DropdownMenuItem
-                                  disabled={Boolean(busyId)}
-                                  onSelect={() => void toggleSource(detail)}
-                                >
-                                  <PowerIcon />
-                                  {detail.status === "active"
-                                    ? t("禁用")
-                                    : t("启用")}
-                                </DropdownMenuItem>
-                                <DropdownMenuSeparator />
+                                {detail.transport !== "stdio" ? (
+                                  <>
+                                    <DropdownMenuItem
+                                      disabled={Boolean(busyId)}
+                                      onSelect={() =>
+                                        void refreshSource(detail)
+                                      }
+                                    >
+                                      <RefreshCwIcon />
+                                      {t("刷新工具")}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
+                                      disabled={Boolean(busyId)}
+                                      onSelect={() => void toggleSource(detail)}
+                                    >
+                                      <PowerIcon />
+                                      {detail.status === "active"
+                                        ? t("禁用")
+                                        : t("启用")}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuSeparator />
+                                  </>
+                                ) : null}
                                 <DropdownMenuItem
                                   variant="destructive"
                                   disabled={Boolean(busyId)}

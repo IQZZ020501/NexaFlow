@@ -1,6 +1,6 @@
 # 模型供应商接入
 
-更新时间：2026-09-10。
+更新时间：2026-12-11。
 
 NexaFlow 当前提供 22 个供应商目录项，但不会为每家供应商安装一套重复的客户端。运行时保留两类稳定契约：有成熟原生客户端的供应商使用其官方 Python SDK；明确提供 OpenAI 兼容接口的供应商复用官方 `openai` Python SDK。这样既使用厂商支持的协议，又避免把只用于控制台、训练或部署的 SDK 引入在线推理进程。
 
@@ -48,3 +48,28 @@ NexaFlow 当前提供 22 个供应商目录项，但不会为每家供应商安�
 - 表中「NexaFlow 实际调用」列对 OpenAI 兼容供应商（阿里云百炼、Kimi、智谱、SiliconFlow、腾讯云 TokenHub、腾讯混元、火山方舟、百度千帆、讯飞星火、Regolo、Docker Model Runner、vLLM、Xorbits Inference、本地模型、自定义兼容）以运行时 SDK 简写为 `openai`；代码中的 `integration.adapter` 一律为 `langchain-openai`。
 
 仓库只直接声明运行时确实导入的厂商 SDK：`openai`、`anthropic`、`boto3` / `botocore`、`google-genai` 和 `ollama`；此外还声明并导入矩阵中实际使用的 `langchain-*` 适配器与 `langgraph`。矩阵中其他厂商 SDK 只在需要其非兼容能力时才应引入，不能仅为“每家一个包”增加在线依赖。
+
+## 单次输出预算
+
+注册 LLM 的主调用默认最多输出 **16,384 Token**。在模型页的请求参数中可按模型覆盖，例如：
+
+```json
+{"max_tokens": 32768}
+```
+
+运行时统一识别 `max_tokens`、`max_completion_tokens`、`max_output_tokens` 和 `num_predict`，
+再转换为对应 SDK 的参数；Ollama 最终写入 `options.num_predict`。同时配置多个输出参数时取最小的正整数，
+同一模型的较小配置也不会被单次调用放大。输出预算与月度额度、TPM 开关独立：
+启用或关闭额度不会把默认值切换到 4096，逐请求预留使用最终传给供应商的同一个输出预算。
+
+已知的 SDK 模型 `profile.max_output_tokens` 会继续收窄预算；模型元数据中的
+`context_window_tokens` / `context_window` / `max_input_tokens` 或 SDK profile 提供窗口时，
+还会按包含工具 Schema 的保守输入估算限制剩余输出空间。未知型号不按名称猜测能力，
+应在注册时显式配置其支持的输出上限。输入估算不是供应商的精确 tokenizer，供应商的实际限制仍生效。
+Bedrock 的 `reasoningConfig.maxReasoningEffort=high` 模式不支持显式输出上限，
+这类调用会在发送前报错，不让 SDK 静默删除限制后继续执行。
+
+辅助调用继续使用各自较小的预算：Workflow LLM 节点默认 4096，可由节点配置覆盖；
+对话压缩、用户记忆提取和追问推荐最多 4096，DeepSeek 压缩最多 2048、追问推荐最多 512，
+并保留辅助调用关闭 DeepSeek 思考模式的既有行为。推理模型的输出额度可能包含思考 Token，
+长推理或长文任务应按模型能力配置更大的预算；单次预算不改变 Agent Run 的轮次、工具次数与总时长限制。

@@ -100,6 +100,7 @@ async def list_conversation_files(
                 partition_by=path,
                 order_by=(
                     RunRow.created_at.desc(),
+                    RunRow.id.desc(),
                     GeneratedArtifactOrm.created_at.desc(),
                     GeneratedArtifactOrm.id.desc(),
                 ),

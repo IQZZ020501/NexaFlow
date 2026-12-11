@@ -37,7 +37,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--transport",
-        choices=("stdio", "sse", "streamable-http"),
+        choices=("sse", "streamable-http"),
         required=True,
     )
     parser.add_argument("--host", default="127.0.0.1")
@@ -137,9 +137,6 @@ def main() -> None:
         def job_metrics() -> dict[str, object]:
             return metrics | {"jobs": len(jobs)}
 
-    if args.transport == "stdio":
-        server.run("stdio")
-        return
 
     app = (
         server.sse_app(sse_path="/sse/", message_path="/messages/")

@@ -103,7 +103,7 @@ Next.js 16 App Router 客户端渲染 SPA（多数页面 `'use client'`）：`sr
 
 **tools/**（工具功能）
 - `frontend/src/components/tools/tools-page.tsx` — 生产工具中心：技能/MCP 目录页签、统一技能列表、跨页加载、详情及 MCP 来源连接/刷新/启停/删除；MCP 不再提供「管理工具」或逐工具执行策略，聊天审批统一在对话输入框选择
-- `frontend/src/components/tools/mcp-source-dialog.tsx`、`mcp-form.ts` — MCP Source 创建：普通成员公网 HTTP/SSE，管理员额外支持 stdio/私网
+- `frontend/src/components/tools/mcp-source-dialog.tsx`、`mcp-form.ts` — MCP Source 创建：支持 Streamable HTTP 与 SSE，普通成员限公网地址，管理员额外支持私网地址（已退役 stdio 来源仅保留列表展示、禁用态错误提示与删除）
 - `frontend/src/components/tools/skill-dialog.tsx` — Agent Skill 导入检查、版本与发布
 - `frontend/src/components/tools/builtin-tool-icon.tsx` — 内置工具/Skill 图标映射
 - `frontend/src/components/tools/tool-permissions-dialog.tsx` — 同工作空间成员搜索及 `view/use/none` 授权管理

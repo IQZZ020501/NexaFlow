@@ -8,7 +8,7 @@ from typing import Literal
 
 from app.application.agent_skills.execution import load_authorized_run_skill
 from app.infra.sandbox.client import WorkflowSandboxError, _execution_fields
-from app.ports.execution import build_execution_platform
+from app.ports.execution import ExecutionNotStarted, build_execution_platform
 from app.ports.tools import (
     ToolInvocationContext,
     ToolRuntimeResult,
@@ -130,6 +130,10 @@ async def execute_skill_dependency_install(
     arguments: dict,
     context: ToolInvocationContext,
 ) -> ToolRuntimeResult:
+    if not settings.execution_enabled:
+        raise ExecutionNotStarted(
+            "OpenSandbox is not configured; local execution is disabled."
+        )
     snapshot = await load_authorized_run_skill(
         settings,
         context,

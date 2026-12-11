@@ -249,6 +249,120 @@ async def check():
     else:
         raise AssertionError("Command ran without a Run")
 
+    # Dependency restoration and Skill access revocation errors surface cleanly
+    # as confirmed tool failures instead of uncaught exceptions.
+    from fastapi import HTTPException
+
+    from app.application.agent_skills import dependencies, scripts
+    from app.infra.sandbox.client import WorkflowSandboxError
+    from app.ports.execution import ExecutionScope, execution_scope
+
+    with patch.object(
+        shell,
+        "execute_shell",
+        AsyncMock(side_effect=WorkflowSandboxError("Pinned Skill dependency environment could not be reproduced.")),
+    ):
+        dep_fail = await BuiltinToolAdapter(config).invoke(snapshot, {}, context)
+    assert not dep_fail.ok and dep_fail.outcome == "confirmed"
+    assert dep_fail.error_code == "shell_failed"
+    assert "could not be reproduced" in (dep_fail.error_message or "")
+
+    for module, fn_name, builtin_name, code in (
+        (shell, "execute_shell", "shell", "shell_failed"),
+        (scripts, "execute_skill_script", "skill_script", "skill_script_failed"),
+        (
+            dependencies,
+            "execute_skill_dependency_install",
+            "skill_dependency_install",
+            "skill_dependency_install_failed",
+        ),
+    ):
+        with patch.object(
+            module,
+            fn_name,
+            AsyncMock(
+                side_effect=HTTPException(409, "Skill execution access is no longer valid.")
+            ),
+        ):
+            revoked = await BuiltinToolAdapter(config).invoke(
+                SimpleNamespace(execution_spec={"builtin": builtin_name}), {}, context
+            )
+        assert not revoked.ok and revoked.outcome == "confirmed", (builtin_name, revoked)
+        assert revoked.error_code == code
+        assert revoked.error_message == "Skill execution access is no longer valid."
+
+    # Repeated dependency install plans deduplicate to latest order/hash.
+    from app.domain.tools.catalog.service import build_skill_dependency_installer_tool
+
+    installer_tool, _, _ = build_skill_dependency_installer_tool("workspace")
+    invocations = [
+        # list_tool_invocations returns newest-first
+        SimpleNamespace(
+            tool_id=installer_tool.id,
+            status="succeeded",
+            arguments={
+                "version_id": "v1",
+                "manager": "python",
+                "packages": ["alpha==1.0.0"],
+            },
+            result_data={"environment_hash": "2" * 64},
+        ),
+        SimpleNamespace(
+            tool_id=installer_tool.id,
+            status="succeeded",
+            arguments={
+                "version_id": "v1",
+                "manager": "python",
+                "packages": ["beta==1.0.0"],
+            },
+            result_data={"environment_hash": "2" * 64},
+        ),
+        SimpleNamespace(
+            tool_id=installer_tool.id,
+            status="succeeded",
+            arguments={
+                "version_id": "v1",
+                "manager": "python",
+                "packages": ["alpha==1.0.0"],
+            },
+            result_data={"environment_hash": "1" * 64},
+        ),
+    ]
+    with patch.object(
+        scripts.tool_repository,
+        "list_tool_invocations",
+        AsyncMock(return_value=invocations),
+    ):
+        deduped = await scripts.installed_dependency_plans(
+            SimpleNamespace(), "workspace", "run-1", "v1"
+        )
+    assert [(plan.packages, digest) for plan, digest in deduped] == [
+        (("beta==1.0.0",), "2" * 64),
+        (("alpha==1.0.0",), "2" * 64),
+    ], deduped
+
+    # ExecutionOutcomeUnknown during dependency replay converts to ExecutionNotStarted
+    # and clears unconfirmed so bash/skill_script is not marked uncertain before start.
+    exec_scope = ExecutionScope("workspace", "call-1", "run-1")
+    exec_scope.attempt.unconfirmed = True
+    token = execution_scope.set(exec_scope)
+    try:
+        failing_platform = SimpleNamespace(
+            execute=AsyncMock(side_effect=ExecutionOutcomeUnknown("lost during pip")),
+            close_session=AsyncMock(),
+        )
+        try:
+            await scripts.restore_skill_dependencies(
+                skill, deduped[:1], context, failing_platform
+            )
+        except ExecutionNotStarted as exc:
+            assert "restoration failed before execution" in str(exc)
+            assert exec_scope.attempt.unconfirmed is False
+        else:
+            raise AssertionError("Dependency replay unknown outcome was not downgraded")
+    finally:
+        execution_scope.reset(token)
+
 
 async def check_html_export_for_chat_sources():
     content = b"<!doctype html><html><body>Preview</body></html>"

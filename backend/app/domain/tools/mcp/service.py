@@ -52,12 +52,6 @@ from app.infra.db.repositories.workspaces import (
 from app.infra.runtime.validation import normalize_name
 from app.infra.security.keyring import application_secret_key
 from app.infra.security.secrets import decrypt_secret, encrypt_secret, secret_hint
-from app.infra.tools.mcp_stdio import (
-    McpStdioConfig,
-    McpStdioConfigError,
-    parse_mcp_stdio_config,
-    serialize_mcp_stdio_config,
-)
 from app.ports.mcp import (
     McpClientError,
     McpConnection,
@@ -156,7 +150,6 @@ def mcp_server_to_response(
         transport=server.transport,
         auth_mode=getattr(server, "auth_mode", "bearer"),
         url=server.url,
-        stdio_command=server.stdio_command,
         tools=tools,
         status=server.status,
         has_bearer_token=server.bearer_token_ciphertext is not None,
@@ -176,20 +169,6 @@ def bearer_token(server: McpServer, settings: Settings) -> str | None:
     )
 
 
-def stdio_config(server: McpServer, settings: Settings) -> McpStdioConfig | None:
-    if server.stdio_config_ciphertext is None:
-        return None
-    try:
-        return parse_mcp_stdio_config(
-            decrypt_secret(
-                server.stdio_config_ciphertext,
-                application_secret_key(settings),
-            )
-        )
-    except McpStdioConfigError as exc:
-        raise McpClientError("Stored MCP stdio configuration is invalid.") from exc
-
-
 def mcp_server_connection(
     server: McpServer,
     settings: Settings,
@@ -197,6 +176,10 @@ def mcp_server_connection(
     oauth_token: str | None = None,
     refresh_token: Callable[[str], Awaitable[str]] | None = None,
 ) -> McpConnection:
+    if server.transport not in {"streamable_http", "sse"}:
+        raise McpClientError(
+            "MCP stdio transport is no longer supported.", request_sent=False
+        )
     if getattr(server, "auth_mode", "bearer") == "oauth" and not oauth_token:
         raise McpClientError(
             "MCP OAuth requires an authenticated connection.", request_sent=False
@@ -208,7 +191,6 @@ def mcp_server_connection(
         bearer_token=oauth_token
         if getattr(server, "auth_mode", "bearer") == "oauth"
         else bearer_token(server, settings),
-        stdio_config=stdio_config(server, settings),
         network_policy=cast(
             Literal["public_only", "deployment"],
             server.network_policy,
@@ -321,26 +303,17 @@ async def create_mcp_server(
     settings: Settings,
     workspace_role: str | None = None,
 ) -> McpServerResponse:
-    is_admin = _is_workspace_admin(actor, workspace_role)
-    if payload.transport == "stdio" and not is_admin:
+    if payload.transport not in {"streamable_http", "sse"}:
         raise HTTPException(
-            status.HTTP_403_FORBIDDEN,
-            "Workspace admin required for MCP stdio sources.",
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "MCP stdio transport is no longer supported.",
         )
+    is_admin = _is_workspace_admin(actor, workspace_role)
     try:
         token = payload.bearer_token.strip() if payload.bearer_token else None
-        url = (
-            normalize_mcp_url(
-                payload.url or "",
-                preserve_trailing_slash=payload.transport == "sse",
-            )
-            if payload.transport != "stdio"
-            else None
-        )
-        direct_stdio_config = (
-            parse_mcp_stdio_config(payload.stdio_config.model_dump())
-            if payload.transport == "stdio" and payload.stdio_config
-            else None
+        url = normalize_mcp_url(
+            payload.url or "",
+            preserve_trailing_slash=payload.transport == "sse",
         )
         server = McpServer(
             workspace_id=workspace_id,
@@ -349,17 +322,6 @@ async def create_mcp_server(
             transport=payload.transport,
             network_policy="deployment" if is_admin else "public_only",
             url=url,
-            stdio_command=(
-                direct_stdio_config.command if direct_stdio_config is not None else None
-            ),
-            stdio_config_ciphertext=(
-                encrypt_secret(
-                    serialize_mcp_stdio_config(direct_stdio_config),
-                    application_secret_key(settings),
-                )
-                if direct_stdio_config is not None
-                else None
-            ),
             tools=[],
             status="active",
             created_by_user_id=actor.id,
@@ -378,7 +340,6 @@ async def create_mcp_server(
                     transport=cast(McpTransport, server.transport),
                     url=server.url,
                     bearer_token=token,
-                    stdio_config=direct_stdio_config,
                     network_policy=cast(
                         Literal["public_only", "deployment"],
                         server.network_policy,
@@ -387,7 +348,7 @@ async def create_mcp_server(
                 settings,
             )
         )
-    except (McpClientError, McpStdioConfigError) as exc:
+    except McpClientError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
     try:
@@ -421,7 +382,6 @@ async def create_mcp_server(
             {
                 "transport": server.transport,
                 "url": server.url,
-                "stdio_command": server.stdio_command,
                 "tool_count": len(server.tools),
             },
             workspace_id=workspace_id,
@@ -445,6 +405,11 @@ async def refresh_mcp_server(
     workspace_role: str | None = None,
 ) -> McpServerResponse:
     source = await _require_mcp_source_manager(db, server, actor, workspace_role)
+    if server.transport not in {"streamable_http", "sse"}:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "MCP stdio transport is no longer supported.",
+        )
     try:
         discovery = await discover_mcp_tools(
             await resolved_mcp_server_connection(server, settings),
@@ -535,6 +500,11 @@ async def set_mcp_server_enabled(
     workspace_role: str | None = None,
 ) -> McpServerResponse:
     source = await _require_mcp_source_manager(db, server, actor, workspace_role)
+    if enabled and server.transport not in {"streamable_http", "sse"}:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "MCP stdio transport is no longer supported.",
+        )
     target_status = "active" if enabled else "disabled"
     source.status = target_status
     server.status = target_status
@@ -601,7 +571,11 @@ async def resolve_mcp_tools(
         server = server_map.get(server_id)
         leaf = (
             await get_mcp_catalog_leaf(db, workspace_id, server_id, tool_name)
-            if server is not None and server.status == "active"
+            if (
+                server is not None
+                and server.status == "active"
+                and server.transport in {"streamable_http", "sse"}
+            )
             else None
         )
         if (
@@ -716,6 +690,11 @@ async def set_mcp_tool_policy(
     workspace_role: str | None = None,
 ) -> McpToolPolicy:
     source = await _require_mcp_source_manager(db, server, actor, workspace_role)
+    if mode != "disabled" and server.transport not in {"streamable_http", "sse"}:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "MCP stdio transport is no longer supported.",
+        )
     leaf = await get_mcp_catalog_leaf(
         db,
         server.workspace_id,
@@ -785,7 +764,11 @@ async def set_mcp_tool_policy(
                 "MCP Tool policy was updated concurrently.",
             )
         policy = saved_policy
-    leaf.tool.status = "disabled" if effective_mode == "disabled" else "active"
+    leaf.tool.status = (
+        "disabled"
+        if effective_mode == "disabled" or server.status != "active"
+        else "active"
+    )
     await tools_repository.save_tool(db, leaf.tool)
     record_audit_log(
         db,

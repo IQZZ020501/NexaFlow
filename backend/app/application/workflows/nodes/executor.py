@@ -622,8 +622,24 @@ async def execute_workflow_node(
             parsed.model_params_setting,
             context.remaining_model_tokens,
         )
+        run_snapshot = getattr(scope.run, "application_snapshot", None)
+        execution_disabled = (
+            isinstance(run_snapshot, dict)
+            and run_snapshot.get("execution_enabled") is False
+        )
+        capability_tools = [
+            item
+            for item in parsed.capability_tools
+            if not (
+                execution_disabled
+                and scope.tool_runtime.get_by_reference(
+                    item.tool_id, item.version_id
+                ).execution_spec.get("builtin")
+                in {"shell", "skill_script", "skill_dependency_install"}
+            )
+        ]
         references = {
-            item.tool_id: item for item in [*parsed.tools, *parsed.capability_tools]
+            item.tool_id: item for item in [*parsed.tools, *capability_tools]
         }
         tools = [
             build_unified_agent_tool(

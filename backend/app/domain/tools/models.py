@@ -503,11 +503,9 @@ class McpServer(Base):
         CheckConstraint(
             "(transport IN ('streamable_http', 'sse') AND url IS NOT NULL "
             "AND stdio_command IS NULL AND stdio_config_ciphertext IS NULL) OR "
-            "(transport = 'stdio' AND url IS NULL "
-            "AND bearer_token_ciphertext IS NULL AND bearer_token_hint IS NULL AND "
-            "((stdio_command IS NOT NULL AND stdio_config_ciphertext IS NOT NULL) OR "
-            "(status = 'disabled' AND stdio_command IS NULL "
-            "AND stdio_config_ciphertext IS NULL)))",
+            "(transport = 'stdio' AND status = 'disabled' AND url IS NULL "
+            "AND bearer_token_ciphertext IS NULL AND bearer_token_hint IS NULL "
+            "AND stdio_command IS NULL AND stdio_config_ciphertext IS NULL)",
             name="ck_mcp_servers_transport_configuration",
         ),
     )

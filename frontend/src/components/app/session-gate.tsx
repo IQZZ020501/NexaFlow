@@ -105,7 +105,7 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
         requireCurrentPassword
         onOpenChange={closePasswordDialog}
         onNotify={notify}
-        onChanged={() => void passwordChanged()}
+        onChanged={passwordChanged}
       />
     </>
   )

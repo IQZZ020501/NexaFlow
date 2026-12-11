@@ -15,6 +15,7 @@ from app.entities.memories import UserMemory
 from app.infra.db.repositories import memories as repository
 from app.infra.db.repositories.agents import repository as runs
 from app.infra.db.session import get_session_factory
+from app.infra.models.output import output_limit
 from app.ports.llm import (
     ModelProviderStatusError,
     build_chat_model,
@@ -80,26 +81,9 @@ async def extract_memories(job_id, settings):
             model = build_chat_model(settings, registered, timeout=35)
             await db.commit()
             params = (registered.meta or {}).get("request_params") or {}
-            output_keys = (
-                "max_tokens",
-                "max_completion_tokens",
-                "max_output_tokens",
-                "num_predict",
+            options = output_limit(
+                registered.provider_type, params, default=4096, ceiling=4096
             )
-            output_key = next(
-                (key for key in output_keys if key in params),
-                "max_output_tokens"
-                if registered.provider_type == "google_genai"
-                else "num_predict"
-                if registered.provider_type == "ollama"
-                else "max_tokens",
-            )
-            configured_limit = params.get(output_key)
-            options = {
-                output_key: min(4096, configured_limit)
-                if type(configured_limit) is int and configured_limit > 0
-                else 4096
-            }
             if registered.provider_type == "deepseek":
                 configured = (
                     (registered.meta or {})

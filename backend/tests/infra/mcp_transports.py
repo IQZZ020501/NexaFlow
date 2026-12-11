@@ -1,4 +1,4 @@
-"""Real HTTP transports and isolated stdio execution-port regression checks."""
+"""Real HTTP transports and unsupported transport rejection regression checks."""
 
 import asyncio
 import socket
@@ -111,10 +111,24 @@ async def assert_remote_transport(transport: str) -> None:
         stop_process(process)
 
 
-async def assert_stdio_transport() -> None:
-    from tests.execution.unit import assert_stdio_dispatch
-
-    await assert_stdio_dispatch()
+async def assert_unsupported_transport_rejected() -> None:
+    runtime_settings = settings()
+    for action in (
+        lambda: discover_mcp_tools(McpConnection(transport="stdio"), runtime_settings),
+        lambda: call_mcp_tool(
+            McpConnection(transport="stdio"),
+            runtime_settings,
+            "echo",
+            {},
+        ),
+    ):
+        try:
+            await action()
+        except McpClientError as exc:
+            assert not exc.request_sent
+            assert "Unsupported MCP transport" in str(exc)
+        else:
+            raise AssertionError("Unsupported stdio transport was accepted")
 
 
 async def assert_run_session_reuse() -> None:
@@ -331,7 +345,7 @@ async def run_suite() -> None:
     await assert_remote_transport("streamable-http")
     await assert_remote_transport("sse")
     await assert_run_session_reuse()
-    await assert_stdio_transport()
+    await assert_unsupported_transport_rejected()
     await assert_execution_cancellation()
     await assert_session_pool_concurrency_and_cleanup()
 

@@ -29,6 +29,7 @@ from app.domain.agents.models import (
     queued_agent_run_status,
 )
 from app.domain.agents.service import ACTIVE_STATUS, get_agent_model
+from app.domain.applications.runtime import runtime_protocol
 from app.domain.tools.execution import sandbox_requirements
 from app.domain.tools.runtime import (
     tool_snapshot_from_payload,
@@ -655,6 +656,18 @@ async def prepare_workflow_run(
             status.HTTP_409_CONFLICT,
             "This workflow conversation already has an active run.",
         )
+    execution_snapshot: dict[str, Any] = {}
+    if settings.execution_enabled:
+        execution_snapshot = {
+            "execution_profile": execution_profile(settings),
+            "sandbox_requirements": await sandbox_requirements(
+                db,
+                [tool_snapshot_payload(item) for item in tool_snapshots],
+                skill_snapshots,
+            ),
+        }
+    else:
+        execution_snapshot = {"execution_enabled": False}
     run = AgentRun(
         workspace_id=workspace_id,
         agent_id=agent.id,
@@ -670,16 +683,12 @@ async def prepare_workflow_run(
         application_snapshot={
             "schema_version": 1,
             "application_type": "workflow",
+            "runtime_protocol": runtime_protocol("workflow"),
             **({"approval_mode": approval_mode} if access_source == "automation" else {}),
             "source": payload.source,
             "graph_hash": graph_hash(parsed),
             "resources": resource_snapshot,
-            "execution_profile": execution_profile(settings),
-            "sandbox_requirements": await sandbox_requirements(
-                db,
-                [tool_snapshot_payload(item) for item in tool_snapshots],
-                skill_snapshots,
-            ),
+            **execution_snapshot,
         },
         tool_snapshots=[tool_snapshot_payload(item) for item in tool_snapshots],
         skill_snapshots=[

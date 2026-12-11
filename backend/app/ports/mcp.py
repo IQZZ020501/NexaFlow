@@ -16,7 +16,6 @@ from app.ports.errors import ExternalServiceError
 
 if TYPE_CHECKING:
     from app.infra.config.settings import Settings
-    from app.infra.tools.mcp_stdio import McpStdioConfig
 
 MAX_MCP_TOOL_PAGES = 32
 MAX_MCP_RESULT_BYTES = 24 * 1024
@@ -42,7 +41,7 @@ class McpServerBusy(McpClientError):
         super().__init__(message, request_sent=False)
 
 
-McpTransport = Literal["streamable_http", "sse", "stdio"]
+McpTransport = Literal["streamable_http", "sse"]
 
 
 @dataclass(frozen=True)
@@ -50,7 +49,6 @@ class McpConnection:
     transport: McpTransport
     url: str | None = None
     bearer_token: str | None = None
-    stdio_config: McpStdioConfig | None = None
     network_policy: Literal["public_only", "deployment"] = "public_only"
     workspace_id: str | None = None
     refresh_token: Callable[[str], Awaitable[str]] | None = None
@@ -98,11 +96,13 @@ def normalize_mcp_url(value: str, *, preserve_trailing_slash: bool = False) -> s
 
     stripped = value.strip()
     url = stripped if preserve_trailing_slash else stripped.rstrip("/")
+    if not url or any(ord(c) < 33 or ord(c) == 127 or c == "\\" for c in url):
+        raise McpClientError("Invalid MCP server URL.", request_sent=False)
     parsed = urlparse(url)
     try:
         _ = parsed.port
     except ValueError as exc:
-        raise McpClientError("Invalid MCP server URL.") from exc
+        raise McpClientError("Invalid MCP server URL.", request_sent=False) from exc
     if (
         parsed.scheme not in {"http", "https"}
         or not parsed.hostname
@@ -111,7 +111,7 @@ def normalize_mcp_url(value: str, *, preserve_trailing_slash: bool = False) -> s
         or parsed.query
         or parsed.fragment
     ):
-        raise McpClientError("Invalid MCP server URL.")
+        raise McpClientError("Invalid MCP server URL.", request_sent=False)
     return url
 
 

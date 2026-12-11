@@ -4,7 +4,6 @@ Container/VM isolation and egress are OpenSandbox's responsibility. This runner
 adds per-program limits and a small result protocol, not a second sandbox broker.
 """
 
-import asyncio
 import base64
 import hashlib
 import importlib.metadata
@@ -48,7 +47,7 @@ BUILTIN_SKILLS = {
     "spreadsheets": "xlsx",
 }
 BUNDLED_SKILLS = frozenset({*BUILTIN_SKILLS, "pptx", "skill-creator"})
-SKILLS_DIR = Path(__file__).parent / "skills"
+SKILLS_DIR = Path(__file__).resolve().parents[1] / "skills"
 PACKAGE_DIR = Path("/tmp/nexaflow-skill")
 SESSION_DIR = Path("/tmp/nexaflow-session")
 
@@ -72,8 +71,7 @@ def limits(seconds, address_space=True, file_size=MAX_FILE):
 def _use_address_space_limit(request):
     shell = request.get("shell")
     return (
-        "mcp" not in request
-        and not str(request.get("script", "")).endswith(".js")
+        not str(request.get("script", "")).endswith(".js")
         and not (isinstance(shell, dict) and shell.get("manager") == "node")
     )
 
@@ -188,58 +186,9 @@ def _replace_dependency_directory(staged, target):
     shutil.rmtree(backup)
 
 
-async def mcp_request(request):
-    from mcp import Client
-    from mcp.client.stdio import StdioServerParameters, stdio_client
-
-    config = request["config"]
-    transport = stdio_client(
-        StdioServerParameters(
-            command=config["command"],
-            args=config.get("args", []),
-            cwd=config.get("cwd"),
-            env={"TZ": "Asia/Shanghai", **config.get("env", {})},
-        )
-    )
-    async with Client(
-        transport, cache=None, read_timeout_seconds=request["timeout"]
-    ) as client:
-        if request["operation"] == "discover":
-            tools = []
-            cursor = None
-            for _ in range(32):
-                page = await client.list_tools(cursor=cursor, cache_mode="reload")
-                tools.extend(page.tools)
-                if len(tools) > 64:
-                    raise ValueError("MCP server exposes too many tools.")
-                cursor = page.next_cursor
-                if cursor is None:
-                    return {
-                        "tools": [
-                            tool.model_dump(
-                                mode="json", by_alias=True, exclude_none=True
-                            )
-                            for tool in tools
-                        ]
-                    }
-            raise ValueError("MCP server returned too many tool pages.")
-        result = await client.call_tool(
-            request["name"], request["arguments"], meta=request.get("meta")
-        )
-        return result.model_dump(mode="json", by_alias=True, exclude_none=True)
-
-
-def child(request):
-    if "mcp" in request:
-        print(json.dumps(asyncio.run(mcp_request(request["mcp"])), ensure_ascii=False))
-    else:
-        exec(
-            compile(request["code"], "<nexaflow-program>", "exec"),
-            {"__name__": "__main__"},
-        )
-
-
 def execute(request):
+    if "mcp" in request:
+        raise ValueError("Sandboxed MCP execution has been removed.")
     if "command" in request or "restore_files" in request or "restore_project_files" in request:
         import importlib.util
         spec = importlib.util.spec_from_file_location("nexaflow_command", Path(__file__).with_name("command.py"))
@@ -253,9 +202,9 @@ def execute(request):
                 raise ValueError("Invalid project file restoration.")
             return module.restore_files(project["files"], project_role=project["role"])
         return module.execute(request["command"], python_binary=sys.executable)
-    max_log = 2 * 1024 * 1024 if "mcp" in request else MAX_LOG
+    max_log = MAX_LOG
     seconds = request.get("limits", {}).get("timeout_ms", 5000) / 1000
-    if not 0.1 <= seconds <= (300 if "mcp" in request else 120):
+    if not 0.1 <= seconds <= 120:
         raise ValueError("Invalid execution timeout.")
     skill = request.get("skill")
     artifact = request.get("artifact")
@@ -435,9 +384,6 @@ def execute(request):
                 str(SKILLS_DIR / skill / "scripts" / "render.py"),
             ]
             stdin = request.get("stdin", "").encode()
-        elif "mcp" in request:
-            command = [sys.executable, "-I", str(Path(__file__).resolve()), "--child"]
-            stdin = json.dumps(request).encode()
         else:
             command = [sys.executable, "-I", "-c", request["code"]]
             stdin = request.get("stdin", "").encode()
@@ -539,9 +485,6 @@ def execute(request):
             )
         elif staged_dependency_dir is not None:
             shutil.rmtree(staged_dependency_dir, ignore_errors=True)
-        if "mcp" in request and response["ok"]:
-            response["mcp"] = json.loads(response["stdout"])
-            response["stdout"] = ""
         if artifact and response["ok"]:
             descriptor = os.open(output, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(descriptor, "rb") as stream:
@@ -568,9 +511,6 @@ def execute(request):
 
 
 def main():
-    if sys.argv[1] == "--child":
-        child(json.loads(sys.stdin.read(MAX_INPUT + 1)))
-        return
     payload = Path(sys.argv[1]).read_bytes()
     try:
         if len(payload) > MAX_INPUT:

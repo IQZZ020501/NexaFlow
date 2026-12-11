@@ -15,6 +15,46 @@
 - Agent 行锁串行化请求查询和写入，数据库唯一约束兜底。重放先于一次性上传解析、配额和派发；已完成 Run 也能重放。
 - 前端为一次提交生成一个键，响应不明的网络错误或 5xx 只自动重试一次，重用原始请求体。取消和确定的 4xx 不重试。缺省不传键的旧客户端仍按原契约创建。
 
+## 运行时与检查点兼容
+
+新 Agent / Workflow Run 在不可变 `application_snapshot.runtime_protocol` 中固定
+`runtime_type`、`runtime_version`、`checkpoint_schema_version`、`tool_protocol_version`。
+当前 Agent 使用 `langgraph`，Workflow 使用 `workflow`，三个协议版本均为 `1`；
+这些是持久协议版本，不随每次应用发布变化，也不覆盖模型和执行镜像各自已有的指纹。
+检查点在现有 JSON 根部携带同一 `runtime_protocol`，原来的消息、计数、能力装载、
+Workflow 引擎与 LLM 节点状态字段保持原样。
+
+执行入口在构建模型和工具前校验快照与检查点。未知类型、未知版本和无效字段明确拒绝，
+不尝试用当前代码解释未来状态。历史无版本 Run 仍通过 v1 解码器恢复，下一次正常保存
+检查点时补齐版本；不重写历史不可变快照。新 Run 尚未开始执行时允许空检查点或排队输入，
+已有执行状态后缺失协议标记则拒绝。重新生成沿用来源快照的协议，恢复不刷新执行预算或 deadline。
+
+## 模型请求重试与追踪
+
+注册 LLM 的异步主调用、Workflow、工具绑定和压缩调用共用供应商请求边界：
+
+- 每次调用最多尝试 3 次，仅重试明确返回的 `429/500/502/503/504/529`。
+- 指数退避带随机抖动，第一次等待 0.5–1 秒，第二次 1–2 秒；有效 `Retry-After`
+  是等待下限。超过 10 秒的供应商冷却直接返回错误，不提前请求。
+- 超时、连接结果不明、鉴权失败和本地额度拒绝不自动重试。流式响应只允许在第一个
+  chunk 前重试；包括推理或工具参数在内的任何 chunk 一经输出，都不重放。
+- 每次实际尝试独立预留和结算，缺少 usage 的失败仍保留不确定预留，按下文显式核实。
+  重试不切换模型，也不重放工具；既有调用超时、Run deadline 和取消继续生效。
+
+启用现有 OTLP 配置后，任务 trace 增加 `agent.run` / `workflow.run`、
+`model.request` 和统一工具的 `tool.execute` Span。每次供应商尝试记录模型、供应商、
+请求身份、尝试序号、耗时、首 chunk 延迟和已报告 Token；Run / Tool 记录所属工作空间
+及执行身份。HTTP → Celery → 共享异步循环沿用 W3C trace context。
+新增 Span 不采集提示词、消息正文、工具参数/结果、凭据或异常正文。
+首 chunk 延迟包含供应商返回的元数据，不等同于首个可见正文 Token 延迟。
+API `/metrics` 的 HTTP 指标保持原来的进程内边界；Worker 调用数据通过 OTLP 上报，
+不会把 API 指标当作跨 Worker 汇总。
+
+`tests.models.unit` 包含供应商故障、流式中断、取消退避和 100 个重叠模拟模型请求的
+回归；`tests.agents.harness` 覆盖兼容检查与工具完成后的故障恢复；`tests.infra.unit`
+覆盖并发 Trace 隔离、Worker 线程到共享事件循环的传播和敏感数据检查。
+这些确定性测试不调用收费模型，不代表已完成 100 用户的端到端容量压测。
+
 ## 工具租约、审批与结果
 
 - 普通调用和 MCP 长任务均核对 invocation 与所属 Run 的 Worker 身份。Run 状态接受共享的 `running` / `running_v2` 集合；普通调用在 adapter 等待期间续租，失去任一归属或收到 Run 租约丢失信号时通知并取消 adapter。结果写回再次核对归属；只有租约过期而未被接管时，已返回的成功结果仍可保存。
@@ -52,7 +92,7 @@ ToolInvocation 的 `resource_wait` 保存 schema version、首次入队、等待
 
 确认命令尚未派发的 Busy 会回退本次 claim 的 attempts，立即交回 Worker；超过等待上限后返回明确的资源等待超时。再次获准时恢复冻结的单次执行窗口，并受整体 Run deadline 限制。已经可能派发的动作保留 uncertain 语义，不能以资源等待为名重做。
 
-新 Agent 和 Workflow Run 冻结 `application_snapshot.sandbox_requirements`：普通任务预留一份；绑定 stdio MCP 的任务预留代码和 MCP 两份，最多一个同时存活的 stdio 宿主。第一次真正需要 guest 时才原子准入，实际环境仍按需创建，纯模型和远程 HTTP 调用不申请 guest。缺少该字段的旧快照按其已有能力推导保守组合需求，不扩展授权。
+启用 OpenSandbox（`settings.execution_enabled`）时，新 Agent 和 Workflow Run 冻结 `application_snapshot.sandbox_requirements` 与 `execution_profile`：统一按需预留单个执行容器槽位。第一次真正需要 guest 时才原子准入，实际环境仍按需创建，纯模型和远程 HTTP/SSE MCP 调用不申请 guest。缺少该字段的旧快照按其已有能力推导单个需求（既有双槽位快照读取时收窄为首项单槽位），不扩展授权；未启用沙箱时新建 Run 不冻结 `sandbox_requirements` / `execution_profile`（Workflow Run 记录 `execution_enabled: false`），已有冻结 Run 在开关切换后仍保留原权限、预算与截止时间。
 
 准入同时检查主机、workspace、外部 consumer 数量，以及可选 CPU/内存预算。未消费的承诺也计入额度。规格由冻结能力集推导，仍是待真实负载校准的保守配置。预热默认关闭；启用时同时扣除空闲池数量和最重规格预算。
 
@@ -61,11 +101,12 @@ Redis 原子队列采用工作空间轮转、同一空间按到达顺序，跳�
 ## 持有者、创建与回收
 
 - Run 租约和命令 holder 只负责执行所有权，不能用它们的短过期时间释放 guest 容量。
-- `execution_sessions` 保存组合预留和 `creation_pending`。受限主机准入在短 PostgreSQL advisory transaction lock 内恢复 Redis 账本、原子预留并持久化创建意图；不在锁内请求 OpenSandbox。
-- 已提交的会话及临时创建预留能在 Redis 状态丢失后重建存活 guest 和未消费的组合预算。无持久会话的短期独立执行也保留数据库创建预留，直到确认销毁或 native TTL。
+- `execution_sessions` 保存单容器预留和 `creation_pending`。受限主机准入在短 PostgreSQL advisory transaction lock 内恢复 Redis 账本、原子预留并持久化创建意图；不在锁内请求 OpenSandbox。
+- 已提交的会话及临时创建预留能在 Redis 状态丢失后重建存活 guest 和未消费的预留。无持久会话的短期独立执行也保留数据库创建预留，直到确认销毁或 native TTL。
 - 创建未返回 guest ID 时，SDK 包装后的错误也不能证明没有环境存活：保留意图和容量，禁止第二次创建，等待对账或 native TTL。同一 Run 的后续执行立即返回明确的未执行失败，让 Agent 继续使用其他工具；不再将这个无法恢复的会话当作资源繁忙、逐次排队等待 300 秒。后台清理将该记录标为 closing 时也遵守此规则，实际容量不足或仍在进行的并发创建继续按原等待策略处理。已知 guest 的销毁成功或明确 404 后才释放占用。
-- 同一组合的成员绑定会话 ID，旧会话清理不能释放新持有者。最后一个持久会话关闭后才撤销组合承诺。取消等待会话撤销队列记录，执行中取消沿用停止命令、关闭 guest 的既有流程。
+- 预留成员绑定会话 ID，旧会话清理不能释放新持有者；持久会话关闭后撤销预留。取消等待会话撤销队列记录，执行中取消沿用停止命令、关闭 guest 的既有流程。
 - 预留保留到 Run deadline + 60 秒的 guest native TTL；异常时可能保守多占容量，但不能因为短租约到期漏算存活环境。
+- 沙箱关闭时跳过会话回收、销毁和执行探测，不阻塞非执行 Run 与后台恢复；控制面已配置但暂不可达时，执行分支快速失败返回 `ExecutionNotStarted`/`ExecutionError`（`outcome="confirmed"`）或按租约失败，维护回收仅记录警告并提前结束（限短请求超时），不阻塞 Beat 循环。
 
 ## 精确引用与原始历史
 
@@ -84,9 +125,10 @@ checkpoint 的 `harness.exact_references`（schema version 1）独立保存文�
 迁移 `202611180002` 增加按工作空间时区划分的月度模型用量和逐请求预留。
 注册 LLM 的每次异步供应商调用（含工具绑定、压缩、Workflow 和子 Run）在发出前
 原子检查 `used_tokens + reserved_tokens`；结算只使用这次供应商报告的用量，
-不重复累加父子 Run 的汇总。无月度限制仍记录用量，但不改变原来的输出参数。
-启用月限额时，预留输入序列化 UTF-8 字节数加 4096 framing 余量，以及请求的输出上限
-（未指定时 4096）；向供应商传递相应输出限制。该准入估算可能高估普通文本输入，
+不重复累加父子 Run 的汇总。无月度限制仍记录用量，输出预算与额度开关独立。
+预留输入序列化 UTF-8 字节数加 4096 framing 余量，以及最终传给供应商的输出上限
+（主调用未指定时 16384，按模型配置、已知模型能力与剩余上下文收窄；辅助调用保留更小预算）。
+单次调用不会放大模型显式配置的上限，具体参数见[模型供应商接入](model-providers.md#单次输出预算)。该准入估算可能高估普通文本输入，
 也不是供应商计费的数学硬上限：特殊输入或供应商计数超出估算时仍记录实际用量，
 后续请求被阻止。Embedding、reranker、VISION 和生图不在本次 LLM 月度账本内，
 不能把它当成覆盖所有外部 API 的金额预算。

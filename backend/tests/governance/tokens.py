@@ -154,7 +154,7 @@ async def check(url):
             ))
             assert len(alerts.all()) == 1
             governance = await db.get(WorkspaceGovernance, workspace)
-            governance.monthly_token_limit = 20000
+            governance.monthly_token_limit = 100000
             await db.commit()
 
         registered = SimpleNamespace(
@@ -167,7 +167,7 @@ async def check(url):
         model = metering.MeteredChatModel(provider, registered)
         with patch.object(metering, "get_session_factory", return_value=factory):
             await model.ainvoke([HumanMessage(content="hello")])
-            assert provider.parameters["max_tokens"] == 4096
+            assert provider.parameters["max_completion_tokens"] == 16384
             chunks = [
                 chunk
                 async for chunk in model.bind(max_tokens=10).astream(
@@ -228,7 +228,7 @@ async def check(url):
                 await db.commit()
             provider.missing_usage = False
             await model.ainvoke([HumanMessage(content="unlimited")])
-            assert "max_tokens" not in provider.parameters
+            assert provider.parameters["max_completion_tokens"] == 16384
             provider.partial_usage = True
             await model.ainvoke([HumanMessage(content="incomplete usage")])
             async with factory() as db:

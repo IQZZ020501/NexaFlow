@@ -58,7 +58,7 @@ export function ChangePasswordDialog({
   requireCurrentPassword?: boolean
   onOpenChange?: (open: boolean) => void
   onNotify: (kind: AppNotification["kind"], message: string) => void
-  onChanged: () => void
+  onChanged: () => void | Promise<void>
 }) {
   const { t } = useLanguage()
   const [form, setForm] = React.useState<ChangePasswordForm>({
@@ -115,7 +115,7 @@ export function ChangePasswordDialog({
         requireCurrentPassword ? form.currentPassword : undefined
       )
       resetForm()
-      onChanged()
+      await onChanged()
     } catch (error) {
       onNotify("error", getErrorMessage(error, t))
     } finally {

@@ -2,7 +2,7 @@
 
 ## 职责
 
-技术基础设施：配置加载、异步数据库会话与仓库层（ORM↔实体映射 + 按特性划分的 repositories 数据访问层）、原始 SQL 脚本、Alembic 数据库迁移链、安全（密码/JWT、密钥加解密与部署密钥持久化、Redis 限流）、日志体系（`log_error`/`log_event` 与内外部错误分类）、Celery 应用与任务分发、对象存储、执行平面客户端、运行时工具、Agent 实时流、MCP stdio 处理、SMTP 发送与引导数据播种。
+技术基础设施：配置加载、异步数据库会话与仓库层（ORM↔实体映射 + 按特性划分的 repositories 数据访问层）、原始 SQL 脚本、Alembic 数据库迁移链、安全（密码/JWT、密钥加解密与部署密钥持久化、Redis 限流）、日志体系（`log_error`/`log_event` 与内外部错误分类）、Celery 应用与任务分发、对象存储、执行平面客户端、运行时工具、Agent 实时流、SMTP 发送与引导数据播种。
 
 分层约定：业务领域代码通过 `app/ports/` 的稳定契约访问外部能力；本模块提供配置、会话、存储等基础设施与跨层工具。仓储按既有规则导入领域 ORM 和状态常量，负责 ORM↔实体映射；应用流程编排留在 `application/`。
 
@@ -36,7 +36,7 @@
 
 ### app/infra/queue/
 
-- `backend/app/infra/queue/celery.py` — Celery 应用工厂：broker、序列化、ack 策略、任务失败全局错误钩子（走 `app.infra.observability.errors.log_error`）、重任务后 GC（线程池中跳过，避免暂停共享事件循环上的其他 Run）。任务模块以 `include` 注册：`app.tasks.<feature>.jobs`（knowledge/agents/tools/email/storage/maintenance），任务实现在 `app/tasks/<feature>/jobs.py`，worker 辅助逻辑在 `app/tasks/runtime.py`（每进程一个共享任务事件循环，默认线程池上限 64）；另有 `beat_schedule`（30s/60s 维护恢复，均指向 `app.maintenance.run`）、按平台选择 pool 的 `worker_pool_for_platform`、`NexaFlowTask` 任务基类与 `publish_task` 按名投递辅助。Worker 启动命令由 `backend/scripts/worker.py` 按 `--role` 生成：`all`（默认）为 `python -m celery -A app.infra.queue.celery:celery_app worker --beat --queues=celery,agents-legacy,agents-v2 --loglevel=info --pool <threads|solo|prefork> --pidfile <tmp>`，`background` 只消费 `celery` 并内嵌 Beat，`agents` 只消费 `agents-legacy,agents-v2`、不带 Beat、使用 `--pool threads --concurrency=12`（默认取 PostgreSQL Worker 池的连接容量，`-c`/`--concurrency` 可覆盖）；未设置 `OPENSANDBOX_API_KEY` 时直接报错退出，pidfile 路径由仓库路径、broker 端点与角色指纹生成。
+- `backend/app/infra/queue/celery.py` — Celery 应用工厂：broker、序列化、ack 策略、任务失败全局错误钩子（走 `app.infra.observability.errors.log_error`）、重任务后 GC（线程池中跳过，避免暂停共享事件循环上的其他 Run）。任务模块以 `include` 注册：`app.tasks.<feature>.jobs`（knowledge/agents/tools/email/storage/maintenance），任务实现在 `app/tasks/<feature>/jobs.py`，worker 辅助逻辑在 `app/tasks/runtime.py`（每进程一个共享任务事件循环，默认线程池上限 64）；另有 `beat_schedule`（30s/60s 维护恢复，均指向 `app.maintenance.run`）、按平台选择 pool 的 `worker_pool_for_platform`、`NexaFlowTask` 任务基类与 `publish_task` 按名投递辅助。Worker 启动命令由 `backend/scripts/worker.py` 按 `--role` 生成：`all`（默认）为 `python -m celery -A app.infra.queue.celery:celery_app worker --beat --queues=celery,agents-legacy,agents-v2 --loglevel=info --pool <threads|solo|prefork> --pidfile <tmp>`，`background` 只消费 `celery` 并内嵌 Beat，`agents` 只消费 `agents-legacy,agents-v2`、不带 Beat、使用 `--pool threads --concurrency=12`（默认取 PostgreSQL Worker 池的连接容量，`-c`/`--concurrency` 可覆盖）；沙箱为可选配置，未设置 `OPENSANDBOX_API_KEY` 或未启用 `OPENSANDBOX_URL` 时 Worker 仍可正常启动，仅在执行路径触发时按契约失败关闭，pidfile 路径由仓库路径、broker 端点与角色指纹生成。
 
 ### app/infra/security/
 
@@ -78,10 +78,6 @@
 
 - `backend/app/infra/agents/live_stream.py` — Agent 答案/推理增量（`answer_delta`/`answer_reset`/`reasoning_delta`/`tool_input_delta`）的有界 Redis Stream（`AgentLiveStreamPublisher`/`AgentLiveStreamReader`）；提供短期补发游标并在 Redis 故障时安全降级。
 
-### app/infra/tools/
-
-- `backend/app/infra/tools/mcp_stdio.py` — MCP stdio 配置（command/args/cwd/env/egress_domains）解析、加密序列化和输入边界；路径属于执行镜像，不查询或执行业务宿主文件。
-
 ### app/infra/email/
 
 - `backend/app/infra/email/smtp.py` — 纯 stdlib SMTP 异步传输（系统管理功能使用）：`SmtpConfigurationError` 与继承 `ExternalServiceError` 的 `SmtpDeliveryError`，支持 TLS/认证。
@@ -103,7 +99,7 @@
 - `backend/tests/infra/infra_unit_coverage.py` — 基础设施覆盖聚合
 - `backend/tests/infra/logger.py` — 全局日志器与错误分类（internal/external）单元测试
 - `backend/tests/infra/architecture.py` — 分层依赖守卫：AST 扫描 `backend/app` 的跨层 import 规则与 `entities`/`ports` 纯净性
-- `backend/tests/infra/mcp_transports.py` — 本地 HTTP/SSE Server 与 mock execution port 回归：Bearer、DNS/代理边界、stdio 配置传递和取消；真实 stdio 进程在执行镜像自检中验证
+- `backend/tests/infra/mcp_transports.py` — 本地 HTTP/SSE Server 传输回归：Bearer、不支持传输拒绝、Run 会话复用与取消
 - `backend/tests/smoke/test_main.py` — 应用冒烟测试：/health、bootstrap 管理员登录、auth/me、404 路由
 
 按特性套件运行（点号路径，`python -m tests.<feature>.<file>`）：`python -m tests.infra.unit`、`python -m tests.infra.infra_unit_coverage`、`python -m tests.infra.logger`、`python -m tests.infra.mcp_transports`、`python -m tests.infra.architecture`、`python -m tests.smoke.test_main`。

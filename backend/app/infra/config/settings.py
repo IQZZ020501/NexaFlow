@@ -150,6 +150,17 @@ class Settings:
     environment: str = "development"
     log_level: str = "INFO"
 
+    @property
+    def execution_enabled(self) -> bool:
+        """Whether an OpenSandbox execution plane is configured."""
+        if self.opensandbox_hosts:
+            return bool(self.opensandbox_image.strip())
+        return bool(
+            self.opensandbox_url.strip()
+            and self.opensandbox_api_key.strip()
+            and self.opensandbox_image.strip()
+        )
+
     @classmethod
     def from_env(cls, require_bootstrap: bool = True) -> "Settings":
         load_env_file()
@@ -410,24 +421,29 @@ class Settings:
 
         from app.infra.execution.network import validate_egress_domain
 
-        endpoint = urlparse(self.opensandbox_url)
-        try:
-            endpoint_port = endpoint.port
-        except ValueError as exc:
-            raise RuntimeError("OPENSANDBOX_URL contains an invalid port.") from exc
-        if (
-            endpoint.scheme not in {"http", "https"}
-            or not endpoint.hostname
-            or endpoint.username
-            or endpoint.password
-            or endpoint.query
-            or endpoint.fragment
-            or endpoint.path not in {"", "/"}
-            or endpoint_port == 0
+        if self.opensandbox_url or (
+            self.opensandbox_api_key and not self.opensandbox_hosts
         ):
-            raise RuntimeError(
-                "OPENSANDBOX_URL must be a trusted HTTP(S) control-plane origin."
-            )
+            endpoint = urlparse(self.opensandbox_url)
+            try:
+                endpoint_port = endpoint.port
+            except ValueError as exc:
+                raise RuntimeError("OPENSANDBOX_URL contains an invalid port.") from exc
+            if (
+                endpoint.scheme not in {"http", "https"}
+                or not endpoint.hostname
+                or endpoint.username
+                or endpoint.password
+                or endpoint.query
+                or endpoint.fragment
+                or endpoint.path not in {"", "/"}
+                or endpoint_port == 0
+            ):
+                raise RuntimeError(
+                    "OPENSANDBOX_URL must be a trusted HTTP(S) control-plane origin."
+                )
+        else:
+            endpoint = urlparse("")
         if self.environment == "production" and self.opensandbox_api_key and not re.fullmatch(
             r"[^\s]+@sha256:[a-f0-9]{64}", self.opensandbox_image
         ):

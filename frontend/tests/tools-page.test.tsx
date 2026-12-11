@@ -86,7 +86,6 @@ function source(overrides: Partial<ToolSourceDetail> = {}): ToolSourceDetail {
     transport: "streamable_http",
     status: "active",
     url: "https://tools.example.com/mcp",
-    stdio_command: null,
     has_bearer_token: false,
     bearer_token_hint: null,
     last_error: null,
@@ -861,7 +860,7 @@ describe("ToolsPage", () => {
     ).toBeNull()
   })
 
-  test("lets members add public MCP sources but disables stdio and private URLs", async () => {
+  test("lets members add public MCP sources without stdio or private URLs", async () => {
     renderPage(<ToolsPage />)
     await screen.findByText("还没有工具")
     const addTrigger = screen.getByRole("button", { name: "添加工具" })
@@ -870,10 +869,7 @@ describe("ToolsPage", () => {
     fireEvent.click(await screen.findByText("MCP Server"))
 
     await screen.findByRole("heading", { name: "添加 MCP Server" })
-    const stdio = screen.getByRole("radio", {
-      name: /stdio/,
-    }) as HTMLButtonElement
-    expect(stdio.disabled).toBe(true)
+    expect(screen.queryByRole("radio", { name: /stdio/i })).toBeNull()
     expect(
       screen.getByText("普通成员只能连接公网 HTTP 或 SSE 地址。")
     ).toBeTruthy()
@@ -885,7 +881,7 @@ describe("ToolsPage", () => {
       target: { value: "http://127.0.0.1:9000/mcp" },
     })
     expect(
-      screen.getByText("仅空间管理员可使用 stdio 或私网地址。")
+      screen.getByText("仅空间管理员可使用私网地址。")
     ).toBeTruthy()
     expect(
       (
@@ -1061,7 +1057,7 @@ describe("ToolsPage", () => {
     expect(screen.queryByRole("dialog")).toBeNull()
   })
 
-  test("renders SSE and stdio sources with connection details and errors", async () => {
+  test("renders SSE and retired stdio sources with disabled actions and errors", async () => {
     const sseSource = source({
       id: "source-sse",
       name: "SSE tools",
@@ -1072,9 +1068,9 @@ describe("ToolsPage", () => {
       id: "source-stdio",
       name: "Local stdio",
       transport: "stdio",
+      status: "disabled",
       url: null,
-      stdio_command: "npx mcp-server",
-      last_error: "连接超时",
+      last_error: "MCP stdio transport has been removed.",
     })
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input)
@@ -1090,9 +1086,26 @@ describe("ToolsPage", () => {
     expect(within(sseCard).getByText("SSE")).toBeTruthy()
     const stdioCard = sourceGroup("Local stdio")
     expect(within(stdioCard).getByText("stdio")).toBeTruthy()
-    expect(screen.queryByText(/npx mcp-server/)).toBeNull()
+    expect(within(stdioCard).getByText("来源已禁用")).toBeTruthy()
     expect(screen.queryByText("https://tools.example.com/sse")).toBeNull()
-    expect(within(stdioCard).getByText("连接超时")).toBeTruthy()
+    expect(
+      within(stdioCard).getByText(
+        "本地 stdio MCP 已移除，请改用远程 HTTP 或 SSE MCP"
+      )
+    ).toBeTruthy()
+
+    const manageStdio = within(stdioCard).getByRole("button", {
+      name: "管理来源 Local stdio",
+    })
+    fireEvent.pointerDown(manageStdio)
+    fireEvent.click(manageStdio)
+    expect(
+      await screen.findByRole("menuitem", { name: "删除来源" })
+    ).toBeTruthy()
+    for (const label of ["刷新工具", "启用", "OAuth 连接", "长任务契约"]) {
+      expect(screen.queryByRole("menuitem", { name: label })).toBeNull()
+    }
+    fireEvent.keyDown(document, { key: "Escape" })
   })
 
   test("shows a no-match state when search filters everything out", async () => {

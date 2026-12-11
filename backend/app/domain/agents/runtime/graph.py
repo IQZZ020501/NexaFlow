@@ -476,6 +476,7 @@ def tool_message(tool_call: PendingToolCall, result: AgentToolResult) -> ToolMes
     return ToolMessage(
         content=result.content,
         tool_call_id=tool_call["id"],
+        status="error" if result.is_error else "success",
     )
 
 
@@ -508,6 +509,8 @@ async def agent_node(
     if runtime.context.session is not None:
         try:
             state = await runtime.context.session.prepare_turn(state, on_compaction=record_compaction)
+        except TimeoutError as exc:
+            raise AgentRunnerError("Agent model response timed out.") from exc
         except ValueError as exc:
             raise AgentRunnerError(str(exc)) from exc
 

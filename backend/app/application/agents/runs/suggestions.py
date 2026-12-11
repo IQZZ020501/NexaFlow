@@ -6,6 +6,7 @@ import logging
 from typing import Any
 
 from app.domain.agents.runtime.usage import empty_usage, usage_from_message
+from app.infra.models.output import output_limit
 from app.infra.observability.logger import log_event
 from app.ports.llm import ChatProvider, normalize_finish_reason
 
@@ -52,30 +53,12 @@ async def generate_suggested_questions(
     if not answer.strip() or timeout_seconds <= 0:
         return [], empty_usage()
     request_params = request_params if isinstance(request_params, dict) else {}
-    output_keys = (
-        "max_tokens",
-        "max_completion_tokens",
-        "max_output_tokens",
-        "num_predict",
-    )
-    output_key = next(
-        (key for key in output_keys if key in request_params),
-        "max_output_tokens"
-        if provider_type == "google_genai"
-        else "num_predict"
-        if provider_type == "ollama"
-        else "max_tokens",
-    )
-    configured_limit = request_params.get(output_key)
     # DeepSeek V4 thinks by default; these short suggestions need no reasoning.
     # Other providers may include reasoning in their output token limit.
     output_budget = 512 if provider_type == "deepseek" else 4096
-    output_limit = (
-        min(output_budget, configured_limit)
-        if type(configured_limit) is int and configured_limit > 0
-        else output_budget
+    options: dict[str, Any] = output_limit(
+        provider_type, request_params, default=output_budget, ceiling=output_budget
     )
-    options: dict[str, Any] = {output_key: output_limit}
     if provider_type == "deepseek":
         extra_body = request_params.get("extra_body")
         options["extra_body"] = {

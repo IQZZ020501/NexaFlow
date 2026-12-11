@@ -3,7 +3,6 @@
 import base64
 import json
 import os
-import tempfile
 from pathlib import Path
 
 try:
@@ -98,43 +97,6 @@ def check_execution():
             pass
         else:
             assert not result["ok"], "Unsafe artifact accepted"
-    # The configured image contains Python and Node; no host installations.
-    with tempfile.TemporaryDirectory() as temporary:
-        server = Path(temporary) / "server.py"
-        server.write_text(
-            "from mcp.server.mcpserver import MCPServer\ns = MCPServer('check', log_level='ERROR')\n"
-            "@s.tool()\ndef echo(value: str) -> dict:\n return {'value': value}\ns.run('stdio')\n"
-        )
-        config = {
-            "command": str(Path(os.sys.executable)),
-            "args": [str(server)],
-            "env": {},
-        }
-        discovered = execute(
-            {
-                "mcp": {"operation": "discover", "config": config, "timeout": 5},
-                "limits": {"timeout_ms": 5000},
-            }
-        )
-        assert discovered["ok"], discovered
-        assert discovered["mcp"]["tools"][0]["name"] == "echo"
-        called = execute(
-            {
-                "mcp": {
-                    "operation": "call",
-                    "config": config,
-                    "timeout": 5,
-                    "name": "echo",
-                    "arguments": {"value": "isolated"},
-                },
-                "limits": {"timeout_ms": 5000},
-            }
-        )
-        assert called["ok"], called
-        payload = called["mcp"].get("structuredContent")
-        if payload is None:
-            payload = json.loads(called["mcp"]["content"][0]["text"])
-        assert payload == {"value": "isolated"}, called
 
 
 def main():

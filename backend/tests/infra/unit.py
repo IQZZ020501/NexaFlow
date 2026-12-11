@@ -339,7 +339,37 @@ def test_recover_unified_agent_runs_passes_settings() -> None:
     assert seen == [runtime_settings]
 
 
+def test_worker_starts_without_sandbox_credentials() -> None:
+    import os
+    from unittest.mock import AsyncMock, patch
+
+    from tests.support import settings as test_settings
+
+    worker = _load_worker_script()
+    disabled = test_settings()
+    disabled = type(disabled)(
+        **{
+            **disabled.__dict__,
+            "opensandbox_url": "",
+            "opensandbox_api_key": "",
+            "opensandbox_hosts": (),
+        }
+    )
+    with (
+        patch.dict(os.environ, {"OPENSANDBOX_API_KEY": "", "OPENSANDBOX_HOSTS": ""}),
+        patch.object(worker.sys, "argv", ["worker.py", "--role=background"]),
+        patch.object(worker.Settings, "from_env", return_value=disabled),
+        patch.object(worker, "resolve_deployment_keys", AsyncMock(return_value={})),
+        patch.object(worker.os, "execv") as execv_mock,
+    ):
+        worker.main()
+    execv_mock.assert_called_once()
+
+
 def main() -> None:
+    from tests.infra.telemetry import test_execution_traces
+
+    test_execution_traces()
     test_coverage_runner_times_out_suites()
     test_celery_worker_pool_is_fork_safe_without_prefork()
     test_worker_command_consumes_all_application_queues()
@@ -352,6 +382,7 @@ def main() -> None:
     test_worker_execution_profile_matches_test_client()
     test_windows_event_loop_policy_is_selector_based()
     test_recover_unified_agent_runs_passes_settings()
+    test_worker_starts_without_sandbox_credentials()
     print("INFRA_UNIT_OK")
 
 

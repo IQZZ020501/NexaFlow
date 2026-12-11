@@ -50,7 +50,7 @@ async def check(runtime):
             tool_snapshots=[{"execution_spec": {"builtin": "shell"}}],
             application_snapshot={
                 "execution_profile": execution_profile(runtime),
-                "sandbox_requirements": {"schema_version": 1, "profiles": ["standard"], "max_stdio_hosts": 0},
+                "sandbox_requirements": {"schema_version": 1, "profiles": ["standard"]},
             },
         )
         second = replace(first, id="second", root_run_id="second", created_at=utc_now())

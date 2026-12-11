@@ -10,7 +10,7 @@ RESOURCES = {
 def request_profile(request):
     if request.get("shell") or request.get("skill") or request.get("artifact"):
         return "heavy"
-    if request.get("command") or request.get("script") or request.get("mcp"):
+    if request.get("command") or request.get("script"):
         return "standard"
     return "small"
 

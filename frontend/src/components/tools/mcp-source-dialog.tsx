@@ -8,15 +8,12 @@ import {
   NetworkIcon,
   RadioTowerIcon,
   SearchIcon,
-  TerminalIcon,
 } from "lucide-react"
 
 import {
   buildMcpServerCreatePayload,
   EMPTY_MCP_FORM,
   isPrivateMcpUrl,
-  parseStdioConfig,
-  STDIO_CONFIG_EXAMPLE,
   type McpForm,
 } from "@/components/tools/mcp-form"
 import { Badge } from "@/components/ui/badge"
@@ -45,9 +42,6 @@ import {
 } from "@/lib/api/tools"
 import { getErrorMessage } from "@/lib/errors"
 import { EMPTY_MCP_OAUTH, McpOAuthFields } from "@/components/tools/mcp-oauth"
-
-const TEXTAREA_CLASS =
-  "min-h-24 w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
 
 /**
  * Provides a dialog for configuring and submitting an MCP server connection.
@@ -100,22 +94,14 @@ export function McpConnectionDialog({
       description: t("兼容旧版远程 Server"),
       icon: RadioTowerIcon,
     },
-    {
-      value: "stdio",
-      label: t("stdio"),
-      description: t("运行本地 stdio Server"),
-      icon: TerminalIcon,
-    },
   ]
-  const privateUrlBlocked =
-    !canUsePrivileged && form.transport !== "stdio" && isPrivateMcpUrl(form.url)
+  const privateUrlBlocked = !canUsePrivileged && isPrivateMcpUrl(form.url)
 
   function setOpen(nextOpen: boolean) {
     if (!isSaving) onOpenChange(nextOpen)
   }
 
   function selectTransport(transport: McpTransport) {
-    if (transport === "stdio" && !canUsePrivileged) return
     setForm((current) => ({
       ...EMPTY_MCP_FORM,
       name: current.name,
@@ -173,43 +159,33 @@ export function McpConnectionDialog({
               <div
                 role="radiogroup"
                 aria-label={t("连接方式")}
-                className="grid grid-cols-3 gap-1 rounded-md border bg-muted/30 p-1"
+                className="grid grid-cols-2 gap-1 rounded-md border bg-muted/30 p-1"
               >
-                {transportOptions.map((option) => {
-                  const disabled = option.value === "stdio" && !canUsePrivileged
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      role="radio"
-                      aria-checked={form.transport === option.value}
-                      aria-disabled={disabled}
-                      disabled={disabled}
-                      title={
-                        disabled
-                          ? t("仅空间管理员可使用 stdio 或私网地址。")
-                          : undefined
-                      }
-                      className={`flex min-h-20 min-w-0 flex-col items-center justify-center gap-1 rounded-sm px-2 py-2 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45 ${
-                        form.transport === option.value
-                          ? "bg-background text-foreground shadow-sm"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
-                      onClick={() => selectTransport(option.value)}
-                    >
-                      <option.icon
-                        className="size-4 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span className="w-full text-xs font-medium break-words">
-                        {option.label}
-                      </span>
-                      <span className="hidden w-full text-[10px] leading-4 sm:block">
-                        {option.description}
-                      </span>
-                    </button>
-                  )
-                })}
+                {transportOptions.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={form.transport === option.value}
+                    className={`flex min-h-20 min-w-0 flex-col items-center justify-center gap-1 rounded-sm px-2 py-2 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                      form.transport === option.value
+                        ? "bg-background text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                    onClick={() => selectTransport(option.value)}
+                  >
+                    <option.icon
+                      className="size-4 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span className="w-full text-xs font-medium break-words">
+                      {option.label}
+                    </span>
+                    <span className="hidden w-full text-[10px] leading-4 sm:block">
+                      {option.description}
+                    </span>
+                  </button>
+                ))}
               </div>
               {!canUsePrivileged ? (
                 <FieldDescription>
@@ -228,7 +204,6 @@ export function McpConnectionDialog({
                     transport: "streamable_http",
                     url: "https://mcp.tavily.com/mcp",
                     bearerToken: "",
-                    stdioConfig: "",
                   })
                 }
               >
@@ -269,123 +244,92 @@ export function McpConnectionDialog({
               />
             </Field>
 
-            {form.transport === "stdio" ? (
+            <>
               <Field>
-                <FieldLabel htmlFor="tool-source-mcp-stdio">
-                  {t("stdio 配置（JSON）")}
+                <FieldLabel htmlFor="tool-source-mcp-url">
+                  {t("MCP 地址")}
                 </FieldLabel>
-                <textarea
-                  id="tool-source-mcp-stdio"
-                  value={form.stdioConfig}
+                <Input
+                  id="tool-source-mcp-url"
+                  type="url"
+                  value={form.url}
                   onChange={(event) =>
                     setForm((current) => ({
                       ...current,
-                      stdioConfig: event.target.value,
+                      url: event.target.value,
                     }))
                   }
-                  className={`${TEXTAREA_CLASS} font-mono`}
-                  placeholder={STDIO_CONFIG_EXAMPLE}
-                  maxLength={65_536}
-                  rows={9}
-                  autoComplete="off"
-                  spellCheck={false}
+                  placeholder={
+                    form.transport === "sse"
+                      ? "https://mcp.example.com/sse"
+                      : "https://mcp.example.com/mcp"
+                  }
+                  maxLength={2000}
                   required
                 />
                 <FieldDescription>
-                  {form.stdioConfig.trim() &&
-                  parseStdioConfig(form.stdioConfig) === null
-                    ? t("请输入有效的 stdio JSON 配置。")
-                    : t("stdio 配置会加密保存，之后不会返回明文。")}
+                  {privateUrlBlocked
+                    ? t("仅空间管理员可使用私网地址。")
+                    : t(
+                        "支持 HTTP 和 HTTPS；内网地址需由部署管理员启用，HTTP 不加密。"
+                      )}
                 </FieldDescription>
               </Field>
-            ) : (
-              <>
+              <Field>
+                <FieldLabel htmlFor="tool-source-mcp-auth">
+                  {t("认证方式")}
+                </FieldLabel>
+                <select
+                  id="tool-source-mcp-auth"
+                  className="h-9 rounded-md border bg-background px-3 text-sm"
+                  value={form.oauth ? "oauth" : "bearer"}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      bearerToken: "",
+                      oauth:
+                        event.target.value === "oauth"
+                          ? EMPTY_MCP_OAUTH
+                          : undefined,
+                    }))
+                  }
+                >
+                  <option value="bearer">{t("Bearer Token（可选）")}</option>
+                  <option value="oauth">{t("OAuth 连接")}</option>
+                </select>
+              </Field>
+              {form.oauth ? (
+                <McpOAuthFields
+                  value={form.oauth}
+                  onChange={(oauth) =>
+                    setForm((current) => ({ ...current, oauth }))
+                  }
+                  disabled={isSaving}
+                />
+              ) : (
                 <Field>
-                  <FieldLabel htmlFor="tool-source-mcp-url">
-                    {t("MCP 地址")}
+                  <FieldLabel htmlFor="tool-source-mcp-token">
+                    {t("Bearer Token（可选）")}
                   </FieldLabel>
                   <Input
-                    id="tool-source-mcp-url"
-                    type="url"
-                    value={form.url}
+                    id="tool-source-mcp-token"
+                    type="password"
+                    value={form.bearerToken}
                     onChange={(event) =>
                       setForm((current) => ({
                         ...current,
-                        url: event.target.value,
+                        bearerToken: event.target.value,
                       }))
                     }
-                    placeholder={
-                      form.transport === "sse"
-                        ? "https://mcp.example.com/sse"
-                        : "https://mcp.example.com/mcp"
-                    }
-                    maxLength={2000}
-                    required
+                    autoComplete="new-password"
+                    maxLength={8000}
                   />
                   <FieldDescription>
-                    {privateUrlBlocked
-                      ? t("仅空间管理员可使用 stdio 或私网地址。")
-                      : t(
-                          "支持 HTTP 和 HTTPS；内网地址需由部署管理员启用，HTTP 不加密。"
-                        )}
+                    {t("Token 会加密保存，之后不会返回明文。")}
                   </FieldDescription>
                 </Field>
-                <Field>
-                  <FieldLabel htmlFor="tool-source-mcp-auth">
-                    {t("认证方式")}
-                  </FieldLabel>
-                  <select
-                    id="tool-source-mcp-auth"
-                    className="h-9 rounded-md border bg-background px-3 text-sm"
-                    value={form.oauth ? "oauth" : "bearer"}
-                    onChange={(event) =>
-                      setForm((current) => ({
-                        ...current,
-                        bearerToken: "",
-                        oauth:
-                          event.target.value === "oauth"
-                            ? EMPTY_MCP_OAUTH
-                            : undefined,
-                      }))
-                    }
-                  >
-                    <option value="bearer">{t("Bearer Token（可选）")}</option>
-                    <option value="oauth">{t("OAuth 连接")}</option>
-                  </select>
-                </Field>
-                {form.oauth ? (
-                  <McpOAuthFields
-                    value={form.oauth}
-                    onChange={(oauth) =>
-                      setForm((current) => ({ ...current, oauth }))
-                    }
-                    disabled={isSaving}
-                  />
-                ) : (
-                  <Field>
-                    <FieldLabel htmlFor="tool-source-mcp-token">
-                      {t("Bearer Token（可选）")}
-                    </FieldLabel>
-                    <Input
-                      id="tool-source-mcp-token"
-                      type="password"
-                      value={form.bearerToken}
-                      onChange={(event) =>
-                        setForm((current) => ({
-                          ...current,
-                          bearerToken: event.target.value,
-                        }))
-                      }
-                      autoComplete="new-password"
-                      maxLength={8000}
-                    />
-                    <FieldDescription>
-                      {t("Token 会加密保存，之后不会返回明文。")}
-                    </FieldDescription>
-                  </Field>
-                )}
-              </>
-            )}
+              )}
+            </>
           </FieldGroup>
           <DialogFooter className="pt-5 max-sm:sticky max-sm:bottom-0 max-sm:-mx-6 max-sm:-mb-6 max-sm:flex-row max-sm:flex-wrap max-sm:justify-end max-sm:border-t max-sm:bg-background max-sm:px-6 max-sm:py-4">
             <Button

@@ -1,6 +1,5 @@
 """Job protocol regression tests. VM, cgroup and egress checks run separately."""
 
-import asyncio
 import base64
 import json
 import sys
@@ -8,16 +7,10 @@ import tempfile
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
-from . import job, mcp_bridge
-from .artifact_tests import ArtifactQualityTests  # noqa: F401
-from .command_tests import CommandTests  # noqa: F401
-from .documents_tests import DocumentInspectionTests  # noqa: F401
-from .pptx_tests import PptxAuthoringTests  # noqa: F401
-from .self_check import check_execution
-from .skill_guide_tests import SkillGuideTests  # noqa: F401
+from ..runtime import job
+from ..runtime.self_check import check_execution
 
 
 class JobTests(unittest.TestCase):
@@ -35,41 +28,6 @@ class JobTests(unittest.TestCase):
 
     def test_runtime_behaviors_and_fixed_renderers(self):
         check_execution()
-
-    def test_mcp_health_checks_modern_child_and_propagates_timeout(self):
-        tool_client = SimpleNamespace(list_tools=AsyncMock(), call_tool=AsyncMock())
-
-        async def verify():
-            tool_client.list_tools.reset_mock()
-            tool_client.call_tool.reset_mock()
-            with (
-                patch.object(mcp_bridge, "Client") as client,
-                patch.object(mcp_bridge, "Server") as server,
-                patch.object(mcp_bridge.uvicorn, "Server") as uvicorn_server,
-            ):
-                client.return_value.__aenter__.return_value = tool_client
-                uvicorn_server.return_value.serve = AsyncMock()
-                await mcp_bridge.serve({
-                    "config": {"command": "fixture"},
-                    "token": "local-fixture-token-for-mcp-bridge",
-                    "timeout_seconds": 4.5,
-                })
-                self.assertEqual(client.call_args.kwargs["read_timeout_seconds"], 4.5)
-                route = server.return_value.streamable_http_app.call_args.kwargs[
-                    "custom_starlette_routes"
-                ][0]
-                self.assertEqual((await route.endpoint(None)).status_code, 200)
-                tool_client.list_tools.assert_awaited_once_with(cache_mode="reload")
-                tool_client.list_tools.side_effect = RuntimeError("child exited")
-                self.assertEqual((await route.endpoint(None)).status_code, 503)
-
-                call_tool = server.call_args.kwargs["on_call_tool"]
-                await call_tool(None, SimpleNamespace(name="echo", arguments={}, meta=None))
-                tool_client.call_tool.assert_awaited_once_with(
-                    "echo", {}, meta=None, read_timeout_seconds=4.5
-                )
-
-        asyncio.run(verify())
 
     def test_nonzero_exit_and_large_stdin(self):
         failed = job.execute({"code": "raise ValueError('program failed')"})
@@ -221,7 +179,6 @@ class JobTests(unittest.TestCase):
         )
         self.assertFalse(job._use_address_space_limit({"script": "main.js"}))
         self.assertTrue(job._use_address_space_limit({"skill": "pptx"}))
-        self.assertFalse(job._use_address_space_limit({"mcp": {}}))
         with patch.object(job.resource, "setrlimit") as apply_limit:
             self.real_limits(0.2)
             calls = {call.args[0]: call.args[1] for call in apply_limit.call_args_list}
@@ -284,60 +241,9 @@ class JobTests(unittest.TestCase):
                     self.assertFalse(result["ok"])
                     self.assertLessEqual(len(result["error"]), 1000)
 
-    def test_mcp_pagination_and_typed_call(self):
-        async def cases():
-            tool = SimpleNamespace(model_dump=lambda **kwargs: {"name": "echo"})
-            fake = AsyncMock()
-            fake.__aenter__.return_value = fake
-            fake.list_tools.side_effect = [
-                SimpleNamespace(tools=[tool], next_cursor="page-2"),
-                SimpleNamespace(tools=[tool], next_cursor=None),
-            ]
-            request = {
-                "operation": "discover",
-                "config": {"command": "server"},
-                "timeout": 300,
-            }
-            with (
-                patch("mcp.Client", return_value=fake),
-                patch("mcp.client.stdio.stdio_client") as transport,
-            ):
-                result = await job.mcp_request(request)
-                self.assertEqual(transport.call_args.args[0].env["TZ"], "Asia/Shanghai")
-                self.assertEqual(len(result["tools"]), 2)
-                fake.list_tools.assert_any_await(cursor="page-2", cache_mode="reload")
-                fake.list_tools.side_effect = None
-                fake.list_tools.return_value = SimpleNamespace(
-                    tools=[tool], next_cursor="repeat"
-                )
-                with self.assertRaisesRegex(ValueError, "pages"):
-                    await job.mcp_request(request)
-                fake.list_tools.return_value = SimpleNamespace(
-                    tools=[tool] * 65, next_cursor=None
-                )
-                with self.assertRaisesRegex(ValueError, "too many tools"):
-                    await job.mcp_request(request)
-                payload = {
-                    "content": [{"type": "text", "text": "ok"}],
-                    "structuredContent": {"x": 1},
-                    "_meta": {"trace": "t"},
-                }
-                fake.call_tool.return_value = SimpleNamespace(
-                    model_dump=lambda **kwargs: payload
-                )
-                result = await job.mcp_request(
-                    {
-                        **request,
-                        "operation": "call",
-                        "name": "echo",
-                        "arguments": {},
-                        "meta": {"key": "k"},
-                    }
-                )
-                self.assertEqual(result, payload)
-                fake.call_tool.assert_awaited_once_with("echo", {}, meta={"key": "k"})
-
-        asyncio.run(cases())
+    def test_mcp_requests_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Sandboxed MCP execution has been removed"):
+            job.execute({"mcp": {"operation": "discover"}})
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 import * as React from "react"
 import { ChevronRightIcon, FileTextIcon } from "lucide-react"
 import { Popover as PopoverPrimitive } from "radix-ui"
-import type { Components } from "react-markdown"
+import type { Components, ExtraProps } from "react-markdown"
 
 import { AgentArtifactPreviews } from "@/components/agents/artifacts/agent-artifact-previews"
 import { AgentContextCard } from "@/components/agents/agent-context-card"
@@ -270,6 +270,32 @@ export function AgentSourceReferences({
   )
 }
 
+const AgentAnswerLinkContext = React.createContext<{
+  sourceByRef: Map<string, AgentRunSource>
+  t: TFunction
+  customAnchor: Components["a"]
+} | null>(null)
+
+function AgentAnswerLink(
+  props: React.ComponentPropsWithoutRef<"a"> & ExtraProps
+) {
+  const context = React.useContext(AgentAnswerLinkContext)
+  if (!context) return <MarkdownLink {...props} />
+  const sourceRef = sourceRefFromHref(props.href)
+  if (!sourceRef) {
+    if (isSourceHref(props.href)) return null
+    return context.customAnchor ? (
+      React.createElement(context.customAnchor, props)
+    ) : (
+      <MarkdownLink {...props} />
+    )
+  }
+  const source = context.sourceByRef.get(sourceRef)
+  return source ? (
+    <AgentSourceReference source={source} t={context.t} inline />
+  ) : null
+}
+
 export const AgentAnswer = React.memo(function AgentAnswer({
   content,
   events = [],
@@ -343,32 +369,24 @@ export const AgentAnswer = React.memo(function AgentAnswer({
   const components = React.useMemo<Components>(
     () => ({
       ...customComponents,
-      a(props) {
-        const sourceRef = sourceRefFromHref(props.href)
-        if (!sourceRef) {
-          if (isSourceHref(props.href)) return null
-          const customAnchor = customComponents?.a
-          if (customAnchor) {
-            return React.createElement(customAnchor, props)
-          }
-          return <MarkdownLink {...props} />
-        }
-        const source = sourceByRef.get(sourceRef)
-        return source ? (
-          <AgentSourceReference source={source} t={t} inline />
-        ) : null
-      },
+      a: AgentAnswerLink,
     }),
-    [customComponents, sourceByRef, t]
+    [customComponents]
+  )
+  const linkContext = React.useMemo(
+    () => ({ sourceByRef, t, customAnchor: customComponents?.a }),
+    [sourceByRef, t, customComponents?.a]
   )
 
   return (
     <>
-      <MarkdownContent
-        content={deduplicatedContent}
-        className={className}
-        components={components}
-      />
+      <AgentAnswerLinkContext.Provider value={linkContext}>
+        <MarkdownContent
+          content={deduplicatedContent}
+          className={className}
+          components={components}
+        />
+      </AgentAnswerLinkContext.Provider>
       <AgentArtifactPreviews events={events} />
       {hasInlineSource && !hasUnresolvedSource ? null : (
         <AgentSourceReferences

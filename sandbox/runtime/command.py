@@ -431,7 +431,7 @@ def stop_stale():
             continue
         try:
             arguments = (directory / "cmdline").read_bytes().split(b"\x00")
-            if b"/opt/nexaflow/job.py" in arguments or b"/opt/nexaflow/mcp_bridge.py" in arguments:
+            if b"/opt/nexaflow/job.py" in arguments:
                 os.kill(int(directory.name), signal.SIGKILL)
         except (FileNotFoundError, ProcessLookupError, PermissionError):
             pass

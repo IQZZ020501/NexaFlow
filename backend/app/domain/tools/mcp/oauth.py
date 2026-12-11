@@ -51,7 +51,7 @@ def _private(configuration, settings):
 
 
 async def configure(db, server, payload, settings):
-    if server.transport == "stdio":
+    if server.transport not in {"streamable_http", "sse"}:
         raise HTTPException(422, "OAuth requires an HTTP MCP transport.")
     existing = await repository.get_connection(db, server.id, lock=True)
     if existing and existing.status != "disconnected":
@@ -335,11 +335,12 @@ async def access_token(server, settings, *, rejected_token=None):
                     )
             else:
                 credentials = _secrets(current, settings)
-                if credentials["access_token"] != rejected_token and (
+                current_token = credentials.get("access_token")
+                if current_token and current_token != rejected_token and (
                     current.access_expires_at is None
                     or _utc(current.access_expires_at) > utc_now() + timedelta(seconds=30)
                 ):
-                    return credentials["access_token"]
+                    return current_token
                 if not credentials.get("refresh_token"):
                     current.status = "reauthorization_required"
                     await repository.save_connection(db, current)

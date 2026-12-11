@@ -94,7 +94,6 @@ def _source_response(
         transport=server.transport,
         status=source.status,
         url=server.url,
-        stdio_command=server.stdio_command,
         has_bearer_token=server.has_bearer_token,
         bearer_token_hint=server.bearer_token_hint,
         last_error=server.last_error,

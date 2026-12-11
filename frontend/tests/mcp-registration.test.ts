@@ -12,7 +12,6 @@ function form(overrides: Partial<McpForm> = {}): McpForm {
     transport: "streamable_http",
     url: "https://mcp.example.com/mcp",
     bearerToken: "secret",
-    stdioConfig: "",
     ...overrides,
   }
 }
@@ -42,57 +41,9 @@ describe("MCP registration payloads", () => {
     })
   })
 
-  test("stdio sends the configuration entered in the form", () => {
-    expect(
-      buildMcpServerCreatePayload(
-        form({
-          transport: "stdio",
-          url: "https://ignored.example.com",
-          bearerToken: "ignored-secret",
-          stdioConfig: JSON.stringify({
-            command: "/usr/local/bin/node",
-            args: ["server.js", "--stdio"],
-            cwd: "/srv/mcp",
-            env: { API_KEY: "secret=value", EMPTY: "" },
-            transport: "stdio",
-          }),
-        })
-      )
-    ).toEqual({
-      name: "Release tools",
-      transport: "stdio",
-      stdio_config: {
-        command: "/usr/local/bin/node",
-        args: ["server.js", "--stdio"],
-        cwd: "/srv/mcp",
-        env: { API_KEY: "secret=value", EMPTY: "" },
-      },
-    })
-  })
-
-  test("rejects incomplete transport-specific fields", () => {
+  test("rejects incomplete fields", () => {
+    expect(buildMcpServerCreatePayload(form({ name: "   " }))).toBeNull()
     expect(buildMcpServerCreatePayload(form({ url: "" }))).toBeNull()
-    expect(
-      buildMcpServerCreatePayload(form({ transport: "stdio", stdioConfig: "" }))
-    ).toBeNull()
-    expect(
-      buildMcpServerCreatePayload(
-        form({
-          transport: "stdio",
-          stdioConfig: "not-json",
-        })
-      )
-    ).toBeNull()
-    expect(
-      buildMcpServerCreatePayload(
-        form({
-          transport: "stdio",
-          stdioConfig: JSON.stringify({
-            command: "/usr/bin/python3",
-            env: { INVALID: 1 },
-          }),
-        })
-      )
-    ).toBeNull()
+    expect(buildMcpServerCreatePayload(form({ transport: "sse", url: "   " }))).toBeNull()
   })
 })

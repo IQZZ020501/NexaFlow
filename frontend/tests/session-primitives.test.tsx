@@ -8,8 +8,10 @@
  * refresh / me / workspaces / teams all go through the stubbed fetch.
  */
 import { beforeEach, describe, expect, mock, test } from "bun:test"
+import { act } from "@testing-library/react"
 import { useLayoutEffect, type WheelEventHandler as ReactWheelEventHandler } from "react"
 
+import { SessionGate } from "@/components/app/session-gate"
 import { TopLoadingBar, TopProgress } from "@/components/app/top-progress"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
 import { useNotification } from "@/contexts/notification-context"
@@ -564,6 +566,72 @@ describe("SessionProvider", () => {
     await waitFor(() => expect(screen.getByTestId("ws").textContent).toBe("ws-1"))
     expect(screen.getByTestId("notif").textContent).toBe("success:密码已修改")
   })
+
+  test.each([true, false])(
+    "keeps the password dialog pending until rotated credentials arrive (initial=%s)",
+    async (initialPassword) => {
+      let changed = false
+      let refreshCalls = 0
+      const renewal = Promise.withResolvers<Response>()
+      handler = (url, init) => {
+        if (url.endsWith("/api/v1/auth/refresh")) {
+          refreshCalls++
+          return refreshCalls === 1
+            ? jsonResponse({ ...refreshPayload, must_change_password: initialPassword })
+            : renewal.promise
+        }
+        if (url.endsWith("/api/v1/auth/change-password")) {
+          changed = true
+          return new Response(null, { status: 204 })
+        }
+        if (changed && new Headers(init?.headers).get("Authorization") === "Bearer fresh-token") {
+          return jsonResponse({ detail: "Invalid token." }, 401)
+        }
+        if (url.endsWith("/api/v1/auth/me")) {
+          return jsonResponse({
+            ...memberMe,
+            user: { ...user, must_change_password: initialPassword && !changed },
+          })
+        }
+        if (url.endsWith("/api/v1/workspaces")) return jsonResponse([ws1, ws2])
+        if (url.includes("/teams")) return jsonResponse([team1])
+        return jsonResponse(null, 404)
+      }
+      const view = render(
+        <LanguageProvider defaultLanguage="zh-Hans">
+          <SessionProvider>
+            <SessionProbe />
+            <SessionGate>{null}</SessionGate>
+          </SessionProvider>
+        </LanguageProvider>
+      )
+      try {
+        await waitFor(() => expect(screen.getByTestId("loading").textContent).toBe("false"))
+        if (!initialPassword) fireEvent.click(screen.getByText("open-pw"))
+        fireEvent.change(screen.getByLabelText("当前密码"), { target: { value: "OldPassword1" } })
+        fireEvent.change(screen.getByLabelText("新密码"), { target: { value: "NewPassword1" } })
+        fireEvent.change(screen.getByLabelText("确认密码"), { target: { value: "NewPassword1" } })
+        fireEvent.submit(screen.getByRole("button", { name: "保存" }).closest("form")!)
+
+        await waitFor(() => expect(refreshCalls).toBe(2))
+        expect(screen.queryByRole("dialog")).not.toBeNull()
+        const pending = screen.getByRole("button", { name: "保存中" }) as HTMLButtonElement
+        expect(pending.disabled).toBe(true)
+        expect(screen.getByTestId("notif").textContent).toBe("none")
+
+        await act(async () => {
+          renewal.resolve(jsonResponse({ ...refreshPayload, access_token: "changed-token" }))
+        })
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        expect(probeSession.getToken()).toBe("changed-token")
+        expect(screen.getByTestId("notif").textContent).toBe("success:密码已修改")
+        expect(refreshCalls).toBe(2)
+      } finally {
+        renewal.resolve(jsonResponse({ ...refreshPayload, access_token: "changed-token" }))
+        view.unmount()
+      }
+    }
+  )
 
   test("selectWorkspace switches, validates, and reloads teams", async () => {
     const calls = restoreHandler()

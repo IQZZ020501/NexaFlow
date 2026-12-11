@@ -1236,8 +1236,8 @@ export const en = {
   查看: "View",
   使用: "Use",
   没有可授权的成员: "No members available for permission grants",
-  "仅空间管理员可使用 stdio 或私网地址。":
-    "Only workspace admins can use stdio or private network addresses.",
+  "仅空间管理员可使用私网地址。":
+    "Only workspace admins can use private network addresses.",
   "普通成员只能连接公网 HTTP 或 SSE 地址。":
     "Members can connect only to public HTTP or SSE addresses.",
   "配置 Agent 使用的模型、知识库和工具。":
@@ -1756,12 +1756,8 @@ export const en = {
   SSE: "SSE",
   "兼容旧版远程 Server": "Compatible with legacy remote Servers",
   stdio: "stdio",
-  "运行本地 stdio Server": "Run stdio inside OpenSandbox",
-  "stdio 命令：{command}": "stdio command: {command}",
-  "stdio 配置（JSON）": "stdio configuration (JSON)",
-  "请输入有效的 stdio JSON 配置。": "Enter a valid stdio JSON configuration.",
-  "stdio 配置会加密保存，之后不会返回明文。":
-    "Configuration is encrypted and never returned in plaintext. Paths refer to the execution image; egress domains must be deployment-allowlisted.",
+  "本地 stdio MCP 已移除，请改用远程 HTTP 或 SSE MCP":
+    "Local stdio MCP has been removed. Use a remote HTTP or SSE MCP server instead.",
   "例如：业务工具": "Example: Business tools",
   "MCP 地址": "MCP URL",
   "支持 HTTP 和 HTTPS；内网地址需由部署管理员启用，HTTP 不加密。":
@@ -3047,4 +3043,14 @@ export const en = {
   复制账号: "Copy account",
   复制初始密码: "Copy initial password",
   "我已保存，关闭": "I've saved it, close",
+  "代码执行沙箱未启用，当前环境不支持命令或脚本执行":
+    "Code execution sandbox is not enabled in this environment.",
+  "代码执行沙箱暂时不可用，请稍后重试":
+    "Code execution sandbox is temporarily unavailable. Please retry later.",
+  "代码执行等待超时，尚未开始执行，请稍后重试":
+    "Execution timed out before dispatch. Please retry.",
+  "执行环境配置已变更，请重新发起任务":
+    "Execution environment configuration changed. Please start a new run.",
+  "上次沙箱创建结果未确认，本次运行暂不可执行代码，可继续使用其他工具":
+    "Previous sandbox creation could not be confirmed. Code execution is unavailable for this run; continue with other tools.",
 } satisfies Record<TranslationKey, string>

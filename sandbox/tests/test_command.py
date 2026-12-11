@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-from . import artifact_check, command
+from ..runtime import artifact_check, command
 
 
 class CommandTests(unittest.TestCase):
