@@ -543,6 +543,8 @@ class AgentRunState(Base):
             postgresql_where=column("status").in_(AGENT_RUN_ACTIVE_STATUSES),
             sqlite_where=column("status").in_(AGENT_RUN_ACTIVE_STATUSES),
         ),
+        Index("ix_run_admission_wait", "status", "next_attempt_at", "queued_at"),
+        Index("ix_run_admission_fairness", "workspace_id", "admitted_at"),
         Index(
             "ix_agent_run_states_active_lease",
             "status",
@@ -578,6 +580,11 @@ class AgentRunState(Base):
     execution_deadline_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
     )
+    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    queue_deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    admitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    wait_reason: Mapped[str | None] = mapped_column(String(24))
     redispatched_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

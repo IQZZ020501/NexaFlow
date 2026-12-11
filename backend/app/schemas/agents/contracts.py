@@ -296,6 +296,12 @@ class AgentRunSourceResponse(BaseModel):
     content: str
 
 
+class RunWaitingResponse(BaseModel):
+    reason: Literal["worker", "run_capacity", "model_capacity", "model_rate_limit"]
+    since: AppDateTime | None = None
+    deadline_at: AppDateTime | None = None
+
+
 class AgentRunResponse(BaseModel):
     id: str
     workspace_id: str
@@ -312,6 +318,7 @@ class AgentRunResponse(BaseModel):
     model_id: str
     model_name: str
     status: str
+    waiting: RunWaitingResponse | None = Field(default=None, exclude_if=lambda value: value is None)
     plan: list[AgentPlanStepResponse] = Field(default_factory=list, deprecated=True)
     events: list[AgentRunEventResponse]
     result: str
@@ -453,6 +460,7 @@ class ExternalAgentRunResponse(BaseModel):
     attachments: list[AgentRunAttachmentResponse] = Field(default_factory=list)
     approval_mode: AgentApprovalMode = "always_ask"
     status: str
+    waiting: RunWaitingResponse | None = Field(default=None, exclude_if=lambda value: value is None)
     result: str
     suggested_questions: list[str] = Field(
         default_factory=list, max_length=3, exclude_if=lambda value: not value

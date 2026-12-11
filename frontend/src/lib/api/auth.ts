@@ -95,9 +95,9 @@ export function confirmPasswordReset(token: string, newPassword: string) {
 }
 
 /**
- * Authenticates a user with their username and password.
+ * Authenticates a user with their username or email and password.
  *
- * @param username - The user's username
+ * @param username - The user's username or email address
  * @param password - The user's password
  * @returns The access token, token type, expiration, and password-change requirement
  */

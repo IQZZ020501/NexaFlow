@@ -5,7 +5,9 @@ from app.schemas.time import AppDateTime
 
 
 class LoginRequest(BaseModel):
-    username: str = Field(min_length=1, max_length=80)
+    username: str = Field(
+        min_length=1, max_length=255, description="Username or email address."
+    )
     password: str = Field(min_length=1, max_length=255)
 
 

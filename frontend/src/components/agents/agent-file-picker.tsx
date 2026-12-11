@@ -1,7 +1,7 @@
 "use client"
 
 import { useRef, useState } from "react"
-import { FileUpIcon, FolderUpIcon, PlusIcon } from "lucide-react"
+import { FolderOpenIcon, PaperclipIcon, PlusIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -78,14 +78,33 @@ export function AgentFilePicker({
             {label}
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" side="top" sideOffset={6}>
-          <DropdownMenuItem onSelect={() => select(fileInput.current)}>
-            <FileUpIcon />
-            {t("上传文件或 ZIP")}
+        <DropdownMenuContent
+          align="start"
+          side="top"
+          sideOffset={6}
+          className="w-44 min-w-44 rounded-xl p-1.5"
+        >
+          <DropdownMenuItem
+            className="gap-2.5 rounded-lg px-2.5 py-2 text-xs font-normal"
+            onSelect={() => select(fileInput.current)}
+          >
+            <PaperclipIcon
+              aria-hidden="true"
+              className="size-3.5"
+              strokeWidth={1.75}
+            />
+            {t("选择文件")}
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => select(folderInput.current)}>
-            <FolderUpIcon />
-            {t("上传文件夹")}
+          <DropdownMenuItem
+            className="gap-2.5 rounded-lg px-2.5 py-2 text-xs font-normal"
+            onSelect={() => select(folderInput.current)}
+          >
+            <FolderOpenIcon
+              aria-hidden="true"
+              className="size-3.5"
+              strokeWidth={1.75}
+            />
+            {t("选择文件夹")}
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

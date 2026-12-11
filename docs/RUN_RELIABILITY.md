@@ -2,6 +2,45 @@
 
 系统通过以下机制实现持久运行：活动 Run 恢复、创建幂等、文件稳定身份、资源等待与组合准入、独立于摘要的精确引用。继续复用 PostgreSQL Run 四表、统一 ToolInvocation 账本、Celery 与 OpenSandbox，不增加常驻服务。
 
+## 并发准入、有界排队与取消
+
+任务执行额度和模型请求额度分开控制，所有 Worker 通过 PostgreSQL 事务锁核对，扩大 Worker 数量不会绕过全局上限。继续复用 Run 四表；等待时间、截止时间、下次尝试时间和原因保存在 `agent_run_states`，模型占用记录复用 `model_usage_reservations`。Redis 中只有合并唤醒提示，丢失后由 Beat 恢复。
+
+| 策略 | 默认值 | 高级环境覆盖 |
+| --- | --- | --- |
+| 全局运行数 | 12 | `RUN_CONCURRENCY` |
+| 每工作空间运行数 | 4 | `RUN_WORKSPACE_CONCURRENCY` |
+| 每调用方运行数 | 2 | `RUN_CONSUMER_CONCURRENCY` |
+| 全局待完成任务容量 | 1000 | `RUN_QUEUE_SIZE` |
+| 每工作空间待完成任务容量 | 100 | `RUN_WORKSPACE_QUEUE_SIZE` |
+| 每次连续资源等待上限 | 300 秒 | `RUN_QUEUE_WAIT_SECONDS` |
+| 每注册模型请求并发 | 8 | `MODEL_CONCURRENCY` |
+| 全局模型请求并发 | 12 | `MODEL_GLOBAL_CONCURRENCY` |
+
+容量按所有非终态 Run 计算，包括运行、审批、表单和子任务等待，以便恢复或重新排队时仍有预留位置。调用方按工作空间、访问来源和 consumer 身份隔离。模型额度覆盖注册 LLM 的请求，包括工具后续调用、上下文压缩等；Embedding、Reranker、Vision、生图和 Sandbox 仍使用各自的治理机制。
+
+- 创建时容量已满，返回 HTTP 429 和 `Retry-After`，不插入新 Run。自动化和 Workflow Agent 子运行也经过同一容量检查。
+- 普通提交只唤醒调度器；调度器按空闲运行数投递，不把整个持久队列复制到 Celery。工作空间按上次准入时间轮转，空间内按 FIFO 选择当前具备调用方额度且已结束冷却的任务。额度不足的调用方不会阻塞同空间的其他调用方；这是工作空间间的公平调度，不承诺同一空间不同调用方严格轮转。
+- 数据库领取仍原子复核；相同 Run 的重复或迟到消息不能占用第二个运行名额。未领取的投递在租约窗口之后才可重发；模型等待时明确归还本次投递并设置下次尝试时间。
+- 本地模型并发或 RPM/TPM 容量不足时，Agent/Workflow 保存检查点并归还 Worker，持久化 `model_capacity` 或 `model_rate_limit`。等待不消耗执行重试次数，不重置原执行截止时间。Workflow 同批已完成节点保持完成，恢复时仅重试尚未执行的节点。
+- 连续排队超过上限会失败，返回明确的排队超时原因；审批、表单或子任务恢复会初始化新的排队截止时间，并受原执行截止时间约束。
+- 模型完整响应或明确拒绝会释放模型占用；超时、取消或不确定响应保守保留有界占用，避免远端仍在执行时重复占用额度。占用到期与 Token 账务结算独立，未知用量不能自动按零结算。
+- Console 与公开 Agent/Workflow 通过快照和持久 `waiting` 事件展示等待原因。排队或模型等待不清空已输出内容，终态不被迟到等待事件恢复。公开 Workflow 支持重新打开后的观察和取消，API 的 `/runs/{run_id}/cancel` 同样按访问来源、调用方和发布权限校验。
+
+隔离链路压测从 `backend/` 运行，必须显式指定空的、仅供测试的本机 PostgreSQL 与 Redis 数据库；数据库名包含 `test`，脚本拒绝已有表或 Redis 键：
+
+```bash
+uv run python scripts/harness_load.py \
+  --database-url "$NEXAFLOW_LOAD_TEST_DATABASE_URL" \
+  --redis-url "$NEXAFLOW_LOAD_TEST_REDIS_URL" \
+  --requests 100 \
+  --output /tmp/nexaflow-harness-load.json
+```
+
+最近一次隔离结果见 [HARNESS_LOAD_RESULT.json](HARNESS_LOAD_RESULT.json)：100 个混合提交中 98 个完成、1 个排队取消、1 个主动设置为排队超时；四个工作空间均进入首轮准入，运行上限 4、每空间/调用方上限 2、模型上限 2 均未突破。总耗时约 92 秒；这些延迟包含故意阻塞模型及验证 429 的时间，不代表真实业务延迟。
+
+脚本应用迁移，启动隔离 API、两个 Agent Worker、一个调度 Worker 和本地模拟模型。它验证跨四个工作空间的 Agent/Workflow 混合请求、运行与模型占用上限、重复投递、取消、排队超时和 429，并报告 P50/P95/P99。退出时关闭自建进程，保留测试数据便于检查；再次运行使用新的空数据库。这里测量的是排队与执行链路正确性，真实供应商延迟、生产容量和 Sandbox 安全/资源验收需要独立环境测试。
+
 ## Run 恢复与创建
 
 新 Run 使用版本化能力快照和 `agents-v2`。历史快照仍可能由 `agents-legacy` 投递，旧 Tool ledger 的兼容实现集中在 `application/agents/runs/legacy_tool_ledger.py`，继续读写同一 ToolInvocation 表。退役前需要在部署现场按 `agent_run_states.worker_generation` 检查所有非终态 Run，并确认 broker 中没有旧队列的就绪或未确认投递。历史快照里的 `plan` 和 `grounding_*` 仍可读取。

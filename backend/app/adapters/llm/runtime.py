@@ -864,9 +864,10 @@ def build_registered_chat_model(
     *,
     timeout: float | None = None,
 ) -> BaseChatModel:
+    from app.infra.config.admission import admission_limits
     from app.infra.models.metering import MeteredChatModel
 
-    return MeteredChatModel(_build_registered_chat_model(model, settings, "LLM", timeout=timeout), model)
+    return MeteredChatModel(_build_registered_chat_model(model, settings, "LLM", timeout=timeout), model, admission=admission_limits(settings))
 
 
 def build_registered_vision_model(

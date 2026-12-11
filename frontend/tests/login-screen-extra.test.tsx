@@ -36,7 +36,7 @@ afterEach(() => {
 })
 
 function submitCredentials(username: string, password: string) {
-  fireEvent.change(screen.getByLabelText("用户名"), {
+  fireEvent.change(screen.getByLabelText("用户名或邮箱"), {
     target: { value: username },
   })
   fireEvent.change(screen.getByLabelText("密码"), {
@@ -160,45 +160,48 @@ describe("LoginScreen submission", () => {
     expect(requestedUrls).toEqual(["/api/v1/auth/enterprise/connections"])
   })
 
-  test("submits credentials and reports a successful login", async () => {
-    const calls: { url: string; init?: RequestInit }[] = []
-    withFetch((url, init) => {
-      calls.push({ url, init })
-      return jsonResponse({
-        access_token: "token-123",
-        token_type: "bearer",
-        expires_in: 3600,
-        must_change_password: false,
+  test.each(["alice", "ALICE@example.com"])(
+    "submits %s and reports a successful login",
+    async (identifier) => {
+      const calls: { url: string; init?: RequestInit }[] = []
+      withFetch((url, init) => {
+        calls.push({ url, init })
+        return jsonResponse({
+          access_token: "token-123",
+          token_type: "bearer",
+          expires_in: 3600,
+          must_change_password: false,
+        })
       })
-    })
 
-    let loginPayload: [string, boolean, number] | null = null
-    const notifications: string[] = []
-    renderPage(
-      <LoginScreen
-        onLogin={(token, mustChange, expiresIn) => {
-          loginPayload = [token, mustChange, expiresIn]
-        }}
-        onNotify={(kind, message) => {
-          notifications.push(`${kind}:${message}`)
-        }}
-      />
-    )
+      let loginPayload: [string, boolean, number] | null = null
+      const notifications: string[] = []
+      renderPage(
+        <LoginScreen
+          onLogin={(token, mustChange, expiresIn) => {
+            loginPayload = [token, mustChange, expiresIn]
+          }}
+          onNotify={(kind, message) => {
+            notifications.push(`${kind}:${message}`)
+          }}
+        />
+      )
 
-    submitCredentials("alice", "s3cret")
+      submitCredentials(identifier, "s3cret")
 
-    await waitFor(() =>
-      expect(loginPayload).toEqual(["token-123", false, 3600])
-    )
-    expect(calls).toHaveLength(1)
-    expect(calls[0].url).toBe("/api/v1/auth/login")
-    expect(calls[0].init?.method).toBe("POST")
-    expect(JSON.parse(String(calls[0].init?.body))).toEqual({
-      username: "alice",
-      password: "s3cret",
-    })
-    expect(notifications).toEqual([])
-  })
+      await waitFor(() =>
+        expect(loginPayload).toEqual(["token-123", false, 3600])
+      )
+      expect(calls).toHaveLength(1)
+      expect(calls[0].url).toBe("/api/v1/auth/login")
+      expect(calls[0].init?.method).toBe("POST")
+      expect(JSON.parse(String(calls[0].init?.body))).toEqual({
+        username: identifier,
+        password: "s3cret",
+      })
+      expect(notifications).toEqual([])
+    }
+  )
 
   test("forwards the must-change-password requirement", async () => {
     withFetch(() =>
@@ -241,7 +244,7 @@ describe("LoginScreen submission", () => {
     submitCredentials("alice", "wrong")
 
     await waitFor(() =>
-      expect(notifications).toEqual(["error:用户名或密码错误"])
+      expect(notifications).toEqual(["error:账号或密码错误"])
     )
     expect(
       (screen.getByRole("button", { name: "登录" }) as HTMLButtonElement)

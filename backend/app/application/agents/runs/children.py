@@ -226,7 +226,9 @@ async def ensure_workflow_agent_child(
             "max_model_tokens": remaining_model_tokens,
         },
     }
-    return await agent_repository.save_agent_run(db, child)
+    from app.application.runs.admission import persist_queued_run
+
+    return await persist_queued_run(db, child, settings)
 
 
 async def _fail_expired_waiting_parent(

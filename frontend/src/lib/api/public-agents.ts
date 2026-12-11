@@ -1,6 +1,12 @@
+import type { RunWaiting, RunWaitingEvent } from "@/lib/api/agents"
 import { agentUploadForm } from "@/lib/agent-upload"
 import { requestRun } from "@/lib/api/run-request"
-import { fetchApi, listQuery, request, type AccessToken } from "@/lib/api-client"
+import {
+  fetchApi,
+  listQuery,
+  request,
+  type AccessToken,
+} from "@/lib/api-client"
 import { observeNdjsonStream } from "@/lib/api/run-stream"
 import type {
   AgentApprovalMode,
@@ -50,7 +56,8 @@ export type ExternalAgentProgressEvent = {
   live_sequence?: string
   stream_epoch?: string
   id: string
-  type: "analysis" | "knowledge" | "tool" | "answer" | "environment" | "compaction"
+  type:
+    "analysis" | "knowledge" | "tool" | "answer" | "environment" | "compaction"
   status: "running" | "succeeded" | "failed"
   stage:
     | "analyzing"
@@ -83,6 +90,8 @@ export type ExternalAgentRun = {
   session_inputs?: AgentSessionInput[]
   attachments?: AgentRunAttachment[]
   approval_mode?: AgentApprovalMode
+  waiting?: RunWaiting | null
+  waiting_sequence?: number
   status: string
   result: string
   suggested_questions?: string[]
@@ -106,6 +115,7 @@ type PublicAgentStreamCursor = {
 }
 
 export type PublicAgentRunStreamEvent =
+  | RunWaitingEvent
   | (PublicAgentStreamCursor & {
       type: "run" | "recovering"
       run: ExternalAgentRun
@@ -194,7 +204,10 @@ export function getPublicAgentProfile(agentId: string, token: AccessToken) {
  * @param token - The authentication token
  * @returns The agent's conversations
  */
-export function listPublicAgentConversations(agentId: string, token: AccessToken) {
+export function listPublicAgentConversations(
+  agentId: string,
+  token: AccessToken
+) {
   return request<{ items: PublicAgentConversation[] }>(
     publicAgentPath(agentId, "/conversations"),
     { token }
@@ -220,7 +233,10 @@ export function deletePublicAgentConversation(
  * @param token - The authentication token
  * @returns The agent profile and its conversations
  */
-export async function initializePublicAgent(agentId: string, token: AccessToken) {
+export async function initializePublicAgent(
+  agentId: string,
+  token: AccessToken
+) {
   const [profile, conversations] = await Promise.all([
     getPublicAgentProfile(agentId, token),
     listPublicAgentConversations(agentId, token),

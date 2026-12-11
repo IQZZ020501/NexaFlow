@@ -1926,57 +1926,30 @@ def exercise_tasks() -> None:
             ("run-v2-eager", eager_settings, {"generation": "unified"}),
         ]
 
-        # enqueue_agent_run: non-eager settings dispatch to the broker queue
-        non_eager = dataclasses.replace(
-            eager_settings, celery_task_always_eager=False
-        )
-        from unittest.mock import patch
+        # Durable state is the queue; submissions only wake the bounded dispatcher.
+        non_eager = dataclasses.replace(eager_settings, celery_task_always_eager=False)
+        from unittest.mock import AsyncMock, patch
 
         from app.infra.queue.celery import celery_app
 
         queued: list[tuple[str, dict]] = []
-        with patch.object(
-            celery_app,
-            "send_task",
+        hint = AsyncMock()
+        hint.set.side_effect = [True, False]
+        with patch("redis.asyncio.Redis.from_url", return_value=hint), patch.object(
+            celery_app, "send_task",
             side_effect=lambda name, **kwargs: queued.append((name, kwargs)),
         ):
-            asyncio.run(run_dispatch.enqueue_agent_run("run-queued", non_eager))
-            asyncio.run(
-                run_dispatch.enqueue_agent_run(
-                    "run-v2-queued",
-                    non_eager,
-                    generation="unified",
-                )
-            )
-        assert [
-            (
-                name,
-                {
-                    key: value
-                    for key, value in entry.items()
-                    if key in {"args", "queue"}
-                },
-            )
-            for name, entry in queued
-        ] == [
-            (
-                "app.agents.run",
-                {"args": ("run-queued", "legacy"), "queue": "agents-legacy"},
-            ),
-            (
-                "app.agents.run",
-                {"args": ("run-v2-queued", "unified"), "queue": "agents-v2"},
-            ),
-        ]
+            assert asyncio.run(run_dispatch.enqueue_agent_run("run-queued", non_eager))
+            assert asyncio.run(run_dispatch.enqueue_agent_run("run-v2-queued", non_eager, generation="unified"))
+        assert len(queued) == 1 and queued[0][0] == "app.runs.wake"
+        assert queued[0][1]["args"] == () and queued[0][1]["countdown"] == 1
+        assert hint.set.await_count == 2 and hint.aclose.await_count == 2
 
-        # enqueue_agent_run: dispatch failure is logged, not raised
-        def raise_send(*_args, **_kwargs):
-            raise OSError("broker unavailable")
-
-        with patch.object(
-            celery_app, "send_task", side_effect=raise_send
-        ), patch.object(run_dispatch, "log_error") as dispatch_log_error:
-            asyncio.run(run_dispatch.enqueue_agent_run("run-queued", non_eager))
+        # Submission stays durable if the transport fails.
+        with patch.object(run_dispatch, "wake_agent_runs", side_effect=OSError("broker unavailable")), patch.object(
+            run_dispatch, "log_error"
+        ) as dispatch_log_error:
+            assert not asyncio.run(run_dispatch.enqueue_agent_run("run-queued", non_eager))
         assert dispatch_log_error.call_count == 1
     finally:
         agent_tasks.configure_task_worker = original_configure

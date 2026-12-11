@@ -77,17 +77,19 @@ from app.entities.models import RegisteredModel
 from app.entities.runs import AgentRun
 from app.entities.tools import ToolSnapshot
 from app.infra.agents.live_stream import AgentLiveStreamPublisher
+from app.infra.config.admission import admission_limits
 from app.infra.config.settings import Settings
 from app.infra.db.repositories.agents import repository as agent_repository
 from app.infra.db.repositories.identity import users as user_repository
 from app.infra.db.repositories.knowledge import repository as knowledge_repository
 from app.infra.db.repositories.tools import repository as tool_repository
 from app.infra.db.session import database_now, get_session_factory
+from app.infra.models.admission import ModelRunScope, model_run_scope
 from app.infra.observability.errors import classify_error, log_error
 from app.infra.observability.logger import get_logger, log_event
 from app.infra.observability.system_log import record_system_log
 from app.infra.observability.telemetry import execution_span, record_execution_outcome
-from app.ports.llm import build_chat_model
+from app.ports.llm import ModelAdmissionBusy, build_chat_model
 
 logger = get_logger(__name__)
 
@@ -918,6 +920,8 @@ async def _execute_claimed_agent_run(
         if not paused:
             return RUN_BUSY
         return RUN_AWAITING_APPROVAL
+    except ModelAdmissionBusy:
+        raise
     except Exception as exc:
         error = safe_agent_error(exc)
         log_error(
@@ -1102,6 +1106,7 @@ async def _run_durable_agent_run(
             now + timedelta(seconds=settings.agent_executor_lease_seconds),
             generation=generation,
             execution_deadline_at=now + timedelta(seconds=pending.max_runtime_seconds),
+            admission_limits=admission_limits(settings),
         )
         if claimed:
             if generation == "legacy":
@@ -1119,6 +1124,7 @@ async def _run_durable_agent_run(
         )
         return RUN_LEASED if current and current.status == expected_running else RUN_FINISHED
 
+    model_scope_token = model_run_scope.set(ModelRunScope(run_id, worker_task_id))
     lease_lost = asyncio.Event()
     heartbeat = asyncio.create_task(
         maintain_agent_run_lease(
@@ -1144,6 +1150,13 @@ async def _run_durable_agent_run(
                 )
                 span.set_attribute("run.delivery_outcome", outcome)
                 return outcome
+        except ModelAdmissionBusy as exc:
+            from app.infra.db.repositories.runs.admission import wait_for_model
+
+            async with get_session_factory()() as db:
+                await wait_for_model(db, run_id, worker_task_id, exc.reason, exc.retry_after, admission_limits(settings))
+                await db.commit()
+            return "waiting"
         except RunLeaseLost:
             async with get_session_factory()() as db:
                 current = await agent_repository.get_agent_run_poll_state(db, run_id)
@@ -1155,6 +1168,7 @@ async def _run_durable_agent_run(
                 exc,
             )
     finally:
+        model_run_scope.reset(model_scope_token)
         heartbeat.cancel()
         with suppress(asyncio.CancelledError):
             await heartbeat

@@ -1,6 +1,8 @@
 "use client"
 
 import * as React from "react"
+import { RunWaitingNotice } from "./run-waiting-notice"
+import { mergeRunWaiting } from "@/lib/run-waiting"
 import { createUuid } from "@/lib/uuid"
 import { useAutoFollowScroll } from "@/lib/use-auto-follow-scroll"
 import { PublicChatHistory as ConversationHistory } from "@/components/agents/public-chat-history"
@@ -528,6 +530,7 @@ function PublicExecutionProcess({
           {isOpen ? children : null}
         </div>
       </details>
+      <RunWaitingNotice waiting={run.waiting} />
       {!isOpen && hasToolCalls ? (
         <div className="mb-3 space-y-1.5">{children}</div>
       ) : null}
@@ -639,13 +642,19 @@ export function mergePublicRunEvent(
   event: PublicAgentRunStreamEvent,
   placeholderId: string
 ) {
+  if (event.type === "waiting")
+    return runs.map((run) =>
+      run.id === runId ? mergeRunWaiting(run, event) : run
+    )
   if (event.type === "run" || event.type === "recovering") {
     const next = runs.map((run) =>
       run.id === placeholderId || run.id === event.run.id
         ? mergePublicRunSnapshot(run, {
             ...event.run,
-            live_stream_epoch: event.stream_epoch ?? event.run.live_stream_epoch,
-            live_stream_cursor: event.live_sequence ?? event.run.live_stream_cursor,
+            live_stream_epoch:
+              event.stream_epoch ?? event.run.live_stream_epoch,
+            live_stream_cursor:
+              event.live_sequence ?? event.run.live_stream_cursor,
           })
         : run
     )
@@ -1080,7 +1089,9 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
   const completedProgress = progressSegments.slice(0, -1)
   const hasAnswerHandoffs = completedProgress.length > 0
   const sourcesForProgress = (progress: ExternalAgentProgressEvent[]) =>
-    hasAnswerHandoffs ? agentSourcesForEvents(run.sources, progress) : run.sources
+    hasAnswerHandoffs
+      ? agentSourcesForEvents(run.sources, progress)
+      : run.sources
   let completedProgressIndex = 0
   const sessionInputs = (run.session_inputs ?? []).map((input) => {
     const inputProgress = input.previous_answer
@@ -1095,7 +1106,9 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
   const currentSources = sourcesForProgress(currentProgress)
   const pendingFollowUpIds = new Set(
     sessionInputs
-      .filter(({ input }) => input.status !== "applied" && !input.previous_answer)
+      .filter(
+        ({ input }) => input.status !== "applied" && !input.previous_answer
+      )
       .map(({ input }) => input.input_id)
   )
   const answerStartedAt = currentProgress.findLast(
@@ -1113,12 +1126,7 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
               onSubmit={(event) => {
                 event.preventDefault()
                 const goal = editDraft.trim()
-                if (
-                  !goal ||
-                  isSending ||
-                  isRunsLoading ||
-                  hasAnyRegenerating
-                ) {
+                if (!goal || isSending || isRunsLoading || hasAnyRegenerating) {
                   return
                 }
                 onRegenerateRun(run.id, goal)
@@ -1247,11 +1255,7 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
                     t={t}
                   />
                 ) : (
-                  <PublicPendingToolCall
-                    key={call.call_id}
-                    call={call}
-                    t={t}
-                  />
+                  <PublicPendingToolCall key={call.call_id} call={call} t={t} />
                 )
               )}
             </PublicExecutionProcess>
@@ -2075,9 +2079,7 @@ export function PublicAgentChat({
       )
       setRuns((current) =>
         current.map((item) =>
-          item.id === runId
-            ? mergePublicRunSnapshot(item, run)
-            : item
+          item.id === runId ? mergePublicRunSnapshot(item, run) : item
         )
       )
       setToolCallsByRun((current) => ({
@@ -2202,12 +2204,7 @@ export function PublicAgentChat({
           setRuns((current) =>
             events.reduce(
               (acc, event) =>
-                mergePublicRunEvent(
-                  acc,
-                  replacementId,
-                  event,
-                  replacementId
-                ),
+                mergePublicRunEvent(acc, replacementId, event, replacementId),
               current
             )
           )

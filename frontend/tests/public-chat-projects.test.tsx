@@ -369,7 +369,7 @@ test("keeps the project editor open when its upload menu trigger is clicked twic
   ).toBe("Unsaved project name")
 
   await user.click(trigger)
-  await user.click(await screen.findByRole("menuitem", { name: "上传文件夹" }))
+  await user.click(await screen.findByRole("menuitem", { name: "选择文件夹" }))
   expect(screen.queryByRole("menu")).toBeNull()
   expect(screen.getByRole("dialog", { name: "编辑项目" })).toBe(dialog)
   expect(

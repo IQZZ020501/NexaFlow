@@ -6,7 +6,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.infra.runtime.workflow_templates import workflow_template_variables
 from app.schemas.agent_skills.contracts import AgentSkillRefSchema
-from app.schemas.agents.contracts import AgentInteractionConfig, AgentToolCallResponse
+from app.schemas.agents.contracts import (
+    AgentInteractionConfig,
+    AgentToolCallResponse,
+    RunWaitingResponse,
+)
 from app.schemas.time import AppDateTime
 from app.schemas.tools.contracts import ToolRefSchema
 
@@ -544,6 +548,7 @@ class WorkflowRunResponse(BaseModel):
     agent_id: str
     requested_by_user_id: str | None
     status: str
+    waiting: RunWaitingResponse | None = Field(default=None, exclude_if=lambda value: value is None)
     source: Literal["draft", "published"]
     definition_revision: int
     version_number: int | None
@@ -634,6 +639,7 @@ class ExternalWorkflowRunResponse(BaseModel):
     inputs: dict[str, Any]
     outputs: dict[str, Any]
     status: str
+    waiting: RunWaitingResponse | None = Field(default=None, exclude_if=lambda value: value is None)
     error: str | None
     progress: list[ExternalWorkflowProgressEventResponse] = Field(default_factory=list)
     created_at: AppDateTime

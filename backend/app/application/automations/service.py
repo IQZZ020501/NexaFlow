@@ -1127,7 +1127,9 @@ async def dispatch_execution_by_id(
                         return locked
                 return execution
 
-            created_run = await agent_repository.create_agent_run(db, prepared_run)
+            from app.application.runs.admission import persist_queued_run
+
+            created_run = await persist_queued_run(db, prepared_run, settings)
             if prepared_detail is not None:
                 prepared_detail.run_id = created_run.id
                 await workflow_repository.create_run_detail(db, prepared_detail)

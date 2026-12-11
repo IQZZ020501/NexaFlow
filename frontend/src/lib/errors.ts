@@ -2,6 +2,10 @@ import { ApiError } from "@/lib/api-client"
 import { zhHans, type TFunction, type TranslationKey } from "@/i18n"
 
 const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
+  "Run queue is full. Please try again later.": "任务排队已满，请稍后重试",
+  "Workspace run queue is full. Please try again later.":
+    "工作空间任务排队已满，请稍后重试",
+  "Run queue wait deadline exceeded.": "任务排队等待已超时",
   "Automation is paused; resume it before manual execution.":
     "自动化已暂停，请恢复后再执行",
   "An active execution is already running for this automation.":
@@ -577,7 +581,7 @@ const VALIDATION_FIELD_KEYS: Record<string, TranslationKey> = {
 export function getErrorMessage(error: unknown, t: TFunction) {
   if (error instanceof ApiError) {
     if (error.status === 401 && error.message === "Invalid credentials.") {
-      return t("用户名或密码错误")
+      return t("账号或密码错误")
     }
     if (error.status === 401) return t("请重新登录")
     if (error.status === 403 || error.status === 404) {

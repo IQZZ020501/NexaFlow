@@ -84,9 +84,9 @@ test("attachment menu opens the folder picker and disables while running", async
     key: "ArrowDown",
   })
   await waitFor(() =>
-    expect(screen.getByRole("menuitem", { name: "上传文件夹" })).toBeTruthy()
+    expect(screen.getByRole("menuitem", { name: "选择文件夹" })).toBeTruthy()
   )
-  fireEvent.click(screen.getByRole("menuitem", { name: "上传文件夹" }))
+  fireEvent.click(screen.getByRole("menuitem", { name: "选择文件夹" }))
   expect(click).toHaveBeenCalledTimes(1)
   click.mockRestore()
   cleanup()

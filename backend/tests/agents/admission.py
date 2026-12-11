@@ -1,0 +1,418 @@
+"""Deterministic admission, cancellation and recovery contracts."""
+
+import asyncio
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, patch
+
+import tests.support  # noqa: F401
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.domain.agents.models import AgentRunState
+from app.domain.applications.admission import AdmissionLimits, RunQueueFull
+from app.domain.governance.models import ModelUsageReservation
+from app.domain.workflows.runtime.engine import (
+    NodeResult,
+    NodeState,
+    WorkflowEngine,
+    WorkflowEngineState,
+)
+from app.entities.defaults import utc_now
+from app.entities.runs import AgentRun
+from app.infra.db.base import Base
+from app.infra.db.repositories.governance import tokens
+from app.infra.db.repositories.runs import admission, leases, runs
+from app.infra.models.admission import ModelRunScope, model_run_scope
+from app.ports.llm import ModelAdmissionBusy, ModelProviderError
+
+
+async def check():
+    with TemporaryDirectory(prefix="nexaflow-admission-unit-") as directory:
+        engine = create_async_engine(f"sqlite+aiosqlite:///{directory}/test.db")
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        policy = AdmissionLimits(
+            run_concurrency=2,
+            workspace_concurrency=1,
+            consumer_concurrency=1,
+            queue_size=6,
+            workspace_queue_size=4,
+            model_concurrency=1,
+        )
+
+        async def enqueue(workspace, consumer):
+            run = AgentRun(
+                workspace_id=workspace,
+                agent_id=workspace,
+                requested_by_user_id=consumer,
+                execution_user_id=consumer,
+                consumer_id=consumer,
+                configuration_source="draft",
+                status="queued_v2",
+            )
+            async with factory() as db:
+                await admission.prepare_queue(db, run, policy)
+                saved = await runs.create_agent_run(db, run)
+                await db.commit()
+                return saved
+
+        async def claim(run):
+            async with factory() as db:
+                now = utc_now()
+                granted = await leases.claim_agent_run(
+                    db,
+                    run.id,
+                    run.id,
+                    now,
+                    now + timedelta(seconds=90),
+                    generation="unified",
+                    execution_deadline_at=now + timedelta(seconds=120),
+                    admission_limits=policy,
+                )
+                await db.commit()
+                return granted
+
+        try:
+            a1, a2 = await enqueue("A", "a1"), await enqueue("A", "a2")
+            b1, b2 = await enqueue("B", "b1"), await enqueue("B", "b2")
+            assert await claim(a1)
+            assert not await claim(a2)
+            assert await claim(b1)
+            assert not await claim(b2)
+            async with factory() as db:
+                running = list(
+                    (
+                        await db.scalars(
+                            select(AgentRunState).where(
+                                AgentRunState.status == "running_v2"
+                            )
+                        )
+                    ).all()
+                )
+                assert len(running) == 2 and {row.workspace_id for row in running} == {
+                    "A",
+                    "B",
+                }
+                await leases.cancel_agent_run_tree(db, a1.id, utc_now())
+                await leases.cancel_agent_run_tree(db, a2.id, utc_now())
+                await db.commit()
+            assert not await claim(a2), "Cancelled queue entry executed"
+            a3 = await enqueue("A", "a3")
+            assert await claim(a3)
+            assert not await claim(a3), "Duplicate live delivery was admitted"
+            async with factory() as db:
+                assert (await db.get(AgentRunState, a3.id)).wait_reason is None
+            original_deadline = None
+            scope_token = model_run_scope.set(ModelRunScope(a3.id, a3.id))
+            try:
+                async with factory() as db:
+                    original_deadline = (
+                        await db.get(AgentRunState, a3.id)
+                    ).execution_deadline_at
+                    await tokens.reserve(
+                        db, "A", "model", "request-1", 100, admission=policy
+                    )
+                    await db.commit()
+                async with factory() as db:
+                    try:
+                        await tokens.reserve(
+                            db, "A", "model", "request-2", 100, admission=policy
+                        )
+                    except ModelAdmissionBusy:
+                        await db.rollback()
+                    else:
+                        raise AssertionError(
+                            "Concurrent model request exceeded its limit"
+                        )
+                async with factory() as db:
+                    assert await admission.wait_for_model(
+                        db, a3.id, a3.id, "model_capacity", 2, policy
+                    )
+                    await db.commit()
+                async with factory() as db:
+                    waiting = await db.get(AgentRunState, a3.id)
+                    wait_deadline = waiting.queue_deadline_at
+                    assert (
+                        waiting.attempts == 0
+                        and waiting.wait_reason == "model_capacity"
+                    )
+                    assert waiting.execution_deadline_at == original_deadline
+                    await db.execute(
+                        update(AgentRunState)
+                        .where(AgentRunState.run_id == a3.id)
+                        .values(next_attempt_at=utc_now())
+                    )
+                    await db.commit()
+                assert await claim(a3)
+                async with factory() as db:
+                    await admission.wait_for_model(
+                        db, a3.id, a3.id, "model_capacity", 2, policy
+                    )
+                    await db.commit()
+                async with factory() as db:
+                    assert (
+                        await db.get(AgentRunState, a3.id)
+                    ).queue_deadline_at == wait_deadline
+                    await tokens.settle(db, "request-1", None)
+                    await db.commit()
+                    record = await db.get(ModelUsageReservation, "request-1")
+                    assert (
+                        record.state == "uncertain"
+                        and record.request_expires_at is not None
+                    )
+                    await leases.cancel_agent_run_tree(db, a3.id, utc_now())
+                    await db.commit()
+                async with factory() as db:
+                    try:
+                        await tokens.reserve(
+                            db,
+                            "A",
+                            "other-model",
+                            "after-cancel",
+                            100,
+                            admission=policy,
+                        )
+                    except ModelProviderError:
+                        await db.rollback()
+                    else:
+                        raise AssertionError(
+                            "Cancelled delivery dispatched a model request"
+                        )
+            finally:
+                model_run_scope.reset(scope_token)
+            # Fairness rotates to the less recently admitted workspace even when
+            # another workspace submitted its backlog first.
+            async with factory() as db:
+                await leases.cancel_agent_run_tree(db, b1.id, utc_now())
+                await db.commit()
+                selected = await admission.candidates(
+                    db, utc_now(), replace(policy, run_concurrency=1)
+                )
+                assert selected[0].run_id == b2.id
+            for number in range(4):
+                await enqueue("C", str(number))
+            try:
+                await enqueue("C", "overflow")
+            except RunQueueFull:
+                pass
+            else:
+                raise AssertionError("Workspace queue overflow was admitted")
+            async with factory() as db:
+                await db.execute(
+                    update(AgentRunState)
+                    .where(AgentRunState.workspace_id == "C")
+                    .values(queue_deadline_at=utc_now() - timedelta(seconds=1))
+                )
+                await admission.expire_waiters(db, utc_now())
+                await db.commit()
+                expired = list(
+                    (
+                        await db.scalars(
+                            select(AgentRunState).where(
+                                AgentRunState.workspace_id == "C"
+                            )
+                        )
+                    ).all()
+                )
+                assert all(
+                    row.status == "failed" and row.wait_reason is None
+                    for row in expired
+                )
+            # Legacy and approval-resumed entries receive a fresh bounded wait,
+            # without extending the execution deadline frozen on the first claim.
+            resumed = await enqueue("D", "resumed")
+            async with factory() as db:
+                deadline = utc_now() + timedelta(seconds=20)
+                await db.execute(
+                    update(AgentRunState)
+                    .where(AgentRunState.run_id == resumed.id)
+                    .values(
+                        wait_reason=None,
+                        queue_deadline_at=None,
+                        execution_deadline_at=deadline,
+                    )
+                )
+                await admission.ready_deliveries(db, policy)
+                row = await db.get(AgentRunState, resumed.id)
+                assert row.wait_reason == "worker" and row.queue_deadline_at is not None
+                assert row.execution_deadline_at == row.queue_deadline_at
+                await db.commit()
+            async with factory() as db:
+                await leases.cancel_agent_run_tree(db, b2.id, utc_now())
+                await db.execute(
+                    update(AgentRunState)
+                    .where(AgentRunState.run_id == resumed.id)
+                    .values(
+                        status="running_v2",
+                        worker_task_id="lost-worker",
+                        attempts=1,
+                        lease_expires_at=utc_now() - timedelta(seconds=1),
+                        execution_deadline_at=utc_now() - timedelta(seconds=1),
+                    )
+                )
+                deliveries = await admission.ready_deliveries(
+                    db, policy, redispatch_after=0
+                )
+                assert any(run_id == resumed.id for run_id, _ in deliveries), (
+                    "Expired lost worker was stranded"
+                )
+                await db.commit()
+            await check_workflow_resume()
+            print("RUN_ADMISSION_OK")
+        finally:
+            await engine.dispose()
+
+
+async def check_workflow_resume():
+    nodes = [
+        {
+            "id": name,
+            "position": {"x": index * 100, "y": 0},
+            "data": {"type": kind, "title": name, "config": config},
+        }
+        for index, (name, kind, config) in enumerate(
+            [
+                ("start", "start", {}),
+                ("finished", "variable", {"value": "done"}),
+                ("model", "llm", {"prompt": "question"}),
+                ("end", "end", {"outputs": {"result": "done"}}),
+            ]
+        )
+    ]
+    edges = [
+        {"id": str(index), "source": source, "target": target}
+        for index, (source, target) in enumerate(
+            [
+                ("start", "finished"),
+                ("start", "model"),
+                ("finished", "end"),
+                ("model", "end"),
+            ]
+        )
+    ]
+    engine = WorkflowEngine(
+        {"nodes": nodes, "edges": edges},
+        max_steps=4,
+        max_model_tokens=100,
+        deadline_at=datetime.now(UTC) + timedelta(seconds=10),
+    )
+    state = engine.initial_state()
+    counts = {}
+    busy = True
+    checkpoint = None
+
+    async def execute(node, _context):
+        counts[node.id] = counts.get(node.id, 0) + 1
+        if node.id == "model" and busy:
+            raise ModelAdmissionBusy()
+        return NodeResult(
+            outputs={"text": "done"}, model_tokens=5 if node.id == "model" else 0
+        )
+
+    async def save(_transition, current):
+        nonlocal checkpoint
+        checkpoint = WorkflowEngineState.from_dict(current.to_dict())
+
+    try:
+        await engine.run({}, execute, state=state, on_node_finished=save)
+    except ModelAdmissionBusy:
+        pass
+    else:
+        raise AssertionError("Workflow did not yield model capacity")
+    assert checkpoint.node_states["finished"] == NodeState.SUCCEEDED
+    assert checkpoint.node_states["model"] == NodeState.PENDING
+    assert checkpoint.step_count == 2 and checkpoint.model_tokens == 0
+    busy = False
+    result = await engine.run({}, execute, state=checkpoint)
+    assert counts == {"start": 1, "finished": 1, "model": 2, "end": 1}, counts
+    assert result.state.step_count == 4 and result.state.model_tokens == 5
+
+
+def check_external_cancellation():
+    from tests.agents.agents import (
+        agent_model_server,
+        create_workspace_user,
+        model_payload,
+    )
+    from tests.support import activate_admin, activate_user, auth_headers, test_client
+    from tests.workflows.workflows import graph
+
+    with (
+        test_client() as client,
+        agent_model_server() as endpoint,
+        patch(
+            "app.bootstrap.runs.enqueue_agent_run",
+            new=AsyncMock(return_value=True),
+        ),
+    ):
+        token, workspace = activate_admin(client)
+        headers = auth_headers(token)
+        model = client.post(
+            f"/api/v1/workspaces/{workspace}/models",
+            headers=headers,
+            json=model_payload(endpoint),
+        )
+        assert model.status_code == 201, model.text
+        agent = client.post(
+            f"/api/v1/workspaces/{workspace}/agents",
+            headers=headers,
+            json={
+                "name": "Cancel Workflow",
+                "app_type": "workflow",
+                "model_id": model.json()["id"],
+            },
+        )
+        assert agent.status_code == 201, agent.text
+        workflow_id = agent.json()["id"]
+        base = f"/api/v1/workspaces/{workspace}/workflows/{workflow_id}"
+        definition = client.get(f"{base}/definition", headers=headers).json()
+        saved = client.put(
+            f"{base}/definition",
+            headers=headers,
+            json={"expected_revision": definition["revision"], "graph": graph()},
+        )
+        assert saved.status_code == 200, saved.text
+        published = client.post(f"{base}/publish", headers=headers)
+        assert published.status_code == 201, published.text
+        public = f"/api/v1/public/workflows/{workflow_id}"
+        run = client.post(
+            f"{public}/runs", headers=headers, json={"question": "cancel queued"}
+        )
+        assert run.status_code == 201, run.text
+        run_id = run.json()["id"]
+        assert run.json()["waiting"]["reason"] == "worker"
+        _, initial = create_workspace_user(client, token, workspace)
+        member = activate_user(
+            client, "agent-member", initial, "Admission-Member-1234!"
+        )
+        forbidden_consumer = client.post(
+            f"{public}/runs/{run_id}/cancel", headers=auth_headers(member)
+        )
+        assert forbidden_consumer.status_code == 404, forbidden_consumer.text
+        # A console Run belonging to the same caller is a different access scope.
+        console = client.post(
+            f"{base}/runs", headers=headers, json={"question": "console"}
+        )
+        assert console.status_code == 201, console.text
+        forbidden = client.post(
+            f"{public}/runs/{console.json()['id']}/cancel", headers=headers
+        )
+        assert forbidden.status_code == 404, forbidden.text
+        for _ in range(2):
+            cancelled = client.post(f"{public}/runs/{run_id}/cancel", headers=headers)
+            assert cancelled.status_code == 200, cancelled.text
+            assert cancelled.json()[
+                "status"
+            ] == "cancelled" and not cancelled.json().get("waiting")
+
+
+def main():
+    asyncio.run(check())
+    check_external_cancellation()
+
+
+if __name__ == "__main__":
+    main()

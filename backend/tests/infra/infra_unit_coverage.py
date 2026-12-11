@@ -2670,14 +2670,9 @@ def test_maintenance_dispatches_recoverable_work() -> None:
         ),
         patch.object(
             maintenance,
-            "list_recoverable_unified_agent_run_ids",
-            new=AsyncMock(return_value=["agent-v2"]),
-        ),
-        patch.object(
-            maintenance,
-            "list_recoverable_legacy_agent_run_ids",
-            new=AsyncMock(return_value=["agent-v1"]),
-        ),
+            "dispatch_waiting_runs",
+            new=AsyncMock(),
+        ) as dispatch_runs,
         patch.object(
             maintenance,
             "list_recoverable_tool_test_invocation_ids",
@@ -2689,17 +2684,13 @@ def test_maintenance_dispatches_recoverable_work() -> None:
             new=AsyncMock(return_value=["email-1"]),
         ),
         patch.object(maintenance.run_knowledge_task_job, "apply_async") as knowledge,
-        patch.object(maintenance.run_agent_job, "apply_async") as agent,
         patch.object(maintenance.run_tool_invocation_job, "apply_async") as tool,
         patch.object(maintenance.run_email_delivery_job, "apply_async") as email,
     ):
         maintenance.run_maintenance_job.run("frequent")
 
     assert knowledge.call_args.kwargs == {"args": ("knowledge-1",)}
-    assert [item.kwargs for item in agent.call_args_list] == [
-        {"args": ("agent-v2", "unified"), "queue": "agents-v2"},
-        {"args": ("agent-v1", "legacy"), "queue": "agents-legacy"},
-    ]
+    assert dispatch_runs.await_count == 2
     assert tool.call_args.kwargs == {"args": ("tool-1",)}
     assert email.call_args.kwargs == {"args": ("email-1",)}
 

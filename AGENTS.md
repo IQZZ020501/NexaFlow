@@ -264,6 +264,16 @@ not trigger unrelated cleanup.
   Code reached from
   Agent or Workflow runs must not block that event loop; offload blocking
   calls with `asyncio.to_thread`.
+- Agent/Workflow submissions enter a PostgreSQL-backed bounded queue. Shared
+  Run/workspace/caller and model-request admission is authoritative across
+  workers; Redis only coalesces `app.runs.wake` hints. The dispatcher sends
+  capacity-sized workspace round-robin batches, with FIFO among eligible work
+  within each workspace. Active Runs retain queue capacity through pauses and
+  model waits; model admission yields the delivery with its checkpoint, original
+  deadline and retry budget intact. See `docs/RUN_RELIABILITY.md` for limits.
+  `backend/scripts/harness_load.py` requires explicitly empty loopback test
+  PostgreSQL/Redis databases and exercises HTTP plus two real Celery workers
+  against a local fake model; it never establishes production/sandbox capacity.
 - Beat re-publishes a claimable Agent Run only when its last delivery is
   overdue (`agent_run_states.redispatched_at` plus the lease length), and a
   delivery that finds another worker holding a live lease ends as
@@ -622,7 +632,7 @@ examples.
   Next.js 16 configures `tsconfig.json` with the `react-jsx` runtime.
 - `backend/` Python changes: use the project's Python tooling. Run `compileall`
   over the touched packages, then run the affected suite from `backend/` with
-  `uv run python -m tests.<suite>` (agents.agents, agents.unit, agents.evaluation, agents.harness, agents.agent_access,
+  `uv run python -m tests.<suite>` (agents.agents, agents.unit, agents.evaluation, agents.harness, agents.admission, agents.agent_access,
   agents.agent_services_coverage, agents.agent_runtime_coverage, workflows.workflows,
   workflows.unit, workflows.workflow_run_coverage, workflows.workflow_node_coverage,
   knowledge.knowledge, knowledge.unit, knowledge.graph_removal,

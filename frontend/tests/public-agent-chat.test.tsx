@@ -576,7 +576,7 @@ describe("getErrorMessage", () => {
   test("maps ApiError, plain errors, and unknown values", () => {
     expect(getErrorMessage(new ApiError(401, "expired"), t)).toBe("请重新登录")
     expect(getErrorMessage(new ApiError(401, "Invalid credentials."), t)).toBe(
-      "用户名或密码错误"
+      "账号或密码错误"
     )
     expect(getErrorMessage(new ApiError(403, "forbidden"), t)).toBe(
       "资源不存在或无权访问"
@@ -1669,15 +1669,30 @@ describe("PublicAgentChat", () => {
     ["failed", "历史对话压缩未完成"],
   ] as const)("renders %s history compaction", async (status, title) => {
     fetchHandler = agentFetchHandler({
-      history: { items: [run({
-        status: "running", result: "", progress: [{
-          id: "compaction-0", type: "compaction", status, stage: status,
-          turn: 0, count: null, hits: [],
-        }],
-      })] },
+      history: {
+        items: [
+          run({
+            status: "running",
+            result: "",
+            progress: [
+              {
+                id: "compaction-0",
+                type: "compaction",
+                status,
+                stage: status,
+                turn: 0,
+                count: null,
+                hits: [],
+              },
+            ],
+          }),
+        ],
+      },
       streamResponses: [() => new Response(new ReadableStream())],
     })
-    renderPage(<PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />)
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
     expect(await screen.findByText(title)).toBeTruthy()
     expect(screen.queryByText("正在生成回答")).toBeNull()
   })
@@ -1685,31 +1700,66 @@ describe("PublicAgentChat", () => {
   test("sends a saved related question in the same conversation without sending the draft or files", async () => {
     const submitted: Record<string, unknown>[] = []
     fetchHandler = agentFetchHandler({
-      history: { items: [run({ suggested_questions: ["How do I apply?", "Who qualifies?"] })] },
+      history: {
+        items: [
+          run({ suggested_questions: ["How do I apply?", "Who qualifies?"] }),
+        ],
+      },
       createRun: (body) => {
         submitted.push(body)
-        return jsonResponse(run({ id: "run-2", question: String(body.goal), status: "running", result: "" }), 201)
+        return jsonResponse(
+          run({
+            id: "run-2",
+            question: String(body.goal),
+            status: "running",
+            result: "",
+          }),
+          201
+        )
       },
-      streamResponses: [() => ndjsonResponse([
-        { type: "complete", sequence: 1, run: run({ id: "run-2", question: "Who qualifies?", result: "Eligibility details", suggested_questions: ["Which documents do I need?"] }) },
-      ])],
+      streamResponses: [
+        () =>
+          ndjsonResponse([
+            {
+              type: "complete",
+              sequence: 1,
+              run: run({
+                id: "run-2",
+                question: "Who qualifies?",
+                result: "Eligibility details",
+                suggested_questions: ["Which documents do I need?"],
+              }),
+            },
+          ]),
+      ],
     })
-    renderPage(<PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />)
-    const suggestion = await screen.findByRole("button", { name: "Who qualifies?" })
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    const suggestion = await screen.findByRole("button", {
+      name: "Who qualifies?",
+    })
     const composer = screen.getByRole("textbox", { name: "请输入问题" })
     fireEvent.change(composer, { target: { value: "My unfinished draft" } })
     fireEvent.change(document.querySelector('input[type="file"]')!, {
-      target: { files: [new File(["draft"], "draft.txt", { type: "text/plain" })] },
+      target: {
+        files: [new File(["draft"], "draft.txt", { type: "text/plain" })],
+      },
     })
     fireEvent.click(suggestion)
     expect(await screen.findByText("Eligibility details")).toBeTruthy()
     expect(submitted).toHaveLength(1)
-    expect(submitted[0]).toMatchObject({ goal: "Who qualifies?", conversation_id: "conv-1" })
+    expect(submitted[0]).toMatchObject({
+      goal: "Who qualifies?",
+      conversation_id: "conv-1",
+    })
     expect(submitted[0].file_ids ?? []).toEqual([])
     expect((composer as HTMLTextAreaElement).value).toBe("My unfinished draft")
     expect(screen.getByText("draft.txt")).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Who qualifies?" })).toBeNull()
-    expect(screen.getByRole("button", { name: "Which documents do I need?" })).toBeTruthy()
+    expect(
+      screen.getByRole("button", { name: "Which documents do I need?" })
+    ).toBeTruthy()
   })
 
   test.each(["queued", "running", "awaiting_approval"] as const)(
@@ -2321,7 +2371,8 @@ describe("PublicAgentChat", () => {
         kind === "agent"
           ? agentHandler
           : (url, init) => {
-              if (url.endsWith("/profile")) return jsonResponse(workflowProfile())
+              if (url.endsWith("/profile"))
+                return jsonResponse(workflowProfile())
               if (url.includes("/conversations"))
                 return jsonResponse({ items: [] })
               if (url.includes("/stream")) return new Response(stream)
@@ -2332,7 +2383,8 @@ describe("PublicAgentChat", () => {
               })
               if (url.includes("/runs") && init?.method === "POST")
                 return jsonResponse(current, 201)
-              if (url.includes("/runs")) return jsonResponse({ items: [current] })
+              if (url.includes("/runs"))
+                return jsonResponse({ items: [current] })
               return jsonResponse({})
             }
       const view = renderPage(
@@ -2601,7 +2653,8 @@ describe("PublicAgentChat", () => {
 
     // Expand the successful knowledge row to reveal its hits.
     expect(
-      screen.getByRole("button", { name: /已检索 2 个知识片段/ })
+      screen
+        .getByRole("button", { name: /已检索 2 个知识片段/ })
         .querySelector(".lucide-book-open")
     ).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: /已检索 2 个知识片段/ }))
@@ -2615,7 +2668,8 @@ describe("PublicAgentChat", () => {
 
     // Expand the succeeded tool row to reveal input and output.
     expect(
-      screen.getByRole("button", { name: /搜索网页/ })
+      screen
+        .getByRole("button", { name: /搜索网页/ })
         .querySelector(".lucide-search")
     ).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: /搜索网页/ }))
@@ -3083,7 +3137,9 @@ describe("PublicAgentChat", () => {
     ).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "不重试并继续" }))
     await screen.findByText("已继续处理")
-    expect(requests.filter((request) => request.endsWith("/reject"))).toHaveLength(1)
+    expect(
+      requests.filter((request) => request.endsWith("/reject"))
+    ).toHaveLength(1)
     expect(requests.some((request) => request.endsWith("/approve"))).toBe(false)
     expect(screen.queryByText("工具执行结果不确定")).toBeNull()
   })
@@ -3092,13 +3148,15 @@ describe("PublicAgentChat", () => {
     const progress = [
       toolEvent("image-call", "running", { tool_name: "generate_image" }),
     ]
-    const calls = [{
-      ...TOOL_CALL,
-      call_id: "image-call",
-      tool_name: "generate_image",
-      server_name: "",
-      status: "uncertain" as const,
-    }]
+    const calls = [
+      {
+        ...TOOL_CALL,
+        call_id: "image-call",
+        tool_name: "generate_image",
+        server_name: "",
+        status: "uncertain" as const,
+      },
+    ]
     expect(visiblePublicToolProgress(progress, calls)).toEqual([])
     expect(unrenderedPublicToolCalls(progress, calls)).toEqual(calls)
   })
@@ -3124,7 +3182,10 @@ describe("PublicAgentChat", () => {
           }),
         toolCalls: () =>
           jsonResponse([
-            { ...TOOL_CALL, status: conflicted ? "uncertain" : "awaiting_approval" },
+            {
+              ...TOOL_CALL,
+              status: conflicted ? "uncertain" : "awaiting_approval",
+            },
           ]),
         resolveRun: () => {
           if (conflicted) {
@@ -3155,19 +3216,25 @@ describe("PublicAgentChat", () => {
     await screen.findByText("工具执行结果不确定")
     expect(screen.queryByRole("button", { name: "批准并执行" })).toBeNull()
     expect(screen.getByRole("button", { name: "不重试并继续" })).toBeTruthy()
-    expect(requests.filter((request) => request.endsWith("/approve"))).toHaveLength(1)
+    expect(
+      requests.filter((request) => request.endsWith("/approve"))
+    ).toHaveLength(1)
     fireEvent.click(screen.getByRole("button", { name: "不重试并继续" }))
     await screen.findByText("完成")
     expect(screen.queryByRole("alert")).toBeNull()
-    expect(requests.filter((request) => request.endsWith("/reject"))).toHaveLength(1)
+    expect(
+      requests.filter((request) => request.endsWith("/reject"))
+    ).toHaveLength(1)
   })
 
   test("approves a tool call and resumes observing the run", async () => {
     const requests: string[] = []
     let approved = false
-    let approvalStream: ReadableStreamDefaultController<Uint8Array> | null = null
+    let approvalStream: ReadableStreamDefaultController<Uint8Array> | null =
+      null
     const encoder = new TextEncoder()
-    const pushEvent = (event: object) => approvalStream?.enqueue(encoder.encode(`${JSON.stringify(event)}\n`))
+    const pushEvent = (event: object) =>
+      approvalStream?.enqueue(encoder.encode(`${JSON.stringify(event)}\n`))
     fetchHandler = agentFetchHandler(
       {
         conversations: { items: [] },
@@ -3176,7 +3243,11 @@ describe("PublicAgentChat", () => {
         history: () =>
           jsonResponse({
             items: [
-              run({ id: "run-1", status: approved ? "succeeded" : "awaiting_approval", result: approved ? "批准后的回答" : "" }),
+              run({
+                id: "run-1",
+                status: approved ? "succeeded" : "awaiting_approval",
+                result: approved ? "批准后的回答" : "",
+              }),
               run({ id: "run-2", status: "succeeded", result: "并行回答" }),
             ],
             total: 2,
@@ -3189,44 +3260,56 @@ describe("PublicAgentChat", () => {
             201
           ),
         streamResponses: [
-          () => new Response(new ReadableStream({ start(controller) {
-            approvalStream = controller
-            for (const event of [
-              {
-                type: "run",
-                sequence: 0,
-                run: run({ status: "running", result: "" }),
-              },
-              {
-                type: "progress",
-                event: toolEvent("preparing-call-1", "running", {
-                  stage: "preparing",
-                  tool_name: "web_search",
-                  tool_kind: "mcp",
-                  server_name: "Tavily",
-                }),
-              },
-              {
-                type: "approval_required",
-                call_id: "call-1",
-                reason: "需要确认",
-              },
-            ]) pushEvent(event)
-          } })),
+          () =>
+            new Response(
+              new ReadableStream({
+                start(controller) {
+                  approvalStream = controller
+                  for (const event of [
+                    {
+                      type: "run",
+                      sequence: 0,
+                      run: run({ status: "running", result: "" }),
+                    },
+                    {
+                      type: "progress",
+                      event: toolEvent("preparing-call-1", "running", {
+                        stage: "preparing",
+                        tool_name: "web_search",
+                        tool_kind: "mcp",
+                        server_name: "Tavily",
+                      }),
+                    },
+                    {
+                      type: "approval_required",
+                      call_id: "call-1",
+                      reason: "需要确认",
+                    },
+                  ])
+                    pushEvent(event)
+                },
+              })
+            ),
         ],
         toolCalls: () => jsonResponse(approved ? [] : [TOOL_CALL]),
         resolveRun: () => {
           approved = true
           const { promise, resolve } = Promise.withResolvers<Response>()
-          setTimeout(
-            () => {
-              resolve(jsonResponse(run({ status: "running", result: "" })))
-              pushEvent({ type: "answer_delta", delta: "批准后的回答", stream_epoch: "w1", live_sequence: "1-0" })
-              pushEvent({ type: "complete", sequence: 2, run: run({ status: "succeeded", result: "批准后的回答" }) })
-              approvalStream?.close()
-            },
-            30
-          )
+          setTimeout(() => {
+            resolve(jsonResponse(run({ status: "running", result: "" })))
+            pushEvent({
+              type: "answer_delta",
+              delta: "批准后的回答",
+              stream_epoch: "w1",
+              live_sequence: "1-0",
+            })
+            pushEvent({
+              type: "complete",
+              sequence: 2,
+              run: run({ status: "succeeded", result: "批准后的回答" }),
+            })
+            approvalStream?.close()
+          }, 30)
           return promise
         },
       },
@@ -3926,7 +4009,11 @@ describe("PublicAgentChat", () => {
             {
               type: "complete",
               sequence: 1,
-              run: run({ id: "run-paused", status: "awaiting_approval", result: "" }),
+              run: run({
+                id: "run-paused",
+                status: "awaiting_approval",
+                result: "",
+              }),
             },
           ]),
         () => new Response("", { status: 403 }),
@@ -4462,3 +4549,71 @@ describe("PublicAgentChat", () => {
     ).toBe("conv-2")
   })
 })
+
+for (const kind of ["agent", "workflow"] as const) {
+  test(`${kind} waiting preserves the visible answer and permits cancellation`, async () => {
+    let controller: ReadableStreamDefaultController<Uint8Array> | undefined
+    let cancellations = 0
+    const current =
+      kind === "agent"
+        ? run({ status: "running", result: "已有回答" })
+        : {
+            ...run({ status: "running" }),
+            inputs: { question: "你好" },
+            outputs: { result: "已有回答" },
+            progress: [],
+            pending_form: null,
+          }
+    const stream = () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(next) {
+            controller = next
+          },
+        })
+      )
+    const cancelRun = () => {
+      cancellations += 1
+      return jsonResponse({ ...current, status: "cancelled", waiting: null })
+    }
+    fetchHandler =
+      kind === "agent"
+        ? agentFetchHandler({
+            history: { items: [current as ExternalAgentRun] },
+            streamResponses: [stream],
+            cancelRun,
+          })
+        : (url) => {
+            if (url.endsWith("/profile")) return jsonResponse(workflowProfile())
+            if (url.includes("/conversations"))
+              return jsonResponse({ items: [] })
+            if (url.includes("/cancel")) return cancelRun()
+            if (url.includes("/stream")) return stream()
+            if (url.includes("/runs"))
+              return jsonResponse({ items: [current], total: 1 })
+            return jsonResponse({})
+          }
+    renderPage(
+      kind === "agent" ? (
+        <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+      ) : (
+        <PublicWorkflowChat workflowId="wf-1" initialConversationId="conv-1" />
+      )
+    )
+    const answer = await screen.findByText("已有回答")
+    await waitFor(() => expect(controller).toBeDefined())
+    controller?.enqueue(
+      new TextEncoder().encode(
+        `${JSON.stringify({ type: "waiting", sequence: 12, status: "queued", waiting: { reason: "model_capacity" } })}\n`
+      )
+    )
+    await screen.findByText("等待模型调用名额")
+    expect(screen.getByText("已有回答")).toBe(answer)
+    fireEvent.click(screen.getByLabelText("停止生成"))
+    await waitFor(() => expect(cancellations).toBe(1))
+    await waitFor(() =>
+      expect(screen.queryByText("等待模型调用名额")).toBeNull()
+    )
+    controller?.close()
+  })
+}

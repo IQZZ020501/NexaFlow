@@ -58,6 +58,11 @@ class AgentRun:
     worker_task_id: str | None = None
     lease_expires_at: datetime | None = None
     execution_deadline_at: datetime | None = None
+    queued_at: datetime | None = None
+    queue_deadline_at: datetime | None = None
+    next_attempt_at: datetime | None = None
+    admitted_at: datetime | None = None
+    wait_reason: str | None = None
     checkpoint: dict[str, Any] = field(default_factory=dict)
     checkpoint_phase: str = "agent"
     grounding_status: str = "not_started"

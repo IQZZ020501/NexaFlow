@@ -174,6 +174,50 @@ def main():
             assert "project_id" not in result.json()
             return asyncio.run(claim(result.json()["id"]))
 
+        html_source = (
+            '<!doctype html>\n<html lang="zh-CN">\n<head>\n'
+            '<style>body { color: red; }</style>\n</head>\n'
+            '<body><div id="app"></div>\n'
+            '<script>document.getElementById("app").textContent = "你好";</script>\n'
+            '</body>\n</html>\n'
+        )
+        html_files = [
+            ("index.html", html_source.encode()),
+            ("legacy.HTML", html_source.encode("gb18030")),
+            ("unicode.html", html_source.encode("utf-16")),
+        ]
+        for scope, root, identity in (
+            ("console", base, headers),
+            ("public", public, other_headers),
+        ):
+            ids = upload(root, identity, html_files)
+            html_run = create(root, identity, f"html-source-{scope}", ids)
+            for filename, _content in html_files:
+                assert f"--- {filename} ---\n{html_source}" in html_run.attachment_context
+            assert asyncio.run(stored(html_run)) == dict(html_files)
+            asyncio.run(finish(html_run.id))
+
+            large_html = b"<script>\n" + b"x" * (5 * 1024 * 1024) + b"\n</script>"
+            ids = upload(root, identity, [("large.html", large_html)])
+            large_run = create(root, identity, f"large-html-{scope}", ids)
+            assert large_run.attachment_context.startswith(
+                "--- large.html ---\n" + large_html[:20_000].decode()
+            )
+            assert "</script>" not in large_run.attachment_context
+            assert asyncio.run(stored(large_run)) == {}
+            asyncio.run(finish(large_run.id))
+
+            ids = upload(root, identity, [("invalid.html", b"\xff")])
+            invalid_html = client.post(
+                f"{root}/runs",
+                headers=identity,
+                json={"goal": "Read HTML", "file_ids": ids},
+            )
+            assert invalid_html.status_code == 422, invalid_html.text
+            assert invalid_html.json()["detail"] == (
+                "Agent attachment text could not be extracted."
+            )
+
         ids = upload(
             base,
             headers,

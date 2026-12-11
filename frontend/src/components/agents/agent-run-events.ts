@@ -1,5 +1,6 @@
 import { compareLiveStreamIds } from "@/lib/api/agents"
 import { isStaleRunSnapshot } from "@/lib/run-state"
+import { mergeRunWaiting } from "@/lib/run-waiting"
 import { sessionInputsAfterAnswerHandoff } from "@/lib/agent-session-handoff"
 import {
   includesAgentProcessDelta,
@@ -61,6 +62,10 @@ export function mergeAgentRunStreamEvent(
   streamEvent: AgentRunStreamEvent,
   placeholderId?: string
 ): AgentRun[] {
+  if (streamEvent.type === "waiting")
+    return runs.map((run) =>
+      run.id === runId ? mergeRunWaiting(run, streamEvent) : run
+    )
   if (streamEvent.type === "run" || streamEvent.type === "recovering") {
     return mergeAgentRunSnapshot(runs, streamEvent.run, placeholderId)
   }
@@ -263,7 +268,8 @@ export function mergeAgentRunStreamEvent(
               events[eventIndex] = {
                 ...current,
                 stream_epoch: streamEvent.stream_epoch ?? current.stream_epoch,
-                live_sequence: streamEvent.live_sequence ?? current.live_sequence,
+                live_sequence:
+                  streamEvent.live_sequence ?? current.live_sequence,
                 reasoning: sameProcessStream
                   ? (current.reasoning ?? "") + streamEvent.delta
                   : streamEvent.delta,
