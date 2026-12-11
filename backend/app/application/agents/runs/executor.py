@@ -61,6 +61,7 @@ from app.domain.agents.service import (
     accessible_agent_knowledge_bases,
     get_agent_model,
 )
+from app.domain.applications.runtime import require_runtime_compatibility
 from app.domain.tools.mcp.service import (
     ResolvedMcpTool,
     effective_mcp_tool_policy_mode,
@@ -85,6 +86,7 @@ from app.infra.db.session import database_now, get_session_factory
 from app.infra.observability.errors import classify_error, log_error
 from app.infra.observability.logger import get_logger, log_event
 from app.infra.observability.system_log import record_system_log
+from app.infra.observability.telemetry import execution_span, record_execution_outcome
 from app.ports.llm import build_chat_model
 
 logger = get_logger(__name__)
@@ -244,6 +246,12 @@ async def _load_execution_scope(run_id: str) -> ExecutionScope:
         run = await agent_repository.get_agent_run_by_id(db, run_id, include_events=True)
         if run is None or run.status not in AGENT_RUN_RUNNING_STATUSES:
             raise AgentRunnerError("Agent run is not executable.")
+        try:
+            require_runtime_compatibility(
+                "agent", snapshot=run.application_snapshot, checkpoint=run.checkpoint
+            )
+        except ValueError as exc:
+            raise AgentRunnerError(str(exc)) from exc
         from app.application.runs.lifecycle import require_automation_caller_access
 
         await require_automation_caller_access(db, run)
@@ -876,6 +884,7 @@ async def _execute_claimed_agent_run(
         if not finalized:
             raise AgentToolBusy("", "Agent run finalization lease was lost.")
         terminal = True
+        record_execution_outcome("succeeded")
         current = await _current_run(run.id)
         await _append_event(
             run,
@@ -956,6 +965,7 @@ async def _execute_claimed_agent_run(
             log_error(logger, "Failed to record agent execution error.", log_exc)
         if finalized:
             terminal = True
+            record_execution_outcome("failed", failed=True)
             current = await _current_run(run.id)
             await _append_event(
                 run,
@@ -1120,10 +1130,20 @@ async def _run_durable_agent_run(
     )
     try:
         try:
-            return await run_with_lease(
-                _execute_claimed_agent_run(run_id, worker_task_id, settings, lease_lost),
-                lease_lost,
-            )
+            with execution_span("agent.run", {
+                "workspace.id": pending.workspace_id,
+                "run.id": run_id,
+                "run.trace_id": pending.trace_id,
+                "agent.id": pending.agent_id,
+                "runtime.type": "langgraph",
+                "run.attempt": pending.attempts + 1,
+            }) as span:
+                outcome = await run_with_lease(
+                    _execute_claimed_agent_run(run_id, worker_task_id, settings, lease_lost),
+                    lease_lost,
+                )
+                span.set_attribute("run.delivery_outcome", outcome)
+                return outcome
         except RunLeaseLost:
             async with get_session_factory()() as db:
                 current = await agent_repository.get_agent_run_poll_state(db, run_id)

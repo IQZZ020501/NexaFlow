@@ -30,6 +30,10 @@ from app.domain.agents.runtime.session import AgentSession
 from app.domain.agents.runtime.state import AgentState, PendingToolCall
 from app.domain.agents.runtime.tools import AgentToolResult
 from app.domain.agents.runtime.usage import empty_usage
+from app.domain.applications.runtime import (
+    require_runtime_compatibility,
+    versioned_checkpoint,
+)
 from app.infra.observability.logger import get_logger, log_event
 
 logger = get_logger(__name__)
@@ -55,14 +59,15 @@ AfterToolCall = Callable[
 
 
 def serialize_agent_state(state: AgentState) -> dict[str, Any]:
-    return {
+    return versioned_checkpoint("agent", {
         **state,
         "messages": [message_to_dict(message) for message in state["messages"]],
-    }
+    })
 
 
 def deserialize_agent_state(checkpoint: dict[str, Any]) -> AgentState:
     """Restore generic execution state, ignoring legacy RAG-only fields."""
+    require_runtime_compatibility("agent", checkpoint=checkpoint)
     return {
         "messages": messages_from_dict(checkpoint.get("messages", [])),
         "events": [

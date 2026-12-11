@@ -263,7 +263,7 @@ Worker 启动时先查 `platform_secrets`，缺失才创建（用环境变量中
 密钥不可变，环境变量只对空库生效，所以重写或改错 `.env` 不会让会话失效或让已保存
 的密文无法解密。
 
-Prometheus 可从 API 的私有地址抓取 `/metrics`。在 API 环境设置 `NEXAFLOW_METRICS_TOKEN`，为抓取任务配置相同的 Bearer 凭据。指标按 HTTP 方法、路由模板和状态聚合。配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 或 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 后，API 和 Celery 通过 OTLP HTTP 上报请求和任务 trace。用 `OTEL_SERVICE_NAME` 区分 API 和 Worker，采集器和保留策略由部署环境管理。
+Prometheus 可从 API 的私有地址抓取 `/metrics`。在 API 环境设置 `NEXAFLOW_METRICS_TOKEN`，为抓取任务配置相同的 Bearer 凭据。指标按 HTTP 方法、路由模板和状态聚合。配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 或 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 后，API 和 Celery 通过 OTLP HTTP 上报请求、任务、Agent / Workflow Run、模型请求尝试和统一工具执行 trace，包含模型耗时、首 chunk 延迟与已报告 Token，具体字段和敏感数据边界见[运行可靠性](RUN_RELIABILITY.md#模型请求重试与追踪)。API `/metrics` 不汇总其他 Worker 进程中的数据。用 `OTEL_SERVICE_NAME` 区分 API 和 Worker，采集器和保留策略由部署环境管理。
 
 `.env.example` 只列常用的本地开发边界。高级进程变量可按需写入 Compose 的
 共享后端 `environment`；不必把稳定的代码默认值全部抄入部署文件：

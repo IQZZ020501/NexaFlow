@@ -47,6 +47,10 @@ from app.domain.agents.service import (
     accessible_agent_knowledge_bases,
     get_agent_model,
 )
+from app.domain.applications.runtime import (
+    require_runtime_compatibility,
+    versioned_checkpoint,
+)
 from app.domain.models.access import can_use_model
 from app.domain.tools.runtime import tool_snapshot_payload
 from app.domain.workflows.resources import (
@@ -80,6 +84,7 @@ from app.infra.db.repositories.workflows import repository as workflow_repositor
 from app.infra.db.session import database_now, get_session_factory
 from app.infra.observability.errors import classify_error
 from app.infra.observability.system_log import record_system_log
+from app.infra.observability.telemetry import execution_span, record_execution_outcome
 from app.ports.execution import ExecutionScope, close_execution_session, execution_scope
 from app.ports.llm import (
     ModelProviderError,
@@ -199,6 +204,12 @@ async def _load_scope(run_id: str) -> WorkflowExecutionScope:
         detail = await workflow_repository.get_run_detail(db, run_id)
         if run is None or detail is None or run.status not in AGENT_RUN_RUNNING_STATUSES:
             raise WorkflowEngineError("Workflow run is not executable.")
+        try:
+            require_runtime_compatibility(
+                "workflow", snapshot=run.application_snapshot, checkpoint=run.checkpoint
+            )
+        except ValueError as exc:
+            raise WorkflowEngineError(str(exc)) from exc
         agent = await agent_repository.get_agent_by_id(db, run.agent_id)
         if agent is None or agent.app_type != "workflow" or agent.status != "active":
             raise WorkflowEngineError("Workflow application is unavailable.")
@@ -399,7 +410,9 @@ async def _execute_claimed_workflow_run(
                         db,
                         run.id,
                         worker_task_id,
-                        {**current_run.checkpoint, "workflow_llm": llm_states},
+                        versioned_checkpoint("workflow", {
+                            **current_run.checkpoint, "workflow_llm": llm_states,
+                        }),
                         "workflow",
                     )
                 ):
@@ -518,10 +531,10 @@ async def _execute_claimed_workflow_run(
                 usage_total = merge_usage(usage_total, transition.result.model_usage)
                 detail.step_count = current.step_count
                 detail.token_usage = current.model_tokens
-                checkpoint_payload = {
+                checkpoint_payload = versioned_checkpoint("workflow", {
                     "workflow_engine": current.to_dict(),
                     "model_usage": usage_total,
-                }
+                })
                 if transition.status.value == "succeeded":
                     llm_states.pop(transition.node.id, None)
                 if llm_states:
@@ -747,7 +760,10 @@ async def _execute_claimed_workflow_run(
                 },
             )
         await db.commit()
-    return RUN_FINISHED if finalized and saved_detail else RUN_BUSY
+    if finalized and saved_detail:
+        record_execution_outcome("succeeded")
+        return RUN_FINISHED
+    return RUN_BUSY
 
 
 async def _list_node_executions(run_id: str) -> list[WorkflowNodeExecution]:
@@ -871,10 +887,20 @@ async def run_durable_workflow_run(
     )
     try:
         try:
-            return await run_with_lease(
-                _execute_claimed_workflow_run(run_id, worker_task_id, settings, lease_lost),
-                lease_lost,
-            )
+            with execution_span("workflow.run", {
+                "workspace.id": current.workspace_id,
+                "run.id": run_id,
+                "run.trace_id": current.trace_id,
+                "agent.id": current.agent_id,
+                "runtime.type": "workflow",
+                "run.attempt": current.attempts,
+            }) as span:
+                outcome = await run_with_lease(
+                    _execute_claimed_workflow_run(run_id, worker_task_id, settings, lease_lost),
+                    lease_lost,
+                )
+                span.set_attribute("run.delivery_outcome", outcome)
+                return outcome
         except RunLeaseLost:
             return RUN_LEASED
         except Exception as exc:

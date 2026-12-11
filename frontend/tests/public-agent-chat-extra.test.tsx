@@ -6,6 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import {
+  act,
   cleanup,
   fireEvent,
   screen,
@@ -216,6 +217,347 @@ function articleOf(text: string): HTMLElement {
   if (!article) throw new Error(`article not found for ${text}`)
   return article as HTMLElement
 }
+
+describe("public streaming stability", () => {
+  test.each(["run", "recovering"] as const)(
+    "retains live text and its watermark through an older %s snapshot",
+    (type) => {
+      const current = run({
+        status: "running",
+        result: "Existing paragraph plus live continuation",
+        live_stream_epoch: "worker-1",
+        live_stream_cursor: "1000-8",
+      })
+      const [merged] = mergePublicRunEvent(
+        [current],
+        current.id,
+        {
+          type,
+          stream_epoch: "worker-1",
+          live_sequence: "1000-1",
+          run: run({ status: "running", result: "Existing paragraph" }),
+        },
+        current.id
+      )
+      expect(merged.result).toBe(current.result)
+      expect(merged.live_stream_cursor).toBe("1000-8")
+      const [replayed] = mergePublicRunEvent(
+        [merged],
+        current.id,
+        {
+          type: "answer_delta",
+          delta: " duplicate",
+          stream_epoch: "worker-1",
+          live_sequence: "1000-8",
+        },
+        current.id
+      )
+      expect(replayed.result).toBe(current.result)
+    }
+  )
+
+  test("does not resurrect a previous answer after a follow-up handoff", () => {
+    const previous = run({ status: "running", result: "First answer" })
+    const [reset] = mergePublicRunEvent(
+      [previous],
+      previous.id,
+      {
+        type: "answer_reset",
+        stream_epoch: "worker-1",
+        live_sequence: "1000-3",
+        applied_inputs: [
+          {
+            sequence: 2,
+            input_id: "follow",
+            mode: "follow_up",
+            content: "Follow up",
+            previous_answer_turn: 1,
+          },
+        ],
+      },
+      previous.id
+    )
+    const [merged] = mergePublicRunEvent(
+      [reset],
+      previous.id,
+      { type: "run", run: previous },
+      previous.id
+    )
+    expect(merged.result).toBe("")
+    expect(merged.session_inputs?.[0].previous_answer).toBe("First answer")
+  })
+
+  test("accepts a worker takeover without carrying the old live cursor", () => {
+    const previous = run({
+      status: "running",
+      result: "Previous worker answer",
+      live_stream_epoch: "worker-1",
+      live_stream_cursor: "1000-8",
+    })
+    const [takenOver] = mergePublicRunEvent(
+      [previous],
+      previous.id,
+      {
+        type: "run",
+        stream_epoch: "worker-2",
+        run: run({ status: "running", result: "New" }),
+      },
+      previous.id
+    )
+    expect(takenOver.result).toBe("New")
+    expect(takenOver.live_stream_cursor).toBeUndefined()
+    const [continued] = mergePublicRunEvent(
+      [takenOver],
+      previous.id,
+      {
+        type: "answer_delta",
+        delta: " answer",
+        stream_epoch: "worker-2",
+        live_sequence: "1000-1",
+      },
+      previous.id
+    )
+    expect(continued.result).toBe("New answer")
+  })
+
+  test("does not mutate existing session inputs when merging a snapshot", () => {
+    const current = run({ status: "running", session_inputs: [] })
+    Object.freeze(current.session_inputs)
+    expect(() =>
+      mergePublicRunEvent(
+        [current],
+        current.id,
+        { type: "run", run: run({ status: "running", session_inputs: [] }) },
+        current.id
+      )
+    ).not.toThrow()
+  })
+
+  test("uses authoritative newer snapshots, handoffs and terminal results", () => {
+    const current = run({
+      status: "running",
+      result: "Long provisional answer",
+      live_stream_epoch: "worker-1",
+      live_stream_cursor: "1000-3",
+    })
+    const [newer] = mergePublicRunEvent(
+      [current],
+      current.id,
+      {
+        type: "recovering",
+        stream_epoch: "worker-1",
+        live_sequence: "1000-4",
+        run: run({ status: "running", result: "Updated" }),
+      },
+      current.id
+    )
+    expect(newer.result).toBe("Updated")
+    const [handedOff] = mergePublicRunEvent(
+      [current],
+      current.id,
+      {
+        type: "run",
+        run: run({
+          status: "running",
+          result: "",
+          session_inputs: [
+            {
+              input_id: "follow",
+              run_id: current.id,
+              sequence: 2,
+              mode: "follow_up",
+              content: "Follow up",
+              status: "applied",
+              previous_answer: current.result,
+              previous_answer_turn: 1,
+            },
+          ],
+        }),
+      },
+      current.id
+    )
+    expect(handedOff.result).toBe("")
+    for (const status of ["succeeded", "cancelled"] as const) {
+      const [terminal] = mergePublicRunEvent(
+        [current],
+        current.id,
+        {
+          type: "run",
+          run: run({ status, result: status === "cancelled" ? "" : "Final" }),
+        },
+        current.id
+      )
+      expect(terminal.result).toBe(status === "cancelled" ? "" : "Final")
+    }
+  })
+
+  test("keeps streamed text when an approval response arrives late", async () => {
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const encoder = new TextEncoder()
+    const stream = new ReadableStream<Uint8Array>({
+      start(value) {
+        controller = value
+      },
+    })
+    const approval = Promise.withResolvers<Response>()
+    let resolving = false
+    fetchHandler = agentFetchHandler({
+      history: { items: [run({ status: "awaiting_approval", result: "" })] },
+      conversations: { items: [conversation("conv-1", "Approval test")] },
+      streamResponses: [() => new Response(stream)],
+      toolCalls: () => jsonResponse([TOOL_CALL]),
+      resolveRun: () => {
+        resolving = true
+        return approval.promise
+      },
+    })
+    const view = renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: "批准并执行" }))
+      await waitFor(() => expect(resolving).toBe(true))
+      controller.enqueue(
+        encoder.encode(
+          JSON.stringify({
+            type: "answer_delta",
+            delta: "Live streamed answer",
+            stream_epoch: "worker-1",
+            live_sequence: "1000-1",
+          }) + "\n"
+        )
+      )
+      const paragraph = await screen.findByText("Live streamed answer")
+      await act(async () => {
+        approval.resolve(jsonResponse(run({ status: "running", result: "" })))
+        await approval.promise
+      })
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "批准并执行" })).toBeNull()
+      )
+      expect(screen.queryByText("Live streamed answer") === paragraph).toBe(
+        true
+      )
+      controller.enqueue(
+        encoder.encode(
+          JSON.stringify({
+            type: "answer_delta",
+            delta: " continues",
+            stream_epoch: "worker-1",
+            live_sequence: "1000-2",
+          }) + "\n"
+        )
+      )
+      expect(
+        (await screen.findByText("Live streamed answer continues")) ===
+          paragraph
+      ).toBe(true)
+    } finally {
+      view.unmount()
+      controller.close()
+    }
+  })
+
+  test.each([false, true])(
+    "keeps source tags mounted and their popover open while streaming (follow-up=%s)",
+    async (followUp) => {
+      let controller!: ReadableStreamDefaultController<Uint8Array>
+      const encoder = new TextEncoder()
+      const stream = new ReadableStream<Uint8Array>({
+        start(value) {
+          controller = value
+        },
+      })
+      const current = run({
+        status: "running",
+        result: "Existing text [source](#nexaflow-source-ref1)\n\nNew",
+        live_stream_epoch: "worker-1",
+        sources: [
+          {
+            source_ref: "ref1",
+            knowledge_base: "Test",
+            document: "Reference",
+            parent_title: "",
+            section_path: [],
+            chunk_index: 1,
+            content: "Source",
+          },
+        ],
+        progress: [
+          {
+            id: "knowledge",
+            type: "knowledge",
+            turn: 2,
+            status: "succeeded",
+            stage: "succeeded",
+            count: 1,
+            hits: [
+              {
+                knowledge_base: "Test",
+                document: "Reference",
+                content: "Source",
+              },
+            ],
+          },
+        ],
+        session_inputs: followUp
+          ? [
+              {
+                input_id: "follow",
+                run_id: "run-1",
+                sequence: 1,
+                mode: "follow_up",
+                status: "applied",
+                content: "Follow up",
+                previous_answer: "First answer",
+                previous_answer_turn: 1,
+              },
+            ]
+          : [],
+      })
+      fetchHandler = agentFetchHandler({
+        history: { items: [current] },
+        conversations: { items: [conversation("conv-1", "Source test")] },
+        streamResponses: [() => new Response(stream)],
+      })
+      const view = renderPage(
+        <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+      )
+      try {
+        const source = await screen.findByRole("button", {
+          name: "来源：Reference · 片段 2",
+        })
+        fireEvent.click(source)
+        await screen.findByText("Source")
+        for (let index = 1; index <= 5; index++) {
+          controller.enqueue(
+            encoder.encode(
+              JSON.stringify({
+                type: "answer_delta",
+                delta: ` next${index}`,
+                stream_epoch: "worker-1",
+                live_sequence: `1000-${index}`,
+              }) + "\n"
+            )
+          )
+          await waitFor(() =>
+            expect(view.container.textContent?.includes(`next${index}`)).toBe(
+              true
+            )
+          )
+          expect(
+            screen.getByRole("button", { name: "来源：Reference · 片段 2" }) ===
+              source
+          ).toBe(true)
+          expect(screen.queryByText("Source")).not.toBeNull()
+        }
+      } finally {
+        view.unmount()
+        controller.close()
+      }
+    }
+  )
+})
 
 /* ------------------------------------------------------------------ */
 /* Pure helpers                                                        */

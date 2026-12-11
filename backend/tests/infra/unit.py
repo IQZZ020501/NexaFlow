@@ -367,6 +367,9 @@ def test_worker_starts_without_sandbox_credentials() -> None:
 
 
 def main() -> None:
+    from tests.infra.telemetry import test_execution_traces
+
+    test_execution_traces()
     test_coverage_runner_times_out_suites()
     test_celery_worker_pool_is_fork_safe_without_prefork()
     test_worker_command_consumes_all_application_queues()

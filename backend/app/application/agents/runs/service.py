@@ -53,6 +53,7 @@ from app.domain.agents.service import (
     get_agent,
     get_agent_model,
 )
+from app.domain.applications.runtime import runtime_protocol
 from app.domain.audit.services import record_audit_log
 from app.domain.tools.access.bindings import (
     resolve_application_tool_snapshots,
@@ -497,6 +498,7 @@ async def validate_regeneration_source(
                 "chat_project",
                 "user_memory",
                 "from_suggestion",
+                "runtime_protocol",
             }
         } != {
             "schema_version": version.schema_version,
@@ -1450,6 +1452,7 @@ async def prepare_agent_run(
         ),
         application_snapshot={
             "schema_version": AGENT_PUBLICATION_SCHEMA_VERSION,
+            "runtime_protocol": runtime_protocol("agent"),
             "configuration": configuration_snapshot,
             "resources": resource_snapshot,
             "attachments": attachments or [],

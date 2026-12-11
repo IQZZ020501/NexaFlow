@@ -1119,6 +1119,9 @@ async def assert_compaction_checkpoint_resume_and_result_readback():
 
 
 def main():
+    from tests.agents.runtime_protocol import assert_runtime_protocol
+
+    assert_runtime_protocol()
     from tests.agents.mcp_approval import assert_mcp_conversation_approval
 
     assert_mcp_conversation_approval()

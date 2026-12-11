@@ -3,11 +3,13 @@
 import asyncio
 import json
 from collections.abc import Mapping
+from time import perf_counter
 from typing import Any
 from uuid import uuid4
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages.utils import count_tokens_approximately
+from opentelemetry import trace
 from pydantic import Field
 
 from app.domain.agents.runtime.usage import usage_from_message
@@ -20,7 +22,9 @@ from app.infra.models.output import (
     context_window_tokens,
     normalize_output_parameters,
 )
-from app.ports.llm import ModelProviderError
+from app.infra.models.retry import MAX_MODEL_ATTEMPTS, model_retry_delay
+from app.infra.observability.telemetry import execution_span
+from app.ports.llm import ModelProviderError, ModelProviderStatusError
 
 
 class MeteredChatModel(BaseChatModel):
@@ -168,36 +172,101 @@ class MeteredChatModel(BaseChatModel):
         async with get_session_factory()() as db:
             await tokens.settle(db, identity, actual)
             await db.commit()
+        return usage if complete else None
+
+    def _request_span(self, identity, attempt, *, streaming):
+        return execution_span("model.request", {
+            "workspace.id": self.registered.workspace_id,
+            "model.id": self.registered.id,
+            "model.provider": self.registered.provider_type,
+            "model.name": getattr(self.registered, "name", ""),
+            "model.request_id": identity,
+            "model.attempt": attempt,
+            "model.operation": "stream" if streaming else "invoke",
+        }, activate=not streaming)
+
+    async def _backoff(self, error, attempt):
+        delay = model_retry_delay(error, attempt)
+        if delay is None:
+            return False
+        trace.get_current_span().add_event("model.retry", {
+            "model.provider": self.registered.provider_type,
+            "model.attempt": attempt,
+            "error.status_code": error.status_code,
+            "retry.delay_seconds": delay,
+        })
+        await asyncio.sleep(delay)
+        return True
 
     async def ainvoke(self, messages, config=None, **kwargs):
         if config is not None:
             kwargs["config"] = config
-        identity, params = await self._reserve(messages, kwargs)
-        response = None
-        try:
-            response = await self.model.ainvoke(messages, **params)
-            return response
-        finally:
-            await asyncio.shield(self._settle(identity, response))
+        for attempt in range(1, MAX_MODEL_ATTEMPTS + 1):
+            # Admission failures are local, so only provider calls are retried.
+            identity, params = await self._reserve(messages, kwargs)
+            response = None
+            try:
+                with self._request_span(identity, attempt, streaming=False) as span:
+                    try:
+                        response = await self.model.ainvoke(messages, **params)
+                        return response
+                    finally:
+                        usage = await asyncio.shield(self._settle(identity, response))
+                        if usage:
+                            span.set_attributes({
+                                "model.input_tokens": usage["input_tokens"],
+                                "model.output_tokens": usage["output_tokens"],
+                            })
+            except ModelProviderStatusError as exc:
+                if not await self._backoff(exc, attempt):
+                    raise
 
     async def astream(self, messages, config=None, **kwargs):
         from contextlib import aclosing
 
         if config is not None:
             kwargs["config"] = config
-        identity, params = await self._reserve(messages, kwargs)
-        aggregate = None
-        complete = False
-        try:
-            async with aclosing(self.model.astream(messages, **params)) as stream:
-                async for chunk in stream:
-                    aggregate = chunk if aggregate is None else aggregate + chunk
-                    yield chunk
-                complete = True
-        finally:
-            await asyncio.shield(
-                self._settle(identity, aggregate if complete else None)
-            )
+        for attempt in range(1, MAX_MODEL_ATTEMPTS + 1):
+            identity, params = await self._reserve(messages, kwargs)
+            aggregate = None
+            complete = False
+            emitted = False
+            started = perf_counter()
+            try:
+                with self._request_span(identity, attempt, streaming=True) as span:
+                    try:
+                        async with aclosing(self.model.astream(messages, **params)) as stream:
+                            while True:
+                                # Do not leave an active provider span in the
+                                # consumer's context while yielding a chunk.
+                                with trace.use_span(
+                                    span, end_on_exit=False, record_exception=False,
+                                    set_status_on_exception=False,
+                                ):
+                                    try:
+                                        chunk = await anext(stream)
+                                    except StopAsyncIteration:
+                                        break
+                                if not emitted:
+                                    latency = perf_counter() - started
+                                    span.set_attribute("model.first_chunk_seconds", latency)
+                                emitted = True
+                                aggregate = chunk if aggregate is None else aggregate + chunk
+                                yield chunk
+                            complete = True
+                    finally:
+                        usage = await asyncio.shield(
+                            self._settle(identity, aggregate if complete else None)
+                        )
+                        if usage:
+                            span.set_attributes({
+                                "model.input_tokens": usage["input_tokens"],
+                                "model.output_tokens": usage["output_tokens"],
+                            })
+                return
+            except ModelProviderStatusError as exc:
+                if emitted or not await self._backoff(exc, attempt):
+                    raise
 
     def invoke(self, *_args, **_kwargs):
         raise ModelProviderError("Metered chat calls require async execution.")

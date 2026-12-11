@@ -738,6 +738,15 @@ def test_embedding_cooldown_shares_waits_and_falls_back_locally() -> None:
 
 
 def main() -> None:
+    from tests.models.reliability import (
+        assert_cancellation_during_model_backoff,
+        assert_concurrent_model_requests,
+        assert_model_request_reliability,
+    )
+
+    asyncio.run(assert_model_request_reliability())
+    asyncio.run(assert_cancellation_during_model_backoff())
+    asyncio.run(assert_concurrent_model_requests())
     test_output_budget_reaches_each_provider_payload()
     test_output_limits_validate_aliases_and_preserve_other_parameters()
     test_output_budget_respects_model_and_context_limits()

@@ -1,8 +1,9 @@
 """Optional OpenTelemetry tracing and authenticated Prometheus metrics."""
 
+import asyncio
 import hmac
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import cache
 from time import perf_counter
 
@@ -49,6 +50,48 @@ def inject_trace_headers() -> dict[str, str]:
         # Propagate only W3C trace context. Baggage may contain caller data.
         _trace_context.inject(headers)
     return headers
+
+
+@contextmanager
+def execution_span(name: str, attributes: dict, *, activate: bool = True):
+    """Trace identifiers and timings only; never record exception bodies.
+
+    Streaming callers activate the span only while advancing the provider
+    iterator, so yielding to a consumer cannot leak its span into that consumer.
+    """
+    if not tracing_enabled():
+        yield trace.INVALID_SPAN
+        return
+    span = _tracer_provider().get_tracer(__name__).start_span(name, attributes=attributes)
+    scope = trace.use_span(
+        span, end_on_exit=False, record_exception=False, set_status_on_exception=False,
+    ) if activate else nullcontext()
+    with scope:
+        try:
+            yield span
+        except BaseException as exc:
+            span.set_attributes({
+                "error.type": type(exc).__name__,
+                "execution.outcome": (
+                    "cancelled" if isinstance(exc, (asyncio.CancelledError, GeneratorExit))
+                    else "error"
+                ),
+            })
+            status_code = getattr(exc, "status_code", None)
+            if type(status_code) is int and 100 <= status_code < 600:
+                span.set_attribute("error.status_code", status_code)
+            span.set_status(trace.StatusCode.ERROR)
+            raise
+        finally:
+            span.end()
+
+
+def record_execution_outcome(outcome: str, *, failed: bool = False) -> None:
+    """Record a confirmed business result even when the caller handles errors."""
+    span = trace.get_current_span()
+    span.set_attribute("execution.outcome", outcome)
+    if failed:
+        span.set_status(trace.StatusCode.ERROR)
 
 
 @contextmanager

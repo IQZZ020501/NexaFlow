@@ -47,6 +47,7 @@ from app.infra.db.repositories.workspaces import (
     resource_permissions as permission_repository,
 )
 from app.infra.db.session import get_session_factory
+from app.infra.observability.telemetry import execution_span, record_execution_outcome
 from app.ports.tools import (
     ToolAdapter,
     ToolAdapterBusy,
@@ -330,14 +331,28 @@ async def execute_tool_invocation(
                     # replays return above without announcing a new execution.
                     if on_started is not None:
                         await on_started()
-                    result = await invoke_owned(
-                        selected_adapter,
-                        snapshot,
-                        invocation.arguments,
-                        context,
-                        settings,
-                        lease_lost,
-                    )
+                    with execution_span("tool.execute", {
+                        "workspace.id": invocation.workspace_id,
+                        "run.id": invocation.run_id or "",
+                        "tool.invocation_id": invocation.id,
+                        "tool.name": snapshot.function_name,
+                        "tool.kind": snapshot.kind,
+                    }) as span:
+                        result = await invoke_owned(
+                            selected_adapter,
+                            snapshot,
+                            invocation.arguments,
+                            context,
+                            settings,
+                            lease_lost,
+                        )
+                        span.set_attribute("tool.ok", result.ok)
+                        record_execution_outcome(
+                            "succeeded" if result.ok else result.outcome,
+                            failed=not result.ok,
+                        )
+                        if not result.ok:
+                            span.set_attribute("tool.outcome", result.error_code or "failed")
                 finally:
                     execution_scope.reset(scope_token)
         except ToolInvocationOwnershipLost:
