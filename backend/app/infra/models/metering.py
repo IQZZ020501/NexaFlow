@@ -7,19 +7,20 @@ from typing import Any
 from uuid import uuid4
 
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages.utils import count_tokens_approximately
 from pydantic import Field
 
 from app.domain.agents.runtime.usage import usage_from_message
 from app.infra.db.repositories.governance import tokens
 from app.infra.db.session import get_session_factory
-from app.ports.llm import ModelProviderError
-
-OUTPUT_KEYS = (
-    "max_tokens",
-    "max_completion_tokens",
-    "max_output_tokens",
-    "num_predict",
+from app.infra.models.output import (
+    DEFAULT_MODEL_OUTPUT_TOKENS,
+    OUTPUT_KEYS,
+    configured_output_tokens,
+    context_window_tokens,
+    normalize_output_parameters,
 )
+from app.ports.llm import ModelProviderError
 
 
 class MeteredChatModel(BaseChatModel):
@@ -77,25 +78,9 @@ class MeteredChatModel(BaseChatModel):
 
     async def _reserve(self, messages, kwargs):
         params = {**self.parameters, **kwargs}
-        configured = (self.registered.meta or {}).get("request_params") or {}
-        output = min(
-            [
-                value
-                for key in OUTPUT_KEYS
-                if type(value := params.get(key, configured.get(key))) is int
-                and value > 0
-            ]
-            or [4096]
-        )
+        metadata = self.registered.meta or {}
+        configured = metadata.get("request_params") or {}
         provider = self.registered.provider_type
-        key = next(
-            (key for key in OUTPUT_KEYS if key in params or key in configured),
-            "max_output_tokens"
-            if provider == "google_genai"
-            else "num_predict"
-            if provider == "ollama"
-            else "max_tokens",
-        )
         # Reserve UTF-8 bytes plus schema/framing overhead, never a billing estimate.
         inputs = (
             messages.to_messages()
@@ -104,6 +89,31 @@ class MeteredChatModel(BaseChatModel):
             if isinstance(messages, str)
             else messages
         )
+        profile = self.profile or {}
+        try:
+            configured_limit = configured_output_tokens(configured)
+            ceilings = [
+                value
+                for value in (configured_limit, profile.get("max_output_tokens"))
+                if type(value) is int and value > 0
+            ]
+            window = context_window_tokens(metadata, profile)
+            if window is not None:
+                remaining = window - count_tokens_approximately(
+                    inputs, tools=self.tools, chars_per_token=1.0
+                )
+                if remaining <= 0:
+                    raise ModelProviderError("Model context window exceeded.")
+                ceilings.append(remaining)
+            params = normalize_output_parameters(
+                provider,
+                params,
+                default=configured_limit or DEFAULT_MODEL_OUTPUT_TOKENS,
+                ceiling=min(ceilings) if ceilings else None,
+            )
+        except ValueError as exc:
+            raise ModelProviderError(str(exc)) from exc
+        output = next(params[key] for key in OUTPUT_KEYS if key in params)
         payload = [
             message.model_dump() if hasattr(message, "model_dump") else message
             for message in inputs
@@ -118,7 +128,7 @@ class MeteredChatModel(BaseChatModel):
         )
         identity = str(uuid4())
         async with get_session_factory()() as db:
-            enforced = await tokens.reserve(
+            await tokens.reserve(
                 db,
                 self.registered.workspace_id,
                 self.registered.id,
@@ -126,8 +136,6 @@ class MeteredChatModel(BaseChatModel):
                 input_bound + output,
             )
             await db.commit()
-        if enforced:
-            params.update({key: output})
         return identity, params
 
     async def _settle(self, identity, message):

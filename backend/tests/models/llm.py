@@ -915,7 +915,7 @@ def main() -> None:
         assert same_base_model.status_code == 201, same_base_model.text
         same_base_model_id = same_base_model.json()["id"]
         asyncio.run(assert_registered_model_runtime_call(same_base_model_id, "LLM"))
-        assert "max_tokens" not in ModelTestHandler.calls[-1]["body"]
+        assert ModelTestHandler.calls[-1]["body"]["max_tokens"] == 16384
 
         deleted_same_base_model = client.delete(
             models_url(workspace_id, f"/{same_base_model_id}"),

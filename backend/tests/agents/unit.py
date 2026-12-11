@@ -3761,7 +3761,7 @@ def test_related_question_generation() -> None:
         assert model.ainvoke.call_args.kwargs == {"max_completion_tokens": 256}
 
         for provider, output_key in (
-            ("openai_compatible", "max_tokens"),
+            ("openai_compatible", "max_completion_tokens"),
             ("google_genai", "max_output_tokens"),
             ("ollama", "num_predict"),
         ):

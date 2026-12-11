@@ -70,6 +70,8 @@ from app.adapters.llm.response_limits import (
 if TYPE_CHECKING:
     from app.domain.models.registered import RegisteredModel
 from app.infra.config.settings import Settings
+from app.infra.models.output import normalize_output_parameters
+from app.infra.models.output import output_limit as model_output_limit
 from app.infra.observability.errors import log_error
 from app.infra.observability.logger import get_logger
 from app.infra.security.keyring import application_secret_key
@@ -256,7 +258,22 @@ class AnthropicChatModel(_ProviderErrorChatMixin, ChatAnthropic):
 
 
 class BedrockChatModel(_ProviderErrorChatMixin, ChatBedrockConverse):
-    pass
+    def _converse_params(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        params = super()._converse_params(*args, **kwargs)
+        output_tokens = kwargs.get("maxTokens", self.max_tokens)
+        if output_tokens is not None:
+            fields = params.get("additionalModelRequestFields") or {}
+            reasoning = fields.get("reasoningConfig") or {}
+            if reasoning.get("type") == "enabled" and reasoning.get("maxReasoningEffort") == "high":
+                # The SDK deliberately drops maxTokens for this mode. Do not
+                # silently send an unbounded request after reserving a budget.
+                raise ModelProviderError(
+                    "The selected Bedrock reasoning mode does not support an output token limit."
+                )
+            params["inferenceConfig"] = {
+                **params.get("inferenceConfig", {}), "maxTokens": output_tokens,
+            }
+        return params
 
 
 class AzureChatModel(_ProviderErrorChatMixin, AzureChatOpenAI):
@@ -296,7 +313,12 @@ class GoogleChatModel(_ProviderErrorChatMixin, ChatGoogleGenerativeAI):
 
 
 class OllamaChatModel(_ProviderErrorChatMixin, ChatOllama):
-    pass
+    def _chat_params(self, messages, stop=None, **kwargs):
+        output_tokens = kwargs.pop("num_predict", None)
+        params = super()._chat_params(messages, stop=stop, **kwargs)
+        if output_tokens is not None:
+            params["options"] = {**params["options"], "num_predict": output_tokens}
+        return params
 
 
 def _normalized_generation(
@@ -603,7 +625,12 @@ def build_chat_model(
     timeout: float = MODEL_REQUEST_TIMEOUT_SECONDS,
     request_params: dict[str, Any] | None = None,
 ) -> BaseChatModel:
-    request_params = request_params or {}
+    try:
+        request_params = normalize_output_parameters(
+            provider_type, request_params or {}
+        )
+    except ValueError as exc:
+        raise ModelProviderError(str(exc)) from exc
     if provider_type == "openai_compatible":
         return OpenAICompatibleChatModel(
             **public_client_options(credentials, timeout),
@@ -925,11 +952,7 @@ def _test_model_connection(
     budget: ResponseBudget,
 ) -> dict[str, bool]:
     if model_type in {"LLM", "VISION"}:
-        output_parameter = {
-            "ollama": "num_predict",
-            "google_genai": "max_output_tokens",
-        }.get(provider_type, "max_tokens")
-        output_limit = {output_parameter: 1}
+        output_limit = model_output_limit(provider_type, {}, default=1)
 
         def chat(*, stream_usage: bool = False) -> Any:
             return build_chat_model(

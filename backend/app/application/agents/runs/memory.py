@@ -15,6 +15,7 @@ from app.domain.agents.runtime.usage import (
 )
 from app.entities.runs import AgentRun
 from app.infra.db.repositories.agents import repository as agent_repository
+from app.infra.models.output import context_window_tokens, output_limit
 from app.ports.llm import normalize_finish_reason
 
 MAX_MEMORY_TURN_CHARS = 6000
@@ -124,29 +125,15 @@ def _approx_tokens(
 
 
 def _configured_context_window(model: Any, chat_model: Any) -> int:
-    candidates: list[Any] = []
-    meta = getattr(model, "meta", {})
-    if isinstance(meta, dict):
-        candidates.extend(
-            meta.get(key)
-            for key in ("context_window_tokens", "context_window", "max_input_tokens")
+    metadata = getattr(model, "meta", {}) or {}
+    return (
+        context_window_tokens(
+            metadata if isinstance(metadata, dict) else {},
+            getattr(chat_model, "profile", None),
+            minimum=4096,
         )
-    profile = getattr(chat_model, "profile", {})
-    if isinstance(profile, dict):
-        candidates.extend(
-            profile.get(key)
-            for key in ("max_input_tokens", "context_window", "context_window_tokens")
-        )
-    for candidate in candidates:
-        if isinstance(candidate, bool):
-            continue
-        try:
-            value = int(candidate)
-        except (TypeError, ValueError):
-            continue
-        if value >= 4096:
-            return min(value, 2_000_000)
-    return DEFAULT_CONTEXT_WINDOW_TOKENS
+        or DEFAULT_CONTEXT_WINDOW_TOKENS
+    )
 
 
 def _memory_budget(
@@ -168,28 +155,10 @@ def _summary_options(registered_model: Any, context_window: int) -> dict[str, An
     parameters = meta.get("request_params") or {}
     parameters = parameters if isinstance(parameters, dict) else {}
     provider = getattr(registered_model, "provider_type", "")
-    output_key = next(
-        (
-            key
-            for key in (
-                "max_tokens",
-                "max_completion_tokens",
-                "max_output_tokens",
-                "num_predict",
-            )
-            if key in parameters
-        ),
-        "max_output_tokens"
-        if provider == "google_genai"
-        else "num_predict"
-        if provider == "ollama"
-        else "max_tokens",
-    )
     output_budget = min(2048 if provider == "deepseek" else 4096, context_window // 4)
-    configured_limit = parameters.get(output_key)
-    if type(configured_limit) is int and configured_limit > 0:
-        output_budget = min(output_budget, configured_limit)
-    options: dict[str, Any] = {output_key: output_budget}
+    options: dict[str, Any] = output_limit(
+        provider, parameters, default=output_budget, ceiling=output_budget
+    )
     if provider == "deepseek":
         extra_body = parameters.get("extra_body")
         options["extra_body"] = {
