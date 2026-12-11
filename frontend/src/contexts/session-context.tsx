@@ -761,11 +761,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const handlePasswordChanged = React.useCallback(async () => {
     setIsSessionLoading(true)
     setSessionError(null)
-    setMustChangePassword(false)
-    setIsPasswordDialogOpen(false)
     if (accessRef.current) {
       await loadSession(accessRef.current)
     }
+    setMustChangePassword(false)
+    setIsPasswordDialogOpen(false)
     notify("success", tRef.current("密码已修改"))
   }, [loadSession, notify])
 
