@@ -155,6 +155,14 @@ class ComposeTests(unittest.TestCase):
             with self.subTest(service=name):
                 self.assertRegex(service["image"], r"@sha256:[0-9a-f]{64}$")
 
+    def test_first_party_images_also_have_readable_version_tags(self) -> None:
+        for component in ("app", "postgres", "sandbox"):
+            with self.subTest(component=component):
+                self.assertRegex(
+                    self.sandbox_config["x-images"][component],
+                    r"/[^/@:]+:[^/@:]+@sha256:[0-9a-f]{64}$",
+                )
+
     def test_workers_have_distinct_celery_node_names(self) -> None:
         services = self.config["services"]
         names = [

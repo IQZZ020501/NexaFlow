@@ -20,6 +20,7 @@
 - `scripts/dev.py` — 根 `make dev` / `make dev-sandbox` / `make dev-rebuild` 的本地开发监督器；创建私有 `.env`、按输入指纹构建本地 PostgreSQL 镜像（启用 `--sandbox` 或 `.env` 已配沙箱时一并构建执行镜像并拉起本地 OpenSandbox，传 `--no-sandbox` 可临时禁用）、迁移并托管开发进程。基础设施从唯一 Compose 渲染后在内存中覆盖本地数据库凭据/镜像/回环端口，再通过 stdin 交给 Compose；不生成第二份配置文件
 - `scripts/dev.py --infrastructure-only` — `cd backend && make dev` 复用的基础设施入口，不启动前端或 OpenSandbox
 - `scripts/dev_test.py` / `scripts/compose_test.py` — 开发入口、配置隔离及单文件拆分容器拓扑的回归测试，CI 调用
+- `scripts/release.py` / `scripts/release_test.py` — 检查已发布镜像的版本标签、摘要及双架构，使用唯一 Compose 模板生成发行附件与校验文件；不构建、推送镜像或启动服务
 - `scripts/setup-hooks.sh` — 设置 `git config core.hooksPath .githooks` 启用仓库 Git hooks
 
 ### 仓库根
@@ -30,6 +31,7 @@
 - `.githooks/` — 仓库 Git hooks（`pre-commit`，由 `scripts/setup-hooks.sh` 启用）
 - `.dockerignore` — 镜像构建上下文裁剪（同时是 `dev.py` 的镜像构建输入）
 - `.github/workflows/ci.yml` — CI：校验唯一 Compose 与开发入口，运行前后端套件
+- `.github/workflows/release.yml` — 从通过 CI 的 `main` 手动发布三种双架构镜像及匹配的 Compose / SHA256SUMS；已有版本禁止覆盖
 - `.gitignore` — 忽略规则（Python/Node 产物、虚拟环境、日志、.env、`deploy/data/`、`docs/local/`、`.agents/`、`coverage/`、.codegraph、.playwright-cli/ 等）
 - `.playwright-cli/` — Playwright 浏览器自动化运行产物目录（已被 gitignore 忽略）
 
@@ -192,9 +194,44 @@ Worker 数量不增加沙箱容量，必须共享同一数据库、Redis、对�
 本机 local 存储可共享现有上传卷；跨机器 Worker 应先完成下述存储迁移。
 各服务复用 `x-images.app`；发布此改动后须使用包含新代码的应用 digest。
 
-两个 Worker 各自使用本容器的 Celery 节点名检查 broker 往返。更新应用、数据库或执行镜像时，在 `x-images` 记录已发布的多架构 manifest digest，并用 `python -m unittest scripts.compose_test` 校验引用与拓扑。
+两个 Worker 各自使用本容器的 Celery 节点名检查 broker 往返。更新应用、数据库或执行镜像时，在 `x-images` 记录版本标签与已发布的多架构 manifest digest，并用 `python -m unittest scripts.compose_test scripts.release_test` 校验引用、发行打包与拓扑。
 
 已有大表加减索引时，用独立 Alembic revision。在 PostgreSQL 分支内通过 `op.get_context().autocommit_block()` 执行带 `postgresql_concurrently=True` 的 `op.create_index` 和对应的 `op.drop_index`。兼容测试数据库的分支用普通索引操作。上线验证检查 `pg_index.indisvalid`，失败留下无效索引时先查明失败原因，再通过 `DROP INDEX CONCURRENTLY` 清理后重试。
+
+### 镜像命名与发布
+
+发行镜像统一位于 `registry.cn-shanghai.aliyuncs.com/ai-studios`，三者使用同一个 `v<major>.<minor>.<patch>` 版本号（可带 `-alpha.N` / `-beta.N` / `-rc.N`）：
+
+| 镜像 | Compose 引用 | 内容 |
+| --- | --- | --- |
+| `nexaflow-app` | `x-images.app` | API、前端、两类 Worker 与迁移共用的业务镜像 |
+| `nexaflow-postgres` | `x-images.postgres` | PostgreSQL 17、`pg_search` 与 `pgvector` |
+| `nexaflow-sandbox` | `x-images.sandbox` | OpenSandbox 按需启动的执行环境 |
+
+引用形如 `nexaflow-app:vX.Y.Z@sha256:…`。版本标签便于识别，manifest digest 决定实际拉取内容；不要用 `latest` 或只保留标签。OpenSandbox 官方组件、Redis 与 Qdrant 继续使用各自的上游版本和固定摘要。
+
+仓库根 Compose 暂时保留已发布的旧仓库 `nexaflow` / `nexaflow-execution`，分别补上经核对的 `v0.1.0-alpha.5` 标签；PostgreSQL 保留实际标签 `0.25.2-ffc62205`。这些摘要没有改变，新名字会在对应镜像成功发布后写入发行附件，避免配置引用尚不存在的镜像。旧地址、旧发行附件继续保留。
+
+发布维护者完成以下一次性准备：在 ACR 确认上述三个仓库为公开仓库，并在 GitHub 仓库 Secrets 中配置 `ALIYUN_REGISTRY_USERNAME` 与 `ALIYUN_REGISTRY_PASSWORD`。凭据只供 CI 登录使用，不进入 Compose、镜像构建参数或发行附件。
+
+完成代码审查、合入 `main` 并等待该提交 CI 全部通过后，在 GitHub Actions 手动运行 **Release**，选择 `main` 并填写一个未使用的新版本号。该操作会向镜像仓库和 GitHub 写入发布内容，应在取得发布授权后执行。流程依次：
+
+1. 校验版本号、部署测试及该提交的 CI 状态，拒绝已存在的标签或 Release。
+2. 从同一个提交构建并推送三种 `linux/amd64` / `linux/arm64` 镜像，记录源码提交和发行版本；沿用 ACR 个人版兼容参数 `provenance=false`、`sbom=false`。
+3. 退出镜像仓库登录，再检查三个版本标签可匿名读取、与构建返回的摘要一致且包含两个 Linux 架构。
+4. 从根 Compose 模板生成配套 `docker-compose.yml` 与 `SHA256SUMS`，校验默认模式、sandbox profile 和附件校验和，再为同一源码提交创建 GitHub Release；带预发布后缀的版本标为 prerelease。
+
+发布过程中任一镜像或检查失败，不创建 Release。已上传的镜像可能保留，可修复后重跑同一提交；已发布的版本必须使用新版本号，不能覆盖。生成的发行附件是唯一模板的版本化产物，不另设环境专用 Compose，也不要求安装者运行发布脚本。
+
+维护者已完成三种镜像发布时，也可在安装 Python 3.11+ 与 Docker Buildx 的机器上，从源码根目录打包（参数中的摘要必须来自该版本的真实多架构 manifest）：
+
+```bash
+python3 -m scripts.release --version "$RELEASE_VERSION" \
+  --app-digest "$APP_DIGEST" --postgres-digest "$POSTGRES_DIGEST" \
+  --sandbox-digest "$SANDBOX_DIGEST" --output-dir /tmp/nexaflow-release
+```
+
+脚本会联网只读检查版本标签与摘要，不推送镜像、不创建 Release、不覆盖已有附件。发行附件中的校验和针对未编辑的 Compose，填写部署密码前完成核对。升级仍保留原数据目录、密码和网站配置；执行镜像完整引用属于 Run 冻结配置，改名或补标签前先等待在途 Run 结束，再更新服务。
 
 ### 私有对象存储与迁移
 

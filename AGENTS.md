@@ -164,7 +164,15 @@ not trigger unrelated cleanup.
 - Root `docker-compose.yml` is the only Compose file and is self-contained for
   single-host pull-only deployment: edit `x-settings` credentials and website
   values, then use standard `docker compose pull` / `up -d --wait`. Published
-  immutable image digests live in `x-images`; OpenSandbox TOML remains inline
+  version-tagged immutable image digests live in `x-images`; release images use
+  `nexaflow-app`, `nexaflow-postgres`, and `nexaflow-sandbox` with the same SemVer
+  tag. The root template keeps legacy repositories until replacements are
+  published. `scripts/release.py` verifies published tags/digests and both Linux
+  architectures, then packages this same template and `SHA256SUMS` without
+  publishing or starting services. The manually dispatched Release workflow
+  requires a successful CI run on `main`, publishes all three images, checks
+  anonymous access, and attaches the matching deployment files to a new Release;
+  invoking it requires release authorization. OpenSandbox TOML remains inline
   through `configs.content` (no inline business process supervisor). Default
   core mode runs seven resident containers (`api`, `frontend`, `worker`,
   `agent-worker`, PostgreSQL, Redis, Qdrant) plus one-shot `migrate`; the
@@ -639,7 +647,7 @@ examples.
   `--profile sandbox`; render the local infrastructure configuration
   returned by `scripts.dev.infrastructure_configuration` on Compose stdin too.
   Development tooling changes run
-  `uv run --project backend python -m unittest scripts.dev_test scripts.compose_test`
+  `uv run --project backend python -m unittest scripts.dev_test scripts.compose_test scripts.release_test`
   from root. The deployment tests validate the split-container Compose
   topology, credential isolation, worker roles, timezone, and OpenSandbox
   config consistency.

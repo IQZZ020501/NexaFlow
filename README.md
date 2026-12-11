@@ -123,7 +123,9 @@ docker compose --profile sandbox pull
 docker compose --profile sandbox up -d --wait
 ```
 
-镜像地址和运行默认值直接写在 Compose，定制镜像以不可变 digest 固定，支持 `linux/amd64` 和 `linux/arm64`。`pull` 会按所选模式拉取应用、PostgreSQL、Redis/Qdrant 以及（启用 `--profile sandbox` 时）执行镜像与 OpenSandbox 官方镜像，服务器无需构建。
+镜像地址和运行默认值直接写在 Compose，定制镜像采用 `名称:版本号@sha256:摘要`：版本号用于识别，摘要固定实际内容，支持 `linux/amd64` 和 `linux/arm64`。后续发布统一使用 `nexaflow-app`、`nexaflow-postgres`、`nexaflow-sandbox`，三者使用同一发行版本号；当前仓库配置仍引用已发布的兼容地址，应用与执行镜像为 `v0.1.0-alpha.5`，补充标签不会启用源码中的未发布修复。`pull` 会按所选模式拉取所需镜像，服务器无需构建。
+
+新版本从 [Releases](https://github.com/IQZZ020501/NexaFlow/releases) 下载配套的 `docker-compose.yml` 与 `SHA256SUMS`；修改配置前可执行 `sha256sum --check SHA256SUMS` 核对原始附件。发布流程在三个镜像均可匿名读取、版本标签与摘要一致且具备双架构后生成附件，安装者无需手动复制摘要。发布维护方式见[镜像命名与发布](docs/DEPLOYMENT.md#镜像命名与发布)。
 
 默认核心模式等待基础设施健康并执行一次性 `migrate` 迁移后，启动 **7 个常驻核心容器**：`api`、`frontend`、`worker`、`agent-worker`、`db`、`redis`、`qdrant`（加 1 个以 `Exited (0)` 结束的 `migrate`）。使用 `--profile sandbox` 时会额外预拉取辅助镜像（3 个以 `Exited (0)` 结束的一次性 `*-image` 容器）并启动第 **8 个常驻容器 `opensandbox`**；实际执行任务时另有临时沙箱和网络侧车。各服务由 Docker 独立管理生命周期、日志与健康检查，无需内联进程监督脚本。
 
