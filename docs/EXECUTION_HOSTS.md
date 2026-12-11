@@ -1,6 +1,6 @@
 # Execution host placement
 
-The default Compose deployment remains one OpenSandbox control plane and one execution host. Optional `OPENSANDBOX_HOSTS` configures up to sixteen operator-owned control-plane origins. It does not scale the combined `app` container, add another Beat or change the execution port. Each origin must represent an independent capacity domain; two URLs for the same underlying host would double-count its capacity and must not be registered.
+The core Compose topology separates API, frontend, background Worker and Agent Worker services. The optional `sandbox` profile adds one OpenSandbox control plane on the execution host; an external execution host can be configured instead. Optional `OPENSANDBOX_HOSTS` configures up to sixteen operator-owned control-plane origins. Agent Workers scale independently, while the background Worker keeps a single Beat. Each origin must represent an independent capacity domain; two URLs for the same underlying host would double-count its capacity and must not be registered. See [deployment](DEPLOYMENT.md) for the service topology.
 
 Example advanced process configuration:
 
