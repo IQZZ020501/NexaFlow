@@ -13,6 +13,7 @@ import {
 } from "@/components/knowledge/markdown-content"
 import type { TFunction } from "@/i18n"
 import {
+  deliverySections,
   separateArtifactDownloads,
   type ArtifactEvent,
 } from "@/lib/agent-artifacts"
@@ -324,7 +325,7 @@ export const AgentAnswer = React.memo(function AgentAnswer({
       ),
     [sources]
   )
-  const { body, captions } = React.useMemo(
+  const { body, captions, hasCards } = React.useMemo(
     () => separateArtifactDownloads(content, events),
     [content, events]
   )
@@ -342,6 +343,10 @@ export const AgentAnswer = React.memo(function AgentAnswer({
         deduplicateAgentSourceLinks(normalizedContent, sourceByRef)
       ),
     [normalizedContent, sourceByRef]
+  )
+  const sections = React.useMemo(
+    () => deliverySections(deduplicatedContent, hasCards),
+    [deduplicatedContent, hasCards]
   )
   const hasInlineSource = React.useMemo(
     () =>
@@ -388,13 +393,27 @@ export const AgentAnswer = React.memo(function AgentAnswer({
   return (
     <>
       <AgentAnswerLinkContext.Provider value={linkContext}>
-        {deduplicatedContent && (
-          <MarkdownContent
-            content={deduplicatedContent}
-            className={cn("[overflow-wrap:anywhere]", className)}
-            components={components}
-          />
-        )}
+        {sections.map(({ title, body }, index) => {
+          if (!body) return null
+          const markdown = (
+            <MarkdownContent
+              key={index}
+              content={body}
+              className={cn("[overflow-wrap:anywhere]", className)}
+              components={components}
+            />
+          )
+          return title ? (
+            <details className="my-3 text-sm" key={index}>
+              <summary className="cursor-pointer text-muted-foreground">
+                {title}
+              </summary>
+              {markdown}
+            </details>
+          ) : (
+            markdown
+          )
+        })}
       </AgentAnswerLinkContext.Provider>
       <AgentArtifactPreviews events={events} captions={captions} />
       {hasInlineSource && !hasUnresolvedSource ? null : (

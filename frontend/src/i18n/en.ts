@@ -459,8 +459,8 @@ export const en = {
     "This file has expired or is unavailable. Please generate it again.",
   选择工作表: "Select worksheet",
   工作表为空: "This worksheet is empty",
-  "预览仅显示前 500 行、50 列，完整内容请下载文件。":
-    "Preview shows the first 500 rows and 50 columns. Download the file for all content.",
+  "预览仅显示前 501 行、50 列，完整内容请下载文件。":
+    "Preview shows the first 501 rows and 50 columns. Download the file for all content.",
   命令行: "Command line",
   联网命令: "Network command",
   安装命令依赖: "Install command dependencies",
@@ -1610,6 +1610,13 @@ export const en = {
   "Agent 已删除": "Agent deleted",
   "Agent 回答超时": "Agent response timed out",
   "Agent 回答失败": "Agent response failed",
+  "部分文件未交付，已生成的文件仍可下载。":
+    "Some files were not delivered. Generated files are still available to download.",
+  "文件未生成，请重试。": "The file was not generated. Please retry.",
+  命令执行超时: "Command timed out",
+  "命令失败，退出码 {code}": "Command failed with exit code {code}",
+  "回答被截断，已重新尝试":
+    "Response truncated. Retried with a shorter request.",
   "模型回答被截断，请重试。": "The model response was truncated. Please retry.",
   "返回 Agent 列表": "Back to Agents",
   新建对话: "New conversation",

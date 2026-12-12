@@ -80,10 +80,12 @@ import {
   toolActivityName,
   withArtifactDownloadLinks,
   executionWaitSummary,
+  commandFailure,
 } from "@/lib/tool-display"
 import { isRegularTool } from "@/lib/tool-visibility"
 import { toolBindingGroups } from "@/lib/tool-groups"
 import { getErrorMessage } from "@/lib/errors"
+import { commandOutput } from "@/lib/agent-artifacts"
 
 import { AgentConfigFields } from "./agent-config-fields"
 import {
@@ -214,6 +216,10 @@ function processSummary(
           : "历史对话压缩未完成"
     )
   }
+  if (event.summary === "agent.response_truncated")
+    return t("回答被截断，已重新尝试")
+  const failure = commandFailure(event, t)
+  if (failure) return failure
   if (event.summary === "agent.analyzing") return t("正在分析问题")
   if (event.summary === "agent.reviewing_tool_results")
     return t("正在整理工具结果")
@@ -252,6 +258,8 @@ function effectiveProcessStatus(
   event: AgentRun["events"][number],
   runStatus: AgentRun["status"]
 ) {
+  const command = commandOutput(event)
+  if (command?.timedOut || command?.code) return "failed"
   if (
     (runStatus === "failed" || runStatus === "cancelled") &&
     event.summary === "agent.answer_ready"
@@ -797,6 +805,13 @@ const RunExchange = React.memo(function RunExchange({
             ) : null}
 
             <RunWaitingNotice waiting={run.waiting} />
+            {run.status === "failed" ? (
+              <p className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+                {run.last_error
+                  ? getErrorMessage(new Error(run.last_error), t)
+                  : t("Agent 未返回结果")}
+              </p>
+            ) : null}
             {run.result ? (
               <AgentAnswer
                 content={answer}
@@ -805,13 +820,8 @@ const RunExchange = React.memo(function RunExchange({
                 t={t}
                 className="text-sm leading-6"
               />
-            ) : run.status === "failed" ? (
-              <p className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
-                {run.last_error
-                  ? getErrorMessage(new Error(run.last_error), t)
-                  : t("Agent 未返回结果")}
-              </p>
-            ) : hasActiveCompaction && run.status === "running" ? (
+            ) : run.status === "failed" ? null : hasActiveCompaction &&
+              run.status === "running" ? (
               isProcessOpen ? null : (
                 <p className="text-sm text-muted-foreground">
                   {t("正在压缩历史对话")}

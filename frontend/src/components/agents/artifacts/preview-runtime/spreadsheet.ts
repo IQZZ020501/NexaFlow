@@ -2,9 +2,12 @@ import ExcelJS, { type CellValue } from "exceljs"
 import JSZip from "jszip"
 import { validateOfficeArchive, type Viewer } from "../preview-protocol"
 import { renderDrawing, spreadsheetDrawings } from "./spreadsheet-drawings"
-
-const MAX_ROWS = 500
-const MAX_COLUMNS = 50
+import {
+  color,
+  conditionalStyles,
+  MAX_ROWS,
+  MAX_COLUMNS,
+} from "./spreadsheet-formatting"
 
 function cellText(
   value: CellValue,
@@ -38,10 +41,6 @@ function cellText(
   if ("error" in value) return value.error
   if ("result" in value) return cellText(value.result, format, formats)
   return ""
-}
-
-function color(argb?: string) {
-  return argb && /^[a-f\d]{8}$/i.test(argb) ? `#${argb.slice(2)}` : ""
 }
 
 export async function openSpreadsheet(
@@ -108,6 +107,7 @@ export async function openSpreadsheet(
         return
       }
       const table = document.createElement("table")
+      const conditional = conditionalStyles(sheet)
       const formats = new Map<string, Intl.NumberFormat>()
       const merged = new Map<string, HTMLTableCellElement>()
       const heading = table.createTHead().insertRow()
@@ -182,6 +182,8 @@ export async function openSpreadsheet(
           const fill = cell.fill
           if (fill?.type === "pattern" && fill.pattern === "solid")
             td.style.backgroundColor = color(fill.fgColor?.argb)
+          const style = conditional.get((rowIndex - 1) * MAX_COLUMNS + column)
+          if (style) Object.assign(td.style, style)
         }
       }
       content.append(table, ...visuals)

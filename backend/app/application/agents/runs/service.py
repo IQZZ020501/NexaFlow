@@ -124,6 +124,10 @@ async def enqueue_prepared_agent_run(
     )
 
 
+# Reserve part of the frozen Run budget for queued requests and a final repair.
+SHELL_TURN_WINDOW = 24
+
+
 def execution_messages(
     run: AgentRun,
     context_messages: list[dict[str, Any]] | None = None,
@@ -164,7 +168,10 @@ def execution_messages(
         "say so. Label any new sample as independent. Follow explicit requests for new data. "
         "For Chinese PDFs in PyMuPDF register pymupdf.Font('cjk').buffer with page.insert_font "
         "on each page, use that font name for text and call doc.subset_fonts() once before saving. "
+        "Use fill-only text (render_mode=0) and real bold fonts, never thick outlines. "
         "Check rendered glyphs as well as extracted text. "
+        "For long HTML or scripts, write small sections in successive calls to a scratch "
+        "file, then validate and copy only the complete deliverable to outputs. "
         "Check command exit codes and stderr, reopen the "
         "exact saved output and verify actual exported artifacts before claiming delivery. "
         "Turn numeric and structural output requirements into programmatic checks on the saved result, "
@@ -215,8 +222,10 @@ def execution_messages(
     answer_format_rule = (
         "Answer format: write clean Markdown optimized for scanning. Put headings, table rows, "
         "list items and code fences on separate lines. Leave blank lines around blocks. "
-        "For file delivery default to one short summary, the requested files and any "
-        "material limitations. Omit scratch paths, debug logs, retries, implementation details "
+        "For file delivery default to one short summary (one or two sentences), then "
+        "one link per requested file and stop. No file heading, duplicate links or tables. "
+        "State material limitations or missing files explicitly. "
+        "Omit scratch paths, debug logs, retries, implementation details "
         "and validation checklists unless requested. Include requested evidence and raw output "
         "when asked. Do not claim visual checks based on parsing alone. Keep paragraphs "
         "concise. When an answer contains categories, steps, comparisons, or three or "
@@ -525,6 +534,7 @@ async def validate_regeneration_source(
                 "attachments",
                 "approval_mode",
                 "mcp_approval_version",
+                "shell_turn_window",
                 "execution_profile",
                 "sandbox_requirements",
                 "project",
@@ -595,7 +605,11 @@ def build_regenerated_agent_run(
     Returns:
     	AgentRun: A new queued run linked to the source run.
     """
-    runtime_policy = AgentRuntimePolicy.from_settings(settings, shell=any(item.get("execution_spec", {}).get("builtin") == "shell" for item in source.tool_snapshots))
+    shell = any(item.get("execution_spec", {}).get("builtin") == "shell" for item in source.tool_snapshots)
+    runtime_policy = AgentRuntimePolicy.from_settings(settings, shell=shell)
+    snapshot = deepcopy(source.application_snapshot)
+    if shell:
+        snapshot["shell_turn_window"] = SHELL_TURN_WINDOW
     return AgentRun(
         workspace_id=source.workspace_id,
         agent_id=source.agent_id,
@@ -614,7 +628,7 @@ def build_regenerated_agent_run(
         snapshot_schema_version=source.snapshot_schema_version,
         configuration_source=source.configuration_source,
         agent_publication_version_id=source.agent_publication_version_id,
-        application_snapshot=deepcopy(source.application_snapshot),
+        application_snapshot=snapshot,
         application_snapshot_hash=source.application_snapshot_hash,
         tool_snapshots=deepcopy(source.tool_snapshots),
         skill_snapshots=deepcopy(source.skill_snapshots),
@@ -1466,6 +1480,7 @@ async def prepare_agent_run(
             )
         ]
         execution_snapshot = {
+            "shell_turn_window": SHELL_TURN_WINDOW,
             "sandbox_requirements": {
                 "schema_version": 1,
                 "profiles": resource_profiles,

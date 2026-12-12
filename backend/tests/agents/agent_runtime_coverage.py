@@ -877,7 +877,7 @@ def assert_graph_error_branches() -> None:
     async def run_truncated() -> None:
         await run_agent(
             SequenceProvider(
-                [ModelCompletion(content="partial", tool_calls=(), finish_reason="length")]
+                [ModelCompletion(content="partial", tool_calls=(), finish_reason="length")] * 2
             ),
             [{"role": "user", "content": "hi"}],
             [],

@@ -1,7 +1,17 @@
 import type { TFunction } from "@/i18n"
-import { artifactContentUrl } from "@/lib/agent-artifacts"
+import {
+  artifactContentUrl,
+  commandOutput,
+  hasArtifactOutput,
+} from "@/lib/agent-artifacts"
 import { recoverAgentMarkdown } from "@/lib/agent-markdown"
 import { integrationSourceName, integrationToolName } from "@/lib/integrations"
+
+export function commandFailure(event: ToolOutputEvent, t: TFunction) {
+  const command = commandOutput(event)
+  if (command?.timedOut) return t("命令执行超时")
+  if (command?.code) return t("命令失败，退出码 {code}", { code: command.code })
+}
 
 export function executionWaitSummary(output: unknown, t: TFunction) {
   const reason = (output as { resource_wait?: { reason?: string } } | null)
@@ -175,6 +185,7 @@ export function withArtifactDownloadLinks(
     ) {
       return output.artifacts.map((artifact: unknown) => ({
         ...event,
+        status: hasArtifactOutput(event) ? "succeeded" : event.status,
         output: artifact,
       }))
     }

@@ -19,6 +19,15 @@ from app.domain.tools.runtime import (
 )
 
 
+def tool_failed(name: str, result: AgentToolResult) -> bool:
+    # The invocation may have completed normally while its child exited
+    # unsuccessfully. Preserve structured diagnostics and exported files.
+    if name in {"bash", "network_bash"} and isinstance(result.output, dict):
+        if result.output.get("timed_out") or result.output.get("exit_code", 0) != 0:
+            return True
+    return result.is_error
+
+
 def create_agent_tool(
     *,
     name: str,

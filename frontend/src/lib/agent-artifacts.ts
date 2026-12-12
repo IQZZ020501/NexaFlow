@@ -44,12 +44,35 @@ const FILE_TOOLS = new Set([
   "pptx_skill",
 ])
 
-/** Only successful, platform-generated files can become previews. */
+// A command can export valid files before a later step exits unsuccessfully.
+export function commandOutput(event: ArtifactEvent) {
+  const output = event.output
+  if (
+    (event.tool_name === "bash" || event.tool_name === "network_bash") &&
+    output &&
+    typeof output === "object" &&
+    "exit_code" in output &&
+    typeof output.exit_code === "number"
+  )
+    return {
+      code: output.exit_code,
+      timedOut: "timed_out" in output && output.timed_out === true,
+    }
+}
+
+export function hasArtifactOutput(event: ArtifactEvent) {
+  return (
+    event.status === "succeeded" ||
+    (event.status === "failed" && !!commandOutput(event))
+  )
+}
+
+/** Only platform-generated files can become previews. */
 export function previewArtifactsForEvents(events: readonly ArtifactEvent[]) {
   const artifacts = new Map<string, PreviewArtifact>()
   for (const event of events) {
     if (
-      event.status !== "succeeded" ||
+      !hasArtifactOutput(event) ||
       !event.output ||
       typeof event.output !== "object"
     )
@@ -122,7 +145,7 @@ const FILE_REFERENCE =
 const DOWNLOAD_PREFIX =
   /^\s*(?:[-*+] |[0-9]+[.)] )?(?:📄\s*)?(?:(?:下载(?:地址|链接)?|下載(?:地址|連結)?|download(?: link)?)\s*[：:]\s*)?$/i
 const DOWNLOAD_HEADING =
-  /^#{1,6}[ \t]+(?:下载|下載|downloads?)[ \t]*[：:]?[ \t]*$/i
+  /^#{1,6}[ \t]+(?:下载|下載|交付(?:文件|檔案)|(?:重新)?生成的?(?:文件|檔案)|downloads?|deliverables?|files?)[ \t]*[：:]?[ \t]*$/i
 
 /** The card owns the download action. Keep surrounding prose, code and non-card links. */
 export function separateArtifactDownloads(
@@ -133,7 +156,7 @@ export function separateArtifactDownloads(
   const cards = new Set(
     previewArtifactsForEvents(events).map((file) => file.downloadUrl)
   )
-  if (!cards.size) return { body: content, captions }
+  if (!cards.size) return { body: content, captions, hasCards: false }
 
   const lines: string[] = []
   let fence = ""
@@ -179,5 +202,33 @@ export function separateArtifactDownloads(
     )
   }
   finishSection()
-  return { body: lines.join("\n").trim(), captions }
+  return { body: lines.join("\n").trim(), captions, hasCards: true }
+}
+
+// Fold only explicit check sections in file answers. Keep limitations, fenced
+// examples and documents with cross-section Markdown references intact.
+export function deliverySections(content: string, hasCards: boolean) {
+  const sections: { title?: string; body: string }[] = []
+  if (!hasCards || /^ {0,3}\[[^\n]+\]:/m.test(content))
+    return [{ body: content, title: undefined }]
+  const lines = content.split("\n")
+  let fence = ""
+  let start = 0
+  let title: string | undefined
+  for (const [index, line] of lines.entries()) {
+    fence = markdownFence(line, fence)
+    if (fence || !/^#{1,2} /.test(line)) continue
+    const match =
+      /^## +((?:重新读取后的|数据与)?校验结果|(?:重新讀取後的|資料與)?驗證結果|(?:validation|verification) results) *$/i.exec(
+        line
+      )
+    if (!match && !title) continue
+    const body = lines.slice(start, index).join("\n").trim()
+    if (body || title) sections.push({ title, body })
+    title = match?.[1]
+    start = match ? index + 1 : index
+  }
+  const body = lines.slice(start).join("\n").trim()
+  if (body || title) sections.push({ title, body })
+  return sections
 }

@@ -772,7 +772,8 @@ async def run_checks() -> None:
                 enabled_run.max_runtime_seconds,
                 enabled_run.max_turns,
                 enabled_run.max_tool_calls,
-            ) == (900.0, 24, 64)
+            ) == (900.0, 36, 64)
+            assert enabled_run.application_snapshot["shell_turn_window"] == 24
             assert enabled_run.application_snapshot["execution_profile"] == execution_profile(
                 enabled
             )
@@ -1009,7 +1010,7 @@ async def run_checks() -> None:
             resumed_fleet.max_runtime_seconds,
             resumed_fleet.max_turns,
             resumed_fleet.max_tool_calls,
-        ) == (900.0, 24, 64)
+        ) == (900.0, 36, 64)
         assert resumed_fleet.execution_deadline_at.replace(tzinfo=None) == fleet_deadline.replace(tzinfo=None)
 
         # 6c. Enabled drift still fails closed when execution is enabled.

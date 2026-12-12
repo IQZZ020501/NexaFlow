@@ -9,7 +9,7 @@ import time
 from collections.abc import Hashable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
@@ -754,6 +754,18 @@ class OpenSandboxExecution:
                 extra={"sandbox_id": sandbox.id, "domains": list(domains)},
             )
             raise
+
+    async def _delete_sandbox(self, sandbox_id: str) -> None:
+        # The SDK reconnects via guest ports and logs even an expected 404
+        # from kill_sandbox. Use the idempotent lifecycle endpoint directly.
+        base = self.settings.opensandbox_url.rstrip("/")
+        response = await _sandbox_http_client().delete(
+            f"{base}/v1/sandboxes/{quote(sandbox_id, safe='')}",
+            headers={"OPEN-SANDBOX-API-KEY": self.settings.opensandbox_api_key},
+            timeout=lifecycle.CLEANUP_TIMEOUT_SECONDS,
+        )
+        if response.status_code != 404:
+            response.raise_for_status()
 
     async def close_session(self, workspace_id: str, run_id: str) -> None:
         if not self.settings.execution_enabled:

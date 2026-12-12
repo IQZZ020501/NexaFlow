@@ -57,7 +57,7 @@ async def check():
     budget = AgentRuntimePolicy.from_settings(config, shell=True)
     assert (budget.max_runtime_seconds, budget.max_turns, budget.max_tool_calls) == (
         900,
-        24,
+        36,
         64,
     )
     run = AgentRun(

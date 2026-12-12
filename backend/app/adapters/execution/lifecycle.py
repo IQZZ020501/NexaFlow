@@ -201,30 +201,11 @@ async def close_record(platform, record, *, owned=False, deadline=None):
     if cached is not None and cached.sandbox.id != record.sandbox_id:
         await cached.sandbox.close()
         cached = None
-    try:
-        sandbox = (
-            cached.sandbox
-            if cached
-            else await Sandbox.connect(
-                record.sandbox_id,
-                skip_health_check=True,
-                connection_config=platform._connection_config(
-                    10, request_timeout_seconds=10
-                ),
-            )
-        )
-    except Exception as exc:
-        if _sandbox_is_missing(exc):
-            await platform.capacity.release(
-                record.capacity_token, platform._record_scope(record)
-            )
-            await record_closed(platform, record)
-        return
-    platform._capacity_slots[platform._sandbox_key(sandbox.id)] = record.capacity_token
-    platform._scope_slots[platform._sandbox_key(sandbox.id)] = platform._record_scope(
-        record
-    )
-    if await destroy_sandbox(platform, sandbox, deadline=deadline):
+    key = platform._sandbox_key(record.sandbox_id)
+    platform._capacity_slots[key] = record.capacity_token
+    platform._scope_slots[key] = platform._record_scope(record)
+    guest = cached.sandbox if cached else record.sandbox_id
+    if await destroy_sandbox(platform, guest, deadline=deadline):
         await record_closed(platform, record)
 
 
@@ -244,14 +225,18 @@ async def record_closed(platform, record):
         )
 
 
-async def destroy_sandbox(platform, sandbox, *, deadline=None) -> bool:
-    key = platform._sandbox_key(sandbox.id)
+async def destroy_sandbox(platform, sandbox: Sandbox | str, *, deadline=None) -> bool:
+    sandbox_id = sandbox if isinstance(sandbox, str) else sandbox.id
+    key = platform._sandbox_key(sandbox_id)
     slot = platform._capacity_slots.get(key)
     scope = platform._scope_slots.get(key)
 
     async def destroy() -> None:
         try:
-            await sandbox.destroy()
+            if isinstance(sandbox, str):
+                await platform._delete_sandbox(sandbox)
+            else:
+                await sandbox.destroy()
         except Exception as exc:
             if not _sandbox_is_missing(exc):
                 raise
@@ -273,7 +258,7 @@ async def destroy_sandbox(platform, sandbox, *, deadline=None) -> bool:
         # Otherwise retain the distributed reservation until TTL or recovery.
         logger.warning(
             "OpenSandbox cleanup deferred to native TTL",
-            extra={"sandbox_id": sandbox.id},
+            extra={"sandbox_id": sandbox_id},
         )
         cleanup.add_done_callback(_consume_cleanup)
         return False
@@ -284,7 +269,10 @@ async def destroy_sandbox(platform, sandbox, *, deadline=None) -> bool:
 
 
 def _sandbox_is_missing(exc: BaseException) -> bool:
-    while exc is not None:
+    # Some SDK versions re-raise the converted exception from itself.
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
         if (
             getattr(exc, "status_code", None) == 404
             or getattr(getattr(exc, "response", None), "status_code", None) == 404

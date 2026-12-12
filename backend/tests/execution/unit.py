@@ -819,9 +819,10 @@ async def assert_dependency_cache_and_missing_guest():
             assert create.await_count == 2 and replacement.commands.run.await_count == 1
             # A different worker may have replaced the ID behind a cached handle.
             platform._sessions[record.id] = adapter._Session(first, row.expires_at)
-            connect.return_value = replacement
-            await platform.close_session("tenant-cache", "run-cache")
-            replacement.destroy.assert_awaited_once()
+            with patch.object(platform, "_delete_sandbox", AsyncMock()) as delete:
+                await platform.close_session("tenant-cache", "run-cache")
+            delete.assert_awaited_once_with(replacement.id)
+            connect.assert_awaited_once()
     finally:
         execution_scope.reset(scope)
 
@@ -1182,6 +1183,37 @@ async def assert_egress_cleanup_timeout_preserves_result_and_fences_guest():
             execution_scope.reset(scope2)
     finally:
         execution_scope.reset(scope)
+
+
+async def assert_uncached_cleanup_uses_control_plane_only():
+    for code in (204, 404, 503):
+        platform = adapter.OpenSandboxExecution(runtime_settings())
+        row = ExecutionSession(
+            workspace_id="cleanup", run_id=f"uncached-{code}",
+            sandbox_id=f"guest-{code}", state="ready", capacity_token="slot",
+            expires_at=utc_now() + timedelta(seconds=300),
+        )
+        FakeSessionStore.records[(row.workspace_id, row.run_id, "run", "")] = row
+        url = f"{platform.settings.opensandbox_url.rstrip('/')}/v1/sandboxes/{row.sandbox_id}"
+        response = httpx.Response(code, request=httpx.Request("DELETE", url))
+        client = SimpleNamespace(delete=AsyncMock(return_value=response))
+        platform.capacity.release = AsyncMock()
+        with (
+            patch.object(adapter, "_sandbox_http_client", return_value=client),
+            patch.object(adapter.Sandbox, "connect", AsyncMock()) as connect,
+        ):
+            await lifecycle.close_record(platform, row)
+        connect.assert_not_awaited()
+        client.delete.assert_awaited_once_with(
+            url, headers={"OPEN-SANDBOX-API-KEY": platform.settings.opensandbox_api_key},
+            timeout=lifecycle.CLEANUP_TIMEOUT_SECONDS,
+        )
+        assert row.state == ("closing" if code == 503 else "closed")
+        assert platform.capacity.release.await_count == (0 if code == 503 else 1)
+
+    error = RuntimeError("SDK re-raised the original error")
+    error.__cause__ = error
+    assert not lifecycle._sandbox_is_missing(error)
 
 
 async def assert_orphan_cleanup_respects_live_work():
@@ -1917,6 +1949,7 @@ def main():
         assert_execution_deadline_covers_pre_dispatch_waits,
         assert_timed_out_session_cleanup_stays_pending,
         assert_egress_cleanup_timeout_preserves_result_and_fences_guest,
+        assert_uncached_cleanup_uses_control_plane_only,
         assert_orphan_cleanup_respects_live_work,
         assert_lease_loss_during_staging_never_starts_program,
         assert_conversation_files_stage_once_per_guest,

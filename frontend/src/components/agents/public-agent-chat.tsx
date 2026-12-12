@@ -131,6 +131,7 @@ import {
   toolActivityName,
   withArtifactDownloadLinks,
   executionWaitSummary,
+  commandFailure,
 } from "@/lib/tool-display"
 
 type PublicAgentChatProps = {
@@ -408,6 +409,7 @@ function PublicExecutionProcess({
   const hasToolCalls = React.Children.count(children) > 0
 
   function effectiveStatus(event: ExternalAgentProgressEvent) {
+    if (commandFailure(event, t)) return "failed"
     if (completed && (event.type === "answer" || event.status === "running"))
       return "succeeded"
     if (
@@ -464,6 +466,8 @@ function PublicExecutionProcess({
       return t("运行中")
     }
     if (status === "failed") {
+      const failure = commandFailure(event, t)
+      if (failure) return failure
       return typeof event.output === "string" && event.output
         ? getErrorMessage(new Error(event.output), t)
         : t("调用失败")
@@ -487,7 +491,15 @@ function PublicExecutionProcess({
     return <CircleCheckIcon className="size-3.5 shrink-0" />
   }
 
-  if (timeline.length === 0 && runCancelled && !hasToolCalls) return null
+  if (
+    timeline.length === 0 &&
+    !hasToolCalls &&
+    (completed ||
+      runCancelled ||
+      run.status === "succeeded" ||
+      run.status === "failed")
+  )
+    return null
 
   return (
     <>
@@ -1259,6 +1271,13 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
                 )
               )}
             </PublicExecutionProcess>
+            {run.status === "failed" ? (
+              <p className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+                {run.error
+                  ? getErrorMessage(new Error(run.error), t)
+                  : t("回答失败，请稍后重试。")}
+              </p>
+            ) : null}
             {run.result ? (
               <AgentAnswer
                 events={currentProgress}
@@ -1267,13 +1286,7 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
                 t={t}
                 className="text-sm leading-6"
               />
-            ) : run.status === "failed" ? (
-              <p className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
-                {run.error
-                  ? getErrorMessage(new Error(run.error), t)
-                  : t("回答失败，请稍后重试。")}
-              </p>
-            ) : run.status === "cancelled" ? (
+            ) : run.status === "failed" ? null : run.status === "cancelled" ? (
               <p className="text-sm text-muted-foreground">{t("运行已取消")}</p>
             ) : null}
           </div>

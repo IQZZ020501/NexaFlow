@@ -2835,6 +2835,40 @@ describe("PublicAgentChat", () => {
     expect(screen.queryByRole("alert")).toBeNull()
   })
 
+  test("ends empty progress on failure and preserves a partial delivery explanation", async () => {
+    fetchHandler = agentFetchHandler({
+      streamResponses: [
+        () =>
+          ndjsonResponse([
+            {
+              type: "run",
+              sequence: 0,
+              run: run({ status: "running", result: "", progress: [] }),
+            },
+            {
+              type: "error",
+              sequence: 1,
+              run: run({
+                status: "failed",
+                result: "The deck was not saved.",
+                error: "Agent file delivery incomplete.",
+                progress: [],
+              }),
+            },
+          ]),
+      ],
+    })
+    const { container } = renderPage(<PublicAgentChat agentId="agent-1" />)
+    await screen.findByText("开始新对话")
+    sendMessage("Create slides")
+    expect(await screen.findByText("The deck was not saved.")).toBeTruthy()
+    expect(
+      screen.getByText("部分文件未交付，已生成的文件仍可下载。")
+    ).toBeTruthy()
+    expect(screen.queryByText("正在生成回答")).toBeNull()
+    expect(container.querySelectorAll(".animate-spin")).toHaveLength(0)
+  })
+
   test("does not label a truncated public response as generated", async () => {
     const progress: ExternalAgentProgressEvent[] = [
       {

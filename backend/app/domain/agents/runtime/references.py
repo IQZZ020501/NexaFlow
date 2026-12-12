@@ -27,7 +27,11 @@ def collect_references(harness: dict[str, Any], events: list[dict[str, Any]]) ->
         if not isinstance(output, dict):
             continue
         status = event.get("status")
-        if status == "succeeded":
+        if status == "succeeded" or (
+            status == "failed"
+            and event.get("tool_name") in {"bash", "network_bash"}
+            and type(output.get("exit_code")) is int
+        ):
             files = (
                 [
                     output,

@@ -537,6 +537,25 @@ async def assert_live_export_reads(platform):
     print("OPENSANDBOX_EXPORT_READ_OK")
 
 
+async def assert_live_uncached_cleanup(platform):
+    for already_gone in (False, True):
+        await platform.execute(
+            {"execution_session": "agent_run", "code": "print('cleanup')"},
+            timeout_seconds=10, max_output_bytes=10000,
+        )
+        record = (await platform.store.for_run("smoke-workspace", "smoke-run"))[0]
+        guest = platform._sessions.pop(record.id).sandbox
+        if already_gone:
+            await guest.destroy()
+        else:
+            await guest.close()
+        with patch.object(Sandbox, "connect", AsyncMock()) as connect:
+            await platform.close_session("smoke-workspace", "smoke-run")
+            connect.assert_not_awaited()
+        assert not await platform.store.for_run("smoke-workspace", "smoke-run")
+    print("OPENSANDBOX_UNCACHED_CLEANUP_OK")
+
+
 async def assert_live_execution_deadline(platform):
     await platform.execute(
         {"execution_session": "agent_run", "code": "print('ready')"},
@@ -716,6 +735,7 @@ async def run_checks(runtime) -> None:
         await assert_live_worker_crash(platform)
         await assert_live_workspace_quota(platform)
         await assert_live_export_reads(platform)
+        await assert_live_uncached_cleanup(platform)
         await assert_live_execution_deadline(platform)
         await platform.close_session("smoke-workspace", "smoke-run")
         probe = await platform.execute(

@@ -74,6 +74,10 @@ doc.subset_fonts()
 doc.save(output_path, garbage=4, deflate=True)
 ```
 
+Use fill-only text (`render_mode=0`) with an explicit contrasting color. Use a
+real bold font or larger type for headings. PyMuPDF scales `border_width` by
+font size in `insert_text`, so simulated bold can obscure entire CJK titles.
+
 Avoid manually renumbering glyphs in Noto CJK CFF subsets. Text extraction can
 succeed while the embedded font paints blank characters. Rebuild from the
 source if the export check reports missing CJK glyphs. The check samples

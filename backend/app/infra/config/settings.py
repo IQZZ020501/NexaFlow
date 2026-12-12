@@ -102,7 +102,7 @@ class Settings:
     agent_run_timeout_seconds: float = 300.0
     agent_max_turns: int = 8
     agent_max_tool_calls: int = 12
-    agent_shell_max_turns: int = 24
+    agent_shell_max_turns: int = 36
     agent_shell_max_tool_calls: int = 64
     agent_shell_run_timeout_seconds: float = 900.0
     agent_max_knowledge_calls: int = 6
@@ -219,7 +219,7 @@ class Settings:
             ),
             agent_max_turns=int(os.getenv("AGENT_MAX_TURNS", "8")),
             agent_max_tool_calls=int(os.getenv("AGENT_MAX_TOOL_CALLS", "12")),
-            agent_shell_max_turns=int(os.getenv("AGENT_SHELL_MAX_TURNS", "24")),
+            agent_shell_max_turns=int(os.getenv("AGENT_SHELL_MAX_TURNS", "36")),
             agent_shell_max_tool_calls=int(os.getenv("AGENT_SHELL_MAX_TOOL_CALLS", "64")),
             agent_shell_run_timeout_seconds=float(os.getenv("AGENT_SHELL_RUN_TIMEOUT_SECONDS", "900")),
             agent_max_knowledge_calls=int(

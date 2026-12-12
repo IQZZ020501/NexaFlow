@@ -231,7 +231,9 @@ be reconstructed. Local directory snapshots expire with the guest.
 ### Command limits
 
 New Agent Runs automatically include bash, hidden from Tool catalogs and manual
-bindings, and default to 24 turns, 64 tool calls and 900 seconds;
+bindings, and default to 36 turns, 64 tool calls and 900 seconds in total.
+Each request has a 24-turn window. Follow-ups and up to two repair turns
+consume the same frozen budget and deadline.
 `AGENT_SHELL_MAX_TURNS`, `AGENT_SHELL_MAX_TOOL_CALLS` and
 `AGENT_SHELL_RUN_TIMEOUT_SECONDS` are advanced deployment overrides. A command
 may run for 1–300 seconds, returns nonzero exits/timeouts as ordinary results,

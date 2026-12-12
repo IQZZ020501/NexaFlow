@@ -1907,6 +1907,7 @@ describe("AgentDetailWorkspace preview", () => {
     const button = screen.getByText("运行命令").closest("button")!
     expect(button.getAttribute("aria-expanded")).toBe("false")
     expect(within(button).getByText("printf hello; exit 7")).toBeTruthy()
+    expect(within(button).getByText("命令失败，退出码 7")).toBeTruthy()
     fireEvent.click(button)
     const card = button.parentElement!
     expect(within(card).getByText("退出码: 7")).toBeTruthy()

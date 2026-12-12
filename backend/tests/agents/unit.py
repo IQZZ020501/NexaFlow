@@ -3436,7 +3436,7 @@ def test_empty_conversation_files_do_not_request_directory_scans() -> None:
 def test_provider_truncation_never_completes_agent() -> None:
     from langchain_core.messages import AIMessage
 
-    from app.domain.agents.runtime import AgentRunnerError, create_agent_tool, run_agent
+    from app.domain.agents.runtime import create_agent_tool, run_agent
 
     async def check():
         invoked = []
@@ -3497,20 +3497,67 @@ def test_provider_truncation_never_completes_agent() -> None:
                     async def record(event):
                         events.append(event)
 
-                    try:
-                        result = await run_agent(
-                            Model(), [{"role": "user", "content": "Work"}], [tool],
-                            on_event=record if streaming else None,
-                        )
-                    except AgentRunnerError as exc:
-                        assert "truncated" in str(exc), str(exc)
-                    else:
-                        assert with_tools, f"Truncated response succeeded: {metadata}"
-                        assert result.content == "Stopped safely"
+                    model = Model()
+                    result = await run_agent(
+                        model, [{"role": "user", "content": "Work"}], [tool],
+                        on_event=record if streaming else None,
+                    )
+                    assert model.turn == 2
+                    assert result.content == "Stopped safely"
+                    if with_tools:
                         assert any(event.get("status") == "failed" for event in result.events)
+                    else:
+                        assert not result.events
                     if streaming:
                         assert any(event["type"] == "answer_reset" for event in events)
         assert not invoked
+
+    asyncio.run(check())
+
+
+def test_truncation_retries_once_across_checkpoint() -> None:
+    from langchain_core.messages import AIMessage
+
+    from app.domain.agents.runtime import AgentRunnerError, run_agent
+
+    async def check():
+        saved = []
+
+        class Model:
+            turns = 0
+
+            async def ainvoke(self, messages):
+                self.turns += 1
+                if self.turns > 1:
+                    assert "truncated" in messages[-1].content
+                    assert all("incomplete draft" not in item.content for item in messages)
+                return AIMessage(
+                    content="incomplete draft",
+                    response_metadata={"finish_reason": "length"},
+                    usage_metadata={"input_tokens": 5, "output_tokens": 7, "total_tokens": 12},
+                )
+
+        async def save(checkpoint, phase):
+            assert phase == "agent"
+            if checkpoint["turn"] and not saved:
+                saved.append(checkpoint)
+
+        model = Model()
+        for limit, checkpoint, expected in ((1, None, 1), (6, None, 2), (6, "resume", 1)):
+            model.turns = int(bool(checkpoint))
+            try:
+                await run_agent(
+                    model, [{"role": "user", "content": "Work"}], [],
+                    max_turns=limit, on_checkpoint=save,
+                    checkpoint=saved[0] if checkpoint else None,
+                )
+            except AgentRunnerError as exc:
+                assert "truncated" in str(exc)
+            else:
+                raise AssertionError("Repeated truncation completed the run")
+            assert model.turns == expected + int(bool(checkpoint))
+        assert len(saved) == 1 and saved[0]["turn"] == 1
+        assert saved[0]["model_usage"]["total_tokens"] == 12
 
     asyncio.run(check())
 
@@ -4982,7 +5029,13 @@ def test_exact_references_preserve_historical_run_id_and_failed_result_id() -> N
             ),
         },
     ]
+    events.append({
+        "status": "failed",
+        "tool_name": "bash",
+        "output": {"exit_code": 1, "artifacts": [{"artifact_id": "exported-before-error"}]},
+    })
     refs = collect_references(harness, events)
+    assert "exported-before-error" in refs["artifacts"]
     assert refs["results"]["hist-res-1"]["run_id"] == "hist-run-42"
     assert refs["results"]["fail-res-9"]["is_error"] is True
     assert refs["results"]["fail-res-9"]["run_id"] == "current-run-99"
@@ -4998,6 +5051,7 @@ def main() -> None:
     test_structured_context_memory_checkpoint_and_failure_atomicity()
     test_context_compaction_reads_middle_history_and_restores_constraints()
     test_provider_truncation_never_completes_agent()
+    test_truncation_retries_once_across_checkpoint()
     test_web_page_delivery_instructions_match_preview_capabilities()
     test_empty_conversation_files_do_not_request_directory_scans()
     test_effective_agent_permission_matrix()

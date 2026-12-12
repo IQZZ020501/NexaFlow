@@ -31,12 +31,15 @@ class AgentSession:
         input_source: SessionInputSource | None = None,
         reference_source: Callable[[], Awaitable[dict]] | None = None,
         personal_context: Callable[[AgentState], Awaitable[str]] | None = None,
+        *,
+        turn_window: int | None = None,
     ) -> None:
         self.capabilities = capabilities
         self.context = context
         self.input_source = input_source
         self.reference_source = reference_source
         self.personal_context = personal_context
+        self.turn_window = turn_window
 
     async def apply_follow_ups(self, state: AgentState) -> tuple[AgentState, bool]:
         harness = dict(state.get("harness") or {})
@@ -54,6 +57,10 @@ class AgentSession:
                 },
                 *inputs[1:],
             ]
+        harness.pop("retried_truncation", None)
+        harness.pop("repair_until", None)
+        harness.pop("delivery_error", None)
+        harness["segment_start"] = state["turn"]
         harness["input_ids"] = [*consumed, *(item["id"] for item in inputs)]
         harness["inputs"] = [*harness.get("inputs", []), *inputs]
         return {

@@ -631,6 +631,7 @@ async def _execute_claimed_agent_run(
         session_inputs,
         reference_source,
         personal_context,
+        turn_window=run.application_snapshot.get("shell_turn_window"),
     )
     tools = registry.tools
     base_messages = execution_messages(
@@ -824,8 +825,10 @@ async def _execute_claimed_agent_run(
             raise AgentRunnerError("Agent run timed out.") from exc
         suggested_questions: list[str] = []
         model_usage = result.model_usage
+        delivery_error = result.harness.get("delivery_error")
         if (
-            run.depth == 0
+            not delivery_error
+            and run.depth == 0
             and run.access_source in {"console", "public"}
             and not lease_lost.is_set()
         ):
@@ -870,16 +873,16 @@ async def _execute_claimed_agent_run(
                 db,
                 run.id,
                 worker_task_id,
-                status=AGENT_RUN_SUCCEEDED_STATUS,
+                status=AGENT_RUN_FAILED_STATUS if delivery_error else AGENT_RUN_SUCCEEDED_STATUS,
                 result=result.content,
                 events=_completed_process_events(process_events),
-                last_error=None,
+                last_error=delivery_error,
                 finished_at=utc_now(),
                 model_usage=model_usage,
                 suggested_questions=suggested_questions,
                 session_input_ids=result.harness.get("input_ids", []),
             )
-            if finalized:
+            if finalized and not delivery_error:
                 # Persist intent with the successful answer. Beat recovers dispatch.
                 current = await agent_repository.get_agent_run_by_id(db, run.id)
                 await queue_memory_job(db, current)
@@ -887,8 +890,12 @@ async def _execute_claimed_agent_run(
         if not finalized:
             raise AgentToolBusy("", "Agent run finalization lease was lost.")
         terminal = True
-        record_execution_outcome("succeeded")
         current = await _current_run(run.id)
+        if delivery_error:
+            record_execution_outcome("failed", failed=True)
+            await _append_event(run, {"type": "error", "run": _run_payload(current)})
+            return RUN_FINISHED
+        record_execution_outcome("succeeded")
         await _append_event(
             run,
             {"type": "complete", "run": _run_payload(current)},

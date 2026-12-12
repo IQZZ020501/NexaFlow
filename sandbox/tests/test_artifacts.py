@@ -66,6 +66,22 @@ class ArtifactQualityTests(unittest.TestCase):
         passed = self.assert_passed("report.pdf", visible, "pdf_cjk_render")
         self.assertEqual(passed["details"]["cjk_pages_checked"], 1)
 
+    def test_pdf_rejects_simulated_bold_that_obscures_the_title(self):
+        import pymupdf
+
+        for width, expected in ((0.01, "passed"), (0.38, "failed"), (1.088, "failed")):
+            with self.subTest(width=width), pymupdf.open() as pdf:
+                page = pdf.new_page()
+                page.insert_font(fontname="CN", fontbuffer=pymupdf.Font("cjk").buffer)
+                page.insert_text((32, 120), "商品库存分析报告", fontname="CN", fontsize=32,
+                                 render_mode=2, border_width=width)
+                page.insert_text((32, 180), "各仓库库存数据如下" * 3, fontname="CN")
+                pdf.subset_fonts()
+                result = inspect_artifact("report.pdf", pdf.tobytes(garbage=4, deflate=True))
+                self.assertEqual(result["status"], expected, result)
+                if expected == "failed":
+                    self.assertIn("render_mode=0", result["error"])
+
     def test_xlsx_distinguishes_stored_values_and_uncached_formulas(self):
         from openpyxl import Workbook, load_workbook
 

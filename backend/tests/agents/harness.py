@@ -503,6 +503,114 @@ def assert_implicit_shell_agent_run():
 
         asyncio.run(check_ledger())
 
+        rejected = client.post(
+            f"{base}/runs", headers=headers, json={"goal": "Create a PDF"}
+        )
+        assert rejected.status_code == 201
+        rejected_id = rejected.json()["id"]
+        platform.execute = AsyncMock(return_value={
+            "ok": True, "exit_code": 0, "stdout": "", "stderr": "", "artifacts": [],
+            "warnings": ["Output omitted: report.pdf: unreadable CJK title"],
+        })
+        model = StreamingProvider(
+            [
+                ModelCompletion(
+                    content="",
+                    tool_calls=(ModelToolCall("export", "bash", '{"command":"python report.py"}'),),
+                    finish_reason="tool_calls",
+                ),
+                ModelCompletion(content="Report not delivered.", tool_calls=(), finish_reason="stop"),
+            ],
+            [[], []],
+        )
+        with (
+            patch("app.application.agents.runs.executor.build_chat_model", return_value=model),
+            patch("app.application.tools.runtime.adapters.shell.build_execution_platform", return_value=platform),
+        ):
+            outcome = asyncio.run(run_durable_agent_run(rejected_id, test_settings(), "shell-worker"))
+        assert outcome == "finished"
+
+        async def check_rejected():
+            async with get_session_factory()() as db:
+                run = await agent_repository.get_agent_run_by_id(db, rejected_id)
+                assert run and run.status == "failed" and run.result == "Report not delivered."
+                assert run.last_error == "Agent file delivery failed."
+                calls = await tool_repository.list_tool_invocations(db, workspace_id, rejected_id)
+                assert len(calls) == 1 and calls[0].status == "succeeded"
+
+        asyncio.run(check_rejected())
+
+
+async def assert_shell_follow_up_budget():
+    async def inputs(consumed):
+        return [] if consumed else [
+            {"id": 1, "input_id": "slides", "mode": "follow_up", "content": "Create slides"}
+        ]
+
+    async def guide(_):
+        return AgentToolResult(content="Loaded.", summary="Loaded.")
+
+    for hard_limit in (5, 7):
+        results = [
+            {"exit_code": 0, "artifacts": [{"filename": "plan.docx"}]},
+            {"exit_code": 1, "stderr": "chart error", "artifacts": []},
+            {"exit_code": 0, "artifacts": [{"filename": "slides.pptx"}]},
+        ]
+
+        async def bash(_):
+            data = results.pop(0)
+            return AgentToolResult(content=json.dumps(data), output=data, summary="Command finished.")
+
+        tools = tuple(
+            create_agent_tool(name=name, description=name, kind="builtin",
+                              parameters={"type": "object", "properties": {}}, execute=fn)
+            for name, fn in (("bash", bash), ("pptx_skill", guide))
+        )
+        registry = CapabilityRegistry(ExtensionRuntime([AgentExtension("test", "1", tools)]), [])
+        responses = [
+            call("bash", {}, "word"), answer_message("Word ready"),
+            call("pptx_skill", {}, "guide"), call("bash", {}, "build"),
+        ]
+        if hard_limit == 7:
+            responses.append(call("bash", {}, "repair"))
+        model = ScriptedModel([*responses, answer_message("Final response")])
+        result = await run_agent(
+            model, [{"role": "user", "content": "Create Word"}], registry.tools,
+            max_turns=hard_limit, session=AgentSession(registry, input_source=inputs, turn_window=3),
+        )
+        assert "turn 1/3" in model.requests[0][-1].content
+        assert "turn 3/5" in model.requests[2][-1].content
+        assert result.events[2]["status"] == "failed"
+        assert result.events[2]["output"]["stderr"] == "chart error"
+        assert any(isinstance(m, ToolMessage) and m.status == "error" for m in model.requests[4])
+        assert result.harness["inputs"][0]["previous_answer"] == "Word ready"
+        if hard_limit == 7:
+            assert "turn 5/7" in model.requests[4][-1].content
+            assert not result.harness.get("delivery_error")
+            assert not results
+        else:
+            assert "final model turn" in model.requests[-1][-1].content
+            assert result.harness["delivery_error"] == "Agent file delivery incomplete."
+            assert len(results) == 1
+
+    # A queued correction can deliver a previously rejected file. Keep the
+    # earlier answer, but don't carry its failure into the corrected result.
+    results = [
+        {"exit_code": 0, "warnings": ["Output omitted: slides.pptx: invalid package"]},
+        {"exit_code": 0, "artifacts": [{"filename": "slides.pptx"}]},
+    ]
+    model = ScriptedModel([
+        call("bash", {}, "invalid"), answer_message("Invalid presentation."),
+        call("bash", {}, "corrected"), answer_message("Presentation ready."),
+    ])
+    result = await run_agent(
+        model, [{"role": "user", "content": "Create slides"}], registry.tools,
+        max_turns=5, session=AgentSession(registry, input_source=inputs, turn_window=3),
+    )
+    assert result.harness["inputs"][0]["previous_answer"] == "Invalid presentation."
+    assert not result.harness.get("delivery_error")
+    assert not results
+
 
 async def assert_follow_up_queue():
     inputs = [
@@ -1140,6 +1248,7 @@ def main():
     asyncio.run(assert_loading_script_skill_activates_authorized_runner())
     asyncio.run(assert_shell_is_always_active())
     assert_implicit_shell_agent_run()
+    asyncio.run(assert_shell_follow_up_budget())
     asyncio.run(assert_follow_up_queue())
     asyncio.run(assert_context_compaction_and_hooks())
     asyncio.run(assert_compaction_checkpoint_resume_and_result_readback())

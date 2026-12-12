@@ -1,7 +1,7 @@
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
-from app.domain.agents.runtime.tools import AgentToolResult
+from app.domain.agents.runtime.tools import AgentToolResult, tool_failed
 
 MAX_EVENT_STRING_CHARS = 2000
 MAX_EVENT_LIST_ITEMS = 20
@@ -194,7 +194,7 @@ class NexaFlowCallback:
     ) -> dict[str, Any]:
         if result is None:
             status = "running"
-        elif result.is_error:
+        elif tool_failed(tool_name, result):
             status = "failed"
         else:
             status = "succeeded"

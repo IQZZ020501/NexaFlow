@@ -22,7 +22,12 @@ from langchain_core.utils.json import parse_partial_json
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 
-from app.domain.agents.runtime.budget import RUNTIME_STATUS_MARKER, runtime_status
+from app.domain.agents.runtime.budget import (
+    RUNTIME_STATUS_MARKER,
+    runtime_status,
+    turn_limit,
+    unfinished_delivery,
+)
 from app.domain.agents.runtime.callbacks import (
     NexaFlowCallback,
     compaction_event,
@@ -36,6 +41,7 @@ from app.domain.agents.runtime.tools import (
     AgentToolResult,
     agent_tool_metadata,
     is_parallel_safe,
+    tool_failed,
 )
 from app.domain.agents.runtime.usage import merge_usage, usage_from_message
 from app.ports.llm import (
@@ -476,7 +482,7 @@ def tool_message(tool_call: PendingToolCall, result: AgentToolResult) -> ToolMes
     return ToolMessage(
         content=result.content,
         tool_call_id=tool_call["id"],
-        status="error" if result.is_error else "success",
+        status="error" if tool_failed(tool_call["name"], result) else "success",
     )
 
 
@@ -556,13 +562,18 @@ async def agent_node(
         else runtime.context.tools
     )
     tool_budget_exhausted = state["tool_call_count"] >= runtime.context.max_tool_calls
-    allow_tools = turn < runtime.context.max_turns and not tool_budget_exhausted
+    limit = turn_limit(
+        state, runtime.context.max_turns,
+        runtime.context.session.turn_window if runtime.context.session else None,
+    )
+    allow_tools = turn < limit and not tool_budget_exhausted
     model_messages = [
         *state["messages"],
         runtime_status(
-            turn, runtime.context.max_turns,
+            turn, limit,
             state["tool_call_count"], runtime.context.max_tool_calls,
             runtime.context.execution_deadline_at,
+            retry_truncated=state.get("finish_reason") == "length",
         ),
     ]
     bound_model = (
@@ -681,7 +692,20 @@ async def agent_node(
     if completion.finish_reason == "length" and not completion.tool_calls:
         if answer_started:
             await callback.answer_reset()
-        raise AgentRunnerError("Agent response was truncated.")
+        harness = state.get("harness", {})
+        if turn >= limit or harness.get("retried_truncation"):
+            raise AgentRunnerError("Agent response was truncated.")
+        # Keep the charged turn, never the draft or its partial arguments.
+        await callback.process(completed_thought("agent.response_truncated"))
+        return {
+            "messages": state["messages"],
+            "turn": turn,
+            "pending_tool_calls": [],
+            "finish_reason": "length",
+            "final_answer": "",
+            "model_usage": merge_usage(state["model_usage"], usage_from_message(message)),
+            "harness": {**harness, "retried_truncation": True},
+        }
     if not completion.tool_calls and callback.enabled:
         await emit_answer_delta(trailing_text)
     message = sanitized_model_message(message, completion)
@@ -727,6 +751,8 @@ async def agent_node(
         "model_usage": model_usage,
         "harness": state.get("harness", {}),
     }
+    if error := unfinished_delivery(state, exhausted=not allow_tools):
+        result["harness"] = {**result["harness"], "delivery_error": error}
     if runtime.context.session is not None:
         previous_input_ids = set(result.get("harness", {}).get("input_ids", []))
         result, continued = await runtime.context.session.apply_follow_ups(

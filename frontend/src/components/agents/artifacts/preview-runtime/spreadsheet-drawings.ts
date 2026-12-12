@@ -1,7 +1,9 @@
 import type { Worksheet } from "exceljs"
 import type JSZip from "jszip"
 
-// Preview only embedded raster images and single-series bar charts. Never
+import { MAX_ROWS } from "./spreadsheet-formatting"
+
+// Preview only embedded raster images and single-series bar and pie charts. Never
 // attach Office XML to the document, evaluate a formula or resolve a URL.
 type Drawing = Document | HTMLImageElement
 
@@ -118,7 +120,7 @@ function seriesCells(sheet: Worksheet, node?: Element) {
   if (
     !first ||
     last < first ||
-    last > 500 ||
+    last > MAX_ROWS ||
     last - first >= 50 ||
     !/^(?:[A-Z]|A[A-X])$/.test(match[2])
   )
@@ -130,10 +132,11 @@ function seriesCells(sheet: Worksheet, node?: Element) {
 
 export function renderDrawing(sheet: Worksheet, drawing: Drawing) {
   if (drawing instanceof HTMLImageElement) return drawing
-  const bars = tags(drawing, "barChart")[0]
-  if (!bars || tags(drawing, "ser").length !== 1) return
-  const values = seriesCells(sheet, tags(bars, "val")[0])
-  const category = tags(bars, "cat")[0]
+  const pie = tags(drawing, "pieChart")[0]
+  const chart = pie ?? tags(drawing, "barChart")[0]
+  if (!chart || tags(drawing, "ser").length !== 1) return
+  const values = seriesCells(sheet, tags(chart, "val")[0])
+  const category = tags(chart, "cat")[0]
   const labels = seriesCells(sheet, category)
   if (!values.length || (category && labels.length !== values.length)) return
   const amounts = values.map((cell) => cell.result ?? cell.value)
@@ -153,8 +156,52 @@ export function renderDrawing(sheet: Worksheet, drawing: Drawing) {
     ? tags(title, "t")
         .map((t) => t.textContent)
         .join("")
-    : (seriesCells(sheet, tags(bars, "tx")[0])[0]?.text ?? "")
+    : (seriesCells(sheet, tags(chart, "tx")[0])[0]?.text ?? "")
   figure.append(caption)
+  if (pie) {
+    const total = amounts.reduce((sum, n) => sum + n, 0)
+    if (!total || !Number.isFinite(total)) return
+    const contents = document.createElement("div")
+    contents.style.cssText =
+      "display:flex;flex-wrap:wrap;align-items:center;gap:20px;margin-top:12px"
+    const circle = document.createElement("div")
+    circle.setAttribute("aria-hidden", "true")
+    circle.style.cssText =
+      "width:min(180px,100%);aspect-ratio:1;border-radius:50%"
+    const legend = document.createElement("ul")
+    legend.style.cssText =
+      "flex:1;min-width:min(100%,160px);list-style:none;margin:0;padding:0;font-size:13px"
+    let offset = 0
+    const slices = amounts.map((value, index) => {
+      const start = offset
+      offset += (value / total) * 100
+      const tone = `hsl(${(210 + index * 137.5) % 360},60%,45%)`
+      const item = document.createElement("li")
+      item.style.cssText =
+        "display:flex;gap:8px;align-items:center;overflow-wrap:anywhere;margin:4px 0"
+      const swatch = document.createElement("span")
+      swatch.style.cssText =
+        "flex:none;width:10px;height:10px;border-radius:2px;background:" + tone
+      item.append(
+        swatch,
+        labels[index]?.text ?? String(index + 1),
+        " · ",
+        value.toLocaleString(),
+        " (",
+        (value / total).toLocaleString(undefined, {
+          style: "percent",
+          maximumFractionDigits: 1,
+        }),
+        ")"
+      )
+      legend.append(item)
+      return `${tone} ${start}% ${offset}%`
+    })
+    circle.style.backgroundImage = `conic-gradient(${slices.join(",")})`
+    contents.append(circle, legend)
+    figure.append(contents)
+    return figure
+  }
   for (const [index, value] of amounts.entries()) {
     const row = document.createElement("label")
     row.style.cssText =

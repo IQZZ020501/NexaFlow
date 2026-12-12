@@ -67,6 +67,19 @@ def _check_cjk_render(page):
             or span["dir"] != (1, 0) or size * scale < 7
         ):
             continue
+        # PyMuPDF scales insert_text's border_width by the font size. A
+        # heavy outline can turn Han titles into solid blocks even when
+        # extraction and the blank-glyph check both succeed.
+        if (
+            span["type"] == 1 and span["linewidth"] >= .25 * size
+            and any(0x3400 <= char[0] <= 0x9fff for char in span["chars"])
+        ):
+            raise ValueError(
+                f"Page {page.number + 1} has excessively thick CJK text strokes. "
+                "Rebuild with render_mode=0 and an explicit fill color or a real bold font."
+            )
+        if len(boxes) == 96:
+            continue
         for code, _, (x, y), _ in span["chars"]:
             if 0x3400 <= code <= 0x9fff:
                 box = pymupdf.Rect(x + .1 * size, y - .76 * size, x + .9 * size, y)
@@ -74,8 +87,6 @@ def _check_cjk_render(page):
                     boxes.append(box * transform)
             if len(boxes) == 96:
                 break
-        if len(boxes) == 96:
-            break
     if len(boxes) < 4:
         return False
     pixmap = page.get_pixmap(matrix=matrix, annots=False, alpha=False)
