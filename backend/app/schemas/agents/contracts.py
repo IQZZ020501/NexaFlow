@@ -13,6 +13,7 @@ from pydantic import (
 from app.schemas.identity.contracts import UserResponse
 from app.schemas.time import AppDateTime
 from app.schemas.tools.contracts import ToolRefSchema
+from app.schemas.tools.integrations import IntegrationProvider
 
 
 class AgentMcpToolRef(BaseModel):
@@ -221,7 +222,16 @@ class AgentQuestionPrompt(BaseModel):
         return value
 
 
+class IntegrationPrompt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: IntegrationProvider
+
+
 class AgentQuestion(AgentQuestionPrompt):
+    integration: IntegrationProvider | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     id: str
     turn: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
     answer: str | None = None

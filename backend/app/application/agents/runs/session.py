@@ -8,6 +8,7 @@ from app.application.agents.runs.service import (
     get_agent_run_entity,
 )
 from app.application.agents.tools.builder import session_inputs_to_response
+from app.application.agents.tools.integrations import answer_integration
 from app.application.projects.chat import require_writable_conversation
 from app.domain.agents.models import AGENT_RUN_AWAITING_INPUT_STATUSES
 from app.entities.defaults import utc_now
@@ -86,6 +87,8 @@ async def answer_question(
     run: AgentRun,
     payload: AgentQuestionAnswer,
     settings: Settings,
+    *,
+    actor_id: str | None = None,
 ) -> AgentQuestion:
     """A response binds to one invocation, even when a provider reuses call IDs."""
     await require_writable_conversation(db, run)
@@ -105,9 +108,13 @@ async def answer_question(
         or not previous
         or previous is not questions[-1]
         or previous.get("answer") is not None
-        or not await repository.answer_agent_question(
-            db, current.id, payload.question_id, payload.answer, utc_now()
-        )
+    ):
+        raise HTTPException(409, "This question is no longer awaiting an answer.")
+    if previous.get("integration"):
+        await answer_integration(db, current, actor_id, previous, payload.answer, settings)
+    if not await repository.answer_agent_question(
+        db, current.id, payload.question_id, payload.answer, utc_now(),
+        tool_name="connect_integration" if previous.get("integration") else "ask_user",
     ):
         raise HTTPException(409, "This question is no longer awaiting an answer.")
     previous["answer"] = payload.answer

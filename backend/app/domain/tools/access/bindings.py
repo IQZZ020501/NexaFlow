@@ -123,6 +123,9 @@ async def resolve_application_tool_snapshots(
     db: AsyncSession,
     workspace_id: str,
     application_id: str,
+    *,
+    reconnect_user_id: str | None = None,
+    deferred_integrations: dict[str, set[str]] | None = None,
 ) -> list[ToolSnapshot]:
     bindings = await repository.list_application_tool_bindings(
         db,
@@ -147,6 +150,19 @@ async def resolve_application_tool_snapshots(
                 status.HTTP_409_CONFLICT,
                 "Tool binding permission is no longer valid.",
             )
+        # A fresh personal login archives the old generation. Keep the original
+        # operation restriction and require a new, explicit in-task grant.
+        if binder.id == reconnect_user_id and deferred_integrations is not None:
+            tool = await repository.get_tool(db, workspace_id, binding.tool_id)
+            if (
+                tool and tool.kind == "integration" and tool.created_by_user_id == binder.id
+                and (tool.status == "archived" or tool.current_version_id != binding.tool_version_id)
+            ):
+                version = await repository.get_tool_version(db, workspace_id, binding.tool_version_id)
+                if version and version.tool_id == tool.id:
+                    spec = version.execution_spec
+                    deferred_integrations.setdefault(spec["provider"], set()).add(spec["operation"])
+                    continue
         detail = await get_tool_catalog_detail(
             db,
             workspace_id,

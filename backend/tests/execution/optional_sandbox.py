@@ -53,6 +53,7 @@ from app.domain.workflows.runtime.engine import NodeExecutionContext
 from app.entities.agent_skills import AgentSkill, AgentSkillBinding, AgentSkillVersion
 from app.entities.agents import Agent
 from app.entities.defaults import utc_now
+from app.entities.governance.models import SandboxNetworkSettings
 from app.entities.identity.user import User
 from app.entities.tools import ApplicationToolBinding, McpServer, ToolSource
 from app.entities.workflows import WorkflowDefinition
@@ -62,6 +63,7 @@ from app.infra.db import session as db_session
 from app.infra.db.base import Base
 from app.infra.db.repositories.agent_skills import repository as skill_repository
 from app.infra.db.repositories.agents import repository as agent_repository
+from app.infra.db.repositories.governance import network as network_repository
 from app.infra.db.repositories.identity import users as user_repository
 from app.infra.db.repositories.models import registry as model_repository
 from app.infra.db.repositories.tools import mcp as mcp_repository
@@ -810,6 +812,46 @@ async def run_checks() -> None:
                     ),
                 )
                 assert invocation.status == "awaiting_approval"
+
+            policy = SandboxNetworkSettings(
+                revision=1, updated_by_user_id=fx.owner.id,
+                rules={
+                    "docs.example.com": "allow",
+                    "other.example.com": "ask",
+                    "blocked.example.com": "deny",
+                    "registry.npmjs.org": "allow",
+                },
+            )
+            assert await network_repository.save(db, policy)
+            context = ToolInvocationContext(
+                workspace_id=fx.workspace.id, origin="agent", root_run_id=granted.id,
+                run_id=granted.id, invocation_id="auto", execution_user_id=fx.owner.id,
+                access_source="console", deadline_at=utc_now() + timedelta(seconds=60),
+                idempotency_key="auto", approval_required=True,
+            )
+            command = {"command": "echo ok", "domains": ["docs.example.com"]}
+            queued = await queue_tool_invocation(db, tools["network_bash"], command, context)
+            assert queued.status == "queued" and not queued.policy_snapshot["approval_required"]
+            for host in ("other.example.com", "unlisted.example.com"):
+                mixed = await queue_tool_invocation(
+                    db, tools["network_bash"], {**command, "domains": [*command["domains"], host]},
+                    replace(context, idempotency_key=host, invocation_id=host),
+                )
+                assert mixed.status == "awaiting_approval"
+            install = await queue_tool_invocation(
+                db, tools["install_dependencies"], {"manager": "node", "packages": ["is-number@7.0.0"]},
+                replace(context, idempotency_key="npm", invocation_id="npm", approval_required=False),
+            )
+            assert install.status == "awaiting_approval"
+            try:
+                await queue_tool_invocation(
+                    db, tools["network_bash"], {**command, "domains": ["blocked.example.com"]},
+                    replace(context, idempotency_key="denied", invocation_id="denied"),
+                )
+            except ValueError as exc:
+                assert "denied" in str(exc)
+            else:
+                raise AssertionError("Denied command was queued")
 
         # 5. Enabled-but-unreachable control plane: non-execution Run (remote HTTP MCP)
         # completes via real UnifiedAgentToolRuntime + ToolInvocation ledger without touching OpenSandbox;

@@ -39,6 +39,7 @@ from app.ports.execution import (
     ExecutionScope,
     execution_scope,
 )
+from app.ports.integrations import CLI_VERSIONS, install_cli
 from app.ports.mcp import McpConnection
 
 
@@ -74,6 +75,9 @@ class FakeSessionStore:
     """Durable-store port double; real transaction checks live in sessions suite."""
 
     records = {}
+
+    async def current_network_rules(self):
+        return {}
 
     async def admit(self, settings, record, scope, reserve, *, intent=None):
         token, reservation = await reserve([])
@@ -982,6 +986,61 @@ async def assert_dispatched_timeout_is_uncertain():
             execution_scope.reset(scope)
 
 
+async def assert_execution_uses_event_loop_clock():
+    # Uvicorn can select uvloop, whose clock epoch differs from time.monotonic().
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+    guest = sandbox()
+
+    async def create(*args, **kwargs):
+        await asyncio.sleep(0)
+        return guest
+
+    with (
+        patch.object(loop, "time", lambda: clock() + 100_000),
+        patch.object(adapter.OpenSandboxExecution, "_create_sandbox", create),
+        patch.object(
+            adapter, "run_cached", AsyncMock(return_value={"ok": True})
+        ) as install,
+    ):
+        await install_cli("tencent_meeting", "workspace", runtime_settings())
+        install.assert_awaited_once()
+        guest.destroy.assert_awaited_once()
+
+    platform = adapter.OpenSandboxExecution(runtime_settings())
+    with patch.object(loop, "time", lambda: clock() - 100_000):
+        assert await lifecycle.destroy_sandbox(
+            platform, sandbox(), deadline=loop.time() + 5
+        )
+
+    record = SimpleNamespace(
+        id="idle",
+        host_id="local",
+        host_fingerprint="",
+        environments={"python": {}},
+        profile_fingerprint=execution_profile(platform.settings)["fingerprint"],
+    )
+    platform.store = SimpleNamespace(
+        idle_candidates=AsyncMock(return_value=[(record, 1)]),
+        reserve_pause=AsyncMock(return_value=True),
+        release=AsyncMock(),
+    )
+    paused = []
+
+    async def pause_guest(_platform, guest_record, *, pause):
+        await asyncio.sleep(0)
+        if pause:
+            paused.append(guest_record.id)
+
+    with (
+        patch.object(loop, "time", lambda: clock() + 100_000),
+        patch.object(lifecycle, "pause_or_resume", pause_guest),
+    ):
+        await lifecycle.reclaim_idle(platform)
+        assert paused == ["idle"]
+        platform.store.release.assert_awaited_once_with(record)
+
+
 @patch.object(adapter.OpenSandboxExecution, "_require_enforcement", new=AsyncMock())
 @patch.object(
     adapter.OpenSandboxExecution, "_fetch_policy", new=AsyncMock(return_value=policy_state())
@@ -1658,6 +1717,41 @@ async def assert_network_enforcement():
                     assert permitted and result == [domain]
 
 
+async def assert_admin_network_rules():
+    platform = adapter.OpenSandboxExecution(replace(
+        runtime_settings(), opensandbox_command_network="public",
+        opensandbox_egress_domains=("registry.npmjs.org",),
+    ))
+    cli = {"provider": "dida", "version": CLI_VERSIONS["dida"]}
+    command = {
+        "command": {}, "execution_session": "agent_run",
+        "network_domains": ["api.dida365.com"], "approved_network_command": True,
+    }
+    denied = {"api.dida365.com": "deny", "registry.npmjs.org": "deny"}
+    scope = execution_scope.set(ExecutionScope("tenant-a", "policy", "run-a"))
+    try:
+        with patch.object(platform, "_create_sandbox", AsyncMock()) as create:
+            for request, rules, reason in (
+                (command, denied, "denied"),
+                ({**command, "automatic_network_approval": True}, {}, "approval"),
+                ({"integration_cli": {**cli, "action": "invoke"}, "limits": {}}, denied, "denied"),
+                ({"integration_cli": {**cli, "action": "install"}, "limits": {}}, denied, "denied"),
+                ({"network_domains": ["registry.npmjs.org"]}, denied, "denied"),
+                (command, RuntimeError("no database"), "unavailable"),
+            ):
+                read = AsyncMock(side_effect=rules) if isinstance(rules, Exception) else AsyncMock(return_value=rules)
+                with patch.object(platform.store, "current_network_rules", read):
+                    try:
+                        await platform.execute(request, timeout_seconds=5, max_output_bytes=1000)
+                    except ExecutionNotStarted as exc:
+                        assert reason in str(exc)
+                    else:
+                        raise AssertionError("Revoked network grant used")
+            create.assert_not_awaited()
+    finally:
+        execution_scope.reset(scope)
+
+
 async def assert_egress_reconciliation_keeps_the_workspace():
     """A leftover egress rule must not cost the Run its workspace.
 
@@ -1899,6 +1993,8 @@ async def assert_placed_release_due_isolates_host_mismatch():
 
 
 def main():
+    from tests.execution.availability import assert_execution_host_startup
+
     assert_private_server_configuration()
     original = runtime_settings()
     profile = execution_profile(original)
@@ -1933,6 +2029,7 @@ def main():
         else:
             raise AssertionError("A retry changed its command network policy")
     for check in (
+        assert_execution_host_startup,
         assert_execution_lifecycle,
         assert_agent_run_session_lifecycle,
         assert_failure_and_cancellation_cleanup,
@@ -1945,6 +2042,7 @@ def main():
         assert_wrapped_creation_failure_keeps_durable_capacity,
         assert_export_reads_never_replace_a_missing_guest,
         assert_dispatched_timeout_is_uncertain,
+        assert_execution_uses_event_loop_clock,
         assert_execution_deadline_covers_dispatch_and_cleanup,
         assert_execution_deadline_covers_pre_dispatch_waits,
         assert_timed_out_session_cleanup_stays_pending,
@@ -1957,6 +2055,7 @@ def main():
         assert_stdio_and_mcp_host_removed,
         assert_execution_response_contracts,
         assert_network_enforcement,
+        assert_admin_network_rules,
         assert_egress_reconciliation_keeps_the_workspace,
         assert_disabled_and_unreachable_control_plane_behavior,
         assert_cached_dependency_replay_skips_egress_and_replays_on_rebuild,

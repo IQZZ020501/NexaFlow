@@ -94,7 +94,7 @@ async def answer_workspace_agent_question(
     run = await get_agent_run_entity(
         db, context.workspace.id, agent_id, run_id, context.user, context.membership_role
     )
-    return await answer_question(db, run, payload, settings)
+    return await answer_question(db, run, payload, settings, actor_id=context.user.id)
 
 
 @router.post(

@@ -1,20 +1,17 @@
 # OpenSandbox execution host
 
-The default installation uses the root `docker-compose.yml`: edit its top-level
-settings, then run `docker compose pull` and `docker compose up -d --wait` for
-core services without code execution. To enable isolated execution on the same
-Docker host, set a generated random key in `x-settings.sandbox-api-key` and
-start with the optional `sandbox` profile (`docker compose --profile sandbox pull`
-and `docker compose --profile sandbox up -d --wait`). Generate
-`sandbox-api-key` yourself (for example, `openssl rand -hex 32`); no OpenSandbox
-account or external API-key application is required. The YAML anchor shares that
-key between the business services and the control plane. Leaving
-`sandbox-api-key` empty disables local execution in NexaFlow while keeping the
-control plane off; OpenSandbox's own server also refuses non-interactive startup
-when its API key is empty. Set the other credentials and the website origin as
-described in the [configuration guide](../../docs/DEPLOYMENT.md#单机安装).
-See the [quick start](../../README.md#快速开始). Only the control plane receives
-the Docker socket; guests receive no business mounts or business secrets.
+The root `docker-compose.yml` includes a required OpenSandbox control plane.
+Generate a private key with `openssl rand -hex 32` and set it in
+`x-settings.sandbox-api-key`. The YAML anchor shares the key with the backend
+services. No OpenSandbox account is required. Set the other credentials and the
+website origin as described in the [configuration guide](../../docs/DEPLOYMENT.md#单机安装).
+Run `docker compose pull` and `docker compose up -d --wait` for the full stack.
+The control plane waits for the three image preloads. Its health check requires
+an authenticated response from `GET /v1/sandboxes` before migrations, the API
+and both workers can start. Empty keys and example placeholders block startup.
+Only the control plane receives the Docker socket. Guests receive no business
+mounts or backend credentials. [Integration CLI](../../docs/INTEGRATIONS.md)
+jobs use separate short-lived guests with only the current user's scoped credentials.
 The inline control-plane configuration explicitly selects ordinary Docker with
 dns+nft filtering and immutable official auxiliary images. This shares the host
 kernel. A dedicated Kata host is an optional stronger isolation boundary.
@@ -88,12 +85,12 @@ On a developer machine without Kata, `configure.py --development` is an explicit
 ordinary-Docker profile for functionality checks, **not production isolation**.
 It retains network filtering and process limits. Kata behavior still requires a
 separate Linux/Kata validation; local Docker checks do not establish VM isolation.
-Normal source development uses `make dev` at the repository root (which leaves
-the sandbox disabled unless `OPENSANDBOX_URL` or `OPENSANDBOX_HOSTS` is already
-configured), or `make dev-sandbox` when you want the local execution image,
-generated development configuration, and control plane managed alongside the
-application processes. Use the manual commands above for a dedicated execution
-host or focused diagnostics.
+Run `make dev` at the repository root for source development. It manages the
+local execution image, private development configuration and control plane by
+default, including when an older `.env` has a blank URL. An existing external
+`OPENSANDBOX_URL` or `OPENSANDBOX_HOSTS` takes precedence. `make dev-sandbox`
+remains an alias. Reserve `scripts/dev.py --no-sandbox` for isolated tests.
+Use the manual commands above for a dedicated execution host or diagnostics.
 Existing generated development configurations still using the old default
 `execd:v1.0.22` are upgraded on the next `make dev`; operator-managed configurations
 and custom image choices are preserved. Restart a reused control plane to load
@@ -144,9 +141,14 @@ and records locks for replay on guest replacement. For instance, specify
 or set `public` to allow requests for public domains beyond a deployment list.
 In both modes `network_bash` requires a list of 1–8 exact public domains for
 one command. The adapter verifies the effective policy and revokes the grant
-before reuse. An unconfirmed revocation closes the guest. Both new tools
-require interactive approval for each call, including in full-access mode.
-They are excluded from Workflow, API and automation Runs.
+before reuse. An unconfirmed revocation closes the guest. Network commands
+require approval by default. Only top-level, full-access console or public
+chats can skip a prompt, and only when the administrator has marked every
+requested domain as always allowed in the Security Center. One denied domain
+blocks the entire request, including dependency installations and integration
+CLI jobs. These rules cannot expand the deployment's network permissions.
+Command and Skill dependency installations always require explicit approval.
+Interactive command tools are excluded from Workflow, API and automation Runs.
 
 Requests always deny private, loopback ranges and metadata addresses. Guest-local
 loopback remains usable for helper processes; it is not business-host loopback.

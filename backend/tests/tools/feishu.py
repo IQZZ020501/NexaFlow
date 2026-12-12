@@ -1,4 +1,4 @@
-"""Official CLI wire contracts, scoped grants and ledger regression checks."""
+"""Feishu CLI catalog, scoped browser grants and ledger regression checks."""
 
 import asyncio
 import base64
@@ -7,7 +7,7 @@ import json
 import unittest
 from dataclasses import replace
 from datetime import timedelta
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 from urllib.parse import parse_qs
 
 import httpx2
@@ -16,7 +16,7 @@ from tests import support
 from tests.support import activate_admin, auth_headers, create_active_user, test_client
 from tests.tools.integrations import invoke, saved_snapshot
 
-from app.adapters.integrations import client, feishu
+from app.adapters.integrations import client, feishu, feishu_cli
 from app.domain.tools.integrations import service
 from app.domain.tools.integrations.feishu_catalog import FEISHU_OPERATIONS
 from app.domain.tools.integrations.models import IntegrationConnection as ConnectionOrm
@@ -264,7 +264,7 @@ class FeishuContracts(unittest.IsolatedAsyncioTestCase):
                     {"stage": "application", "brand": "feishu", "device_code": "code"},
                 )
 
-    async def test_catalog_is_schema_valid_user_scoped_and_discoverable(self):
+    def test_catalog_is_schema_valid_user_scoped_and_discoverable(self):
         definitions = feishu.catalog()
         self.assertEqual(len(definitions), 289)
         for name, definition in definitions.items():
@@ -272,67 +272,15 @@ class FeishuContracts(unittest.IsolatedAsyncioTestCase):
             Draft202012Validator.check_schema(definition["body_schema"])
             self.assertTrue(definition["path"].startswith("/open-apis/"), name)
             self.assertNotIn("..", definition["path"])
-        result = await client.call_integration(
-            "feishu", "list_operations", {"domain": "okr", "limit": 2}, {}, "request"
+        result = feishu_cli.prepare(
+            "list_operations", {"domain": "okr", "limit": 2}, "request"
         )
+        assert isinstance(result, dict)
         self.assertEqual(len(result["operations"]), 2)
         self.assertEqual(result["next_offset"], 2)
-        detail = await client.call_integration(
-            "feishu",
-            "describe_operation",
-            {"operation": "calendar.freebusys.list"},
-            {},
-            "request",
-        )
-        self.assertFalse(detail["write"], "a free/busy POST is read-only")
-        self.assertEqual(detail["method"], "POST")
         self.assertEqual(self.requests, [])
 
-    async def test_fixed_paths_user_tokens_and_message_idempotency(self):
-        grant = {"access_token": "private-token", "brand": "feishu"}
-        self.response({"code": 0, "data": {"items": []}})
-        await client.call_integration(
-            "feishu",
-            "read_api",
-            {"operation": "calendar.calendars.list", "params": {"page_size": 20}},
-            grant,
-            "read",
-        )
-        self.assertEqual(
-            str(self.requests[0].url),
-            "https://open.feishu.cn/open-apis/calendar/v4/calendars?page_size=20",
-        )
-        self.assertEqual(
-            self.requests[0].headers["authorization"], "Bearer private-token"
-        )
-        self.assertNotIn("private-token", str(self.requests[0].url))
-        for _ in range(2):
-            self.response({"code": 0, "data": {"message_id": "sent"}})
-            await client.call_integration(
-                "feishu",
-                "write_api",
-                {
-                    "operation": "im.messages.create",
-                    "params": {"receive_id_type": "chat_id"},
-                    "body": {
-                        "receive_id": "oc_target",
-                        "msg_type": "text",
-                        "content": '{"text":"Hello"}',
-                    },
-                },
-                grant,
-                "same-request",
-            )
-        self.assertEqual(
-            json.loads(self.requests[1].content)["uuid"],
-            hashlib.sha256(b"same-request").hexdigest()[:32],
-        )
-        self.assertEqual(
-            json.loads(self.requests[2].content), json.loads(self.requests[1].content)
-        )
-
-    async def test_reads_cannot_smuggle_writes_paths_or_credentials(self):
-        grant = {"access_token": "private-token", "brand": "feishu"}
+    def test_reads_cannot_smuggle_writes_paths_or_credentials(self):
         cases = [
             (
                 "read_api",
@@ -369,35 +317,24 @@ class FeishuContracts(unittest.IsolatedAsyncioTestCase):
                 self.subTest(operation=operation, args=args),
                 self.assertRaises(provider_api.IntegrationProviderError),
             ):
-                await client.call_integration("feishu", operation, args, grant, "test")
+                feishu_cli.prepare(operation, args, "test")
         self.assertEqual(self.requests, [])
 
-    async def test_lark_reads_and_expired_or_uncertain_results(self):
-        grant = {"access_token": "private-token", "brand": "lark"}
-        self.response({"code": 99991668, "msg": "private-token"})
-        with self.assertRaises(provider_api.IntegrationProviderError) as error:
-            await client.call_integration(
-                "feishu", "read_api", {"operation": "im.chats.list"}, grant, "read"
-            )
-        self.assertTrue(error.exception.unauthorized)
-        self.assertEqual(
-            str(self.requests[0].url),
-            "https://open.larksuite.com/open-apis/im/v1/chats",
-        )
-        self.response({"msg": "private-diagnostic"}, 500)
-        with self.assertRaises(provider_api.IntegrationProviderError) as error:
-            await client.call_integration(
-                "feishu",
+    def test_large_business_argv_is_rejected_before_dispatch(self):
+        with self.assertRaises(provider_api.IntegrationProviderError):
+            feishu_cli.prepare(
                 "write_api",
                 {
                     "operation": "docs.documents.create",
-                    "body": {"content": "# Title", "format": "markdown"},
+                    "body": {"format": "markdown", "content": "文" * 65536},
                 },
-                grant,
-                "write",
+                "test",
             )
-        self.assertTrue(error.exception.uncertain)
-        self.assertNotIn("private-diagnostic", str(error.exception))
+
+
+def load_tests(loader, tests, pattern):
+    tests.addTests(loader.loadTestsFromName("tests.tools.feishu_cli"))
+    return tests
 
 
 def installation():
@@ -437,6 +374,7 @@ def installation():
         }
     )
     with (
+        patch.object(provider_api, "install_cli", AsyncMock()) as installer,
         patch.object(provider_api, "feishu_authorization", api),
         test_client() as client_http,
     ):
@@ -468,6 +406,7 @@ def installation():
         )
         started = client_http.post(root + "/authorize", headers=owner)
         assert started.status_code == 200, started.text
+        installer.assert_awaited_once_with("feishu", workspace_id, ANY)
         state = started.json()["state"]
         assert started.json()["phase"] == "application"
         assert "private-device" not in started.text
@@ -571,6 +510,10 @@ def installation():
         assert api.call_args.args[0] == "refresh"
         snapshot = asyncio.run(
             saved_snapshot(workspace_id, owner_id, source_id, "list_operations")
+        )
+        assert (
+            snapshot.execution_spec["cli_version"]
+            == provider_api.CLI_VERSIONS["feishu"]
         )
         with patch(
             "app.application.tools.runtime.adapters.integration.call_integration",

@@ -7,9 +7,8 @@ x-settings:
   admin-password: &admin-password "CHANGE_ME_Admin_123!"
   # Required by the currently pinned legacy image; ignored by the fixed app.
   managed-user-password: &managed-user-password "CHANGE_ME_User_123!"
-  # Leave empty to run without code execution; set a strong random key and
-  # pass `--profile sandbox` for single-host OpenSandbox, or point
-  # OPENSANDBOX_URL / OPENSANDBOX_HOSTS at an external execution host.
+  # Required. Set a separate private random key, e.g. `openssl rand -hex 32`.
+  # The control plane and business services cannot start with an empty key.
   sandbox-api-key: &sandbox-api-key ""
   public-app-url: &public-app-url http://localhost:8080
   web-port: &web-port "8080:3000"
@@ -77,25 +76,17 @@ x-backend-environment: &backend-environment
 services:
   execution-image:
     <<: *image-preload
-    profiles:
-      - sandbox
     image: *sandbox-image
 
   execd-image:
     <<: *image-preload
-    profiles:
-      - sandbox
     image: *execd-image
 
   egress-image:
     <<: *image-preload
-    profiles:
-      - sandbox
     image: *egress-image
 
   opensandbox:
-    profiles:
-      - sandbox
     configs:
       - source: opensandbox
         target: /etc/opensandbox/config.toml
@@ -122,7 +113,21 @@ services:
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8088/health', timeout=2).read()"]
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import os, sys, urllib.request
+          key = os.environ.get("OPENSANDBOX_SERVER_API_KEY", "")
+          if not key.strip() or key.startswith(("CHANGE_ME_", "REPLACE_WITH_")):
+              sys.exit("Set x-settings.sandbox-api-key to a private random key.")
+          request = urllib.request.Request(
+              "http://127.0.0.1:8088/v1/sandboxes",
+              headers={"OPEN-SANDBOX-API-KEY": key},
+          )
+          with urllib.request.urlopen(request, timeout=2) as response:
+              sys.exit(0 if response.status == 200 else 1)
       interval: 5s
       timeout: 3s
       retries: 20
@@ -179,6 +184,8 @@ services:
     volumes:
       - ./deploy/data/uploads:/data/knowledge
     depends_on:
+      opensandbox:
+        condition: service_healthy
       db:
         condition: service_healthy
       qdrant:
@@ -217,6 +224,8 @@ services:
       start_period: 30s
       retries: 20
     depends_on:
+      opensandbox:
+        condition: service_healthy
       migrate:
         condition: service_completed_successfully
       redis:
@@ -249,6 +258,8 @@ services:
       start_period: 30s
       retries: 5
     depends_on:
+      opensandbox:
+        condition: service_healthy
       migrate:
         condition: service_completed_successfully
       redis:
@@ -280,6 +291,8 @@ services:
       start_period: 30s
       retries: 5
     depends_on:
+      opensandbox:
+        condition: service_healthy
       migrate:
         condition: service_completed_successfully
       redis:

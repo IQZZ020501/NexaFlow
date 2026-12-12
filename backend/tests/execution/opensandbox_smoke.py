@@ -34,9 +34,11 @@ from app.adapters.execution.opensandbox import OpenSandboxExecution
 from app.domain.agents.models import AgentRunState
 from app.domain.execution.models import ExecutionSession as SessionRow
 from app.entities.defaults import utc_now
+from app.entities.governance.models import SandboxNetworkSettings
 from app.entities.runs import AgentRun
 from app.infra.db.base import Base
 from app.infra.db.repositories.agents import repository as runs
+from app.infra.db.repositories.governance import network
 from app.infra.execution import sessions
 from app.infra.execution.network import DENIED_NETWORKS
 from app.infra.execution.profile import execution_profile
@@ -776,6 +778,49 @@ async def run_checks(runtime) -> None:
         execution_scope.reset(scope)
 
 
+async def assert_live_network_policy(runtime):
+    """Exercise temporary egress and revocation without contacting any service."""
+    host = "docs.example.org"
+    runtime = replace(
+        runtime, opensandbox_command_network="allowlist", opensandbox_command_domains=(host,)
+    )
+    async with isolated_run_store(runtime):
+        platform = OpenSandboxExecution(runtime)
+        token = execution_scope.set(
+            ExecutionScope("smoke-workspace", "network", "smoke-run", "smoke-worker")
+        )
+        request = {
+            "execution_session": "agent_run",
+            "command": {"command": "printf approved", "timeout_seconds": 5},
+            "network_domains": [host],
+            "approved_network_command": True,
+            "automatic_network_approval": True,
+        }
+        try:
+            for revision, action in enumerate(("allow", "ask", "deny"), 1):
+                async with sessions.get_session_factory()() as db:
+                    policy = SandboxNetworkSettings(
+                        revision=revision, rules={host: action}, updated_by_user_id="smoke-admin"
+                    )
+                    assert await network.save(db, policy)
+                    await db.commit()
+                if action == "deny":
+                    request.pop("automatic_network_approval")
+                try:
+                    result = await platform.execute(request, timeout_seconds=10, max_output_bytes=4096)
+                except ExecutionNotStarted as exc:
+                    assert action != "allow"
+                    assert ("approval" if action == "ask" else "denied") in str(exc)
+                else:
+                    assert action == "allow" and result["stdout"] == "approved"
+                record, = await platform.store.for_run("smoke-workspace", "smoke-run")
+                await platform._require_enforcement(platform._sessions[record.id].sandbox, [])
+        finally:
+            await platform.close_session("smoke-workspace", "smoke-run")
+            execution_scope.reset(token)
+    print("OPENSANDBOX_NETWORK_POLICY_OK")
+
+
 async def run(url: str, image: str, redis_url: str | None = None) -> None:
     runtime = replace(
         settings(),
@@ -783,6 +828,7 @@ async def run(url: str, image: str, redis_url: str | None = None) -> None:
         opensandbox_image=image,
         opensandbox_api_key=os.environ["OPENSANDBOX_API_KEY"],
     )
+    await assert_live_network_policy(runtime)
     async with isolated_run_store(runtime):
         await run_checks(runtime)
         if redis_url:

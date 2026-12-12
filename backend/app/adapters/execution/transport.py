@@ -56,6 +56,11 @@ async def run_request(
         raise ExecutionBusy("Run sandbox lease was lost.")
     scope = execution_scope.get()
     on_log = scope.on_log if scope and "command" in job_request else None
+    on_login = (
+        scope.on_cli_login
+        if scope and job_request.get("integration_cli", {}).get("action") == "login"
+        else None
+    )
     if on_log:
         job_request = {**job_request, "command": {**job_request["command"], "stream": True}}
     payload = await asyncio.to_thread(encode_request, job_request)
@@ -78,12 +83,20 @@ async def run_request(
     except Exception as exc:
         raise ExecutionNotStarted(_UNAVAILABLE) from exc
     count = 0
+    login_output = ""
 
     async def bound_output(message):
-        nonlocal count
+        nonlocal count, login_output
         count += len(message.text.encode())
         if count > (32768 if on_log else 8192):
             raise ExecutionError("Execution command output exceeds its limit.")
+        if on_login:
+            login_output += message.text
+            if " CLI_END" in login_output and login_output.startswith("CLI_LOGIN "):
+                on_login(
+                    login_output.partition(" CLI_END")[0].removeprefix("CLI_LOGIN ")
+                )
+                login_output = ""
         if on_log:
             for line in message.text.splitlines():
                 if line.startswith("LOG ") and len(line) <= 964:

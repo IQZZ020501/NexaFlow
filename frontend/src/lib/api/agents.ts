@@ -10,6 +10,7 @@ import {
 import { observeNdjsonStream } from "@/lib/api/run-stream"
 import type { User } from "@/lib/api/auth"
 import type { ToolRef } from "@/lib/api/tools"
+import type { IntegrationProvider } from "@/lib/api/integrations"
 import type { AgentSkillRef } from "@/lib/api/agent-skills"
 
 export type AppType = "agent" | "workflow"
@@ -160,6 +161,7 @@ export type RunWaitingEvent = {
 
 export type AgentQuestion = {
   id: string
+  integration?: IntegrationProvider | null
   turn?: number
   question: string
   options: string[]

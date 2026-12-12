@@ -1,21 +1,18 @@
-"""Fixed provider endpoints; credentials and provider errors stay server-side."""
+"""Browser OAuth endpoints for Dida and Feishu."""
 
 import base64
 import hashlib
 import json
-import secrets
-import time
 from urllib.parse import urlencode
 
 import httpx2
 
-from app.adapters.integrations import dida, feishu
-from app.adapters.integrations.tencent import READ_ONLY_POST_OPERATIONS, build_request
+from app.adapters.integrations import feishu
 from app.adapters.mcp.client import public_http_transport
 from app.infra.http_clients import shared_async_http_resource, stateless_cookie_jar
 from app.ports.integrations import IntegrationProviderError
 
-_LIMIT = 2 * 1024 * 1024
+_LIMIT = 64 * 1024
 
 
 def _integration_http_client() -> httpx2.AsyncClient:
@@ -39,11 +36,9 @@ async def _request(
     data=None,
     body=None,
     limit=_LIMIT,
-    provider=None,
-    side_effecting=None,
     oauth_pending=False,
 ):
-    writing = method != "GET" if side_effecting is None else side_effecting
+    writing = method != "GET"
     try:
         async with _integration_http_client().stream(
             method, url, headers=headers or {}, data=data, json=body
@@ -59,43 +54,19 @@ async def _request(
                 result = json.loads(raw) if raw else {}
             except ValueError:
                 result = None
-            error_info = (
-                result.get("error_info") if isinstance(result, dict) else None
-            )
             if (
                 oauth_pending
                 and response.status_code in (200, 400)
                 and isinstance(result, dict)
             ):
                 return result
-            if (
-                provider == "feishu"
-                and isinstance(result, dict)
-                and result.get("code") in (99991663, 99991668, 99991677)
-            ):
-                raise IntegrationProviderError(
-                    "Integration authorization expired. Please install again.",
-                    unauthorized=True,
-                )
-            if (
-                provider == "tencent_meeting"
-                and isinstance(error_info, dict)
-                and (
-                    error_info.get("new_error_code") == 200190303
-                    or error_info.get("error_code") == 190303
-                )
-            ):
-                raise IntegrationProviderError(
-                    "Integration authorization expired. Please install again.",
-                    unauthorized=True,
-                )
             if not 200 <= response.status_code < 300:
                 raise IntegrationProviderError(
                     "Integration request failed. Check the account authorization and application permissions.",
                     uncertain=writing and response.status_code >= 500,
                     unauthorized=response.status_code == 401,
                 )
-            if not isinstance(result, (dict, list)):
+            if not isinstance(result, dict):
                 raise ValueError()
             return result
     except IntegrationProviderError:
@@ -148,9 +119,8 @@ async def register_public_client(provider, redirect_uri, scopes):
             "token_endpoint_auth_method": "none",
             "scope": " ".join(scopes),
         },
-        limit=64 * 1024,
     )
-    client_id = result.get("client_id") if isinstance(result, dict) else None
+    client_id = result.get("client_id")
     if (
         not isinstance(client_id, str)
         or not 1 <= len(client_id) <= 256
@@ -185,87 +155,13 @@ async def exchange_tokens(provider, client_id, client_secret, **values):
         url,
         headers=headers,
         data=values,
-        limit=64 * 1024,
     )
-    if (
-        not isinstance(result, dict)
-        or result.get("error")
-        or result.get("code", 0) != 0
-    ):
+    if result.get("error") or result.get("code", 0) != 0:
         raise IntegrationProviderError(
             "Integration authorization failed. Please authorize again."
         )
     return result
-
-
-async def device_authorization(action, credentials):
-    paths = {
-        "init": "cli-oauth-init",
-        "poll": "cli-oauth-poll",
-        "refresh": "cli-refresh-token",
-    }
-    if action not in paths:
-        raise IntegrationProviderError("Invalid integration authorization action.")
-    response = await _request(
-        "POST",
-        "https://work.medialab.qq.com/v2/oauth2/oauth/" + paths[action],
-        body=credentials,
-        limit=64 * 1024,
-    )
-    if (
-        not isinstance(response, dict)
-        or response.get("code") != 0
-        or not isinstance(response.get("data"), dict)
-    ):
-        raise IntegrationProviderError(
-            "Integration authorization failed. Please authorize again."
-        )
-    return response["data"]
 
 
 async def feishu_authorization(action, credentials):
     return await feishu.authorize(action, credentials, _request)
-
-
-async def call_integration(provider, operation, arguments, credentials, request_id):
-    if provider == "dida":
-        return await dida.call_integration(operation, arguments, credentials, _request)
-    if provider == "feishu":
-        return await feishu.call_integration(
-            operation, arguments, credentials, request_id, _request
-        )
-    headers = {"Authorization": f"Bearer {credentials['access_token']}"}
-    method, body, query = "GET", None, {}
-    if provider == "tencent_meeting":
-        base = "https://api.meeting.qq.com"
-        headers = {
-            "AccessToken": credentials["access_token"],
-            "OpenId": credentials["open_id"],
-            "X-TC-Timestamp": str(int(time.time())),
-            "X-TC-Nonce": str(secrets.randbelow(900000) + 100000),
-            # CLI-issued grants require both their source and original device.
-            "Tmeet-Open-Source": "CLI",
-            "Tmeet-Unique-ID": f"{credentials['open_id']}*{credentials['device_id']}",
-        }
-        method, path, query, body = build_request(
-            operation, arguments, credentials["open_id"]
-        )
-    else:
-        raise IntegrationProviderError("Unsupported integration provider.")
-    url = base + path + ("?" + urlencode(query) if query else "")
-    result = await _request(
-        method,
-        url,
-        headers=headers,
-        body=body,
-        provider=provider,
-        side_effecting=method != "GET"
-        and not (
-            provider == "tencent_meeting" and operation in READ_ONLY_POST_OPERATIONS
-        ),
-    )
-    if isinstance(result, dict) and result.get("error_info"):
-        raise IntegrationProviderError(
-            "Integration request failed. Check the account authorization and application permissions."
-        )
-    return result

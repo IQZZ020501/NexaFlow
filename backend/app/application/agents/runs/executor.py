@@ -28,9 +28,11 @@ from app.application.agents.tools.builder import (
     safe_agent_error,
 )
 from app.application.agents.tools.images import ImageViewer
+from app.application.agents.tools.integrations import can_connect, effective_tools
 from app.application.agents.tools.interactive import (
     QuestionPaused,
     ask_user,
+    connection_tool,
     question_tool,
 )
 from app.application.agents.tools.runtime import UnifiedAgentToolRuntime
@@ -68,6 +70,7 @@ from app.domain.agents.service import (
     get_agent_model,
 )
 from app.domain.applications.runtime import require_runtime_compatibility
+from app.domain.tools.integrations.guides import integration_guides
 from app.domain.tools.mcp.service import (
     ResolvedMcpTool,
     effective_mcp_tool_policy_mode,
@@ -308,6 +311,7 @@ async def _load_execution_scope(run_id: str) -> ExecutionScope:
             if run.configuration_source in {"draft", "published"}
             else []
         )
+        tool_snapshots = effective_tools(run, tool_snapshots)
         try:
             skill_snapshots = (
                 [agent_skill_snapshot_from_payload(item) for item in run.skill_snapshots]
@@ -577,6 +581,8 @@ async def _execute_claimed_agent_run(
     chat_model = build_chat_model(settings, scope.model)
     viewer = None
     if run.depth == 0 and run.access_source in {"console", "public"}:
+        if can_connect(run) and settings.execution_enabled:
+            tools.append(connection_tool())
         if interactive.get("ask_user"):
             tools.append(question_tool())
         if interactive.get("view_image") and settings.execution_enabled and any(
@@ -599,9 +605,14 @@ async def _execute_claimed_agent_run(
         ]
     )
 
+    guides = integration_guides(run, scope.tool_snapshots) if can_connect(run) else []
+    skills = [*scope.skill_snapshots, *guides]
+
     async def authorize_skill(snapshot):
         from app.application.agent_skills.execution import require_pinned_skill_access
 
+        if any(snapshot is guide for guide in guides):
+            return
         async with get_session_factory()() as db:
             await require_pinned_skill_access(db, run.workspace_id, snapshot)
 
@@ -624,7 +635,7 @@ async def _execute_claimed_agent_run(
 
     registry = CapabilityRegistry(
         extensions,
-        scope.skill_snapshots,
+        skills,
         authorize_skill,
         result_reader=result_reader,
         history_reader=history_reader,
@@ -657,7 +668,7 @@ async def _execute_claimed_agent_run(
     tools = registry.tools
     base_messages = execution_messages(
         run,
-        skill_context=skill_execution_context(scope.skill_snapshots),
+        skill_context=skill_execution_context(skills),
     )
     memory = PreparedConversationMemory(messages=[], model_usage=empty_usage())
     compaction_status = None
@@ -701,7 +712,7 @@ async def _execute_claimed_agent_run(
             memory = PreparedConversationMemory(messages=[], model_usage=empty_usage())
     messages = execution_messages(
         run,
-        skill_context=skill_execution_context(scope.skill_snapshots),
+        skill_context=skill_execution_context(skills),
         context_messages=memory.messages,
     )
 
@@ -780,8 +791,12 @@ async def _execute_claimed_agent_run(
     async def before_tool_call(turn, call, metadata, arguments):
         if metadata.get("policy_mode") == "harness_internal":
             return None
-        if metadata.get("policy_mode") == "question" and call["name"] == "ask_user":
-            return await ask_user(run.id, worker_task_id, turn, call["id"], arguments)
+        if metadata.get("policy_mode") == "question" and call["name"] in {
+            "ask_user", "connect_integration",
+        }:
+            return await ask_user(
+                run.id, worker_task_id, turn, call["id"], arguments, tool_name=call["name"]
+            )
         return await durable_before(turn, call, metadata, arguments)
 
     async def after_tool_call(turn, call, metadata, arguments, result):

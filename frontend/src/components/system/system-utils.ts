@@ -133,6 +133,17 @@ function formatAuditDetailValue(
     return value ? t("是") : t("否")
   }
 
+  if (
+    (key === "network_rules" || key === "previous_network_rules") &&
+    value && typeof value === "object"
+  ) {
+    const actions = { allow: t("始终允许"), ask: t("每次询问"), deny: t("拒绝") }
+    const rules = Object.entries(value).map(([domain, action]) =>
+      `${domain} (${actions[action as keyof typeof actions]})`
+    )
+    return rules.join(t("列表分隔符")) || t("未配置")
+  }
+
   if (key === "status" && typeof value === "string") {
     const labelKey = STATUS_LABEL_KEYS[value]
     return labelKey ? t(labelKey) : value

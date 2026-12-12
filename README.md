@@ -31,7 +31,7 @@ Agent 根据任务按需调用知识检索、MCP 和技能（Skills），支持�
 | 可视化工作流 | 在画布中组合模型、知识检索、条件、表单、变量、工具和 Agent 节点，支持调试、发布版本与节点执行记录。 |
 | 知识库与 RAG | 文档和 QA 表导入、Markdown 预览、层级分段、向量与 BM25 混合检索、可选重排、来源引用和检索评测。 |
 | 模型接入 | 对接 OpenAI、Anthropic、Gemini、DeepSeek、百炼、Kimi、Ollama、vLLM 等供应商或兼容服务；个人模型与工作空间共享模型分别管理。 |
-| MCP 与应用集成 | 接入 Streamable HTTP / SSE MCP 服务；通过账号授权连接滴答清单、飞书和腾讯会议，工具调用统一记录并遵循审批策略。 |
+| MCP 与应用集成 | 接入 Streamable HTTP / SSE MCP 服务。在 OpenSandbox 中按需安装滴答清单、飞书和腾讯会议 CLI，按个人账号授权，工具调用统一记录并遵循审批策略。 |
 | 技能 | 导入 `SKILL.md` 或 ZIP 技能包，按需加载指令、参考资料及 Python / JavaScript 脚本，固定版本绑定，依赖安装逐次审批。 |
 | 对话文件 | 直接上传文件、文件夹或 ZIP，跨消息继续处理；通过文档、PDF、表格和演示文稿指南生成或修改文件，右侧预览与聊天并行。 |
 | 自动化与通知 | 已发布 Agent / 工作流支持单次、每日、每周和 Webhook 触发；查看执行结果、接收通知并处理审批或表单。 |
@@ -42,7 +42,7 @@ Agent 根据任务按需调用知识检索、MCP 和技能（Skills），支持�
 
 使用 Docker Compose 单机部署，服务器需要 Docker Engine 和 Docker Compose v2.23.1+，无需安装 Python 或 Node.js。需要修改源码时使用[本地开发](#本地开发)。
 
-> **当前镜像版本**：根 Compose 的应用与执行镜像仍固定为 `v0.1.0-alpha.5`，部分后续能力尚未进入发行镜像。使用该旧镜像时必须设置 `sandbox-api-key` 并启用 `sandbox` profile；免沙箱启动需要发布包含当前源码的新业务镜像。仅执行 `pull` 不会启用尚未发布的修改，详见[部署说明](docs/DEPLOYMENT.md#单机安装)。
+> **当前镜像版本**　根 Compose 的应用与执行镜像仍固定为 `v0.1.0-alpha.5`。集成 CLI 等新功能需要包含当前源码的配套应用与执行镜像，仅执行 `pull` 无法启用尚未发布的修改。详见[部署说明](docs/DEPLOYMENT.md#单机安装)。
 
 ### 1. 修改配置
 
@@ -55,7 +55,7 @@ Agent 根据任务按需调用知识检索、MCP 和技能（Skills），支持�
 | `postgres-password` | 数据库强密码 |
 | `admin-password` | 初始管理员密码，首次登录后修改 |
 | `managed-user-password` | 当前旧镜像需要填写的独立随机密码；新源码已不读取该配置 |
-| `sandbox-api-key` | 启用代码执行时填写随机密钥，无需申请；当前固定的旧镜像也要求填写 |
+| `sandbox-api-key` | 必填。自行生成独立随机密钥，用于业务服务访问 OpenSandbox，无需申请 |
 | `public-app-url` | 用户实际访问的网站地址，如 `http://你的服务器IP:8080`，不带 `/api` 等路径 |
 | `web-port` | `宿主端口:容器端口`，默认 `8080:3000`；按需修改左侧端口，并同步网站地址 |
 | `environment` | HTTP 使用 `development`；配置好 HTTPS 反向代理后使用 `production` |
@@ -64,15 +64,7 @@ Agent 根据任务按需调用知识检索、MCP 和技能（Skills），支持�
 
 ### 2. 拉取并启动
 
-需要 bash、技能脚本或办公文件处理时，填写沙箱密钥并在配置所在目录执行以下命令。**当前固定旧镜像也使用这一组命令。**
-
-```bash
-docker compose --profile sandbox config --quiet
-docker compose --profile sandbox pull
-docker compose --profile sandbox up -d --wait
-```
-
-使用包含可选沙箱改造的新业务镜像后，纯对话、知识库和远程 MCP 可留空沙箱密钥，直接启动核心服务：
+OpenSandbox 是必选组件。填写凭据后在配置所在目录运行以下命令，Compose 会在控制面通过鉴权检查后启动迁移和业务服务。
 
 ```bash
 docker compose config --quiet
@@ -86,10 +78,10 @@ docker compose up -d --wait
 
 ```bash
 docker compose ps -a
-docker compose logs -f api frontend worker agent-worker
+docker compose logs -f opensandbox api frontend worker agent-worker
 ```
 
-当前拓扑将 API、前端、后台 Worker 和 Agent Worker 分开运行，默认 7 个常驻服务，启用沙箱后为 8 个；一次性 `migrate` 和镜像预拉取服务以 `Exited (0)` 结束是正常状态。后台 `worker` 内含唯一的 Beat，保持单实例；增加对话并发时扩容 `agent-worker`，见[部署说明](docs/DEPLOYMENT.md)。
+单机部署有 8 个常驻服务，包括 OpenSandbox 控制面。一次性 `migrate` 和 3 个镜像预拉取服务以 `Exited (0)` 结束是正常状态。后台 `worker` 内含唯一的 Beat，保持单实例。增加对话并发时扩容 `agent-worker`，见[部署说明](docs/DEPLOYMENT.md)。
 
 后续发行镜像统一使用 `nexaflow-app`、`nexaflow-postgres`、`nexaflow-sandbox`，采用 `名称:版本号@sha256:摘要`，支持 AMD64 / ARM64。发布流程生成配套 Compose 和 `SHA256SUMS`，当前配置继续引用已发布的兼容地址。取得附件后、填写凭据前，可用 `sha256sum --check SHA256SUMS` 核对文件；流程见[镜像命名与发布](docs/DEPLOYMENT.md#镜像命名与发布)。
 
@@ -102,7 +94,7 @@ docker compose logs -f api frontend worker agent-worker
 1. **接入模型**：登录并进入工作空间，在「模型」页添加模型、检查连接。成员可以接入个人模型；管理员还可配置工作空间共享模型。发布应用时使用共享模型。
 2. **按需准备知识与工具**：上传知识文档，等待索引完成；接入 MCP、安装集成或导入技能，并设置使用权限。普通对话无需预先配置知识库或工具。
 3. **创建并调试**：创建 Agent，选择模型、填写提示词并关联所需能力；需要固定步骤时创建工作流，在画布中连接节点。
-4. **处理与交付文件**：在对话中上传文件、文件夹或 ZIP，启用沙箱后可连续处理和修改。生成文件可直接下载，支持的格式可在右侧预览。
+4. **处理与交付文件**：在对话中上传文件、文件夹或 ZIP，连续处理和修改。生成文件可直接下载，支持的格式可在右侧预览。
 5. **发布与自动运行**：从应用概览获取访问链接和 API 文档；需要定期执行时，为已发布版本创建自动化，配置时间或 Webhook，并在消息中心查看通知。
 
 ## 使用边界
@@ -110,7 +102,7 @@ docker compose logs -f api frontend worker agent-worker
 - **知识库格式**：DOCX、MD、MARKDOWN、PDF、TXT、PPTX、XLSX、XLS、HTML、CSV、JSON、XML、ZIP。PDF 只提取已有文本层，不做 OCR。QA 导入需主动选择，支持带问题 / 答案表头的 XLSX 与 UTF-8、UTF-16、GB18030 CSV。
 - **文件保存与预览**：单个生成文件最多 5 MiB，关联持久对话的文件随对话保留，独立工具测试生成的文件保留 24 小时；下载链接有效期为 24 小时。支持 HTML、PDF、DOCX、XLSX、PPTX 预览，旧版 DOC / XLS / PPT 仅下载，复杂排版以原生应用打开的效果为准。
 - **应用访问**：已发布应用的访问页面仍要求登录并具有相应工作空间权限；外部系统使用应用专属 API Key。个人模型及私人连接的配置管理权限不会随应用共享而转移。
-- **可选代码执行**：bash、技能脚本与办公文件处理通过 OpenSandbox 运行；未配置沙箱时，当前源码仍支持普通聊天、知识库、远程 MCP 和说明型技能。执行不会回退到业务宿主机。
+- **执行隔离**　bash、技能脚本、办公文件处理和集成 CLI 通过 OpenSandbox 运行。执行容器按需创建，沙箱不可用时不会回退到业务宿主机。
 - **系统时间**：界面、通知和定时任务使用中国标准时间（`Asia/Shanghai`），内部时间戳及截止时间使用 UTC。
 
 ## 本地开发
@@ -118,16 +110,12 @@ docker compose logs -f api frontend worker agent-worker
 本地开发需要 Docker、Docker Compose v2.23.1+、Python 3.11+、[uv](https://docs.astral.sh/uv/)、Bun 1.3+ 和 GNU Make。macOS 与 Linux 直接在仓库根目录运行：
 
 ```bash
-# 默认仅启动核心开发环境（跳过执行镜像构建与本地 OpenSandbox）
 make dev
-
-# 需要本地代码执行、bash 与技能脚本测试时开启本地 OpenSandbox
-make dev-sandbox
 ```
 
-首次运行会创建私有根 `.env`、同步依赖、按需构建基础镜像、启动 PostgreSQL / Redis / Qdrant、应用迁移，并统一托管 API、Worker 与前端。初始管理员密码在 `.env` 的 `BOOTSTRAP_ADMIN_PASSWORD` 中；修改该值不会重置已有账号。
+首次运行会创建私有根 `.env`、同步依赖、启动 PostgreSQL / Redis / Qdrant、应用迁移，并统一托管 OpenSandbox、API、Worker 与前端。默认按需构建本地执行镜像，生成或复用控制面密钥。旧版 `.env` 的空沙箱地址会自动切换到本地地址，已配置的外部执行主机继续生效。初始管理员密码在 `.env` 的 `BOOTSTRAP_ADMIN_PASSWORD` 中，修改该值不会重置已有账号。
 
-访问 <http://localhost:3000>，API 文档为 <http://localhost:8000/docs>。`Ctrl+C` 停止托管进程，保留基础容器与数据。已有沙箱配置会按配置启用；需要临时关闭时运行 `uv run --project backend python scripts/dev.py --no-sandbox`。
+访问 <http://localhost:3000>，API 文档为 <http://localhost:8000/docs>。`Ctrl+C` 停止托管进程，保留基础容器与数据。`make dev-sandbox` 是 `make dev` 的兼容别名。仅做隔离测试时可运行 `uv run --project backend python scripts/dev.py --no-sandbox`，本次跳过沙箱。
 
 端口冲突时可用 `NEXAFLOW_DEV_API_PORT=8001 NEXAFLOW_DEV_FRONTEND_PORT=3001 make dev`。强制重建镜像使用 `make dev-rebuild`；仅刷新文件预览资源时，在 `frontend/` 运行 `bun run build:file-preview`。原生 Windows 请使用 WSL2，其他开发入口见[后端](backend/README.md)与[前端](frontend/README.md)说明。
 
@@ -141,7 +129,7 @@ make dev-sandbox
 | API 与持久化 | Python 3.11+、FastAPI、SQLAlchemy Async、Alembic、PostgreSQL 17 |
 | 任务执行 | Celery、Redis、持久检查点与运行事件 |
 | 知识检索 | Qdrant 向量检索、`pg_search` 0.25.2 BM25 / Jieba、RRF、可选重排 |
-| 可选执行环境 | OpenSandbox、独立 Python / Node.js 镜像、按需创建与回收 |
+| 执行环境 | OpenSandbox、独立 Python / Node.js 镜像、按需创建与回收 |
 | 部署 | 单文件 Docker Compose、AMD64 / ARM64 镜像、可选反向代理与独立执行主机 |
 
 ```text
@@ -150,7 +138,7 @@ NexaFlow/
 ├── backend/    FastAPI API、服务、能力适配器、Celery 与 Alembic
 ├── frontend/   Next.js App Router、页面组件、API 客户端与三语词典
 ├── sandbox/    OpenSandbox 独立执行镜像、任务协议与文件处理指南
-├── deploy/     Dockerfile、OpenSandbox 可选配置与 Nginx 示例
+├── deploy/     Dockerfile、独立执行主机配置与 Nginx 示例
 ├── docs/       模块、产品与工程文档
 ├── scripts/    仓库辅助脚本
 └── .github/    CI 校验与手动镜像发布工作流

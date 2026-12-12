@@ -30,6 +30,9 @@ export const AUDIT_DETAIL_LABEL_KEYS: Record<string, TranslationKey> = {
   action: "动作",
   record_count: "记录数",
   revision_id: "修订 ID",
+  revision: "规则版本",
+  previous_network_rules: "修改前",
+  network_rules: "修改后",
   schema_id: "Schema ID",
   review_id: "评审 ID",
   password_updated: "SMTP 密码已更新",
@@ -120,6 +123,7 @@ export const AUDIT_ACTION_LABEL_KEYS: Record<string, TranslationKey> = {
   "workspace.invitation.revoke": "撤销工作空间邀请",
   "workspace.invitation.delete": "删除工作空间邀请",
   "audit.retention.update": "更新审计日志保留策略",
+  "sandbox.network_policy.update": "更新沙箱网络策略",
   "smtp.settings.update": "更新 SMTP 配置",
   "smtp.test": "发送 SMTP 测试邮件",
 }

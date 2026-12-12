@@ -26,6 +26,7 @@ from app.infra.runtime.event_loop import configure_windows_event_loop_policy
 from app.infra.runtime.request_body_limit import RequestBodyLimitMiddleware
 from app.infra.runtime.timezone import configure_process_timezone
 from app.infra.security.keyring import initialize_secret_keys
+from app.ports.execution import verify_execution_hosts
 
 logger = get_logger(__name__)
 
@@ -142,6 +143,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         settings.validate()
+        await verify_execution_hosts(settings)
         async with get_session_factory()() as db:
             await seed_bootstrap_admin(db, settings)
         # Create or adopt the signing/encryption keys before serving traffic.

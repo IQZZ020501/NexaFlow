@@ -25,7 +25,10 @@ class IntegrationResponse(BaseModel):
     authorization: IntegrationAuthorizeResponse | None = None
 
 
-class IntegrationCallbackRequest(BaseModel):
+class IntegrationCancelRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     state: Annotated[str, StringConstraints(min_length=1, max_length=512)]
+
+
+class IntegrationCallbackRequest(IntegrationCancelRequest):
     code: Annotated[str, StringConstraints(min_length=1, max_length=4096)] | None = None

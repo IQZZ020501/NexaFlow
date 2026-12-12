@@ -26,7 +26,7 @@ make dev
 make worker
 ```
 
-`scripts/worker.py` 不强制要求配置 `OPENSANDBOX_API_KEY`（未配置 OpenSandbox 时 Worker 可正常启动，仅在调用代码执行时失败关闭），支持以下角色：
+`scripts/worker.py` 支持以下角色。
 
 | 角色 | 队列与调度 |
 | --- | --- |
@@ -36,7 +36,9 @@ make worker
 
 按角色启动示例：`uv run python scripts/worker.py --role agents`。Compose 的 `worker` 和 `agent-worker` 容器分别运行 `background` 和 `agents` 角色；`worker` 保持单例，`agent-worker` 可独立扩容，见[部署说明](../docs/DEPLOYMENT.md)。
 
-API 和 Worker 必须共用 PostgreSQL、Redis、`KNOWLEDGE_STORAGE_DIR` 和 `QDRANT_URL`。配置启用 OpenSandbox 后，bash、文件渲染和 Skill 脚本通过独立 OpenSandbox 执行；业务进程没有宿主执行回退，未配置或控制面不可达时执行路径明确失败，普通对话、知识检索与远程 MCP 不受影响。配置与检查见 [OpenSandbox README](../deploy/opensandbox/README.md)。
+API 和 Worker 必须共用 PostgreSQL、Redis、`KNOWLEDGE_STORAGE_DIR` 和 `QDRANT_URL`。生产环境还需配置 OpenSandbox，供 bash、文件渲染、Skill 脚本和集成 CLI 使用。执行面不可用时，业务进程会拒绝相关操作，不会在宿主机执行命令。
+
+默认单机 Compose 通过健康检查等待 OpenSandbox 完成认证。生产环境显式设置 `OPENSANDBOX_HOSTS` 时，API 在启动阶段并发检查清单内的控制面。总时限为 3 秒，任一主机使用对应密钥返回有效的沙箱列表即可启动。若全部失败，请检查主机地址、密钥和网络连接。开发及测试环境跳过这项 API 启动检查。详见[执行主机配置](../docs/EXECUTION_HOSTS.md)和 [OpenSandbox 部署检查](../deploy/opensandbox/README.md)。
 
 macOS 的 Worker 入口会在 Celery 启动前将当前系统 HTTP/HTTPS 代理保留到子进程环境，避免 Celery 的代理检测兼容措施使模型请求意外直连。已有代理和 `no_proxy` 环境设置优先；不会修改系统设置或 `.env`，Linux/Windows 保持原有行为。修改系统代理后需重新启动 Worker。
 

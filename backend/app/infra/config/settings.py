@@ -455,6 +455,11 @@ class Settings:
 
         from app.infra.execution.network import validate_egress_domain
 
+        if self.environment == "production" and not self.execution_enabled:
+            raise RuntimeError(
+                "Production requires OPENSANDBOX_URL and OPENSANDBOX_API_KEY "
+                "or authenticated OPENSANDBOX_HOSTS."
+            )
         if self.opensandbox_url or (
             self.opensandbox_api_key and not self.opensandbox_hosts
         ):

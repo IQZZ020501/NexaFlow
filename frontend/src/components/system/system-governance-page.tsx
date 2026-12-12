@@ -17,6 +17,7 @@ import {
   LoaderCircleIcon,
   MailIcon,
   RefreshCwIcon,
+  ShieldIcon,
   ShieldCheckIcon,
   Trash2Icon,
   UserCogIcon,
@@ -81,6 +82,7 @@ import {
   systemLogMessage,
 } from "@/lib/constants"
 import { SmtpSettingsPage } from "@/components/system/smtp-settings-page"
+import { SecurityCenter } from "@/components/system/security-center"
 import {
   SystemPagination,
   type SystemPageSize,
@@ -90,7 +92,7 @@ import { EnterpriseIdentityPage } from "@/components/system/enterprise-identity-
 import { SystemLogList } from "@/components/system/system-log-list"
 
 export type SystemGovernanceSection =
-  "operations" | "governance" | "security" | "email" | "identity"
+  "operations" | "governance" | "security" | "security-center" | "email" | "identity"
 
 type Props = {
   section: SystemGovernanceSection
@@ -108,6 +110,7 @@ const navItems: Array<{
     | "系统运行"
     | "工作空间治理"
     | "会话安全"
+    | "安全中心"
     | "SMTP 邮件"
     | "企业登录"
   icon: React.ElementType
@@ -119,6 +122,7 @@ const navItems: Array<{
   { href: "/system/audit", label: "审计日志", icon: HistoryIcon },
   { href: "/system/memories", label: "记忆", icon: BrainIcon },
   { href: "/system/operations", label: "系统运行", icon: ActivityIcon },
+  { href: "/system/security-center", label: "安全中心", icon: ShieldIcon },
   { href: "/system/email", label: "SMTP 邮件", icon: MailIcon },
   { href: "/system/identity", label: "企业登录", icon: LogInIcon },
   { href: "/system/governance", label: "工作空间治理", icon: ShieldCheckIcon },
@@ -126,6 +130,7 @@ const navItems: Array<{
 ]
 const secondaryNavHrefs = new Set([
   "/system/operations",
+  "/system/security-center",
   "/system/email",
   "/system/identity",
   "/system/governance",
@@ -164,6 +169,7 @@ export function SystemGovernancePage({ section }: Props) {
     }
     if (
       (section === "operations" ||
+        section === "security-center" ||
         section === "email" ||
         section === "identity") &&
       !session.me.user.is_global_admin
@@ -178,6 +184,7 @@ export function SystemGovernancePage({ section }: Props) {
   if (!session.me || !session.isAuthenticated || !canAccess) return null
   if (
     (section === "operations" ||
+      section === "security-center" ||
       section === "email" ||
       section === "identity") &&
     !session.me.user.is_global_admin
@@ -190,6 +197,7 @@ export function SystemGovernancePage({ section }: Props) {
       <SystemGovernanceNav section={section} me={session.me} />
       <main className="min-w-0 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:pr-1">
         {section === "operations" ? <OperationsPanel /> : null}
+        {section === "security-center" ? <SecurityCenter /> : null}
         {section === "governance" ? <GovernancePanel /> : null}
         {section === "security" ? <SecurityPanel /> : null}
         {section === "email" ? <SmtpSettingsPage /> : null}
@@ -231,6 +239,7 @@ function SystemGovernanceNav({
     if (item.href === "/system/audit") return canManageWorkspace
     if (
       item.href === "/system/operations" ||
+      item.href === "/system/security-center" ||
       item.href === "/system/email" ||
       item.href === "/system/identity"
     ) {

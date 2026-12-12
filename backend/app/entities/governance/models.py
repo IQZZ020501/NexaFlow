@@ -5,6 +5,15 @@ from app.entities.defaults import APP_TIMEZONE_NAME, new_id, utc_now
 
 
 @dataclass
+class SandboxNetworkSettings:
+    id: str = "default"
+    revision: int = 0
+    rules: dict[str, str] = field(default_factory=dict)
+    updated_by_user_id: str = ""
+    updated_at: datetime = field(default_factory=utc_now)
+
+
+@dataclass
 class WorkspaceGovernance:
     workspace_id: str = ""
     daily_run_limit: int | None = None

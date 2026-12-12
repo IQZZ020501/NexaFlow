@@ -206,11 +206,18 @@ def main() -> None:
             testing_settings(),
             environment="production",
             public_app_url="https://nexaflow.example",
-            opensandbox_api_key="",
+            opensandbox_api_key="single-host-fixture",
+            opensandbox_url="https://execution.example",
+            opensandbox_image="example.com/image@sha256:" + "a" * 64,
+            opensandbox_max_sandboxes=4,
         )
     )
     asyncio.run(create_schema())
-    with TestClient(prod_app) as prod_client:
+    with (
+        patch("app.adapters.execution.availability.verify_execution_hosts") as probe,
+        TestClient(prod_app) as prod_client,
+    ):
+        probe.assert_not_awaited()
         assert prod_client.get("/docs").status_code == 404
         assert prod_client.get("/redoc").status_code == 404
         assert prod_client.get("/openapi.json").status_code == 404

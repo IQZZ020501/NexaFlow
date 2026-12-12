@@ -2990,6 +2990,74 @@ describe("AgentsPage run flows", () => {
     expect(screen.queryByRole("radio", { name: "同事" })).toBeNull()
   })
 
+  test("resumes the same Run after explicit integration consent without submitting the draft", async () => {
+    const question = {
+      id: "q-connect",
+      turn: 2,
+      integration: "feishu" as const,
+      question: "feishu",
+      options: ["connect", "cancel"],
+      answer: null,
+    }
+    const answers: unknown[] = []
+    const run = makeRun({
+      status: "awaiting_input",
+      result: "",
+      questions: [question],
+    })
+    const path = `/api/v1/workspaces/${WS}/agents/agent-1/runs`
+    await renderDetail({
+      initialView: "settings",
+      initialConversationId: run.conversation_id,
+      extraRoutes: [
+        {
+          method: "GET",
+          pathname: path,
+          exact: true,
+          respond: () => jsonResponse([run]),
+        },
+        {
+          method: "GET",
+          pathname: `${path}/${run.id}/stream`,
+          respond: () => new Promise<Response>(() => undefined),
+        },
+        {
+          method: "GET",
+          pathname: `/api/v1/workspaces/${WS}/integrations`,
+          exact: true,
+          respond: () =>
+            jsonResponse([
+              { provider: "feishu", configured: true, status: "connected" },
+            ]),
+        },
+        {
+          method: "POST",
+          pathname: `${path}/${run.id}/answers`,
+          exact: true,
+          respond: (init) => {
+            const body = JSON.parse(String(init?.body))
+            answers.push(body)
+            return jsonResponse({ ...question, answer: body.answer })
+          },
+        },
+      ],
+    })
+    const composer = (await screen.findByLabelText(
+      "请在上方确认是否使用集成"
+    )) as HTMLTextAreaElement
+    expect(composer.disabled).toBe(true)
+    fireEvent.change(composer, { target: { value: "connect" } })
+    fireEvent.submit(composer.form!)
+    expect(answers).toEqual([])
+    expect(screen.getByText("允许本次任务使用飞书吗？")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "允许并继续" }))
+    await screen.findByRole("button", { name: "已允许使用飞书" })
+    expect(answers).toEqual([{ question_id: question.id, answer: "connect" }])
+    expect(composer.disabled).toBe(false)
+    expect(composer.value).toBe("connect")
+    expect(screen.queryByText("允许本次任务使用飞书吗？")).toBeNull()
+  })
+
   test("queues follow-ups with Enter on the live run without submitting another run", async () => {
     const queuedRun = makeRun({ id: "run-1", status: "queued", result: "" })
     const inputs: Array<{ input_id: string; mode: string; content: string }> =

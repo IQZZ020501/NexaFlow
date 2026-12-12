@@ -2,9 +2,37 @@
 
 工具页的「集成」位于 MCP 右侧，独立地址为 `/app/tools/integrations`。滴答清单、飞书和腾讯会议默认均未安装；浏览目录不会连接平台、交换 Token 或创建工具。点击「安装」后在平台登录授权，服务端接受有效授权结果才会显示「已安装」。
 
-## 应用配置
+## 安装与执行环境
 
-滴答清单采用与[官方 DIDA CLI](https://help.dida365.com/articles/7464976698707017728) 对齐的单一集成目录，当前依据 `@suibiji/dida-cli` **0.1.16**，替换原来的四项工具实现。CLI 本身封装滴答 Open API；NexaFlow 在服务端调用相同的固定接口，不运行宿主 CLI，也不在用户之间共用 CLI 配置或 Token 文件。
+生产部署必须配置 OpenSandbox。根 Compose 默认拉取沙箱镜像，部署前需设置 `x-settings.sandbox-api-key`。升级时应用和执行镜像必须配套，后者应包含 `runtime/cli_job.py` 与 `runtime/cli_install.py`。单机部署见[部署指南](DEPLOYMENT.md)，本地运行 `make dev`。API 与 Agent Worker 必须共享私有对象存储（本地目录或 S3）和部署密钥。
+
+点击「安装」或「更新工具」时，平台在独立的临时沙箱中准备指定版本并运行 `--help`。执行镜像仅包含安装逻辑和滴答的依赖锁。宿主机无需安装这三个程序。首次下载时，安装沙箱只能访问对应的发布站点，且不持有账号授权。
+
+| 平台 | 固定程序 | 安装来源和校验 | 调用沙箱允许访问 |
+| --- | --- | --- | --- |
+| 滴答清单 | `@suibiji/dida-cli` 0.1.16 | `registry.npmjs.org`，`npm ci` 按锁文件校验依赖，禁用安装脚本 | `api.dida365.com` |
+| 飞书 / Lark | `lark-cli` 1.0.100 | `github.com`、`release-assets.githubusercontent.com`，分架构校验 SHA-256 | 按品牌使用 `open.feishu.cn` 或 `open.larksuite.com` |
+| 腾讯会议 | `@tencentcloud/tmeet` 1.1.4 | `registry.npmjs.org`，校验发布包 SHA-512 并提取对应架构的 `tmeet` | `work.medialab.qq.com`、`api.meeting.qq.com` |
+
+通过校验的程序按平台、版本和执行主机架构（Linux amd64 / arm64）缓存在私有存储 `integration-cli/v1/` 下。缓存可跨用户复用，只包含程序和依赖。每次调用都在新沙箱中核验清单和归档摘要，使用独立的临时用户目录。缺少对应架构的缓存或校验失败时停止调用，需在对应架构上「更新工具」恢复。多架构部署需分别准备缓存。
+
+首次安装遇到临时网络中断时，飞书和腾讯会议会丢弃未完成的文件，从原发布地址重新下载一次。滴答清单允许 npm 对临时下载错误重试一次。总超时保持不变。安装包摘要不符或跳转到未获许可的域名时，安装立即停止。下载重试不涉及登录或业务操作。
+
+安装失败时，API 警告日志记录平台和失败阶段。可按 `stage` 排查，`startup` 对应沙箱启动或准备，`policy` 对应管理员禁止下载域名，`download` 对应发布站点连接与下载，`verification` 对应安装包校验或启动自检，`cache` 对应共享存储读写。无法确定阶段时保留 `unknown`。日志不包含下载签名链接或 CLI 原始输出。
+
+业务调用由后端把已授权工具的结构化参数转换成固定命令及参数列表。准备沙箱和校验 CLI 缓存时，任务不含凭据。派发前再次检查域名策略、执行身份、连接代次及租约，再为这次调用交付一次最小必要凭据。独立沙箱内的原生程序仍可读取对应账号材料。Agent 无法自行指定程序、网络域名或账户，也无法从普通 Bash 或 Skill 会话访问集成沙箱。授权资料不进入模型参数、运行快照、命令日志、共享缓存或工具结果。写操作已启动且无法确认结果时，账本标为结果不确定，禁止自动重放。
+
+## 对话中连接账号
+
+新建的本人控制台调试任务可以单独调用 `connect_integration`。对话显示平台名称和授权范围。用户可安装、登录或直接同意使用已经连接的个人账号，也可以跳过。取消某一次登录按授权状态作废，迟到的回调不能覆盖其他登录或已完成的连接。公开页面、API、自动化、子任务和发布快照无法通过此入口增加权限。
+
+个人账号安装保留在该工作空间。任务授权仅对当前 Run 生效。若该 Agent 已绑定此平台的部分操作，重新授权仍限制在这些操作内。未绑定时仅提供本人当前可用的控制台操作。用户答复和工具版本一起保存在任务检查点中，继续原任务并保留剩余执行预算。工具仍受实时权限和原对话审批模式限制。运行期间不会改写 Agent 配置或发布版本。需要长期绑定时，在工具选择器里保存最新版本。
+
+已获授权的集成在 Skill 目录中显示操作指南。`load_skill` 只读取说明，使用 `search_tools` 和 `activate_tools` 查找并启用本次已获授权的操作。全局管理员可在「安全中心」`/system/security-center` 查看专用域名，显式拒绝会阻止对应的 CLI 安装、登录沙箱或调用。普通 Bash 的域名许可不能改变 CLI 的固定访问范围。
+
+## 账号授权
+
+滴答清单使用[官方 DIDA CLI](https://help.dida365.com/articles/7464976698707017728) 执行业务命令，浏览器授权和令牌续期由服务端处理。每次调用只把本人访问令牌写入专用沙箱的临时 CLI 配置。
 
 滴答清单**不需要填写 Client ID、Client Secret 或 Token**，成员和管理员均点击「安装」后直接登录授权。服务端依据滴答的[官方 OAuth 元数据](https://dida365.com/.well-known/oauth-authorization-server)，为本次安装向 `https://api.dida365.com/oauth/register` 自动注册公共客户端，指定本站回调与 `token_endpoint_auth_method=none`，再以 PKCE S256 授权、向 `https://api.dida365.com/oauth/token` 交换凭据。注册得到的公共 Client ID 与 verifier 绑定本人的五分钟授权尝试并加密保存；不发送 Client Secret，也不复用 CLI 固定的 `localhost:8766` 回调。注册与交换期间卸载或发起新安装，迟到结果均无法恢复连接。
 
@@ -14,7 +42,7 @@
 
 飞书采用[官方飞书 CLI](https://www.feishu.cn/feishu-cli) 的个人应用注册与设备授权协议，当前固定依据 `@larksuite/cli` **1.0.100**（上游 `c5fbf1a`）。点击「安装」后先在飞书页面创建个人应用，再继续登录并授权个人数据访问；两步均在浏览器完成，无需填写 Client ID、Client Secret、Token、回调地址或 SMTP 站点地址。只支持飞书 / Lark 账号，不支持豆包账号。企业对应用与数据权限的管控仍然生效。
 
-服务端先向 `accounts.feishu.cn/oauth/v1/app/registration` 申请 `PersonalAgent` 注册，再轮询个人应用凭据；如平台报告账号属于 Lark，仅切换至固定的 `accounts.larksuite.com`。随后向对应品牌的 `/oauth/v1/device_authorization` 申请用户登录授权，通过 `/oauth/v3/token` 交换及刷新凭据。个人应用凭据与用户 Token 加密保存在本人的连接中，不共享工作空间应用配置，不创建宿主 CLI 配置文件，也不把凭据交给 Agent 或执行沙箱。授权页面仅允许飞书 / Lark 的固定官方域名；私有 device code 不返回前端。轮询按平台间隔执行，`slow_down` 延长间隔，拒绝、过期或结果不明时要求重新安装。创建个人应用与登录分别使用平台返回的有效期，最多十分钟。
+服务端先向 `accounts.feishu.cn/oauth/v1/app/registration` 申请 `PersonalAgent` 注册，再轮询个人应用凭据；如平台报告账号属于 Lark，仅切换至固定的 `accounts.larksuite.com`。随后向对应品牌的 `/oauth/v1/device_authorization` 申请用户登录授权，通过 `/oauth/v3/token` 交换及刷新凭据。个人应用凭据与用户 Token 加密保存在本人的连接中，不共享工作空间应用配置，调用时仅将品牌、应用 ID 和用户访问令牌提供给独立沙箱里的飞书 CLI。授权页面仅允许飞书 / Lark 的固定官方域名；私有 device code 不返回前端。轮询按平台间隔执行，`slow_down` 延长间隔，拒绝、过期或结果不明时要求重新安装。创建个人应用与登录分别使用平台返回的有效期，最多十分钟。
 
 登录权限来自两品牌官方 CLI 公布的 `/lark-cli/apis/scopes.json` 用户权限目录（固定于 2026-11-20），与本地操作实际需要的权限取交集，并显式申请 `offline_access` 和代用户发消息权限。不会把接口元数据中的旧版替代权限直接拼入授权请求。创建成功后自动进入用户授权；如果平台窗口的隔离策略阻止自动跳转，原安装弹窗仍保留「前往授权」链接。失败或请求取消会把授权尝试标为失败，重试需重新安装。
 
@@ -22,7 +50,7 @@
 
 原来的飞书开发者应用配置入口、配置接口、授权码回调和两项业务工具实现已移除。旧连接会显示「需要重新认证」，原凭据无法继续调用或刷新；重新安装后归档旧工具。历史版本与账本保留，不自动替换已经冻结的运行快照。无需数据库迁移，旧应用配置记录不会被新流程使用。
 
-腾讯会议使用其[官方 CLI 公布的设备授权流程](https://github.com/TencentCloud/tencentmeeting-cli)：安装按钮打开腾讯会议授权页面，NexaFlow 在原页面按五秒间隔查询授权结果，不在宿主机或沙箱安装 CLI。部署网络需能访问 `work.medialab.qq.com`、`meeting.tencent.com` 和 `api.meeting.qq.com`。该流程由平台管理应用注册；业务请求必须携带 `Tmeet-Open-Source: CLI` 以及由授权账号和原始设备标识组成的 `Tmeet-Unique-ID`，否则有效 Token 也会被平台报为过期。这两个请求头与 Token 一样仅在服务端使用。平台实际返回过期错误码 `190303` / `200190303` 时，连接标为需要重新认证，不会自动重复调用业务接口。
+腾讯会议使用[官方 CLI](https://github.com/TencentCloud/tencentmeeting-cli) 的 `tmeet auth login --no-browser`。登录沙箱只允许连接 `work.medialab.qq.com`，浏览器打开经过校验的 `meeting.tencent.com` 授权链接。原页面每五秒查询结果，登录成功后加密保存当前账号的 CLI 配置。取消、卸载、重新安装或过期的授权不能写回连接。调用时同一连接串行使用，CLI 更新的登录状态仅可由当前租约持有者写回。旧版腾讯会议连接需重新认证一次。
 
 ## 安装与使用
 
@@ -32,15 +60,15 @@
 | 飞书 / Lark | 289 项固定接口操作：消息、邮箱、日历、云文档、电子表格、Base、幻灯片、画板、知识库、云空间、思维笔记、妙记、视频会议、任务、审批、考勤、通讯录、OKR |
 | 腾讯会议 | 35 项工具：会议管理与搜索、受邀成员、录制与下载地址、AI 纪要与转写、参会报告与导出、企业通讯录、会中控制 |
 
-安装成功才创建对应来源、不可变工具版本和审批策略；随后可在 Agent 的工具选择器选择整个集成。凭据不进入模型参数、运行快照、沙箱或工具结果。调用继续使用 `tool_invocations` 账本、运行归属检查和对话审批模式；写操作不会在结果不明时自动重放。当前集成限账号本人交互式使用，不支持共享账号、机器 API 或工作流调用。
+安装成功才创建对应来源、不可变工具版本和审批策略；随后可在 Agent 的工具选择器选择整个集成。调用继续使用 `tool_invocations` 账本、运行归属检查和对话审批模式；写操作不会在结果不明时自动重放。当前集成限账号本人交互式使用，不支持共享账号、机器 API 或工作流调用。
 
-已安装账号可点击卡片的「更新工具」同步当前目录，无需卸载或重新授权；该操作只更新本人的本地工具目录，不调用平台业务接口或交换凭据。相同定义重复更新不会创建多余版本。更新后，在 Agent 工具选择器中取消并重新勾选此集成，然后保存，以选择新增工具并切换到当前版本；已有绑定和运行快照不会自动获得新能力。定义发生变化的旧工具仍会被现有版本校验阻止，需重新选择后再使用。全新安装直接提供完整目录。
+已安装且授权有效的账号可点击「更新工具」准备 CLI 并同步本人的目录。飞书和滴答清单可沿用有效的个人授权。更新不调用平台业务接口。相同定义重复更新不会创建多余版本。更新后，在 Agent 工具选择器中取消并重新勾选此集成，然后保存，以选择新增工具并切换到当前版本；已有绑定和运行快照不会自动获得新能力。定义发生变化的旧工具仍会被现有版本校验阻止，需重新选择后再使用。全新安装直接提供完整目录。
 
 ### 飞书 CLI 工具范围
 
 飞书目录通过四项 Agent 工具按需发现，避免一次向模型注入数百份参数定义：`list_operations` 按业务域或英文关键词分页查找，`describe_operation` 返回准确的 `params_schema`、`body_schema`、平台权限和读写属性，`read_api` 调用只读接口，`write_api` 调用写接口并沿用对话审批模式。读工具不能执行写操作；忙闲查询、搜索、批量读取等只读 POST 仍按读取处理。模型不能选择任意 URL、请求头、账号或 Token，资源标识与参数会再次校验。目录修订写入工具定义，旧版本不会静默获得新接口。
 
-底层由服务端请求官方 CLI 使用的固定 HTTP 接口，不在业务服务器或沙箱运行 CLI 二进制，也不复制上游技能正文。固定 API 目录由官方 CLI 的用户身份目录及已核对的业务快捷命令整理，许可保存在 `backend/app/adapters/integrations/feishu-catalog.LICENSE`。支持 Markdown/XML 云文档读写、消息发送及回复、表格单元格读写、Base 数据管理、妙记逐字稿与摘要读取等；异步创建文档通过返回的任务 ID 显式查询。每次只读一页，JSON 请求最大 128 KiB，响应沿用 2 MiB 上限；消息发送和回复使用调用账本标识生成幂等键。平台实际开放的权限与产品版本决定可执行范围。
+目录发现和参数说明在本地完成。读写操作在沙箱执行 `lark-cli api`，身份固定为 `--as user`，输出使用 JSON。固定 API 目录由官方 CLI 的用户身份目录及已核对的业务快捷命令整理，许可保存在 `backend/app/adapters/integrations/feishu-catalog.LICENSE`。支持 Markdown/XML 云文档读写、消息发送及回复、表格单元格读写、Base 数据管理、妙记逐字稿与摘要读取等；异步创建文档通过返回的任务 ID 显式查询。每次只读一页，JSON 请求最大 128 KiB，响应沿用 2 MiB 上限；消息发送和回复使用调用账本标识生成幂等键。平台实际开放的权限与产品版本决定可执行范围。
 
 本次没有接入本机文件上传下载、常驻事件订阅、应用身份与应用配置管理、CLI 安装更新命令或未包含在该版本官方 CLI 中的 OCR 能力；不把 289 项接口操作等同于官方 CLI 所有命令。已有 Agent 需要重新选择并保存飞书集成，才能使用新工具。
 
@@ -57,7 +85,7 @@
 | 专注 | `get_focus`、`list_focus`、`create_focus`、`update_focus`、`delete_focus` |
 | 日历、倒数日和偏好 | `list_calendar_accounts`、`query_calendar_events`、`list_countdowns`、`get_preference` |
 
-任务支持优先级、起止日期、全天标记、重复、标签、提醒、检查事项和父子关系；更新只发送指定字段，日期传 `null` 清除，标签和提醒传空数组清除。批量完成最多 50 项，返回已完成和失败 ID，不静默截断或重试；分配任务的用户名取自清单成员。按名称移动看板列先查询其 ID；设置看板列或文件夹后重新读取确认，未生效或无法确认时返回结果不确定，避免把接口回显当作成功。
+任务支持优先级、起止日期、全天标记、重复、标签、提醒、检查事项和父子关系；更新只发送指定字段，日期传 `null` 清除，标签和提醒传空数组清除。批量完成最多 50 项，返回已完成和失败 ID，不静默截断或重试；分配任务的用户名取自清单成员。CLI 以逗号分隔的列表不支持单项内含逗号。
 
 专注类型为 `0`（番茄）或 `1`（正计时），时长单位为秒，查询范围最多 30 天。习惯打卡日期使用 `YYYYMMDD`；时间戳携带明确时区。第三方日历查询不传条件时保留平台默认的未来三个月范围，显式范围由平台按最多三个月校验；完整保留部分成功状态与账号错误。日历、偏好、任务筛选、搜索及已完成任务查询虽然使用 POST，仍按只读工具处理。所有写操作继续受对话审批控制。具体可访问能力由滴答账号、共享清单权限和平台接口决定。
 
@@ -75,7 +103,7 @@
 | 会中控制 | `call_members`、`kick_members`、`waiting_control` |
 | 元宝纪要 | `search_minutes`、`get_minutes`、`live_minutes` |
 
-创建和更新会议支持普通/周期性会议、密码、时区、入会范围、等候室、水印、自动录制及转写设置。时间使用带时区的 ISO 8601 格式，服务端转换为各接口要求的时间戳或时间文本；更新仅提交指定字段，不把未填写的设置重置为默认值。目录对分页大小、批量成员数和递归规则设有边界，调用身份始终取自当前账号授权，不接受模型覆盖操作者。
+创建和更新会议支持普通/周期性会议、密码、时区、入会范围、等候室、水印、自动录制及转写设置。时间使用带时区的 ISO 8601 格式，由 CLI 转换为对应参数。自动录制支持关闭或云录制。目录对分页大小、批量成员数和递归规则设有边界，调用身份始终取自当前账号授权，不接受模型覆盖操作者。
 
 有分页的读取一次只请求一页，模型可用返回的游标继续查询；参会报告最多每页 100 条，转写详情的 `pid` / `limit` 用于段落读取。出勤导出先创建异步任务，再以 `export_result` 查询状态和下载地址；录制下载只获取平台地址，不在业务服务器自动下载文件。创建/更新/取消会议、邀请变更、导出任务和会中控制均标记为写操作，遵循对话审批模式。通讯录反查和分享链接内容读取虽然使用 POST，仍按只读工具处理。
 
@@ -83,12 +111,14 @@
 
 连接按「工作空间 × 用户 × 平台」唯一，管理员不能读取其他用户的安装凭据。回调状态绑定连接、用户、代次和有效期。滴答使用五分钟公共客户端授权码与 PKCE 流程。其公开元数据目前仅声明授权码模式，现有授权到期后需重新认证。滴答若在授权响应中提供刷新令牌，服务端会加密保存该令牌与 Client ID，按现有数据库刷新租约续期。请求结果不明或租约过期时重新认证。
 
-卸载立即清除本地凭据、作废待完成授权并归档工具来源。重新安装更新工具版本和授权代次，旧运行不能借此恢复权限；已有调用记录保留。卸载不会宣称撤销平台侧的授权，必要时可在平台账号设置中另外撤销。删除账号时，私人连接及授权尝试随账号删除，工具和历史归档保留。
+卸载立即清除本地凭据、作废待完成授权并归档工具来源。重新安装更新工具版本和授权代次，旧版本不会自动恢复权限。支持对话授权的任务需经用户重新确认，已有调用记录保留。卸载不会宣称撤销平台侧的授权，必要时可在平台账号设置中另外撤销。删除账号时，私人连接及授权尝试随账号删除，工具和历史归档保留。
 
 ## 验证
 
-从 `backend/` 运行 `uv run python -m tests.tools.integrations`、`uv run python -m tests.tools.integration_providers`、`uv run python -m tests.tools.feishu`、`uv run python -m tests.tools.dida` 和 `uv run python -m tests.tools.tencent_meeting`，覆盖无 SMTP 配置时发起浏览器 OAuth、可信来源与伪造 Host 隔离、公共客户端自动注册、PKCE、旧授权退役、路由、加密、个人隔离、回调重放、刷新、迟到授权、卸载、重新安装、目录替换和真实调用账本，以及滴答、飞书和腾讯会议的 HTTP 契约、参数边界与读写行为；飞书额外覆盖个人应用注册、两步设备授权、Lark 品牌切换、授权链接校验、轮询间隔、全部固定参数 schema 和读写隔离。`tests.tools.unit` 覆盖回调来源规范化及本地回环地址规则。提供方 HTTP 响应在隔离测试中模拟，不访问用户账号或自动执行真实客户端注册。前端回归位于 `frontend/tests/integrations.test.tsx` 和 `frontend/tests/errors.test.ts`。开发启动器的实际端口与环境覆盖回归运行根目录 `uv run --project backend python -m unittest scripts.dev_test scripts.compose_test`。部署前需应用迁移 `202611200002`，并使用实际账号完成三方授权和业务接口联调。目录替换及免配置授权均不需要额外数据库迁移，更新代码后需重新启动 API / Worker 以加载新目录和适配器。
+`tests.agents.interactive` 通过模拟平台验证授权卡、取消和过期回调、重认证后保留已绑定操作的范围、工具审批及同一任务恢复。`tests.execution.cli_cache` 覆盖缓存校验后交付凭据、派发前撤销网络许可和拒绝重复交付。
 
-`tests.tools.integration_concurrency` 需要通过 `NEXAFLOW_TEST_DATABASE_URL` 显式指定已迁移的隔离 PostgreSQL，验证并发刷新只交换一次、卸载拦截迟到刷新、过期租约不能重放刷新凭据，以及永久删除工作空间时的级联关系。
+从 `backend/` 运行 `uv run python -m tests.tools.integrations`、`uv run python -m tests.tools.integration_providers`、`uv run python -m tests.tools.feishu`、`uv run python -m tests.tools.dida` 和 `uv run python -m tests.tools.tencent_meeting`，覆盖无 SMTP 配置时发起浏览器 OAuth、可信来源与伪造 Host 隔离、公共客户端自动注册、PKCE、旧授权退役、路由、加密、个人隔离、回调重放、刷新、迟到授权、卸载、重新安装、目录替换和真实调用账本，以及各平台的 CLI 参数边界与读写行为；飞书额外覆盖个人应用注册、两步设备授权、Lark 品牌切换、授权链接校验、轮询间隔、全部固定参数 schema 和读写隔离。`tests.tools.unit` 覆盖回调来源规范化及本地回环地址规则。`tests.tools.cli` 和 `tests.execution.cli_cache` 覆盖沙箱请求、域名、登录消息与缓存完整性。在根目录运行 `uv run --project sandbox python -m sandbox.tests` 验证安装器和进程协议。上述测试不访问用户账号或注册真实客户端。前端回归位于 `frontend/tests/integrations.test.tsx` 和 `frontend/tests/errors.test.ts`。开发启动器的实际端口与环境覆盖回归运行根目录 `uv run --project backend python -m unittest scripts.dev_test scripts.compose_test`。部署前需应用迁移 `202611200002`，并使用实际账号完成三方授权和业务接口联调。CLI 切换无需新增数据库迁移。升级时同步更新执行镜像、API、Worker 和前端，再更新或重新认证已有集成并在 Agent 中重新勾选保存。
+
+`tests.tools.integration_concurrency` 需要通过 `NEXAFLOW_TEST_DATABASE_URL` 显式指定已迁移的隔离 PostgreSQL，验证并发刷新、并发更新目录、腾讯会议登录配置互斥与轮换、卸载后拒绝迟到写入及删除级联。
 
 接口依据：[DIDA CLI 官方帮助](https://help.dida365.com/articles/7464976698707017728)、[DIDA CLI npm 包及 API mapping](https://www.npmjs.com/package/@suibiji/dida-cli/v/0.1.16)、[飞书 CLI 官方入口](https://www.feishu.cn/feishu-cli)、[官方安装使用指南](https://www.feishu.cn/content/article/7623291503305083853)、[飞书 CLI 源码](https://github.com/larksuite/cli/tree/c5fbf1a)、[自研 Agent 接入说明](https://open.feishu.cn/document/mcp_open_tools/feishu-cli/embed-feishu-cli-in-agent)、[腾讯会议 CLI](https://github.com/TencentCloud/tencentmeeting-cli)。

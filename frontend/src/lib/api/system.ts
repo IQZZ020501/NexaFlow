@@ -857,6 +857,39 @@ export function getAdminHealth(token: AccessToken) {
   return request<AdminHealth>("/api/v1/admin/governance/health", { token })
 }
 
+export type NetworkRule = { domain: string; action: "deny" | "ask" | "allow" }
+
+export type NetworkPolicy = {
+  revision: number
+  rules: NetworkRule[]
+  execution_enabled: boolean
+  command_network: "offline" | "allowlist" | "public"
+  command_domains: string[]
+  package_domains: { python: string[]; node: string[] }
+  deployment_egress: string[]
+  integration_domains: Record<
+    "dida" | "feishu" | "tencent_meeting",
+    { install: string[]; invoke: string[]; login?: string[]; invoke_lark?: string[] }
+  >
+}
+
+const networkPolicyPath = "/api/v1/admin/governance/network-policy"
+
+export function getNetworkPolicy(token: AccessToken) {
+  return request<NetworkPolicy>(networkPolicyPath, { token })
+}
+
+export function updateNetworkPolicy(
+  token: AccessToken,
+  payload: Pick<NetworkPolicy, "revision" | "rules">
+) {
+  return request<NetworkPolicy>(networkPolicyPath, {
+    token,
+    method: "PUT",
+    body: JSON.stringify(payload),
+  })
+}
+
 /** Retrieves the global SMTP delivery configuration. */
 export function getSmtpSettings(token: AccessToken) {
   return request<SmtpSettings>("/api/v1/admin/smtp", { token })

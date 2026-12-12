@@ -114,7 +114,6 @@ async def _oauth(request, endpoint, *, data=None, body=None, headers=None):
         data=data,
         body=body,
         headers=headers,
-        limit=64 * 1024,
         oauth_pending=True,
     )
     if not isinstance(result, dict):
@@ -261,8 +260,11 @@ def _path_value(value):
     return quote(value, safe="")
 
 
-async def call_integration(operation, arguments, credentials, request_id, request):
-    definitions = await asyncio.to_thread(catalog)
+def prepare_request(
+    operation, arguments, request_id
+) -> dict | tuple[dict, str, dict, dict]:
+    """Resolve local discovery or validate an API command against the pinned catalog."""
+    definitions = catalog()
     if operation == "list_operations":
         query = (arguments.get("query") or "").casefold()
         domain = arguments.get("domain")
@@ -310,34 +312,7 @@ async def call_integration(operation, arguments, credentials, request_id, reques
     path = definition["path"]
     for key in definition["path_params"]:
         path = path.replace("{" + key + "}", _path_value(params[key]))
-    query = {
-        key: str(value).lower()
-        if type(value) is bool
-        else json.dumps(value, ensure_ascii=False)
-        if isinstance(value, dict)
-        else value
-        for key, value in params.items()
-        if key not in definition["path_params"]
-    }
+    query = {k: v for k, v in params.items() if k not in definition["path_params"]}
     if name in ("im.messages.create", "im.messages.reply"):
         body = {**body, "uuid": hashlib.sha256(request_id.encode()).hexdigest()[:32]}
-    url = _ENDPOINTS[_brand(credentials.get("brand"))][1] + path
-    if query:
-        url += "?" + urlencode(query, doseq=True)
-    result = await request(
-        definition["method"],
-        url,
-        headers={"Authorization": "Bearer " + credentials["access_token"]},
-        body=body or None,
-        provider="feishu",
-        side_effecting=definition["write"],
-    )
-    if (
-        not isinstance(result, dict)
-        or result.get("code", 0) != 0
-        or result.get("error")
-    ):
-        raise IntegrationProviderError(
-            "Integration request failed. Check the account authorization and application permissions."
-        )
-    return result
+    return definition, path, query, body

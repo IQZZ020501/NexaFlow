@@ -50,6 +50,19 @@ export function completeIntegrationAuthorization(
   })
 }
 
+export function cancelIntegrationAuthorization(
+  token: AccessToken,
+  workspaceId: string,
+  provider: IntegrationProvider,
+  state: string
+) {
+  return request<void>(path(workspaceId, `/${provider}/cancel`), {
+    token,
+    method: "POST",
+    body: JSON.stringify({ state }),
+  })
+}
+
 export function uninstallIntegration(
   token: AccessToken,
   workspaceId: string,

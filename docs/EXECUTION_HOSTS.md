@@ -1,6 +1,6 @@
 # Execution host placement
 
-The core Compose topology separates API, frontend, background Worker and Agent Worker services. The optional `sandbox` profile adds one OpenSandbox control plane on the execution host; an external execution host can be configured instead. Optional `OPENSANDBOX_HOSTS` configures up to sixteen operator-owned control-plane origins. Agent Workers scale independently, while the background Worker keeps a single Beat. Each origin must represent an independent capacity domain; two URLs for the same underlying host would double-count its capacity and must not be registered. See [deployment](DEPLOYMENT.md) for the service topology.
+The single-host Compose topology runs a required OpenSandbox control plane alongside the API, frontend, background Worker and Agent Worker. Migrations, the API and both Workers wait for authenticated control-plane readiness. Dedicated execution hosts can provide the same service in an operator-managed deployment. Optional `OPENSANDBOX_HOSTS` configures up to sixteen operator-owned control-plane origins. Agent Workers scale independently, while the background Worker keeps a single Beat. Each origin must represent an independent capacity domain; two URLs for the same underlying host would double-count its capacity and must not be registered. See [deployment](DEPLOYMENT.md) for the service topology.
 
 Example advanced process configuration:
 
@@ -12,6 +12,8 @@ Example advanced process configuration:
 ```
 
 The JSON contains credential environment references, not keys. Supply those variables privately to every API/Worker process that uses the execution plane. In Compose, explicitly add the catalog and referenced variables to the backend process environment; the root local-development `.env` is not automatically injected into deployment containers. Keep the same catalog across workers. The frontend receives none of these values. HTTP remains subject to the existing production TLS policy. Resource values above are illustrative limits, not calibrated capacity recommendations.
+
+When `ENVIRONMENT=production` and `OPENSANDBOX_HOSTS` is set, API startup sends parallel authenticated `GET /v1/sandboxes?pageSize=1` requests with each host's own key. The first HTTP 200 with a valid list envelope allows startup and cancels outstanding requests. All probes share a three-second deadline. They ignore proxy environment variables, refuse redirects and read at most 64 KiB per response. If none succeeds, startup stops before bootstrap. Check the configured origins, key environment references, certificates and connectivity. This probe does not create guests or change placement. Default single-host Compose relies on its control-plane health check. Development and test API startup skip the fleet probe.
 
 The first actual guest request chooses a host with low reserved occupancy and atomically admits the Run's resource reservation. PostgreSQL serializes host placement and persists it before any guest creation. Redis enforces host guest/CPU/memory limits, workspace round-robin admission and shared workspace/consumer quotas across all hosts. Each Run uses at most one concurrent execution guest on that selected host. The native guest TTL remains the Run deadline plus sixty seconds.
 
@@ -29,7 +31,19 @@ Ephemeral jobs also persist creation reservations, including in single-host depl
 
 Warm pools must remain disabled in fleet mode. Single-host warm-pool behavior is unchanged. CPU/memory profiles remain provisional, especially for Kata. Physical host failure, storage reliability and production load require deployment-specific validation; two local control planes do not establish those properties.
 
+## Private project recovery
+
+Each Run owns its guest. A long wait within a Run uses the idle close or native pause rules above. Completion and cancellation retire the guest. A later Run starts with a fresh guest on demand, so inactive projects consume no guest slots. Processes, writable package caches, shell state and network approvals never cross Run boundaries.
+
+Project sources remain read-only. Saved work files in `/workspace/project` retain their existing conversation isolation and version checks. Within a user's public chat project, sibling conversations can restore the same dependency plan while keeping separate work files. An ungrouped public or console conversation uses its own private file tree. Moving a conversation changes which plan future Runs can see.
+
+Migration `202612120005` adds `agent_projects.dependency_locks`. A successful owner-approved installer call saves exact Python or Node package specifications and the resulting environment digest with the invocation transaction. Plans are separated by command environment or pinned Skill version, bound to the workspace, Agent, access source, consumer, execution identity, file tree and frozen execution profile. The project keeps up to 8 KiB of plans. A stale writer, an incomplete replay or an oversized update leaves the previous plan intact.
+
+A new top-level interactive Run receives only eligible plans. To recover one, the Agent requests the same ordered steps via `install_dependencies` or `install_skill_dependencies`. Every step needs fresh user approval and the current registry policy. A digest mismatch fails the installation and closes that Run's guest. Previously approved steps within the same Run still use normal session reconnect and rebuild behavior. Downgrading this migration removes saved project plans and preserves file versions.
+
 ## Validation
+
+The SQLite suites `tests.projects.migration`, `tests.projects.chat` and `tests.projects.runtime` cover schema changes, private and shared project scope, approval, digest mismatch, concurrent writers and work file isolation. `tests.execution.sessions` covers the Run lease and idle guest lifecycle. These checks use a mocked execution platform for installs.
 
 Redis and SQL suites cover sticky host placement, shared quotas, reconstruction after Redis loss, uncertain creation, cancellation and release notifications. `tests.execution.placement_smoke` additionally exercises real guests on two isolated OpenSandbox control planes, including reconnecting to the original host after a control-plane interruption. Local control planes do not establish physical multi-host reliability, Kata isolation or calibrated capacity.
 

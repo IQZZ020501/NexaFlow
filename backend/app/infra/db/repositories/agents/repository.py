@@ -1378,7 +1378,13 @@ async def create_agent_tool_call(
 
 
 async def answer_agent_question(
-    db: AsyncSession, run_id: str, question_id: str, answer: str, now: datetime
+    db: AsyncSession,
+    run_id: str,
+    question_id: str,
+    answer: str,
+    now: datetime,
+    *,
+    tool_name: str = "ask_user",
 ) -> bool:
     output = {"answer": answer}
     updated = await db.execute(
@@ -1390,7 +1396,7 @@ async def answer_agent_question(
             ToolInvocation.tool_id.is_(None),
             ToolInvocation.status == "queued",
             ToolInvocation.policy_snapshot["internal_tool"]["tool_name"].as_string()
-            == "ask_user",
+            == tool_name,
         )
         .values(
             status="succeeded",

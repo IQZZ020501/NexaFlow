@@ -6,6 +6,7 @@ import {
   LoaderCircleIcon,
   MessageCircleIcon,
 } from "lucide-react"
+import { IntegrationQuestion } from "./integration-question"
 import { AgentToolCallRow } from "./agent-tool-call-row"
 import { Button } from "@/components/ui/button"
 import type { TFunction } from "@/i18n"
@@ -14,7 +15,8 @@ import {
   pendingQuestion,
   type QuestionRun,
 } from "@/lib/agent-questions"
-import type { AgentQuestion } from "@/lib/api/agents"
+import type { AgentQuestion, AgentRun } from "@/lib/api/agents"
+import { integrationName } from "@/lib/integrations"
 import { useEventCallback } from "@/lib/use-event-callback"
 
 export type AnswerQuestion = (
@@ -49,9 +51,12 @@ export function useAgentQuestions<T extends QuestionRun>(
       fromComposer = false
     ) => {
       const run = runs.find((item) => item.id === runId)
+      const pending = run && pendingQuestion(run)
       if (
-        !run ||
-        pendingQuestion(run)?.id !== questionId ||
+        !pending ||
+        pending.id !== questionId ||
+        (pending.integration &&
+          (fromComposer || (answer !== "connect" && answer !== "cancel"))) ||
         !answer.trim() ||
         busyRef.current
       )
@@ -157,17 +162,29 @@ export function AnsweredQuestionStep({
   question: AgentQuestion
   t: TFunction
 }) {
-  const answer = question.answer
-  if (!answer) return null
+  if (!question.answer) return null
+  const provider = question.integration
+  const prompt = provider
+    ? t("允许本次任务使用{name}吗？", { name: t(integrationName(provider)) })
+    : question.question
+  const answer = provider
+    ? t(question.answer === "connect" ? "已允许使用{name}" : "已跳过{name}", {
+        name: t(integrationName(provider)),
+      })
+    : question.answer
   return (
     <AgentToolCallRow
-      title={t("已回答 · {answer}", { answer: answer.replace(/\s+/g, " ") })}
+      title={
+        provider
+          ? answer
+          : t("已回答 · {answer}", { answer: answer.replace(/\s+/g, " ") })
+      }
       icon={<MessageCircleIcon className="size-3.5" />}
       statusIcon={<CircleCheckIcon className="size-3.5" aria-hidden="true" />}
     >
       {() => (
         <div className="space-y-1 [overflow-wrap:anywhere] whitespace-pre-wrap">
-          <p>{question.question}</p>
+          <p>{prompt}</p>
           <p className="font-medium text-foreground">{answer}</p>
         </div>
       )}
@@ -178,14 +195,42 @@ export function AnsweredQuestionStep({
 export function AgentQuestions({
   run,
   onAnswer,
+  inConsole = false,
   t,
 }: {
-  run: QuestionRun
+  run: QuestionRun &
+    Partial<Pick<AgentRun, "workspace_id" | "requested_by_user_id">>
+  inConsole?: boolean
   onAnswer?: AnswerQuestion
   t: TFunction
 }) {
   const pending = pendingQuestion(run)
   if (!pending) return null
+  if (pending.integration) {
+    if (
+      !inConsole ||
+      !onAnswer ||
+      !run.workspace_id ||
+      !run.requested_by_user_id
+    )
+      return null
+    return (
+      <IntegrationQuestion
+        key={JSON.stringify([
+          run.workspace_id,
+          run.requested_by_user_id,
+          run.id,
+          pending.id,
+          pending.integration,
+        ])}
+        workspaceId={run.workspace_id}
+        ownerId={run.requested_by_user_id}
+        provider={pending.integration}
+        onSubmit={(answer) => onAnswer(run.id, pending.id, answer)}
+        t={t}
+      />
+    )
+  }
   return (
     <div
       className="mb-3 text-sm leading-6 [overflow-wrap:anywhere]"

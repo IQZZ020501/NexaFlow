@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from app.application.agent_skills.execution import load_authorized_run_skill
+from app.infra.execution.network import NODE_PACKAGE_DOMAINS, PYTHON_PACKAGE_DOMAINS
 from app.infra.sandbox.client import WorkflowSandboxError, _execution_fields
 from app.ports.execution import ExecutionNotStarted, build_execution_platform
 from app.ports.tools import (
@@ -16,8 +17,6 @@ from app.ports.tools import (
 
 DependencyManager = Literal["python", "node"]
 MAX_DEPENDENCIES = 16
-PYTHON_PACKAGE_DOMAINS = ("pypi.org", "files.pythonhosted.org")
-NODE_PACKAGE_DOMAINS = ("registry.npmjs.org",)
 
 _PYTHON_REQUIREMENT = re.compile(
     r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
@@ -158,7 +157,11 @@ async def execute_skill_dependency_install(
     plan = dependency_install_plan(arguments["manager"], arguments["packages"])
     _require_package_domains(settings, plan)
     request = dependency_shell_request(snapshot, plan)
-    response = await build_execution_platform(settings).execute(
+    expected_hash = getattr(context, "resource_snapshot", {}).get("project_environment_hash")
+    if expected_hash:
+        request["expected_environment_hash"] = expected_hash
+    platform = build_execution_platform(settings)
+    response = await platform.execute(
         request,
         timeout_seconds=request["limits"]["timeout_ms"] / 1000,
         max_output_bytes=256 * 1024,
@@ -169,6 +172,11 @@ async def execute_skill_dependency_install(
         raise ValueError(str(exc)) from exc
     environment_hash = response.get("environment_hash")
     environment_lock = response.get("environment_lock")
+    if expected_hash and (environment_hash != expected_hash or exit_code != 0):
+        await platform.close_session(context.workspace_id, context.run_id)
+        raise WorkflowSandboxError(
+            "Pinned project dependency environment could not be reproduced."
+        )
     if (
         not isinstance(environment_hash, str)
         or not re.fullmatch(r"[a-f0-9]{64}", environment_hash)
@@ -180,6 +188,7 @@ async def execute_skill_dependency_install(
         data={
             "manager": plan.manager,
             "packages": list(plan.packages),
+            **({"restored": True} if expected_hash else {}),
             "environment_hash": environment_hash,
             "environment_lock": environment_lock,
             "stdout": stdout,

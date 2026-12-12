@@ -13,6 +13,7 @@ from app.application.artifacts.workspace import conversation_imports
 from app.application.projects.runtime import project_imports, save_project_files
 from app.domain.agent_skills.contracts import agent_skill_snapshot_from_payload
 from app.domain.agent_skills.paths import skill_mount_name
+from app.domain.agents.approval import can_use_allowed_network
 from app.domain.agents.models import AGENT_RUN_RUNNING_STATUSES
 from app.domain.artifacts.services import artifact_format_from_filename
 from app.domain.tools.results import prepare_shell_result
@@ -37,7 +38,11 @@ async def execute_shell(settings, arguments, context, *, network=False):
         raise ValueError("Command execution requires an authorized Agent Run.")
     grant = {}
     if network:
-        if context.origin != "agent" or not context.approval_required or context.access_source not in {"console", "public"}:
+        if (
+            context.origin != "agent"
+            or not isinstance(context.approval_required, bool)
+            or context.access_source not in {"console", "public"}
+        ):
             raise ValueError("Network commands require interactive approval.")
         grant = {
             "approved_network_command": True,
@@ -55,6 +60,10 @@ async def execute_shell(settings, arguments, context, *, network=False):
             or run.status not in AGENT_RUN_RUNNING_STATUSES
         ):
             raise ValueError("Command execution requires an active authorized Run.")
+        if network and context.approval_required is False:
+            if not can_use_allowed_network(run):
+                raise ValueError("Network commands require interactive approval.")
+            grant["automatic_network_approval"] = True
         if any(
             item.get("execution_spec", {}).get("builtin") == "install_dependencies"
             for item in getattr(run, "tool_snapshots", ())

@@ -189,6 +189,18 @@ def _replace_dependency_directory(staged, target):
 
 
 def execute(request):
+    if "integration_cli" in request:
+        try:
+            if set(request) - {"integration_cli", "limits"}:
+                raise ValueError
+            if __package__:
+                from . import cli_job
+            else:
+                import cli_job
+            seconds = request.get("limits", {}).get("timeout_ms", 5000) / 1000
+            return cli_job.execute(request["integration_cli"], seconds)
+        except (ImportError, TypeError, ValueError, AttributeError):
+            return {"ok": False, "started": False, "unauthorized": False}
     if "mcp" in request:
         raise ValueError("Sandboxed MCP execution has been removed.")
     if "command" in request or "restore_files" in request or "restore_project_files" in request:

@@ -3,8 +3,8 @@
 dev:
 	uv run --python 3.11 python scripts/dev.py
 
-dev-sandbox:
-	uv run --python 3.11 python scripts/dev.py --sandbox
+# Compatibility alias for existing development commands.
+dev-sandbox: dev
 
 dev-rebuild:
 	uv run --python 3.11 python scripts/dev.py --rebuild-images

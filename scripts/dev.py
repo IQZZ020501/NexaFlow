@@ -338,7 +338,6 @@ def require_commands(*, infrastructure_only: bool = False) -> None:
 def ensure_local_opensandbox(
     values: dict[str, str],
     *,
-    enable_sandbox: bool = False,
     disable_sandbox: bool = False,
 ) -> tuple[dict[str, str], str]:
     if disable_sandbox:
@@ -347,10 +346,8 @@ def ensure_local_opensandbox(
     if hosts:
         return values, "external"
     url = (os.environ.get("OPENSANDBOX_URL") or values.get("OPENSANDBOX_URL", "")).strip()
-    if not url and enable_sandbox:
-        url = OPEN_SANDBOX_DEFAULT_URL
     if not url:
-        return values, "disabled"
+        url = OPEN_SANDBOX_DEFAULT_URL
     managed = is_managed_opensandbox_url(url)
     if not managed:
         key = (
@@ -532,7 +529,9 @@ def prepare(
 
 def _request_status(url: str, *, headers: dict[str, str] | None = None) -> int | None:
     try:
-        request = Request(url, headers=headers or {})
+        request = Request(url)
+        for name, value in (headers or {}).items():
+            request.add_unredirected_header(name, value)
         with urlopen(request, timeout=1) as response:
             return response.status
     except HTTPError as exc:
@@ -651,13 +650,10 @@ def wait_for_http(
 def start_stack(
     values: dict[str, str],
     *,
-    local_opensandbox: bool | None = None,
-    sandbox_mode: str | None = None,
+    sandbox_mode: str = "local",
     api_port: int,
     frontend_port: int,
 ) -> int:
-    if sandbox_mode is None:
-        sandbox_mode = "local" if local_opensandbox else "disabled"
     log_level = development_log_level(values)
     backend_env = os.environ.copy()
     if sandbox_mode == "disabled":
@@ -674,13 +670,21 @@ def start_stack(
             "OPENSANDBOX_EGRESS_DOMAINS",
             "OPENSANDBOX_HOSTS",
         ):
-            if key in values and key not in os.environ:
+            if key in values and not os.environ.get(key):
                 backend_env[key] = values[key]
     backend_env["PYTHONUNBUFFERED"] = "1"
     backend_env["TZ"] = "Asia/Shanghai"
     public_process_env = os.environ.copy()
     for key in SENSITIVE_BACKEND_ENV_KEYS:
         public_process_env.pop(key, None)
+    hosts = (os.environ.get("OPENSANDBOX_HOSTS") or values.get("OPENSANDBOX_HOSTS", "")).strip()
+    if hosts:
+        try:
+            for host in json.loads(hosts):
+                public_process_env.pop(host["api_key_env"], None)
+        except (ValueError, TypeError, KeyError) as exc:
+            raise DevError("Invalid OPENSANDBOX_HOSTS configuration.") from exc
+        public_process_env.pop("OPENSANDBOX_HOSTS", None)
     public_process_env["PYTHONUNBUFFERED"] = "1"
     public_process_env["TZ"] = "Asia/Shanghai"
     api_url = f"http://127.0.0.1:{api_port}"
@@ -696,6 +700,8 @@ def start_stack(
     opensandbox_hosts = backend_env.get("OPENSANDBOX_HOSTS", "").strip()
     managed: list[ManagedProcess] = []
     try:
+        if sandbox_mode != "disabled" and not opensandbox_hosts and not opensandbox_key.strip():
+            raise DevError("OPENSANDBOX_API_KEY is required to start OpenSandbox.")
         if sandbox_mode == "local":
             sandbox_list_url = f"{opensandbox_url or OPEN_SANDBOX_DEFAULT_URL}/v1/sandboxes"
             sandbox_headers = {OPEN_SANDBOX_HEADER: opensandbox_key}
@@ -738,17 +744,10 @@ def start_stack(
             if sandbox_status in {401, 403}:
                 raise DevError("The running OpenSandbox rejected OPENSANDBOX_API_KEY.")
             if sandbox_status is None:
-                log(
-                    f"[setup] Warning: configured OpenSandbox is unreachable at "
-                    f"{opensandbox_url}; continuing without blocking startup"
-                )
-            elif not 200 <= sandbox_status < 300:
-                log(
-                    f"[setup] Warning: configured OpenSandbox returned HTTP "
-                    f"{sandbox_status}; continuing without blocking startup"
-                )
-            else:
-                log("[setup] Reusing the configured OpenSandbox control plane")
+                raise DevError("Configured OpenSandbox is unreachable.")
+            if not 200 <= sandbox_status < 300:
+                raise DevError(f"OpenSandbox readiness check returned HTTP {sandbox_status}.")
+            log("[setup] Reusing the configured OpenSandbox control plane")
 
         if not _port_available(api_port):
             raise DevError(f"API port 127.0.0.1:{api_port} is already in use.")
@@ -799,12 +798,10 @@ def start_stack(
         log(f"  API:      {api_url}")
         log(f"  OpenAPI:  {api_url}/docs")
         if sandbox_mode == "disabled":
-            log(
-                "  Sandbox:  disabled (use 'make dev-sandbox' or configure OPENSANDBOX_URL to enable)"
-            )
+            log("  Sandbox:  disabled for isolated testing")
             log("Press Ctrl+C to stop API, Worker and Frontend.")
         elif sandbox_mode == "external":
-            target = opensandbox_url or "hosts fleet"
+            target = "hosts fleet" if opensandbox_hosts else opensandbox_url
             log(f"  Sandbox:  external ({target})")
             log("Press Ctrl+C to stop API, Worker and Frontend.")
         else:
@@ -840,12 +837,12 @@ def main(argv: list[str] | None = None) -> int:
     sandbox_group.add_argument(
         "--sandbox",
         action="store_true",
-        help="enable and start the OpenSandbox execution control plane",
+        help=argparse.SUPPRESS,  # Compatibility with earlier development commands.
     )
     sandbox_group.add_argument(
         "--no-sandbox",
         action="store_true",
-        help="disable OpenSandbox for this run without changing .env",
+        help="skip execution for an isolated test run without changing sandbox settings",
     )
     args = parser.parse_args(argv)
     if sys.platform == "win32":
@@ -867,7 +864,6 @@ def main(argv: list[str] | None = None) -> int:
         values = ensure_env_file()
         values, sandbox_mode = ensure_local_opensandbox(
             values,
-            enable_sandbox=args.sandbox,
             disable_sandbox=args.no_sandbox,
         )
         prepare(

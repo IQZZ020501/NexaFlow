@@ -5,7 +5,6 @@ import hashlib
 import json
 import logging
 import re
-import time
 from collections.abc import Hashable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -22,6 +21,7 @@ from opensandbox.transport import RetryPolicy
 
 from app.adapters.execution import lifecycle, pool
 from app.adapters.execution.capacity import CapacityScope, SandboxCapacity
+from app.adapters.execution.cli_cache import run_cached
 from app.adapters.execution.image import image_request
 from app.adapters.execution.resources import RESOURCES, request_profile
 from app.adapters.execution.staging import (
@@ -35,6 +35,7 @@ from app.infra.config.settings import Settings
 from app.infra.execution.network import (
     DENIED_NETWORKS,
     command_domains,
+    egress_decision,
     validate_egress_domain,
 )
 from app.infra.execution.placement import host_fingerprint
@@ -49,6 +50,7 @@ from app.infra.observability.logger import log_event
 from app.ports.execution import (
     ExecutionBusy,
     ExecutionError,
+    ExecutionNetworkDenied,
     ExecutionNotStarted,
     ExecutionOutcomeUnknown,
     execution_scope,
@@ -157,7 +159,13 @@ class OpenSandboxExecution:
         # Creation, execution and cleanup share one budget. Without it a cold
         # guest plus a failed destroy can occupy the caller for far longer than
         # the requested timeout.
-        deadline = time.monotonic() + timeout_seconds + DEADLINE_OVERHEAD_SECONDS
+        # timeout_at uses the event loop's clock, which can have a different
+        # origin from time.monotonic() under uvloop.
+        deadline = (
+            asyncio.get_running_loop().time()
+            + timeout_seconds
+            + DEADLINE_OVERHEAD_SECONDS
+        )
         progress = _RequestProgress()
         try:
             async with asyncio.timeout_at(deadline):
@@ -193,6 +201,7 @@ class OpenSandboxExecution:
                 session_key = self._session_key(request, scope)
                 if session_key is None:
                     domains = self._network_domains(request)
+                    await self._require_network_policy(request, domains)
                     sandbox = await self._create_sandbox(
                         scope,
                         domains,
@@ -201,9 +210,37 @@ class OpenSandboxExecution:
                         profile=request_profile(request),
                         deadline=deadline,
                     )
-                    response = await run_request(
-                        self.store, sandbox, request, timeout, max_bytes, progress=progress
-                    )
+                    if "integration_cli" in request:
+
+                        async def send_cli(job):
+                            await self._require_network_policy(request, domains)
+                            if job["action"] == "invoke":
+                                if not scope or not scope.deliver_cli_credentials:
+                                    raise ExecutionNotStarted("Missing integration authorization.")
+                                credentials = await scope.deliver_cli_credentials(job)
+                                job = {**job, "credentials": credentials}
+                                job.pop("brand", None)
+                            return await run_request(
+                                self.store,
+                                sandbox,
+                                {**request, "integration_cli": job},
+                                timeout,
+                                max_bytes,
+                                progress=progress,
+                            )
+
+                        response = await run_cached(
+                            self.settings, sandbox, request["integration_cli"], send_cli
+                        )
+                    else:
+                        response = await run_request(
+                            self.store,
+                            sandbox,
+                            request,
+                            timeout,
+                            max_bytes,
+                            progress=progress,
+                        )
                 else:
                     lock = self._session_locks.setdefault(session_key, asyncio.Lock())
                     await lock.acquire()
@@ -214,7 +251,7 @@ class OpenSandboxExecution:
                     if self._cached_environment(record, request) is None:
                         # Fail closed on disallowed egress before creating or
                         # connecting to a guest. Cached replays skip egress.
-                        self._network_domains(request)
+                        await self._require_network_policy(request, self._network_domains(request))
 
                     async def perform():
                         nonlocal sandbox, reset, domains
@@ -234,6 +271,7 @@ class OpenSandboxExecution:
                         if cached is not None:
                             return cached
                         domains = self._network_domains(request)
+                        await self._require_network_policy(request, domains)
                         await self._reconcile_egress(sandbox, domains)
                         if imports:
                             async def send(batch):
@@ -243,6 +281,7 @@ class OpenSandboxExecution:
                                 )
 
                             await import_workspace(imports, record, send)
+                            await self._require_network_policy(request, domains)
                         return await self._execute_record(
                             sandbox, record, request, timeout, max_bytes, progress
                         )
@@ -521,7 +560,23 @@ class OpenSandboxExecution:
         if result.error or result.exit_code not in (None, 0):
             raise ExecutionError("Previous sandbox command could not be stopped.")
 
+    async def _require_network_policy(self, request, domains):
+        if not domains:
+            return
+        try:
+            decision = egress_decision(await self.store.current_network_rules(), domains)
+        except Exception as exc:
+            raise ExecutionNotStarted("Sandbox network policy is unavailable.") from exc
+        if decision == "deny":
+            raise ExecutionNetworkDenied("Domain denied by the sandbox network policy.")
+        if request.get("automatic_network_approval") and decision != "allow":
+            raise ExecutionNotStarted("Network commands require interactive approval.")
+
     def _network_domains(self, request) -> list[str]:
+        if "integration_cli" in request:
+            from app.adapters.integrations.cli import network_domains
+
+            return network_domains(request["integration_cli"])
         domains = request.get("network_domains", [])
         if "command" in request and domains:
             if request.get("execution_session") != "agent_run" or not request.get("approved_network_command"):
@@ -546,6 +601,11 @@ class OpenSandboxExecution:
         return list(dict.fromkeys(domains))
 
     def _session_key(self, request, scope):
+        if "integration_cli" in request and set(request) != {
+            "integration_cli",
+            "limits",
+        }:
+            raise ExecutionNotStarted("Integration CLIs require an isolated guest.")
         session_scope = request.get("execution_session")
         if session_scope is None:
             return None

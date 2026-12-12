@@ -31,6 +31,15 @@ def run_agent_approval_mode(run: AgentRun) -> AgentApprovalMode:
     return normalize_agent_approval_mode(run.application_snapshot.get("approval_mode"))
 
 
+def can_use_allowed_network(run: AgentRun) -> bool:
+    """Only an interactive top-level Run can use explicit admin allowances."""
+    return (
+        run.depth == 0
+        and run.access_source in {"console", "public"}
+        and run_agent_approval_mode(run) == "full_access"
+    )
+
+
 def model_decides_mcp_approval(run: AgentRun) -> bool:
     """Only new interactive Runs delegate individual MCP decisions to the model."""
     return (
@@ -48,7 +57,7 @@ def agent_tool_requires_approval(
     model_requires_approval: bool | None = None,
 ) -> bool:
     """Apply interactive consent without weakening the frozen Tool policy."""
-    if snapshot.execution_spec.get("builtin") in INTERACTIVE_SANDBOX_TOOLS:
+    if snapshot.execution_spec.get("builtin") in (*INTERACTIVE_SANDBOX_TOOLS, "skill_dependency_install"):
         return True
     if mode == "full_access":
         return False
@@ -82,6 +91,7 @@ __all__ = [
     "AgentApprovalMode",
     "agent_mcp_requires_approval",
     "agent_tool_requires_approval",
+    "can_use_allowed_network",
     "model_decides_mcp_approval",
     "normalize_agent_approval_mode",
     "run_agent_approval_mode",

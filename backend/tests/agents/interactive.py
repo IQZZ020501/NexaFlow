@@ -22,6 +22,7 @@ from app.application.agents.tools.images import ImageViewer
 from app.bootstrap.runs import dispatch_waiting_runs
 from app.infra.db.repositories.agents import repository
 from app.infra.db.session import get_session_factory
+from app.ports import integrations as provider_api
 from app.ports.execution import ExecutionBusy
 from app.ports.llm import ModelCompletion, ModelToolCall
 
@@ -271,6 +272,292 @@ def _images(client, base, owner, *, native):
         assert encoded not in str(provider.requests[1])
 
 
+def _integration_chat(client, workspace, base, owner, stranger):
+    from dataclasses import replace
+
+    from app.application.agents.tools.integrations import can_connect, effective_tools
+    from app.domain.tools.integrations.guides import integration_guides
+
+    root = f"/api/v1/workspaces/{workspace}/integrations/dida"
+    calls = [_call("connect_integration", {"provider": "dida"})]
+    new = client.post(
+        f"{base}/runs", headers=owner, json={"goal": "List Dida projects"}
+    )
+    new.raise_for_status()
+    identity = new.json()["id"]
+    url = f"{base}/runs/{identity}"
+    asyncio.run(_dispatch_once(identity))
+    assert _drive(identity, StreamingProvider(calls, [[]])) == "awaiting_input"
+    before = asyncio.run(_current(identity))
+    assert not can_connect(replace(before, access_source="public"))
+    assert not can_connect(replace(before, depth=1))
+    assert not can_connect(replace(before, configuration_source="published"))
+    (card,) = client.get(url, headers=owner).json()["questions"]
+    assert card["integration"] == "dida" and card["options"] == []
+    answer = {"question_id": card["id"], "answer": "connect"}
+    assert (
+        client.post(url + "/answers", headers=stranger, json=answer).status_code == 404
+    )
+    assert client.post(url + "/answers", headers=owner, json=answer).status_code == 409
+    assert (
+        client.post(
+            url + "/answers", headers=owner, json={**answer, "answer": "yes"}
+        ).status_code
+        == 422
+    )
+    with (
+        patch.object(provider_api, "install_cli", new=AsyncMock()),
+        patch.object(
+            provider_api,
+            "register_public_client",
+            new=AsyncMock(return_value="fixture-client"),
+        ),
+        patch.object(
+            provider_api,
+            "exchange_tokens",
+            new=AsyncMock(
+                return_value={
+                    "access_token": "fixture-personal-token",
+                    "token_type": "bearer",
+                    "expires_in": 3600,
+                }
+            ),
+        ),
+    ):
+        state = client.post(root + "/authorize", headers=owner).json()["state"]
+        assert (
+            client.post(
+                root + "/cancel", headers=owner, json={"state": state}
+            ).status_code
+            == 204
+        )
+        assert (
+            client.post(
+                root + "/callback",
+                headers=owner,
+                json={"state": state, "code": "fixture"},
+            ).status_code
+            == 400
+        )
+        current = client.post(root + "/authorize", headers=owner).json()["state"]
+        pending = client.post(
+            root + "/callback", headers=owner, json={"state": current}
+        )
+        assert pending.json()["status"] == "disconnected"
+        for headers, nonce in ((owner, state), (stranger, current)):
+            client.post(
+                root + "/cancel", headers=headers, json={"state": nonce}
+            ).raise_for_status()
+        connected = client.post(
+            root + "/callback",
+            headers=owner,
+            json={"state": current, "code": "fixture"},
+        )
+        connected.raise_for_status()
+        assert (
+            client.post(
+                root + "/callback", headers=owner, json={"state": current}
+            ).json()["status"]
+            == "connected"
+        )
+        assert (
+            client.post(
+                root + "/callback", headers=owner, json={"state": state}
+            ).status_code
+            == 400
+        )
+        client.post(
+            root + "/cancel", headers=owner, json={"state": current}
+        ).raise_for_status()
+    for _ in range(2):
+        client.post(url + "/answers", headers=owner, json=answer).raise_for_status()
+    after = asyncio.run(_current(identity))
+    assert before.tool_snapshots == after.tool_snapshots
+    # The ordinary interactive wait suspends the remaining runtime budget.
+    assert before.execution_deadline_at - before.updated_at == (
+        after.execution_deadline_at - after.updated_at
+    )
+    assert "fixture-personal-token" not in str(after.checkpoint)
+    granted = effective_tools(after, [])
+    (guide,) = integration_guides(after, granted)
+    read = next(
+        tool for tool in granted if tool.execution_spec["operation"] == "list_projects"
+    )
+    provider = StreamingProvider(
+        [
+            _call("load_skill", {"version_id": guide.version_id}),
+            _call("search_tools", {"query": "dida_list_projects"}),
+            _call("activate_tools", {"names": [read.function_name]}),
+            _call(read.function_name, {}),
+            ModelCompletion("Done", (), "stop"),
+        ],
+        [[], [], [], [], []],
+    )
+    asyncio.run(_dispatch_once(identity))
+
+    async def fake_cli(*_args, check_connection, **_options):
+        await check_connection()
+        return {"projects": ["Demo"]}
+
+    with patch(
+        "app.application.tools.runtime.adapters.integration.call_integration",
+        new=AsyncMock(side_effect=fake_cli),
+    ) as invoke:
+        outcome = _drive(identity, provider)
+        assert outcome == "awaiting_approval", outcome
+        invoke.assert_not_awaited()
+        decision = client.post(f"{url}/tool-calls/same-id/approve", headers=owner)
+        assert decision.status_code == 200, decision.text
+        asyncio.run(_dispatch_once(identity))
+        assert _drive(identity, provider) == "finished"
+        saved = asyncio.run(_current(identity))
+        assert saved.status == "succeeded", saved.last_error
+        invoke.assert_awaited_once()
+    assert guide.version_id in saved.checkpoint["harness"]["loaded_skills"]
+    assert guide.version_id in str(provider.requests[0])
+    assert read.function_name not in str(provider.requests[0])
+    assert any(
+        read.function_name in str(msg.content)
+        for msg in provider.requests[2]
+        if isinstance(msg, ToolMessage)
+    )
+    assert "fixture-personal-token" not in str(provider.requests)
+    fresh = client.post(
+        f"{base}/runs", headers=owner, json={"goal": "Next task"}
+    ).json()["id"]
+    assert not effective_tools(asyncio.run(_current(fresh)), [])
+    asyncio.run(_dispatch_once(fresh))
+    assert (
+        _drive(
+            fresh,
+            StreamingProvider(
+                [_call("connect_integration", {"provider": "dida"})], [[]]
+            ),
+        )
+        == "awaiting_input"
+    )
+    url = f"{base}/runs/{fresh}"
+    (card,) = client.get(url, headers=owner).json()["questions"]
+    client.post(
+        url + "/answers",
+        headers=owner,
+        json={"question_id": card["id"], "answer": "cancel"},
+    ).raise_for_status()
+    assert not effective_tools(asyncio.run(_current(fresh)), [])
+    asyncio.run(_dispatch_once(fresh))
+    assert (
+        _drive(
+            fresh, StreamingProvider([ModelCompletion("Cancelled", (), "stop")], [[]])
+        )
+        == "finished"
+    )
+
+    _reconnect_bound_account(client, root, base, owner, read)
+
+
+def _reconnect_bound_account(client, root, base, owner, read):
+    from app.application.agents.tools.integrations import effective_tools
+
+    update = client.patch(
+        base,
+        headers=owner,
+        json={"tools": [{"tool_id": read.tool_id, "version_id": read.version_id}]},
+    )
+    assert update.status_code == 200, update.text
+    new = client.post(
+        f"{base}/runs",
+        headers=owner,
+        json={
+            "goal": "Read my project list",
+            "approval_mode": "full_access",
+        },
+    )
+    new.raise_for_status()
+    identity = new.json()["id"]
+    provider = StreamingProvider(
+        [
+            _call(read.function_name, {}),
+            _call("connect_integration", {"provider": "dida"}),
+            _call(read.function_name, {}),
+            ModelCompletion("Connected", (), "stop"),
+        ],
+        [[], [], [], []],
+    )
+    asyncio.run(_dispatch_once(identity))
+    with patch(
+        "app.application.tools.runtime.adapters.integration.call_integration",
+        new=AsyncMock(
+            side_effect=provider_api.IntegrationProviderError(
+                "Expired", unauthorized=True
+            )
+        ),
+    ) as invoke:
+        assert _drive(identity, provider) == "awaiting_input"
+        invoke.assert_awaited_once()
+    assert any(
+        "Call connect_integration alone for dida" in str(msg.content)
+        for msg in provider.requests[1]
+        if isinstance(msg, ToolMessage)
+    )
+    with (
+        patch.object(provider_api, "install_cli", new=AsyncMock()),
+        patch.object(
+            provider_api,
+            "register_public_client",
+            new=AsyncMock(return_value="fixture-client"),
+        ),
+        patch.object(
+            provider_api,
+            "exchange_tokens",
+            new=AsyncMock(
+                return_value={
+                    "access_token": "fixture-replacement",
+                    "token_type": "bearer",
+                    "expires_in": 3600,
+                }
+            ),
+        ),
+    ):
+        state = client.post(root + "/authorize", headers=owner).json()["state"]
+        client.post(
+            root + "/callback", headers=owner, json={"state": state, "code": "fixture"}
+        ).raise_for_status()
+    url = f"{base}/runs/{identity}"
+    (card,) = client.get(url, headers=owner).json()["questions"]
+    client.post(
+        url + "/answers",
+        headers=owner,
+        json={
+            "question_id": card["id"],
+            "answer": "connect",
+        },
+    ).raise_for_status()
+    resumed = asyncio.run(_current(identity))
+    (allowed,) = effective_tools(resumed, [])
+    assert allowed.tool_id == read.tool_id and allowed.version_id != read.version_id
+    assert allowed.execution_spec["generation"] > read.execution_spec["generation"]
+    assert [
+        item["version_id"]
+        for item in resumed.tool_snapshots
+        if item["kind"] == "integration"
+    ] == [read.version_id]
+    asyncio.run(_dispatch_once(identity))
+    with patch(
+        "app.application.tools.runtime.adapters.integration.call_integration",
+        new=AsyncMock(return_value={"projects": ["Demo"]}),
+    ) as invoke:
+        assert _drive(identity, provider) == "finished"
+        invoke.assert_awaited_once()
+    # A later draft may request the bound operation again, never silently adopt it.
+    fresh = client.post(f"{base}/runs", headers=owner, json={"goal": "Another read"})
+    assert fresh.status_code == 201, fresh.text
+    new_run = asyncio.run(_current(fresh.json()["id"]))
+    assert not any(item["kind"] == "integration" for item in new_run.tool_snapshots)
+    assert new_run.application_snapshot["interactive_tools"]["integrations"]["dida"][
+        "operations"
+    ] == ["list_projects"]
+
+
 def assert_interactive_tools():
     with (
         test_client() as client,
@@ -333,6 +620,7 @@ def assert_interactive_tools():
         )
         assert vision.status_code == 201, vision.text
         _images(client, base, owner, native=False)
+        _integration_chat(client, workspace, base, owner, stranger)
 
 
 if __name__ == "__main__":

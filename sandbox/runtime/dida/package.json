@@ -1,0 +1,8 @@
+{
+  "name": "nexaflow-integration-dida",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@suibiji/dida-cli": "0.1.16"
+  }
+}

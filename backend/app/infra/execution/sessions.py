@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from app.entities.execution import ExecutionSession
 from app.infra.db.repositories.execution import idle, placements
 from app.infra.db.repositories.execution import sessions as repository
+from app.infra.db.repositories.governance import network as network_repository
 from app.infra.db.session import database_now, get_session_factory
 from app.infra.execution.placement import host_fingerprint, require_host
 from app.infra.execution.profile import require_execution_profile
@@ -16,6 +17,10 @@ from app.ports.execution import ExecutionBusy, ExecutionNotStarted
 
 
 class SessionStore:
+    async def current_network_rules(self) -> dict[str, str]:
+        async with get_session_factory()() as db:
+            return (await network_repository.get(db)).rules
+
     async def admit(self, settings, session, scope, reserve, *, intent=None):
         """Serialize admission and persist intent before any external creation."""
         async with get_session_factory()() as db:

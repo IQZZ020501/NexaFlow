@@ -158,109 +158,6 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
                     await client.exchange_tokens("dida", "client", secret, **values)
         self.assertEqual(self.requests, [])
 
-    async def test_tencent_device_authorization_uses_official_json_contract(self):
-        self.response = httpx2.Response(
-            200, json={"code": 0, "data": {"auth_code": "user-code"}}
-        )
-        result = await client.device_authorization(
-            "init", {"device_id": "private-random-device"}
-        )
-        self.assertEqual(result, {"auth_code": "user-code"})
-        self.assertEqual(
-            str(self.requests[0].url),
-            "https://work.medialab.qq.com/v2/oauth2/oauth/cli-oauth-init",
-        )
-        self.assertEqual(
-            json.loads(self.requests[0].content), {"device_id": "private-random-device"}
-        )
-
-    async def test_application_operations_never_put_tokens_in_arguments_or_urls(self):
-        await client.call_integration(
-            "dida",
-            "create_task",
-            {"project_id": "work", "title": "Task"},
-            {"access_token": "private-token"},
-            "invocation",
-        )
-        request = self.requests[0]
-        self.assertEqual(request.headers["authorization"], "Bearer private-token")
-        self.assertNotIn("private-token", str(request.url))
-        self.assertEqual(
-            json.loads(request.content),
-            {"projectId": "work", "title": "Task"},
-        )
-        await client.call_integration(
-            "tencent_meeting",
-            "list_meetings",
-            {},
-            {
-                "access_token": "meeting-token",
-                "open_id": "owner",
-                "device_id": "authorized-device",
-            },
-            "invocation",
-        )
-        self.assertEqual(self.requests[1].headers["AccessToken"], "meeting-token")
-        self.assertEqual(self.requests[1].headers["OpenId"], "owner")
-
-    async def test_tencent_reads_use_the_device_and_source_bound_to_authorization(self):
-        credentials = {
-            "access_token": "meeting-token",
-            "open_id": "owner",
-            "device_id": "authorized-device",
-        }
-        for operation, arguments in (
-            ("list_meetings", {}),
-            ("get_meeting", {"meeting_id": "meeting-123"}),
-        ):
-            await client.call_integration(
-                "tencent_meeting", operation, arguments, credentials, operation
-            )
-            request = self.requests[-1]
-            self.assertEqual(request.method, "GET")
-            self.assertEqual(request.headers["Tmeet-Open-Source"], "CLI")
-            self.assertEqual(
-                request.headers["Tmeet-Unique-ID"], "owner*authorized-device"
-            )
-            self.assertNotIn("authorized-device", str(request.url))
-
-    async def test_tencent_expired_grants_are_detected_from_business_error_codes(self):
-        for status, error_info in (
-            (400, {"new_error_code": 200190303}),
-            (400, {"error_code": 190303}),
-            (200, {"new_error_code": 200190303}),
-        ):
-            with self.subTest(status=status, error_info=error_info):
-                self.response = httpx2.Response(
-                    status,
-                    json={
-                        "error_info": {
-                            **error_info,
-                            "message": "private-provider-details do-not-echo-token",
-                        }
-                    },
-                )
-                before = len(self.requests)
-                with self.assertRaises(IntegrationProviderError) as error:
-                    await client.call_integration(
-                        "tencent_meeting",
-                        "list_meetings",
-                        {},
-                        {
-                            "access_token": "do-not-echo-token",
-                            "open_id": "owner",
-                            "device_id": "authorized-device",
-                        },
-                        "invocation",
-                    )
-                self.assertTrue(error.exception.unauthorized)
-                self.assertFalse(error.exception.uncertain)
-                self.assertEqual(
-                    str(error.exception),
-                    "Integration authorization expired. Please install again.",
-                )
-                self.assertEqual(len(self.requests), before + 1)
-
     async def test_errors_are_sanitized_and_write_uncertainty_is_preserved(self):
         for status, uncertain in ((401, False), (403, False), (500, True)):
             self.response = httpx2.Response(
@@ -271,18 +168,18 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
                 },
             )
             with self.assertRaises(IntegrationProviderError) as error:
-                await client._request("POST", "https://api.dida365.com/open/v1/task")
+                await client._request("POST", "https://api.dida365.com/oauth/token")
             self.assertEqual(error.exception.uncertain, uncertain)
             self.assertEqual(error.exception.unauthorized, status == 401)
             self.assertNotIn("do-not-echo-token", str(error.exception))
             self.assertNotIn("private-provider-details", str(error.exception))
         self.response = httpx2.ReadTimeout("provider timeout")
         with self.assertRaises(IntegrationProviderError) as error:
-            await client._request("POST", "https://api.dida365.com/open/v1/task")
+            await client._request("POST", "https://api.dida365.com/oauth/token")
         self.assertTrue(error.exception.uncertain)
         self.response = httpx2.ConnectError("connection refused")
         with self.assertRaises(IntegrationProviderError) as error:
-            await client._request("POST", "https://api.dida365.com/open/v1/task")
+            await client._request("POST", "https://api.dida365.com/oauth/token")
         self.assertFalse(error.exception.uncertain)
 
     async def test_disallowed_destination_is_a_confirmed_failure_before_http(self):
@@ -292,7 +189,7 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
             side_effect=httpx2.ConnectError("disallowed"),
         ):
             with self.assertRaises(IntegrationProviderError) as error:
-                await client._request("POST", "https://api.dida365.com/open/v1/task")
+                await client._request("POST", "https://api.dida365.com/oauth/token")
         self.assertFalse(error.exception.uncertain)
         self.assertEqual(self.requests, [])
 
@@ -300,7 +197,7 @@ class ProviderContracts(unittest.IsolatedAsyncioTestCase):
         self.response = httpx2.Response(200, content=b"x" * 2048)
         with self.assertRaises(IntegrationProviderError) as error:
             await client._request(
-                "POST", "https://api.dida365.com/open/v1/task", limit=1024
+                "POST", "https://api.dida365.com/oauth/token", limit=1024
             )
         self.assertTrue(error.exception.uncertain)
 

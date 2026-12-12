@@ -33,19 +33,23 @@ export function questionSteps<T extends QuestionEvent>(
   const calls = events.filter(
     (event) =>
       event.type === "tool" &&
-      event.tool_name === "ask_user" &&
+      (event.tool_name === "ask_user" ||
+        event.tool_name === "connect_integration") &&
       event.status !== "failed"
   )
   for (const question of questions) {
     if (!question.answer) continue
     const turn = question.turn
     // Older questions lack a turn. Prefer the prompt when available.
-    const match = calls.findIndex((event) =>
-      turn != null
+    const match = calls.findIndex((event) => {
+      if (question.integration)
+        return event.tool_name === "connect_integration" && event.turn === turn
+      if (event.tool_name !== "ask_user") return false
+      return turn != null
         ? event.turn === turn
         : typeof event.input?.question !== "string" ||
-          event.input.question.trim() === question.question
-    )
+            event.input.question.trim() === question.question
+    })
     if (match !== -1) {
       const [call] = calls.splice(match, 1)
       const index = steps.indexOf(call)

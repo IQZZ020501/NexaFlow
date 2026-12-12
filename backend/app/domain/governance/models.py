@@ -2,11 +2,33 @@
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.entities.defaults import utc_now
 from app.infra.db.base import Base
+
+
+class SandboxNetworkSettings(Base):
+    __tablename__ = "sandbox_network_settings"
+    __table_args__ = (
+        CheckConstraint("id = 'default'", name="ck_sandbox_network_settings_singleton"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    rules: Mapped[dict[str, str]] = mapped_column(JSON)
+    updated_by_user_id: Mapped[str] = mapped_column(String(36))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class WorkspaceTokenMonth(Base):

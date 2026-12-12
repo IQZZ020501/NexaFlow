@@ -176,13 +176,11 @@ not trigger unrelated cleanup.
   requires a successful CI run on `main`, publishes all three images, checks
   anonymous access, and attaches the matching deployment files to a new Release;
   invoking it requires release authorization. OpenSandbox TOML remains inline
-  through `configs.content` (no inline business process supervisor). Default
-  core mode runs seven resident containers (`api`, `frontend`, `worker`,
-  `agent-worker`, PostgreSQL, Redis, Qdrant) plus one-shot `migrate`; the
-  optional `sandbox` profile (`docker compose --profile sandbox`) adds the
-  eighth resident container `opensandbox` and the three one-shot `*-image`
-  pre-pull services (`sandbox-api-key` defaults to empty and business services
-  never list `opensandbox` in `depends_on`). Business containers reuse
+  through `configs.content`. Compose runs eight resident containers (`api`,
+  `frontend`, `worker`, `agent-worker`, PostgreSQL, Redis, Qdrant, `opensandbox`)
+  plus one-shot `migrate` and three `*-image` pre-pull services. Set a private
+  `sandbox-api-key` before startup. Migration, API and both workers require
+  authenticated OpenSandbox readiness. Business containers reuse
   `x-images.app` with isolated `frontend` environment variables. Do not add
   per-environment Compose files or a deployment wrapper. Root `.env.example` remains the only local-development env template;
   host backend commands use private root `.env`, which is not injected into
@@ -241,20 +239,18 @@ not trigger unrelated cleanup.
   and progress writes must remain in one lease-checked transaction.
 - Root `make dev` is the complete local development entrypoint. Its standard-library
   Python supervisor creates missing private local configuration, syncs dependencies,
-  builds the local PostgreSQL image (and the standalone OpenSandbox execution image
-  only when `--sandbox` / `make dev-sandbox` or configured `OPENSANDBOX_URL` /
-  `OPENSANDBOX_HOSTS` enables execution, skipped on `--no-sandbox`) when inputs
-  change, starts PostgreSQL/Redis/Qdrant (plus the local OpenSandbox control plane
-  only when local sandbox mode is active; external sandbox mode warns without
-  blocking startup if unreachable), applies Alembic migrations, then supervises
-  Uvicorn, Celery and Next.js with one shutdown boundary. Use root `make dev-rebuild`
-  to force local image builds, and `make dev-sandbox` to enable the local sandbox.
+  builds the local PostgreSQL and OpenSandbox execution images when inputs
+  change, starts PostgreSQL/Redis/Qdrant and local OpenSandbox by default,
+  applies Alembic migrations, then supervises Uvicorn, Celery and Next.js with
+  one shutdown boundary. External hosts must be reachable when configured.
+  Use `--no-sandbox` only for isolated local tests. Use root `make dev-rebuild`
+  to force local image builds. `make dev-sandbox` remains a compatibility alias.
   `make sandbox-image` only builds the standalone execution image. `cd backend && make dev`
   remains the API-only entrypoint.
 - `cd backend && make worker` starts Celery without a local execution broker,
-  root requirement, or sandbox dependencies. OpenSandbox configuration is optional:
-  workers start normally without `OPENSANDBOX_API_KEY`, and code execution paths
-  fail closed if execution is unconfigured or the control plane is unavailable.
+  root requirement, or local execution runtime. Production settings require
+  authenticated OpenSandbox configuration. Development and test workers may
+  run without execution. Unavailable execution fails closed.
 - `scripts/worker.py --role` selects a worker's queues: `all` (default, local
   development) serves every queue with the embedded Beat; `background` serves
   the `celery` queue with the embedded Beat and must stay a single instance;
@@ -336,6 +332,17 @@ not trigger unrelated cleanup.
   selected upstream field. Linux enforces `RLIMIT_AS`/`RLIMIT_CPU`, Darwin
   restricts syntax to a non-amplifying subset, and Windows fails closed via a
   Job Object memory limit.
+- Personal Dida, Feishu and Tencent Meeting integrations require OpenSandbox
+  for installation, catalog updates and business calls. Use isolated, single-use
+  guests with fixed commands and per-action network domains. Only a credential-free
+  install can populate the private, verified CLI cache shared by version and
+  Linux architecture. Keep account data out of that cache, Bash, Skills,
+  logs and tool results. Deliver credentials once to a verified CLI job
+  after the final network and connection checks. Only the owner of a top-level
+  console draft can approve `connect_integration`. Pin consent to the question
+  and Run, preserve bound operation limits and use the existing invocation
+  ledger. Instruction-only integration Skills grant no access. See
+  `docs/INTEGRATIONS.md` for upgrade requirements.
 - MCP tools use workspace-scoped Streamable HTTP or legacy SSE Server
   registrations owned and managed by their creator (local stdio MCP is retired;
   historical stdio rows stay disabled with their stored credentials cleared
@@ -411,8 +418,9 @@ not trigger unrelated cleanup.
   guest tasks to avoid cross-container UID interference. Other environments
   retain the per-UID fallback. `nexaflow-env` lists tools. `nexaflow-process` and
   `nexaflow-preview` are scoped to one command. `nexaflow-snapshot` saves local
-  directories for the guest lifetime. Business secrets and mounts are
-  never forwarded. `app/ports/execution.py` and the OpenSandbox adapter own
+  directories for the guest lifetime. Run guests never receive business secrets
+  or mounts. Only dedicated integration guests receive the account material
+  required for the selected CLI. `app/ports/execution.py` and the OpenSandbox adapter own
   authenticated lifecycle, UID 65532 execution, bounded I/O, destruction and
   native TTL cleanup. `execution_sessions` persists Run guests, staged packages
   and dependency locks. Renderers and Skill scripts share that
@@ -433,9 +441,13 @@ not trigger unrelated cleanup.
   Effective `dns+nft` default-deny policy is required before
   staging code or secrets. Private and metadata ranges stay denied. The
   dependency installers request deployment-approved package registries.
-  Interactive `install_dependencies` and `network_bash` require a separate
-  approval on every call, even in full-access mode. Command network access
-  defaults off and grants exact public domains for one command only.
+  Dependency installations and project plan restoration require approval for
+  each step. Persist verified environment locks in `agent_projects`, never
+  credentials or guest state. `network_bash` requires approval unless a top-level
+  interactive Run has full access and the administrator explicitly allows
+  every requested domain. Deployment limits and live deny rules take precedence.
+  Command network access defaults off and grants exact public domains for one
+  command only. See `docs/EXECUTION_HOSTS.md`.
   Send bounded live command tails only to the console through Redis.
   `OPENSANDBOX_MAX_SANDBOXES` bounds live sandboxes across workers through
   Redis slots that expire with each sandbox's native TTL; exhausted capacity
@@ -478,7 +490,9 @@ not trigger unrelated cleanup.
   Keep the runtime independent from `backend/app/`.
 - `docs/` stores project planning and product/engineering documentation.
 - Root `docker-compose.yml` holds the deployment topology; `deploy/` holds the unified application Dockerfile used by `app` and `migrate`, the standalone sandbox Dockerfile, the custom PostgreSQL Dockerfile, and Nginx examples. The combined `app` container drops all capabilities and retains default AppArmor/seccomp plus `no-new-privileges`; there is no Docker socket, execution runtime or sandbox volume in business containers. Its supervisor stops all process groups if any service exits and forwards shutdown signals; health checks cover both API and frontend. Keep `api`/`frontend` network aliases for published Next.js proxy rewrites and Nginx examples. The frontend child receives only its own runtime environment, without backend credentials.
-- Root `docker-compose.yml` explicitly selects ordinary Docker + dns+nft for default single-host deployment under the optional `sandbox` profile (`opensandbox` and three one-shot `*-image` pre-pull services); only the OpenSandbox control plane mounts the Docker socket, and business containers do not depend on `opensandbox` startup. `deploy/opensandbox/configure.py` remains the optional dedicated Kata generator and never automatically falls back from Kata. `deploy/dockerfiles/sandbox.Dockerfile` builds the execution image independently from the business image. Local development renders the same root Compose and applies private infrastructure settings in memory before passing JSON on stdin; preserve the previous local project/container names and `deploy/data` mounts.
+- Root `docker-compose.yml` selects ordinary Docker + dns+nft for default
+  single-host deployment. Only the required OpenSandbox control plane mounts
+  the Docker socket. `deploy/opensandbox/configure.py` remains the optional dedicated Kata generator and never automatically falls back from Kata. `deploy/dockerfiles/sandbox.Dockerfile` builds the execution image independently from the business image. Local development renders the same root Compose and applies private infrastructure settings in memory before passing JSON on stdin; preserve the previous local project/container names and `deploy/data` mounts.
   Production execution images use immutable digests. Agent runs freeze the
   non-secret image/network fingerprint so retries cannot silently switch it.
   `scripts/setup-hooks.sh` enables the repository Git hooks.
@@ -661,24 +675,29 @@ examples.
   workflows.unit, workflows.workflow_run_coverage, workflows.workflow_node_coverage,
   knowledge.knowledge, knowledge.unit, knowledge.graph_removal,
   knowledge.knowledge_domain_coverage,
-  knowledge.knowledge_api_coverage, tools.tools, tools.unit, tools.shell_unit, artifacts.conversations, identity.identity,
+  knowledge.knowledge_api_coverage, tools.tools, tools.unit, tools.shell_unit,
+  tools.integrations, tools.integration_providers, tools.cli, tools.feishu,
+  tools.dida, tools.tencent_meeting, artifacts.conversations, identity.identity,
   identity.enterprise_identity, identity.email, identity.smtp,
   platform.workspaces, platform.unit, platform.workspace_admin_coverage,
   platform.teams, platform.system_governance, platform.resource_folders,
   models.llm, models.unit, infra.infra_unit_coverage, infra.unit, infra.logger,
-  infra.mcp_transports, infra.architecture, execution.unit, execution.sessions, execution.probe_unit,
+  infra.mcp_transports, infra.architecture, execution.unit, execution.cli_cache,
+  execution.sessions, execution.probe_unit,
   agent_skills.unit, agent_skills.api, smoke.test_main). For migration changes,
   run Alembic against the target database or a temporary explicit test
   database. For Celery wiring changes, verify the expected tasks register on
   `celery_app`.
+  Run `tests.tools.integration_concurrency` only with an explicitly isolated,
+  migrated PostgreSQL database in `NEXAFLOW_TEST_DATABASE_URL`.
   Storage contracts run with `tests.infra.object_storage`; optional live S3
   uses explicit `NEXAFLOW_TEST_S3_*` settings. `tests.governance.tokens`
   uses SQLite by default, or explicitly isolated `NEXAFLOW_TEST_DATABASE_URL`
   for PostgreSQL concurrency. Migration and reconciliation scripts are read-only
   unless invoked with `--copy` / `--apply`; never target production in tests.
 - Compose changes: run root `docker compose config --quiet`, verify
-  `docker compose config --images`, and run the same checks with
-  `--profile sandbox`; render the local infrastructure configuration
+  `docker compose config --images`, and check for `opensandbox` in
+  `docker compose config --services`. Render the local infrastructure configuration
   returned by `scripts.dev.infrastructure_configuration` on Compose stdin too.
   Development tooling changes run
   `uv run --project backend python -m unittest scripts.dev_test scripts.compose_test scripts.release_test`

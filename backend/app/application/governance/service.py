@@ -10,6 +10,7 @@ from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.governance.network import get_network_policy, update_network_policy
 from app.domain.audit.services import record_audit_log
 from app.domain.platform.models import (
     WorkspaceGovernance as WorkspaceGovernanceOrm,  # noqa: F401
@@ -349,7 +350,9 @@ async def enforce_workspace_run_quota(
 __all__ = [
     "enforce_workspace_run_quota",
     "get_admin_health",
+    "get_network_policy",
     "get_workspace_governance",
     "get_workspace_inventory",
+    "update_network_policy",
     "update_workspace_governance",
 ]

@@ -3,9 +3,12 @@
 import asyncio
 import base64
 from copy import deepcopy
+from dataclasses import replace
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from tests import support
 from tests.agents.agents import agent_model_server, agents_url, model_payload
 from tests.projects.api import archive
 from tests.projects.runtime import claim, finish
@@ -20,14 +23,118 @@ from tests.support import (
 from app.application.agents.access import service as access
 from app.application.agents.runs import service
 from app.application.artifacts.service import create_generated_artifact
+from app.application.projects.dependencies import freeze_dependencies
 from app.application.projects.runtime import project_imports
+from app.application.tools.runtime.service import (
+    execute_tool_invocation,
+    queue_tool_invocation,
+)
+from app.domain.tools.runtime import tool_snapshot_from_payload
+from app.entities.defaults import new_id, utc_now
 from app.infra.db.repositories.agents import repository as runs
+from app.infra.db.repositories.projects import repository
+from app.infra.db.repositories.tools import repository as tools
 from app.infra.db.session import get_session_factory
+from app.ports.tools import ToolInvocationContext
 
 
 async def stored_run(run_id):
     async with get_session_factory()() as db:
         return await runs.get_agent_run_by_id(db, run_id)
+
+
+async def approved_install(run, package, digest, *, expected=None):
+    snapshot = next(
+        tool_snapshot_from_payload(item)
+        for item in run.tool_snapshots
+        if item["function_name"] == "install_dependencies"
+    )
+    context = ToolInvocationContext(
+        workspace_id=run.workspace_id,
+        origin="agent",
+        root_run_id=run.id,
+        run_id=run.id,
+        invocation_id=new_id(),
+        execution_user_id=run.execution_user_id,
+        access_source=run.access_source,
+        deadline_at=utc_now() + timedelta(seconds=30),
+        idempotency_key=new_id(),
+    )
+    async with get_session_factory()() as db:
+        install = await queue_tool_invocation(
+            db, snapshot, {"manager": "node", "packages": [package]}, context
+        )
+        await db.commit()
+    assert install.status == "awaiting_approval"
+    platform = AsyncMock()
+    platform.execute.return_value = {
+        "ok": True,
+        "exit_code": 0,
+        "environment_hash": digest,
+        "environment_lock": {"node": "private installer information"},
+    }
+
+    async def execute():
+        return await execute_tool_invocation(
+            install.id, support.settings(), new_id(), run_worker_task_id="worker"
+        )
+
+    with patch(
+        "app.application.agent_skills.dependencies.build_execution_platform",
+        return_value=platform,
+    ):
+        pending = await execute()
+        assert not pending.ok and pending.error_code == "approval_required"
+        platform.execute.assert_not_awaited()
+        async with get_session_factory()() as db:
+            assert await tools.resolve_tool_invocation_approval(
+                db,
+                run.workspace_id,
+                install.id,
+                run.consumer_id,
+                utc_now(),
+                context.deadline_at,
+                approve=True,
+            )
+            await db.commit()
+        result = await execute()
+        platform.execute.assert_awaited_once()
+        request = platform.execute.await_args.args[0]
+        assert request.get("expected_environment_hash") == expected
+        if expected and digest != expected:
+            assert not result.ok and "could not be reproduced" in result.error_message
+            platform.close_session.assert_awaited_once_with(run.workspace_id, run.id)
+        else:
+            assert result.ok, result
+            assert bool(result.data.get("restored")) == bool(expected)
+            platform.close_session.assert_not_awaited()
+
+
+async def verify_scope(run, locks):
+    async with get_session_factory()() as db:
+        state = await repository.get_run_state(db, run.id)
+        assert not state.dependency_locks
+        tree = await repository.get_project(db, state.project_id)
+        assert await freeze_dependencies(db, run, tree) == locks
+        for field in (
+            "consumer_id",
+            "execution_user_id",
+            "agent_id",
+            "workspace_id",
+            "conversation_id",
+            "parent_run_id",
+        ):
+            other = replace(run, **{field: new_id()})
+            assert await freeze_dependencies(db, other, tree) == {}
+        changed = deepcopy(run)
+        changed.application_snapshot["execution_profile"]["fingerprint"] = "different"
+        assert await freeze_dependencies(db, changed, tree) == {}
+        changed = deepcopy(run)
+        changed.application_snapshot["execution_profile"]["egress_domains"] = []
+        assert await freeze_dependencies(db, changed, tree) == {}
+        assert (
+            await freeze_dependencies(db, replace(run, tool_snapshots=[]), tree) == {}
+        )
 
 
 async def sources(run):
@@ -63,6 +170,13 @@ async def artifact(run, content=b"saved result"):
 
 def main():
     with (
+        patch.object(
+            support,
+            "settings",
+            return_value=replace(
+                settings(), opensandbox_egress_domains=("registry.npmjs.org",)
+            ),
+        ),
         test_client() as client,
         agent_model_server() as model_url,
         patch.object(access, "enqueue_prepared_agent_run", AsyncMock()),
@@ -220,7 +334,9 @@ def main():
         )
         assert run.application_snapshot["chat_project"] == frozen
         assert asyncio.run(sources(run))[f"{pid}/notes/a.txt"] == b"original source"
-        asyncio.run(claim(run.id))
+        run = asyncio.run(claim(run.id))
+        asyncio.run(approved_install(run, "demo@1.0.0", "a" * 64))
+        asyncio.run(approved_install(run, "second@2.0.0", "b" * 64))
         asyncio.run(finish(run.id))
         aid = asyncio.run(artifact(run))
         call("post", path + "/artifacts", expected=201, json={"artifact_id": aid})
@@ -257,7 +373,33 @@ def main():
             != run.application_snapshot["project"]["id"]
         )
         assert later_run.application_snapshot["project"]["files"] == []
-        asyncio.run(claim(later_run.id))
+        locks = {
+            "run:bash": [
+                {
+                    "manager": "node",
+                    "packages": ["demo@1.0.0"],
+                    "environment_hash": "a" * 64,
+                },
+                {
+                    "manager": "node",
+                    "packages": ["second@2.0.0"],
+                    "environment_hash": "b" * 64,
+                },
+            ]
+        }
+        assert later_run.application_snapshot["project"]["dependency_locks"] == locks
+        prompt = service.execution_messages(later_run)[0]["content"]
+        assert "demo@1.0.0" in prompt and "fresh user approval" in prompt
+        assert "a" * 64 not in prompt and "private installer information" not in prompt
+        asyncio.run(verify_scope(later_run, locks))
+        later_run = asyncio.run(claim(later_run.id))
+        asyncio.run(
+            approved_install(later_run, "demo@1.0.0", "c" * 64, expected="a" * 64)
+        )
+        asyncio.run(verify_scope(later_run, locks))
+        asyncio.run(
+            approved_install(later_run, "demo@1.0.0", "a" * 64, expected="a" * 64)
+        )
         asyncio.run(finish(later_run.id))
         call("delete", f"/conversations/{c2}", expected=204)
         assert len(call("get", path + "/files")["items"]) == 2
@@ -287,6 +429,10 @@ def main():
         regenerated = call("post", f"/runs/{run.id}/regenerate", json={})
         regenerated_run = asyncio.run(stored_run(regenerated["id"]))
         assert regenerated_run.application_snapshot["chat_project"] == frozen
+        # A partial restore in the sibling conversation kept both saved steps.
+        assert (
+            regenerated_run.application_snapshot["project"]["dependency_locks"] == locks
+        )
         assert (
             asyncio.run(sources(regenerated_run))[f"{pid}/notes/a.txt"]
             == b"original source"
@@ -303,9 +449,62 @@ def main():
         ordinary_run = asyncio.run(stored_run(ordinary["id"]))
         assert "chat_project" not in ordinary_run.application_snapshot
         assert ordinary_run.application_snapshot["project"]["files"] == []
-        asyncio.run(claim(ordinary_run.id))
+        assert "dependency_locks" not in ordinary_run.application_snapshot["project"]
+        ordinary_run = asyncio.run(claim(ordinary_run.id))
+        asyncio.run(approved_install(ordinary_run, "private@1.2.3", "f" * 64))
         asyncio.run(finish(ordinary_run.id))
+
+        def start(conversation_id):
+            run_id = call(
+                "post",
+                "/runs",
+                expected=201,
+                json={"goal": "Resume", "conversation_id": conversation_id},
+            )["id"]
+            return asyncio.run(claim(run_id))
+
+        resumed = start(c1)
+        assert resumed.application_snapshot["project"]["dependency_locks"][
+            "run:bash"
+        ] == [
+            {
+                "manager": "node",
+                "packages": ["private@1.2.3"],
+                "environment_hash": "f" * 64,
+            }
+        ]
+        asyncio.run(
+            approved_install(resumed, "private@1.2.3", "f" * 64, expected="f" * 64)
+        )
+        asyncio.run(finish(resumed.id))
         call("patch", f"/conversations/{c1}/project", json={"project_id": pid})
+        # Independent conversation guests can both install. Only the first
+        # update to a shared plan can replace this frozen project revision.
+        c3 = call("post", path + "/conversations", expected=201)["conversation_id"]
+        first, stale = start(c1), start(c3)
+        for sibling in (first, stale):
+            assert sibling.application_snapshot["project"]["dependency_locks"] == locks
+        asyncio.run(approved_install(first, "demo@1.0.0", "a" * 64, expected="a" * 64))
+        asyncio.run(
+            approved_install(first, "second@2.0.0", "b" * 64, expected="b" * 64)
+        )
+        asyncio.run(approved_install(first, "extra@3.0.0", "d" * 64))
+        asyncio.run(approved_install(stale, "other@4.0.0", "e" * 64))
+        asyncio.run(finish(first.id))
+        asyncio.run(finish(stale.id))
+        latest = start(c1)
+        assert latest.application_snapshot["project"]["dependency_locks"][
+            "run:bash"
+        ] == [
+            *locks["run:bash"],
+            {
+                "manager": "node",
+                "packages": ["extra@3.0.0"],
+                "environment_hash": "d" * 64,
+            },
+        ]
+        asyncio.run(finish(latest.id))
+        call("delete", f"/conversations/{c3}", expected=204)
         call(
             "patch",
             f"/conversations/{c1}/project",

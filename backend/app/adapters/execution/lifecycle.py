@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import time
 from datetime import UTC, datetime, timedelta
 
 from opensandbox import Sandbox, SandboxManager
@@ -40,10 +39,11 @@ async def _matches_checkpoint(platform, record, digest):
 async def reclaim_idle(platform):
     settings = platform.settings
     # A slow control plane must not monopolize the periodic cleanup pass.
-    deadline = time.monotonic() + CLEANUP_TIMEOUT_SECONDS
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + CLEANUP_TIMEOUT_SECONDS
     candidates = await platform.store.idle_candidates(settings.opensandbox_host_id)
     for record, version in candidates:
-        if time.monotonic() >= deadline:
+        if loop.time() >= deadline:
             break
         try:
             require_host(settings, record)
@@ -51,7 +51,7 @@ async def reclaim_idle(platform):
                 continue
             digest = None if record.environments else await platform.store.saved_digest(record)
             if digest:
-                async with asyncio.timeout_at(min(deadline, time.monotonic() + 8)):
+                async with asyncio.timeout_at(min(deadline, loop.time() + 8)):
                     matches = await _matches_checkpoint(platform, record, digest)
                 if matches:
                     if await platform.store.close_if_idle(record, version, digest):
@@ -59,7 +59,9 @@ async def reclaim_idle(platform):
                     continue
             # Scratch state or installed packages require the same guest. Keep
             # the capacity reservation and the original native TTL while paused.
-            if time.monotonic() < deadline and await platform.store.reserve_pause(record, version):
+            if loop.time() < deadline and await platform.store.reserve_pause(
+                record, version
+            ):
                 try:
                     async with asyncio.timeout_at(deadline):
                         await pause_or_resume(platform, record, pause=True)
@@ -248,7 +250,9 @@ async def destroy_sandbox(platform, sandbox: Sandbox | str, *, deadline=None) ->
     try:
         remaining = CLEANUP_TIMEOUT_SECONDS
         if deadline is not None:
-            remaining = min(remaining, max(0, deadline - time.monotonic()))
+            remaining = min(
+                remaining, max(0, deadline - asyncio.get_running_loop().time())
+            )
         await asyncio.wait_for(asyncio.shield(cleanup), remaining)
     except asyncio.CancelledError:
         cleanup.add_done_callback(_consume_cleanup)

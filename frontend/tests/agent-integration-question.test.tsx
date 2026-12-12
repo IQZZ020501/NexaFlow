@@ -1,0 +1,457 @@
+/* @jsxImportSource react */
+import * as React from "react"
+import { afterEach, beforeEach, expect, mock, test } from "bun:test"
+import {
+  AgentQuestions,
+  AnsweredQuestionStep,
+  useAgentQuestions,
+  type AnswerQuestion,
+} from "@/components/agents/agent-questions"
+import type { TFunction } from "@/i18n"
+import { questionSteps } from "@/lib/agent-questions"
+import type { AgentQuestion } from "@/lib/api/agents"
+import type { IntegrationProvider } from "@/lib/api/integrations"
+import { builtinToolDisplayName } from "@/lib/tool-display"
+import {
+  cleanup,
+  fireEvent,
+  jsonResponse,
+  makeSession,
+  mockUseSession,
+  render,
+  screen,
+  waitFor,
+  withFetch,
+} from "./helpers/dom"
+import { translate } from "./helpers/translations"
+
+const t: TFunction = (key, values) => translate("zh-Hans", key, values)
+const session = makeSession()
+mockUseSession(session)
+const originalOpen = window.open
+const realTimer = globalThis.setTimeout
+const base = "/api/v1/workspaces/ws-1/integrations"
+const calls: string[] = []
+const answers = mock<AnswerQuestion>(async () => {})
+const popup = {
+  closed: false,
+  opener: null,
+  location: { href: "about:blank" },
+  focus: mock(() => {}),
+  close: mock(() => {}),
+}
+
+function question(provider: IntegrationProvider): AgentQuestion {
+  return {
+    id: "q1",
+    turn: 2,
+    question: provider,
+    options: ["connect", "cancel"],
+    integration: provider,
+    answer: null,
+  }
+}
+
+function view(provider: IntegrationProvider, inConsole = true) {
+  return (
+    <AgentQuestions
+      run={{
+        id: "r1",
+        status: "awaiting_input",
+        requested_by_user_id: "u-1",
+        workspace_id: "ws-1",
+        questions: [question(provider)],
+      }}
+      t={t}
+      inConsole={inConsole}
+      onAnswer={answers}
+    />
+  )
+}
+
+function allow() {
+  fireEvent.click(screen.getByRole("button", { name: "允许并继续" }))
+}
+
+async function skip() {
+  await React.act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "跳过并继续" }))
+  })
+}
+
+beforeEach(() => {
+  session.selectedWorkspaceId = "ws-1"
+  session.me.user.id = "u-1"
+  popup.location.href = "about:blank"
+  popup.close.mockClear()
+  window.open = mock(() => popup as unknown as Window)
+  answers.mockClear()
+  calls.length = 0
+  globalThis.setTimeout = ((
+    fn: TimerHandler,
+    delay?: number,
+    ...args: unknown[]
+  ) =>
+    realTimer(
+      fn,
+      delay === 5000 && String(fn).includes("poll") ? 15 : delay,
+      ...args
+    )) as typeof setTimeout
+  withFetch((url) => {
+    calls.push(url)
+    return jsonResponse([], 403)
+  })
+})
+
+afterEach(() => {
+  cleanup()
+  window.open = originalOpen
+  globalThis.setTimeout = realTimer
+})
+
+test("only the requesting user in the current console workspace can see consent", async () => {
+  const page = render(view("dida", false))
+  expect(screen.queryByRole("button")).toBeNull()
+  session.selectedWorkspaceId = "ws-2"
+  page.rerender(view("dida"))
+  expect(screen.queryByRole("button")).toBeNull()
+  session.selectedWorkspaceId = "ws-1"
+  session.me.user.id = "u-2"
+  page.rerender(view("dida"))
+  expect(screen.queryByRole("button")).toBeNull()
+  session.me.user.id = "u-1"
+  page.rerender(view("dida"))
+  expect(screen.getByRole("heading").textContent).toBe(
+    "允许本次任务使用滴答清单吗？"
+  )
+  expect(screen.getByText(/工具调用仍遵循本次对话的审批设置/)).toBeTruthy()
+  expect(screen.queryByRole("radio")).toBeNull()
+  await skip()
+  expect(answers.mock.calls).toEqual([["r1", "q1", "cancel"]])
+  expect(calls).toEqual([])
+})
+
+test("free-form drafts and unknown decisions cannot grant integration access", () => {
+  function Harness() {
+    const [runs, setRuns] = React.useState([
+      { id: "r1", status: "awaiting_input", questions: [question("feishu")] },
+    ])
+    const { answerDraft, answerQuestion } = useAgentQuestions(
+      runs,
+      setRuns,
+      React.useRef(false),
+      React.useRef(null),
+      async (...args) => {
+        await answers(...args)
+        return { ...question("feishu"), answer: args[2] }
+      },
+      () => {}
+    )
+    return (
+      <button
+        onClick={() => {
+          answerDraft("connect")
+          answerDraft("cancel")
+          void answerQuestion("r1", "q1", "something else")
+        }}
+      >
+        submit
+      </button>
+    )
+  }
+  render(<Harness />)
+  fireEvent.click(screen.getByRole("button"))
+  expect(answers).not.toHaveBeenCalled()
+})
+
+test("an existing connection only needs one explicit confirmation", async () => {
+  withFetch((url) => {
+    calls.push(url)
+    return jsonResponse([
+      { provider: "feishu", configured: true, status: "connected" },
+    ])
+  })
+  render(view("feishu"))
+  expect(calls).toHaveLength(0)
+  allow()
+  allow()
+  await waitFor(() =>
+    expect(answers.mock.calls).toEqual([["r1", "q1", "connect"]])
+  )
+  expect(calls).toEqual([base])
+  expect(window.open).not.toHaveBeenCalled()
+})
+
+test("Dida opens a separate window and checks the callback result without passing codes into chat", async () => {
+  let installed = false
+  const authUrl = "https://dida365.com/oauth/authorize?state=private"
+  withFetch((url, init) => {
+    calls.push(url)
+    if (url === base + "/dida/callback") {
+      expect(init?.body).toBe(JSON.stringify({ state: "private" }))
+      return jsonResponse({
+        provider: "dida",
+        configured: true,
+        status: installed ? "connected" : "disconnected",
+      })
+    }
+    if (url === base)
+      return jsonResponse([
+        { provider: "feishu", configured: true, status: "connected" },
+        {
+          provider: "dida",
+          configured: true,
+          status: installed ? "connected" : "reauthorization_required",
+        },
+      ])
+    return jsonResponse({
+      mode: "redirect",
+      authorization_url: authUrl,
+      poll_seconds: 5,
+      state: "private",
+    })
+  })
+  render(view("dida"))
+  allow()
+  await screen.findByText("等待平台授权")
+  expect(popup.location.href).toBe(authUrl)
+  expect(screen.getByRole("link").getAttribute("rel")).toBe(
+    "noopener noreferrer"
+  )
+  expect(answers).not.toHaveBeenCalled()
+  installed = true
+  await waitFor(() =>
+    expect(answers.mock.calls).toEqual([["r1", "q1", "connect"]])
+  )
+  expect(calls[1]).toBe(base + "/dida/authorize")
+  expect(calls.slice(2).every((url) => url === base + "/dida/callback")).toBe(true)
+  expect(popup.close).toHaveBeenCalledTimes(1)
+  expect(screen.queryByRole("link")).toBeNull()
+})
+
+test("Feishu advances from application registration to login even with popups blocked", async () => {
+  window.open = mock(() => null)
+  const step = { mode: "device", state: "private", poll_seconds: 5 }
+  let confirmed = false
+  withFetch((url, init) => {
+    const entry = {
+      provider: "feishu",
+      configured: true,
+      status: "disconnected",
+    }
+    if (url === base) return jsonResponse([entry])
+    if (url.endsWith("/authorize"))
+      return jsonResponse({
+        ...step,
+        phase: "application",
+        authorization_url: "https://open.feishu.cn/page/cli",
+      })
+    calls.push(String(init?.body))
+    if (calls.length === 1)
+      return jsonResponse({
+        ...entry,
+        authorization: {
+          ...step,
+          phase: "login",
+          authorization_url: "https://accounts.feishu.cn/device",
+        },
+      })
+    return jsonResponse({
+      ...entry,
+      status: confirmed ? "connected" : "disconnected",
+    })
+  })
+  render(view("feishu"))
+  allow()
+  await screen.findByText(/请在飞书或 Lark 页面创建个人应用/)
+  await screen.findByText(/个人应用已创建/)
+  expect(screen.getByRole("link").getAttribute("href")).toBe(
+    "https://accounts.feishu.cn/device"
+  )
+  expect(answers).not.toHaveBeenCalled()
+  confirmed = true
+  await waitFor(() =>
+    expect(answers.mock.calls).toEqual([["r1", "q1", "connect"]])
+  )
+  expect(
+    calls.every((body) => body === JSON.stringify({ state: "private" }))
+  ).toBe(true)
+})
+
+test("skipping while a device callback is in flight never uninstalls or grants access", async () => {
+  let finish!: (value: Response) => void
+  const provider = "tencent_meeting"
+  withFetch((url, init) => {
+    calls.push((init?.method ?? "GET") + " " + url)
+    if (url === base)
+      return jsonResponse([
+        { provider, configured: true, status: "disconnected" },
+      ])
+    if (url.endsWith("/authorize"))
+      return jsonResponse({
+        mode: "device",
+        state: "mine",
+        poll_seconds: 5,
+        authorization_url: "https://meeting.tencent.com/authorize",
+      })
+    if (url.endsWith("/callback"))
+      return new Promise((resolve) => {
+        finish = resolve
+      })
+    calls.push(String(init?.body))
+    return new Response(null, { status: 204 })
+  })
+  render(view(provider))
+  allow()
+  await waitFor(() => expect(finish).toBeFunction())
+  await skip()
+  finish(jsonResponse({ provider, status: "connected" }))
+  await new Promise((resolve) => realTimer(resolve, 30))
+  expect(answers.mock.calls).toEqual([["r1", "q1", "cancel"]])
+  expect(calls.slice(-2)).toEqual([
+    "POST " + base + "/tencent_meeting/cancel",
+    '{"state":"mine"}',
+  ])
+  expect(popup.close).toHaveBeenCalledTimes(1)
+})
+
+test("skipping a cold install cancels the late state without opening a provider page", async () => {
+  let finish!: (response: Response) => void
+  withFetch((url, init) => {
+    if (url === base)
+      return jsonResponse([
+        { provider: "dida", configured: true, status: "disconnected" },
+      ])
+    if (url.endsWith("/authorize"))
+      return new Promise((resolve) => {
+        finish = resolve
+      })
+    calls.push(url, String(init?.body))
+    return new Response(null, { status: 204 })
+  })
+  render(view("dida"))
+  allow()
+  await waitFor(() => expect(finish).toBeFunction())
+  await skip()
+  finish(
+    jsonResponse({
+      mode: "redirect",
+      authorization_url: "https://dida365.com/oauth/authorize",
+      state: "late",
+      poll_seconds: 5,
+    })
+  )
+  await waitFor(() =>
+    expect(calls).toEqual([base + "/dida/cancel", '{"state":"late"}'])
+  )
+  expect(answers.mock.calls).toEqual([["r1", "q1", "cancel"]])
+  expect(popup.location.href).toBe("about:blank")
+})
+
+test("a changed state or unexpected origin cannot advance Feishu authorization", async () => {
+  const step = {
+    mode: "device",
+    authorization_url: "https://open.feishu.cn/page/cli",
+    state: "mine",
+    poll_seconds: 5,
+  }
+  let next = { ...step, state: "other" }
+  withFetch((url) => {
+    const entry = {
+      provider: "feishu",
+      configured: true,
+      status: "disconnected",
+    }
+    if (url === base) return jsonResponse([entry])
+    if (url.endsWith("/authorize")) return jsonResponse(step)
+    return jsonResponse({ ...entry, authorization: next })
+  })
+  render(view("feishu"))
+  for (const invalid of [
+    { ...step, state: "other" },
+    { ...step, authorization_url: "https://unknown.example/authorize" },
+  ]) {
+    next = invalid
+    allow()
+    await screen.findByRole("alert")
+    expect(screen.queryByRole("link")).toBeNull()
+    expect(popup.location.href).toBe(step.authorization_url)
+    expect(answers).not.toHaveBeenCalled()
+  }
+})
+
+test("switching workspaces while checking a connection cannot resume the old task", async () => {
+  let finish!: (value: Response) => void
+  withFetch(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      })
+  )
+  const page = render(view("feishu"))
+  allow()
+  session.selectedWorkspaceId = "ws-2"
+  page.rerender(view("feishu"))
+  finish(
+    jsonResponse([
+      { provider: "feishu", configured: true, status: "connected" },
+    ])
+  )
+  await new Promise((resolve) => realTimer(resolve, 20))
+  expect(answers).not.toHaveBeenCalled()
+  expect(window.open).not.toHaveBeenCalled()
+})
+
+test("unsafe authorization URLs and unavailable installations allow retry or skip", async () => {
+  let configured = false
+  withFetch((url) =>
+    url === base
+      ? jsonResponse([{ provider: "dida", configured, status: "disconnected" }])
+      : jsonResponse({
+          mode: "redirect",
+          authorization_url: "javascript:void(0)",
+        })
+  )
+  render(view("dida"))
+  allow()
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "OpenSandbox"
+  )
+  configured = true
+  allow()
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "平台返回的授权信息无效"
+  )
+  expect(screen.queryByRole("link")).toBeNull()
+  expect(answers).not.toHaveBeenCalled()
+  await skip()
+  expect(answers.mock.calls).toEqual([["r1", "q1", "cancel"]])
+})
+
+test("one localized history entry replaces each connection event without hiding ordinary questions", () => {
+  const decision = { ...question("tencent_meeting"), answer: "connect" }
+  const normal = {
+    ...question("dida"),
+    id: "q2",
+    integration: null,
+    answer: "a",
+  }
+  const calls = ["connect_integration", "ask_user"].map((tool_name) => ({
+    type: "tool",
+    turn: 2,
+    status: "succeeded",
+    tool_name,
+  }))
+  expect(questionSteps(calls, calls, [normal, decision])).toEqual([
+    decision,
+    normal,
+  ])
+  expect(builtinToolDisplayName("connect_integration", t)).toBe("连接集成")
+  const page = render(<AnsweredQuestionStep question={decision} t={t} />)
+  fireEvent.click(screen.getByRole("button", { name: "已允许使用腾讯会议" }))
+  expect(screen.getByText("允许本次任务使用腾讯会议吗？")).toBeTruthy()
+  page.rerender(
+    <AnsweredQuestionStep question={{ ...decision, answer: "cancel" }} t={t} />
+  )
+  expect(screen.getByRole("button", { name: "已跳过腾讯会议" })).toBeTruthy()
+})

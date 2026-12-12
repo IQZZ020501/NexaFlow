@@ -33,6 +33,9 @@ class AgentProject(Base):
     created_by_user_id: Mapped[str] = mapped_column(String(36), nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    dependency_locks: Mapped[dict] = mapped_column(
+        JSON, nullable=False, default=dict, server_default="{}"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )

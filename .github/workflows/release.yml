@@ -128,8 +128,7 @@ jobs:
             --sandbox-digest "$SANDBOX_DIGEST" --output-dir "$RUNNER_TEMP/nexaflow-release"
           docker compose -f "$RUNNER_TEMP/nexaflow-release/docker-compose.yml" config --quiet
           docker compose -f "$RUNNER_TEMP/nexaflow-release/docker-compose.yml" config --images
-          docker compose -f "$RUNNER_TEMP/nexaflow-release/docker-compose.yml" --profile sandbox config --quiet
-          docker compose -f "$RUNNER_TEMP/nexaflow-release/docker-compose.yml" --profile sandbox config --images
+          docker compose -f "$RUNNER_TEMP/nexaflow-release/docker-compose.yml" config --services | grep -x opensandbox
           cd "$RUNNER_TEMP/nexaflow-release"
           sha256sum --check SHA256SUMS
 

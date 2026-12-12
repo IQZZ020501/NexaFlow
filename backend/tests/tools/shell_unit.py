@@ -194,6 +194,13 @@ async def check():
         assert granted.ok
         assert platform.execute.call_args.args[0]["network_domains"] == ["example.org"]
         assert platform.execute.call_args.args[0]["approved_network_command"] is True
+        assert "automatic_network_approval" not in platform.execute.call_args.args[0]
+        automatic = replace(context, approval_required=False)
+        assert not (await BuiltinToolAdapter(online).invoke(network_tool, request, automatic)).ok
+        run.application_snapshot["approval_mode"] = "full_access"
+        assert (await BuiltinToolAdapter(online).invoke(network_tool, request, automatic)).ok
+        assert platform.execute.call_args.args[0]["automatic_network_approval"] is True
+        del run.application_snapshot["approval_mode"]
         await shell.execute_shell(config, {"command": "true"}, context)
         assert "network_domains" not in platform.execute.call_args.args[0]
         assert create.call_args.kwargs["idempotency_key"] == key

@@ -6,6 +6,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from app.application.agents.tools.integrations import can_connect
 from app.application.tools.runtime.service import (
     ToolInvocationBusy,
     ToolInvocationConflict,
@@ -216,6 +217,19 @@ class UnifiedAgentToolRuntime:
             raise AgentToolUncertain(
                 invocation_id,
                 result.error_message or result.summary or "Tool outcome is uncertain.",
+            )
+        if (
+            snapshot.kind == "integration"
+            and result.error_code == "integration_unavailable"
+            and can_connect(self.run)
+        ):
+            return AgentToolResult(
+                content=(
+                    f"{mapped.content} Call connect_integration alone for "
+                    f"{snapshot.execution_spec['provider']} to request authorization."
+                ),
+                summary=mapped.summary,
+                is_error=True,
             )
         if result.error_code == "approval_required":
             if self.run.depth == 1:

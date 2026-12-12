@@ -156,6 +156,83 @@ test("places a stable integration link to the right of MCP without authorizing a
   expect(requests.every((request) => request.method === "GET")).toBe(true)
 })
 
+test("missing OpenSandbox blocks CLI installation and updates but allows uninstall", async () => {
+  for (const entry of installations) entry.configured = false
+  installations[1]!.status = "connected"
+  installations[2]!.status = "reauthorization_required"
+  catalog()
+  const dida = within(await card())
+  const feishu = within(await card("飞书"))
+  const meeting = within(await card("腾讯会议"))
+  expect(
+    screen.getByText("安装、更新和运行集成需要 OpenSandbox，请联系管理员启用。")
+  ).toBeTruthy()
+  for (const button of [
+    dida.getByRole("button", { name: "安装" }),
+    feishu.getByRole("button", { name: "更新工具" }),
+    meeting.getByRole("button", { name: "重新认证" }),
+  ]) {
+    expect(button.hasAttribute("disabled")).toBe(true)
+    fireEvent.click(button)
+  }
+  expect(requests.every((request) => request.method === "GET")).toBe(true)
+  expect(
+    meeting.getByRole("button", { name: "卸载" }).hasAttribute("disabled")
+  ).toBe(false)
+  fireEvent.click(feishu.getByRole("button", { name: "卸载" }))
+  fireEvent.click(
+    within(await screen.findByRole("dialog")).getByRole("button", {
+      name: "卸载",
+    })
+  )
+  await waitFor(() => expect(feishu.getByText("未安装")).toBeTruthy())
+  expect(
+    feishu.getByRole("button", { name: "安装" }).hasAttribute("disabled")
+  ).toBe(true)
+})
+
+test("CLI installation progress appears before OAuth and clears on failure", async () => {
+  let finish!: (response: Response) => void
+  const fetch = globalThis.fetch
+  globalThis.fetch = ((input, init) =>
+    String(input).endsWith("/authorize")
+      ? new Promise<Response>((resolve) => {
+          finish = resolve
+        })
+      : fetch(input, init)) as typeof fetch
+  const popup = {
+    document: document.implementation.createHTMLDocument(),
+    close: mock(() => {}),
+  }
+  window.open = mock(() => popup as unknown as Window)
+  catalog()
+  const feishu = within(await card("飞书"))
+  fireEvent.click(feishu.getByRole("button", { name: "安装" }))
+  const message = "正在安装并验证 CLI…"
+  expect(feishu.getByRole("status").textContent).toBe(message)
+  expect(popup.document.body.textContent).toBe(message)
+  expect(screen.queryByRole("dialog")).toBeNull()
+  finish(
+    jsonResponse(
+      {
+        detail:
+          "Integration CLI installation failed. Check the sandbox image and network configuration.",
+      },
+      502
+    )
+  )
+  await waitFor(() =>
+    expect(notifications).toEqual([
+      ["error", "集成 CLI 安装失败，请检查沙箱镜像和网络配置。"],
+    ])
+  )
+  expect(popup.close).toHaveBeenCalledTimes(1)
+  expect(feishu.queryByRole("status")).toBeNull()
+  expect(
+    feishu.getByRole("button", { name: "安装" }).hasAttribute("disabled")
+  ).toBe(false)
+})
+
 test("installation starts platform authorization and stays uninstalled until a verified callback", async () => {
   catalog()
   fireEvent.click(within(await card()).getByRole("button", { name: "安装" }))
@@ -246,7 +323,6 @@ test("failed uninstall keeps the existing installation visible", async () => {
 })
 
 test("Dida installs without application credentials for both members and administrators", async () => {
-  installations[0] = { ...installations[0]!, configured: false }
   for (const canConfigure of [false, true]) {
     const view = catalog()
     const dida = within(await card())
@@ -270,7 +346,6 @@ test("Dida installs without application credentials for both members and adminis
 })
 
 test("Feishu opens the official personal-app flow without application configuration", async () => {
-  installations[1] = { ...installations[1]!, configured: false }
   const fetch = globalThis.fetch
   globalThis.fetch = (async (input, init) =>
     String(input).endsWith("/feishu/authorize")
@@ -526,13 +601,19 @@ test("device authorization is pending until the provider confirms it, and can be
   )
   const dialog = await screen.findByRole("dialog", { name: "安装 腾讯会议" })
   expect(within(dialog).getByText("等待平台授权")).toBeTruthy()
+  expect(screen.queryByText("正在安装并验证 CLI…")).toBeNull()
   expect(
     within(dialog).getByRole("link", { name: "前往授权" }).getAttribute("rel")
   ).toBe("noopener noreferrer")
   fireEvent.click(within(dialog).getByRole("button", { name: "取消" }))
   await waitFor(() =>
-    expect(requests.some((request) => request.method === "DELETE")).toBe(true)
+    expect(requests.at(-1)).toEqual({
+      url: `/api/v1/workspaces/${workspace}/integrations/tencent_meeting/cancel`,
+      method: "POST",
+      body: { state: `${workspace}.tencent_meeting.${"s".repeat(43)}` },
+    })
   )
+  expect(requests.some((request) => request.method === "DELETE")).toBe(false)
   expect(within(await card("腾讯会议")).getByText("未安装")).toBeTruthy()
   expect(requests.some((request) => request.url.endsWith("/callback"))).toBe(
     false

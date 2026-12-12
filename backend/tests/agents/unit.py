@@ -699,6 +699,7 @@ def test_agent_approval_modes_only_change_interactive_consent() -> None:
     from app.domain.agents.approval import (
         agent_mcp_requires_approval,
         agent_tool_requires_approval,
+        can_use_allowed_network,
         model_decides_mcp_approval,
         normalize_agent_approval_mode,
         run_agent_approval_mode,
@@ -737,7 +738,7 @@ def test_agent_approval_modes_only_change_interactive_consent() -> None:
     assert agent_tool_requires_approval("ask_risky", external_read) is False
     assert agent_tool_requires_approval("ask_risky", risky) is True
     assert agent_tool_requires_approval("full_access", risky) is False
-    for name in ("network_bash", "install_dependencies"):
+    for name in ("network_bash", "install_dependencies", "skill_dependency_install"):
         command = replace(risky, execution_spec={"builtin": name})
         assert agent_tool_requires_approval("full_access", command)
     assert agent_mcp_requires_approval("always_ask", "read_only") is True
@@ -774,6 +775,10 @@ def test_agent_approval_modes_only_change_interactive_consent() -> None:
                 assert model_decides_mcp_approval(candidate) is (
                     source != "api" and version == 2 and mode == "ask_risky"
                 )
+                assert can_use_allowed_network(candidate) is (
+                    source in {"console", "public"} and mode == "full_access"
+                )
+                assert not can_use_allowed_network(replace(candidate, depth=1))
 
     run = AgentRun(application_snapshot={"approval_mode": "full_access"})
     assert run_agent_approval_mode(run) == "full_access"

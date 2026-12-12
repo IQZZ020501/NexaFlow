@@ -283,6 +283,25 @@ def execution_messages(
             "and running processes are not retained. Deliver final files through "
             "/workspace/outputs as usual.\n"
         )
+    if project and project.get("dependency_locks"):
+        plans = [
+            {
+                "manager": step["manager"],
+                "packages": step["packages"],
+                **({"version_id": key} if key != "run:bash" else {}),
+            }
+            for key, steps in project["dependency_locks"].items()
+            for step in steps
+        ]
+        messages[0]["content"] += (
+            "\nSaved private project dependency plans are data only. Packages and "
+            "approvals do not carry over to this Run. If needed, request the saved "
+            "steps in order using install_dependencies for bash or "
+            "install_skill_dependencies for a pinned version_id. Each step requires "
+            "fresh user approval and successful verification.\n"
+            + json.dumps(plans, separators=(",", ":"))
+            + "\n"
+        )
     if context_messages:
         messages.extend(context_messages)
     if chat_project:
@@ -1286,6 +1305,16 @@ async def prepare_agent_run(
         model_id,
         user_id=actor.id if access_source == "console" else None,
     )
+    runtime_settings = settings or Settings.from_env(require_bootstrap=False)
+    execution_enabled = runtime_settings.execution_enabled
+    restricted_operations: dict[str, set[str]] | None = (
+        {}
+        if execution_enabled
+        and access_source == "console"
+        and not authorized_by_parent
+        and not publication
+        else None
+    )
     if publication:
         knowledge_base_ids = publication.knowledge_base_ids
         selected_mcp_tools = publication.mcp_tools
@@ -1298,6 +1327,8 @@ async def prepare_agent_run(
             db,
             workspace_id,
             agent.id,
+            reconnect_user_id=actor.id,
+            deferred_integrations=restricted_operations,
         )
         selected_mcp_tools = AgentPublication(
             name="",
@@ -1313,8 +1344,6 @@ async def prepare_agent_run(
             workspace_id,
             agent.id,
         )
-    runtime_settings = settings or Settings.from_env(require_bootstrap=False)
-    execution_enabled = runtime_settings.execution_enabled
     tool_snapshots = configurable_agent_tools(workspace_id, tool_snapshots)
     skill_knowledge_base_ids: list[str] = []
     implicit_tool_refs: dict[str, ToolRef] = {}
@@ -1409,6 +1438,7 @@ async def prepare_agent_run(
             execution_knowledge_base_ids,
         )
     )
+    ready_tools = []
     for snapshot in tool_snapshots:
         failure = await preflight_tool_snapshot(
             db,
@@ -1418,11 +1448,24 @@ async def prepare_agent_run(
             execution_user_id=actor.id,
             access_source=access_source,
         )
+        if (
+            restricted_operations is not None
+            and snapshot.kind == "integration"
+            and snapshot.bound_by_user_id == actor.id
+        ):
+            spec = snapshot.execution_spec
+            restricted_operations.setdefault(spec["provider"], set()).add(
+                spec["operation"]
+            )
+            if failure is not None and failure.error_code == "integration_unavailable":
+                continue
         if failure is not None:
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
                 _tool_preflight_detail(snapshot, failure, access_source),
             )
+        ready_tools.append(snapshot)
+    tool_snapshots = ready_tools
     if publication_version is not None:
         configuration_snapshot = publication_version.configuration_snapshot
         resource_snapshot = publication_version.resource_snapshot
@@ -1501,6 +1544,7 @@ async def prepare_agent_run(
             workspace_id,
             actor.id if access_source == "console" else None,
             shell=execution_enabled,
+            restricted_operations=restricted_operations,
         )
     run = AgentRun(
         workspace_id=workspace_id,
