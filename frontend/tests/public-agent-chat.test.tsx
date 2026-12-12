@@ -1668,6 +1668,39 @@ describe("PublicWorkflowChat", () => {
 
 describe("PublicAgentChat", () => {
   test.each([
+    ["worker", "等待执行"],
+    ["model_capacity", "等待模型调用名额"],
+  ] as const)(
+    "shows one %s wait across process toggles",
+    async (reason, label) => {
+      fetchHandler = agentFetchHandler({
+        history: {
+          items: [run({ status: "queued", result: "", waiting: { reason } })],
+        },
+        streamResponses: [() => new Response(new ReadableStream())],
+      })
+      renderPage(
+        <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+      )
+      const heading = await screen.findByText("执行过程")
+      const process = heading.closest("details")!
+      expect(screen.getAllByText(/等待执行|等待模型调用名额/)).toHaveLength(1)
+      const status = within(process).getByRole("status")
+      expect(status.textContent).toBe(label)
+      expect(status.querySelector(".animate-spin")).toBeTruthy()
+
+      fireEvent.click(heading)
+      await waitFor(() =>
+        expect(screen.getByText(label).closest("details")).toBeNull()
+      )
+      fireEvent.click(heading)
+      await waitFor(() =>
+        expect(screen.getByText(label).closest("details")).toBe(process)
+      )
+    }
+  )
+
+  test.each([
     ["running", "正在压缩历史对话"],
     ["succeeded", "历史对话已压缩"],
     ["failed", "历史对话压缩未完成"],

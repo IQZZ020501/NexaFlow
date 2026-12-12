@@ -1,7 +1,7 @@
 from collections.abc import AsyncIterable
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Response, status
+from fastapi import APIRouter, Query, Request, Response, status
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from app.api.deps import (
@@ -87,6 +87,7 @@ async def read_unread_message_count(
 
 @message_router.get("/stream", response_class=EventSourceResponse)
 async def stream_current_messages(
+    request: Request,
     user: CurrentUserDep,
     db: DbSessionDep,
     settings: AppSettingsDep,
@@ -107,6 +108,7 @@ async def stream_current_messages(
         global_after=global_after,
         workspace_after=workspace_after,
         notification_after=notification_after,
+        stop_event=getattr(request.state, "reload_event", None),
     ):
         if update.kind == "keep-alive":
             yield ServerSentEvent(comment="keep-alive")

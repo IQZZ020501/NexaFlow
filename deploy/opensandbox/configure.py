@@ -15,6 +15,10 @@ def server_config(state_dir: Path, api_key: str, *, development: bool) -> str:
     if not api_key.strip():
         raise ValueError("OPENSANDBOX_API_KEY is required.")
     quoted = json.dumps
+    # Keep local Docker publishes outside the usual OS ephemeral port ranges.
+    development_ports = (
+        "port_range_min = 20000\nport_range_max = 29999\n" if development else ""
+    )
     secure_runtime = (
         ""
         if development
@@ -43,7 +47,7 @@ allowed_host_paths = []
 
 [docker]
 network_mode = "bridge"
-pids_limit = 96
+{development_ports}pids_limit = 96
 no_new_privileges = true
 drop_capabilities = ["AUDIT_WRITE", "MKNOD", "NET_ADMIN", "NET_RAW", "SYS_ADMIN", "SYS_MODULE", "SYS_PTRACE", "SYS_TIME", "SYS_TTY_CONFIG"]
 sandbox_env = {{}}

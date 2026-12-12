@@ -33,6 +33,7 @@ async def stream_unified_message_updates(
     workspace_after: str | None,
     notification_after: str | None = None,
     max_lifetime_seconds: float = MESSAGE_STREAM_LIFETIME_SECONDS,
+    stop_event: asyncio.Event | None = None,
 ) -> AsyncIterator[UnifiedMessageStreamUpdate]:
     announcement_reader = build_announcement_live_stream_reader(
         settings,
@@ -48,6 +49,7 @@ async def stream_unified_message_updates(
     deadline = asyncio.get_running_loop().time() + max_lifetime_seconds
     ann_task: asyncio.Task[list] | None = None
     notif_task: asyncio.Task[list] | None = None
+    stop_task = asyncio.create_task(stop_event.wait()) if stop_event is not None else None
     try:
         while True:
             remaining = deadline - asyncio.get_running_loop().time()
@@ -66,19 +68,23 @@ async def stream_unified_message_updates(
                         after=current_notification_after,
                     )
                 )
-            pending = {task for task in (ann_task, notif_task) if task is not None}
+            pending: set[asyncio.Task] = {
+                task for task in (ann_task, notif_task) if task is not None
+            }
             if not pending:
                 yield UnifiedMessageStreamUpdate(
                     kind="unavailable",
                     data={"type": "unavailable"},
                 )
                 return
+            if stop_task is not None:
+                pending.add(stop_task)
             done, _ = await asyncio.wait(
                 pending,
                 timeout=remaining,
                 return_when=asyncio.FIRST_COMPLETED,
             )
-            if not done:
+            if not done or stop_task in done:
                 return
             emitted = False
             if ann_task is not None and ann_task in done:
@@ -115,12 +121,12 @@ async def stream_unified_message_updates(
             if not emitted:
                 yield UnifiedMessageStreamUpdate(kind="keep-alive")
     finally:
-        for task in (ann_task, notif_task):
-            if task is not None and not task.done():
+        tasks: list[asyncio.Task] = [
+            task for task in (ann_task, notif_task, stop_task) if task is not None
+        ]
+        for task in tasks:
+            if not task.done():
                 task.cancel()
-        await asyncio.gather(
-            *(task for task in (ann_task, notif_task) if task is not None),
-            return_exceptions=True,
-        )
+        await asyncio.gather(*tasks, return_exceptions=True)
         await announcement_reader.close()
         await notification_reader.close()

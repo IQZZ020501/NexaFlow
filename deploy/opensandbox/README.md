@@ -91,10 +91,11 @@ default, including when an older `.env` has a blank URL. An existing external
 `OPENSANDBOX_URL` or `OPENSANDBOX_HOSTS` takes precedence. `make dev-sandbox`
 remains an alias. Reserve `scripts/dev.py --no-sandbox` for isolated tests.
 Use the manual commands above for a dedicated execution host or diagnostics.
-Existing generated development configurations still using the old default
-`execd:v1.0.22` are upgraded on the next `make dev`; operator-managed configurations
-and custom image choices are preserved. Restart a reused control plane to load
-the updated configuration.
+Generated development configurations use Docker host ports 20000–29999 to
+reduce collisions with ephemeral client ports. The next `make dev` adds this
+range to older generated defaults and upgrades the old `execd:v1.0.22` image.
+It preserves operator-managed configurations, explicit port bounds and custom
+images. Restart a reused control plane to load the updated configuration.
 
 ## NexaFlow configuration
 

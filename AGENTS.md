@@ -703,7 +703,9 @@ examples.
   `uv run --project backend python -m unittest scripts.dev_test scripts.compose_test scripts.release_test`
   from root. The deployment tests validate the split-container Compose
   topology, credential isolation, worker roles, timezone, and OpenSandbox
-  config consistency.
+  config consistency. For backend development reload changes, also run
+  `uv run python -m tests.smoke.test_main` from `backend/` with test Redis
+  available to check that idle message streams finish during shutdown.
   Build an image only when its build inputs or wiring changed. When the unified
   application image or sandbox wiring changes, also run the `sandbox-runtime`
   direct container checks and `tests.execution.opensandbox_smoke` against an

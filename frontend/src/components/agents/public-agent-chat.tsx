@@ -7,8 +7,7 @@ import {
 } from "./agent-questions"
 
 import * as React from "react"
-import { RunWaitingNotice } from "./run-waiting-notice"
-import { mergeRunWaiting } from "@/lib/run-waiting"
+import { mergeRunWaiting, runWaitingLabel } from "@/lib/run-waiting"
 import { createUuid } from "@/lib/uuid"
 import { useAutoFollowScroll } from "@/lib/use-auto-follow-scroll"
 import { PublicChatHistory as ConversationHistory } from "@/components/agents/public-chat-history"
@@ -510,15 +509,35 @@ function PublicExecutionProcess({
     return <CircleCheckIcon className="size-3.5 shrink-0" />
   }
 
+  const empty = steps.length === 0 && !hasToolCalls
   if (
-    steps.length === 0 &&
-    !hasToolCalls &&
+    empty &&
     (completed ||
       runCancelled ||
       run.status === "succeeded" ||
       run.status === "failed")
   )
     return null
+
+  const waitLabel =
+    !completed && run.waiting
+      ? runWaitingLabel(run.waiting, t)
+      : empty && run.status === "queued"
+        ? t("等待执行")
+        : null
+  const statusRow =
+    empty || waitLabel ? (
+      <div
+        role="status"
+        className="flex items-center gap-2 py-1 text-xs text-muted-foreground"
+      >
+        {run.status !== "awaiting_input" && (
+          <LoaderCircleIcon className="size-4 animate-spin" />
+        )}
+        {waitLabel ??
+          t(run.status === "awaiting_input" ? "等待回答" : "正在生成回答")}
+      </div>
+    ) : null
 
   return (
     <>
@@ -532,50 +551,38 @@ function PublicExecutionProcess({
           <span className="flex-1">{t("执行过程")}</span>
         </summary>
         <div className="mt-2 space-y-0.5">
-          {steps.length === 0 && !hasToolCalls ? (
-            <div className="flex items-center gap-2 py-1 text-xs text-muted-foreground">
-              {run.status !== "awaiting_input" && (
-                <LoaderCircleIcon className="size-4 animate-spin" />
-              )}
-              {t(
-                run.status === "awaiting_input"
-                  ? "等待回答"
-                  : run.status === "queued"
-                    ? "等待执行"
-                    : "正在生成回答"
-              )}
-            </div>
-          ) : (
-            steps.map((event) => {
-              if ("question" in event)
-                return (
-                  <AnsweredQuestionStep key={event.id} question={event} t={t} />
-                )
-              const eventDetail = detail(event)
-              return event.type === "knowledge" || event.type === "tool" ? (
-                <PublicToolEventRow
-                  key={event.id}
-                  event={event}
-                  title={title(event)}
-                  detail={eventDetail}
-                  statusIcon={statusIcon(event)}
-                />
-              ) : (
-                <AgentReasoningStep
-                  key={event.id}
-                  title={title(event)}
-                  status={effectiveStatus(event)}
-                  reasoning={event.reasoning}
-                />
+          {steps.map((event) => {
+            if ("question" in event)
+              return (
+                <AnsweredQuestionStep key={event.id} question={event} t={t} />
               )
-            })
-          )}
+            const eventDetail = detail(event)
+            return event.type === "knowledge" || event.type === "tool" ? (
+              <PublicToolEventRow
+                key={event.id}
+                event={event}
+                title={title(event)}
+                detail={eventDetail}
+                statusIcon={statusIcon(event)}
+              />
+            ) : (
+              <AgentReasoningStep
+                key={event.id}
+                title={title(event)}
+                status={effectiveStatus(event)}
+                reasoning={event.reasoning}
+              />
+            )
+          })}
           {isOpen ? children : null}
+          {isOpen ? statusRow : null}
         </div>
       </details>
-      <RunWaitingNotice waiting={run.waiting} />
-      {!isOpen && hasToolCalls ? (
-        <div className="mb-3 space-y-1.5">{children}</div>
+      {!isOpen && (hasToolCalls || waitLabel) ? (
+        <div className="mb-3 space-y-1.5">
+          {children}
+          {statusRow}
+        </div>
       ) : null}
     </>
   )

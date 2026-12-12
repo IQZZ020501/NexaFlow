@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import tests.support  # noqa: F401
+from opensandbox.exceptions import SandboxApiException, SandboxError
 from redis.exceptions import RedisError
 from tests.support import settings
 
@@ -853,6 +854,85 @@ async def assert_failed_cleanup_keeps_capacity():
             raise AssertionError("Unenforced guest accepted")
     guest.destroy.assert_awaited_once()
     platform.capacity.release.assert_not_awaited()
+
+
+@patch.object(adapter.OpenSandboxExecution, "_require_enforcement", new=AsyncMock())
+@patch.object(
+    adapter.OpenSandboxExecution, "_fetch_policy", new=AsyncMock(return_value=policy_state())
+)
+async def assert_sidecar_start_retry_before_dispatch():
+    def failure(
+        message="Egress sidecar container failed to start.",
+        *,
+        status=500,
+        code="DOCKER::SANDBOX_START_FAILED",
+    ):
+        return SandboxApiException(
+            status_code=status,
+            error=SandboxError(code, message),
+        )
+
+    for persistent in (False, True):
+        scope = ExecutionScope("sidecar", "call", "sidecar-run")
+        platform = adapter.OpenSandboxExecution(runtime_settings())
+        platform.capacity.acquire = AsyncMock(return_value="one-slot")
+        platform.capacity.release = AsyncMock()
+        guest = sandbox()
+        token = execution_scope.set(scope)
+        try:
+            with patch.object(
+                adapter.Sandbox, "create", AsyncMock(side_effect=[failure(), guest])
+            ) as create:
+                assert await platform.execute(
+                    {"execution_session": "agent_run"} if persistent else {},
+                    timeout_seconds=5,
+                    max_output_bytes=1000,
+                ) == {"ok": True}
+                first, second = create.await_args_list
+                assert second.kwargs["metadata"] == first.kwargs["metadata"]
+                assert second.kwargs["network_policy"] == first.kwargs["network_policy"]
+                assert timedelta(seconds=60) <= second.kwargs["timeout"]
+                assert second.kwargs["timeout"] <= first.kwargs["timeout"]
+                platform.capacity.acquire.assert_awaited_once()
+                guest.commands.run.assert_awaited_once()
+                if persistent:
+                    platform.capacity.release.assert_not_awaited()
+                    await platform.close_session(scope.workspace_id, scope.run_id)
+                guest.destroy.assert_awaited_once()
+                platform.capacity.release.assert_awaited_once()
+        finally:
+            execution_scope.reset(token)
+
+    for error, attempts in (
+        (failure(), 2),
+        (failure("Sandbox container failed to start."), 1),
+        (failure(code="UNKNOWN"), 1),
+        (failure(status=503), 1),
+        (TimeoutError("response lost"), 1),
+    ):
+        platform = adapter.OpenSandboxExecution(runtime_settings())
+        with patch.object(adapter.Sandbox, "create", AsyncMock(side_effect=error)) as create:
+            try:
+                await platform.execute({}, timeout_seconds=5, max_output_bytes=1000)
+            except ExecutionNotStarted:
+                assert create.await_count == attempts
+            else:
+                raise AssertionError("A failed sandbox creation was accepted")
+
+    # A retry must not extend the reservation to satisfy the server's minimum TTL.
+    platform = adapter.OpenSandboxExecution(runtime_settings())
+
+    async def late_failure(*args, **kwargs):
+        await asyncio.sleep(0.01)
+        raise failure()
+
+    with patch.object(adapter.Sandbox, "create", side_effect=late_failure) as create:
+        try:
+            await platform._create_sandbox(None, [], 5, persistent=False, lifetime=60)
+        except ExecutionNotStarted:
+            create.assert_awaited_once()
+        else:
+            raise AssertionError("An expired reservation was extended")
 
 
 async def assert_wrapped_creation_failure_keeps_durable_capacity():
@@ -2039,6 +2119,7 @@ def main():
         assert_capacity_bounds_live_sandboxes,
         assert_dependency_cache_and_missing_guest,
         assert_failed_cleanup_keeps_capacity,
+        assert_sidecar_start_retry_before_dispatch,
         assert_wrapped_creation_failure_keeps_durable_capacity,
         assert_export_reads_never_replace_a_missing_guest,
         assert_dispatched_timeout_is_uncertain,

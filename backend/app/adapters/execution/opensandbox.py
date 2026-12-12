@@ -15,6 +15,7 @@ from weakref import WeakValueDictionary
 import httpx
 from opensandbox import Sandbox
 from opensandbox.config import ConnectionConfig
+from opensandbox.exceptions import SandboxApiException
 from opensandbox.models import NetworkPolicy, NetworkRule
 from opensandbox.models.execd import RunCommandOpts
 from opensandbox.transport import RetryPolicy
@@ -80,6 +81,29 @@ def _sandbox_http_client() -> httpx.AsyncClient:
             follow_redirects=False,
         ),
     )
+
+
+async def _create_guest(image: str, *, timeout: timedelta, **options) -> Sandbox:
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    try:
+        return await Sandbox.create(image, timeout=timeout, **options)
+    except SandboxApiException as exc:
+        # OpenSandbox 0.2.3 starts the egress sidecar before creating the
+        # workload container. Only this response confirms no guest started.
+        # A fresh create allocates new ports under the same capacity slot.
+        if (
+            exc.status_code != 500
+            or exc.error.code != "DOCKER::SANDBOX_START_FAILED"
+            or exc.error.message != "Egress sidecar container failed to start."
+        ):
+            raise
+        remaining = timeout - timedelta(seconds=loop.time() - started)
+        # The server requires a minimum 60-second native TTL. Never extend
+        # the reservation or the enclosing execution deadline to fit a retry.
+        if remaining < timedelta(seconds=60):
+            raise
+    return await Sandbox.create(image, timeout=remaining, **options)
 
 
 def _metadata_label(value: str) -> str:
@@ -750,7 +774,7 @@ class OpenSandboxExecution:
                 if domains:
                     await self._allow_egress(sandbox, domains)
             else:
-                sandbox = await Sandbox.create(
+                sandbox = await _create_guest(
                     settings.opensandbox_image,
                     connection_config=config,
                     metadata=metadata,

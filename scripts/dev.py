@@ -409,6 +409,17 @@ def ensure_local_opensandbox(
                 updated,
                 count=1,
             )
+            config = tomllib.loads(updated)
+            docker = config.get("docker", {})
+            if "secure_runtime" not in config and not (
+                "port_range_min" in docker or "port_range_max" in docker
+            ):
+                updated = updated.replace(
+                    '[docker]\nnetwork_mode = "bridge"\npids_limit = 96\n',
+                    '[docker]\nnetwork_mode = "bridge"\n'
+                    "port_range_min = 20000\nport_range_max = 29999\npids_limit = 96\n",
+                    1,
+                )
             if updated != content:
                 _write_private(OPEN_SANDBOX_CONFIG, updated)
                 log(

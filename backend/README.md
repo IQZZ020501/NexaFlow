@@ -18,6 +18,8 @@ make dev
 
 后端入口使用仓库根 `.env`，不创建第二份环境文件。部署使用根 `docker-compose.yml` 显式配置，见[部署说明](../docs/DEPLOYMENT.md)。
 
+开发 API 仅监听 `backend/app/` 下的 Python 文件。热重载时消息中心的 SSE 连接会结束并由浏览器自动重连。其他请求仍有 5 秒退出时间，超时后 Uvicorn 会记录并取消未完成的请求。
+
 ## 后台任务
 
 在 `backend/` 启动本地混合 Worker：

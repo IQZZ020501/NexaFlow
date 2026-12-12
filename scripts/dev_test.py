@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from backend.scripts import dev as api_dev
 from deploy.opensandbox.configure import server_config
 from scripts.dev import (
     BUILD_INPUTS_LABEL,
@@ -90,7 +91,51 @@ class OpenSandboxUrlTests(unittest.TestCase):
         self.assertFalse(is_managed_opensandbox_url("http://execution.example:8088"))
 
 
+class ApiReloadTests(unittest.TestCase):
+    def test_reload_watches_application_only(self) -> None:
+        with (
+            patch.object(sys, "argv", ["dev.py"]),
+            patch.object(api_dev, "_port_is_available", return_value=True),
+            patch.object(api_dev.subprocess, "Popen") as launch,
+        ):
+            api_dev.main()
+        args = launch.call_args.args[0]
+        self.assertIn("--reload", args)
+        self.assertEqual(
+            [args[i + 1] for i, arg in enumerate(args) if arg == "--reload-dir"], ["app"]
+        )
+        self.assertEqual(args[args.index("--http") + 1], api_dev.HTTP_PROTOCOL)
+        self.assertIn("--timeout-graceful-shutdown", args)
+
+
 class OpenSandboxConfigurationTests(unittest.TestCase):
+    def test_managed_development_ports_avoid_ephemeral_range(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "server.toml"
+            generated = server_config(path.parent, "local-test-key", development=True)
+            ports = "port_range_min = 20000\nport_range_max = 29999\n"
+            self.assertIn(ports, generated)
+            legacy = generated.replace(ports, "")
+            custom = generated.replace(ports, "port_range_min = 31000\n")
+            manual = legacy.split("\n", 1)[1]
+            values = {
+                "OPENSANDBOX_URL": "http://127.0.0.1:8088",
+                "OPENSANDBOX_API_KEY": "local-test-key",
+                "OPENSANDBOX_IMAGE": "nexaflow/execution:local",
+            }
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                patch("scripts.dev.OPEN_SANDBOX_CONFIG", path),
+                patch("scripts.dev.read_env", return_value=values),
+                patch("scripts.dev.log") as log_mock,
+            ):
+                for original in (legacy, generated, custom, manual):
+                    path.write_text(original, encoding="utf-8")
+                    ensure_local_opensandbox(values)
+                    expected = generated if original == legacy else original
+                    self.assertEqual(path.read_text(encoding="utf-8"), expected)
+                log_mock.assert_called_once()
+
     def test_guest_pid_budget(self) -> None:
         config = server_config(Path("/tmp"), "test", development=True)
         self.assertEqual(tomllib.loads(config)["docker"]["pids_limit"], 96)
