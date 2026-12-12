@@ -1,4 +1,5 @@
 "use client"
+import { useAgentQuestions } from "./agent-questions"
 
 import { mergeAgentRunSnapshot, mergeAgentRunStreamEvent } from "./agent-run-events"
 export { mergeInitialAgentRun, mergeAgentRunSnapshot, mergeAgentRunStreamEvent } from "./agent-run-events"
@@ -87,6 +88,7 @@ import { useSession } from "@/contexts/session-context"
 import { languageLocales } from "@/i18n"
 import {
   cancelAgentRun,
+  answerAgentQuestion,
   sendAgentSessionInput,
   createAgent,
   deleteAgent,
@@ -366,7 +368,15 @@ export function AgentsPage({
   const [isBatchManaging, setIsBatchManaging] = React.useState(false)
   const [isBatchMoveOpen, setIsBatchMoveOpen] = React.useState(false)
   const [isDeletingAgent, setIsDeletingAgent] = React.useState(false)
-  const [isAsking, setIsAsking] = React.useState(false)
+  const [isStreaming, setIsAsking] = React.useState(false)
+  const resumedRun = runs.find(
+    (run) =>
+      run.questions?.length &&
+      ["queued", "running", "awaiting_input", "awaiting_approval"].includes(
+        run.status
+      )
+  )
+  const isAsking = isStreaming || !!resumedRun
   const [regeneratingRunId, setRegeneratingRunId] = React.useState<
     string | null
   >(null)
@@ -948,7 +958,12 @@ export function AgentsPage({
             })
           }
           if (
-            !["queued", "running", "awaiting_approval"].includes(run.status)
+            ![
+              "queued",
+              "running",
+              "awaiting_approval",
+              "awaiting_input",
+            ].includes(run.status)
           ) {
             continue
           }
@@ -1026,6 +1041,29 @@ export function AgentsPage({
     selectedWorkspaceId,
     activeView,
   ])
+
+  React.useLayoutEffect(() => {
+    if (resumedRun) liveRunIdRef.current = resumedRun.id
+  }, [resumedRun])
+
+  const { waiting, answerDraft, answerQuestion } = useAgentQuestions(
+    runs,
+    setRuns,
+    sessionInputBusyRef,
+    composerApiRef,
+    (runId, questionId, answer) => {
+      if (!token || !selectedWorkspaceId || !selectedAgent) return
+      return answerAgentQuestion(
+        token,
+        selectedWorkspaceId,
+        selectedAgent.id,
+        runId,
+        questionId,
+        answer
+      )
+    },
+    reportError
+  )
 
   if (!token || !me) return null
 
@@ -1405,6 +1443,7 @@ export function AgentsPage({
     draftText?: string
   ) {
     event?.preventDefault()
+    if (waiting) return answerDraft(draftText)
     if (isAsking) {
       await handleFollowUp(draftText)
       return
@@ -1581,7 +1620,7 @@ export function AgentsPage({
 
   async function handleCancelAsk() {
     const controller = askAbortController
-    const runId = liveRunIdRef.current
+    const runId = waiting?.id ?? liveRunIdRef.current
     controller?.abort()
     regenerateAbortRef.current?.abort()
     regenerateAbortRef.current = null
@@ -1954,6 +1993,7 @@ export function AgentsPage({
             regeneratingRunId={regeneratingRunId}
             feedbackPendingRunId={feedbackPendingRunId}
             onNewConversation={handleNewConversation}
+            onAnswer={answerQuestion}
             onToolCallDecision={decideToolCall}
             t={t}
           />

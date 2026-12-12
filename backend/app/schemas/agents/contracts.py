@@ -1,7 +1,14 @@
 from datetime import date
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from app.schemas.identity.contracts import UserResponse
 from app.schemas.time import AppDateTime
@@ -198,6 +205,35 @@ class AgentRunRegenerateRequest(BaseModel):
     goal: str | None = Field(default=None, min_length=1, max_length=4000)
 
 
+class AgentQuestionPrompt(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    question: str = Field(min_length=1, max_length=500)
+    options: list[Annotated[str, StringConstraints(min_length=1, max_length=120)]] = Field(
+        default_factory=list, max_length=6
+    )
+
+    @field_validator("options")
+    @classmethod
+    def unique_options(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)):
+            raise ValueError("Question options must be distinct.")
+        return value
+
+
+class AgentQuestion(AgentQuestionPrompt):
+    id: str
+    turn: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    answer: str | None = None
+
+
+class AgentQuestionAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    question_id: str = Field(min_length=1, max_length=36)
+    answer: str = Field(min_length=1, max_length=4000)
+
+
 class AgentSessionInputRequest(BaseModel):
     input_id: str = Field(min_length=1, max_length=64)
     mode: Literal["follow_up"] = "follow_up"
@@ -310,6 +346,9 @@ class AgentRunResponse(BaseModel):
     conversation_id: str
     regenerated_from_run_id: str | None = None
     goal: str
+    questions: list[AgentQuestion] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     session_inputs: list[AgentSessionInputResponse] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
@@ -454,6 +493,9 @@ class ExternalAgentRunResponse(BaseModel):
     conversation_id: str
     regenerated_from_run_id: str | None = None
     question: str
+    questions: list[AgentQuestion] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     session_inputs: list[AgentSessionInputResponse] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )

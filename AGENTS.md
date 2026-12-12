@@ -77,10 +77,8 @@ not trigger unrelated cleanup.
     `infra/`, `schemas/`, and other domain modules, but never
     `application/` or concrete adapter implementations.
   - `adapters/` may import `infra/` and its own modules, but never
-    `domain/`, `schemas/`, or `application/` (type-only
-    `if TYPE_CHECKING:` imports of `app.domain.models.registered` in
-    `adapters/llm/` and `adapters/rag/` exist and are ignored by the
-    architecture guard; runtime imports remain the rule).
+    `domain/`, `schemas/`, or `application/`. LLM and RAG adapters use
+    `app.entities.models.RegisteredModel` for model type annotations.
   Business rules and status constants live in `domain/` (repositories
   import them from the domain models). Consume infrastructure through an
   interface where implementation swapping matters (for example
@@ -134,6 +132,11 @@ not trigger unrelated cleanup.
   Session inputs are append-only `agent_run_events` records, with consumed IDs
   in checkpoint; enqueue and successful finalization share the RunState lock.
   Do not bypass the tool ledger or reset frozen budgets when adding input.
+  Top-level console and public Runs freeze implicit interactive capabilities
+  in `application_snapshot.interactive_tools`. `ask_user` pauses for an answer
+  tied to the invocation ID. `view_image` needs authorized sandbox execution
+  and native image inputs or an accessible VISION model. Keep preview bytes
+  out of checkpoints, Run events and tool results.
   Loading an authorized Skill with `.py` or `.js` files automatically activates
   `run_skill_script` only when that Tool is already in the Run's capability
   catalog; the active loadout persists in the checkpoint.

@@ -2926,6 +2926,70 @@ describe("AgentsPage run flows", () => {
     expect(screen.getByRole("button", { name: "Which documents do I need?" })).toBeTruthy()
   })
 
+  test("answers a restored question in the composer without creating a follow-up", async () => {
+    const question = {
+      id: "q1",
+      question: "面向谁？",
+      options: ["同事"],
+      answer: null,
+    }
+    const answers: unknown[] = []
+    const run = makeRun({
+      status: "awaiting_input",
+      result: "",
+      questions: [question],
+    })
+    const path = `/api/v1/workspaces/${WS}/agents/agent-1/runs`
+    await renderDetail({
+      agent: makeAgent(),
+      initialView: "settings",
+      initialConversationId: "conversation-1",
+      extraRoutes: [
+        {
+          method: "GET",
+          pathname: path,
+          exact: true,
+          respond: () => jsonResponse([run]),
+        },
+        {
+          method: "GET",
+          pathname: `${path}/${run.id}/stream`,
+          respond: () => new Promise<Response>(() => undefined),
+        },
+        {
+          method: "POST",
+          pathname: `${path}/${run.id}/answers`,
+          exact: true,
+          respond: (init) => {
+            const body = JSON.parse(String(init?.body))
+            answers.push(body)
+            return jsonResponse({ ...question, answer: body.answer })
+          },
+        },
+      ],
+    })
+    const composer = (await screen.findByLabelText(
+      "输入你的回答"
+    )) as HTMLTextAreaElement
+    expect(screen.getByText("面向谁？")).toBeTruthy()
+    fireEvent.click(screen.getByRole("radio", { name: "同事" }))
+    expect(answers).toEqual([])
+    fireEvent.change(composer, { target: { value: " 合作伙伴 " } })
+    expect(screen.getByLabelText("提交回答")).toBeTruthy()
+    fireEvent.keyDown(composer, { key: "Enter" })
+    const answered = await screen.findByRole("button", {
+      name: "已回答 · 合作伙伴",
+    })
+    expect(answered.closest("details")).toBeTruthy()
+    expect(screen.queryByText(question.question)).toBeNull()
+    fireEvent.click(answered)
+    expect(screen.getByText(question.question)).toBeTruthy()
+    expect(screen.getByText("合作伙伴")).toBeTruthy()
+    expect(answers).toEqual([{ question_id: "q1", answer: "合作伙伴" }])
+    expect(composer.value).toBe("")
+    expect(screen.queryByRole("radio", { name: "同事" })).toBeNull()
+  })
+
   test("queues follow-ups with Enter on the live run without submitting another run", async () => {
     const queuedRun = makeRun({ id: "run-1", status: "queued", result: "" })
     const inputs: Array<{ input_id: string; mode: string; content: string }> =
@@ -4493,6 +4557,29 @@ function formFromAgentFixture(agent: Agent): AgentFormState {
 }
 
 describe("run stream merge pure functions", () => {
+  test("replaying the same question or an older snapshot cannot undo an answer", () => {
+    const run = makeRun({ status: "running", result: "" })
+    const question = {
+      id: "q1",
+      question: "Audience?",
+      options: [],
+      answer: null,
+    }
+    const event = { type: "question" as const, question, sequence: 1 }
+    const waiting = mergeAgentRunStreamEvent([run], run.id, event)
+    const answered = mergeAgentRunStreamEvent(waiting, run.id, {
+      ...event,
+      sequence: 2,
+      question: { ...question, answer: "Team" },
+    })
+    expect(mergeAgentRunStreamEvent(answered, run.id, event)).toEqual(answered)
+    expect(mergeAgentRunSnapshot(answered, waiting[0])).toEqual(answered)
+    const cancelled = makeRun({ ...run, status: "cancelled" })
+    expect(mergeAgentRunStreamEvent([cancelled], run.id, event)[0].status).toBe(
+      "cancelled"
+    )
+  })
+
   test("mergeInitialAgentRun keeps live fields for in-flight runs", () => {
     const pending = makeRun({
       id: "run-1",
@@ -4574,6 +4661,16 @@ describe("run stream merge pure functions", () => {
     } as AgentRunStreamEvent)
     expect(replaced[0].events).toHaveLength(1)
     expect(replaced[0].events[0].status).toBe("succeeded")
+
+    const nextTurn = mergeAgentRunStreamEvent(replaced, "run-1", {
+      type: "process",
+      sequence: 4,
+      event: { ...replaced[0].events[0], turn: 2, status: "running" },
+    })
+    expect(nextTurn[0].events.map((event) => event.status)).toEqual([
+      "succeeded",
+      "running",
+    ])
   })
 
   test("only the running command receives current-worker log previews", () => {

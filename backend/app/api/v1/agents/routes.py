@@ -43,7 +43,10 @@ from app.application.agents import (
     upload_workspace_agent_files,
     upsert_agent_permission,
 )
-from app.application.agents.runs.session import send_agent_session_input
+from app.application.agents.runs.session import (
+    answer_question,
+    send_agent_session_input,
+)
 from app.infra.config.settings import Settings
 from app.infra.db.session import get_db
 from app.schemas.agents.contracts import (
@@ -59,6 +62,8 @@ from app.schemas.agents.contracts import (
     AgentPermissionResponse,
     AgentPermissionUpsertRequest,
     AgentPublicationVersionListResponse,
+    AgentQuestion,
+    AgentQuestionAnswer,
     AgentResponse,
     AgentRunCreateRequest,
     AgentRunRegenerateRequest,
@@ -75,6 +80,21 @@ router = APIRouter(
     prefix="/workspaces/{workspace_id}/agents",
     tags=["agents"],
 )
+
+
+@router.post("/{agent_id}/runs/{run_id}/answers", response_model=AgentQuestion)
+async def answer_workspace_agent_question(
+    agent_id: str,
+    run_id: str,
+    payload: AgentQuestionAnswer,
+    context: Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AgentQuestion:
+    run = await get_agent_run_entity(
+        db, context.workspace.id, agent_id, run_id, context.user, context.membership_role
+    )
+    return await answer_question(db, run, payload, settings)
 
 
 @router.post(

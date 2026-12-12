@@ -276,6 +276,7 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Cannot delete a conversation while it is running.":
     "请先停止正在执行的任务，再进行删除",
   "Agent has an active run or Tool call.": "请先停止正在执行的任务，再进行删除",
+  "This question is no longer awaiting an answer.": "该问题已结束，请查看最新消息",
   "Agent run is already finished.": "任务已结束，请发送新消息",
   "Agent run is already finished. Send a new session prompt.":
     "任务已结束，请发送新消息",

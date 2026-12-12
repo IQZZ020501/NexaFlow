@@ -495,6 +495,7 @@ async def run_checks() -> None:
                     disabled_run.max_turns,
                     disabled_run.max_tool_calls,
                 ) == (300.0, 8, 12)
+                assert disabled_run.application_snapshot["interactive_tools"] == {"ask_user": True}
                 assert "execution_profile" not in disabled_run.application_snapshot
                 assert "sandbox_requirements" not in disabled_run.application_snapshot
                 messages = agent_runs.execution_messages(disabled_run)
@@ -773,6 +774,7 @@ async def run_checks() -> None:
                 enabled_run.max_turns,
                 enabled_run.max_tool_calls,
             ) == (900.0, 36, 64)
+            assert enabled_run.application_snapshot["interactive_tools"]["view_image"] is True
             assert enabled_run.application_snapshot["shell_turn_window"] == 24
             assert enabled_run.application_snapshot["execution_profile"] == execution_profile(
                 enabled

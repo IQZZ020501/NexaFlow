@@ -10,6 +10,7 @@ import {
 import { observeNdjsonStream } from "@/lib/api/run-stream"
 import type {
   AgentApprovalMode,
+  AgentQuestion,
   AgentSessionInput,
   AgentToolCall,
 } from "@/lib/api/agents"
@@ -87,6 +88,7 @@ export type ExternalAgentRun = {
   conversation_id: string
   regenerated_from_run_id?: string | null
   question: string
+  questions?: AgentQuestion[]
   session_inputs?: AgentSessionInput[]
   attachments?: AgentRunAttachment[]
   approval_mode?: AgentApprovalMode
@@ -116,6 +118,7 @@ type PublicAgentStreamCursor = {
 
 export type PublicAgentRunStreamEvent =
   | RunWaitingEvent
+  | { type: "question"; sequence: number; question: AgentQuestion }
   | (PublicAgentStreamCursor & {
       type: "run" | "recovering"
       run: ExternalAgentRun
@@ -432,6 +435,23 @@ export function resolvePublicAgentRunToolCall(
     {
       method: "POST",
       token,
+    }
+  )
+}
+
+export function answerPublicAgentQuestion(
+  agentId: string,
+  token: AccessToken,
+  runId: string,
+  questionId: string,
+  answer: string
+) {
+  return request<AgentQuestion>(
+    publicAgentPath(agentId, `/runs/${runId}/answers`),
+    {
+      method: "POST",
+      token,
+      body: JSON.stringify({ question_id: questionId, answer }),
     }
   )
 }

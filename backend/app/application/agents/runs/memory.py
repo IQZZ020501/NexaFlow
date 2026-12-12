@@ -64,6 +64,14 @@ def _run_messages(
         return []
     attachment_context = _bounded(run.attachment_context)
     user_content = f"Historical source run_id: {run.id}\n{goal}"
+    questions = (run.checkpoint or {}).get("harness", {}).get("questions", [])
+    if questions:
+        clarifications = "\n".join(
+            f"Clarification: {question['question']}\nUser: {question['answer']}"
+            for question in questions
+            if question.get("answer")
+        )
+        user_content += "\n" + _bounded(clarifications)
     if attachment_context:
         if compact_attachments and len(attachment_context) > COMPACT_ATTACHMENT_THRESHOLD:
             attachment_block = (

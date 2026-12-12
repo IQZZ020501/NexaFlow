@@ -27,6 +27,12 @@ from app.application.agents.tools.builder import (
     build_unified_agent_tool,
     safe_agent_error,
 )
+from app.application.agents.tools.images import ImageViewer
+from app.application.agents.tools.interactive import (
+    QuestionPaused,
+    ask_user,
+    question_tool,
+)
 from app.application.agents.tools.runtime import UnifiedAgentToolRuntime
 from app.application.memories import memory_context, queue_memory_job
 from app.application.runs.leases import (
@@ -99,6 +105,7 @@ RUN_BUSY = "busy"
 # re-publishes it once that lease expires, so this delivery is redundant.
 RUN_LEASED = "leased"
 RUN_AWAITING_APPROVAL = "awaiting_approval"
+RUN_AWAITING_INPUT = "awaiting_input"
 AGENT_EVENT_REPLAY_PAGE_SIZE = 500
 
 
@@ -205,7 +212,7 @@ def _upsert_process_event(
     call_id = event.get("call_id")
     for index, current in enumerate(events):
         same_event = (
-            current.get("call_id") == call_id
+            current.get("turn") == event.get("turn") and current.get("call_id") == call_id
             if call_id
             else not current.get("call_id")
             and current.get("type") == event.get("type")
@@ -566,6 +573,20 @@ async def _execute_claimed_agent_run(
     from app.domain.agents.runtime.session import AgentSession
     from app.infra.db.repositories.runs.session_inputs import pending_session_inputs
 
+    interactive = run.application_snapshot.get("interactive_tools", {})
+    chat_model = build_chat_model(settings, scope.model)
+    viewer = None
+    if run.depth == 0 and run.access_source in {"console", "public"}:
+        if interactive.get("ask_user"):
+            tools.append(question_tool())
+        if interactive.get("view_image") and settings.execution_enabled and any(
+            item.execution_spec.get("builtin") == "shell" for item in scope.tool_snapshots
+        ):
+            candidate = ImageViewer(run, settings, worker_task_id, chat_model)
+            if candidate.native or candidate.vision:
+                viewer = candidate
+                tools.append(viewer.tool())
+
     capability_groups = {"knowledge": [], "mcp": [], "tools": []}
     for tool in tools:
         kind = (tool.metadata or {}).get("kind")
@@ -608,7 +629,6 @@ async def _execute_claimed_agent_run(
         result_reader=result_reader,
         history_reader=history_reader,
     )
-    chat_model = build_chat_model(settings, scope.model)
 
     async def session_inputs(consumed: list[int]):
         async with get_session_factory()() as db:
@@ -632,6 +652,7 @@ async def _execute_claimed_agent_run(
         reference_source,
         personal_context,
         turn_window=run.application_snapshot.get("shell_turn_window"),
+        image_messages=viewer.messages if viewer else None,
     )
     tools = registry.tools
     base_messages = execution_messages(
@@ -696,7 +717,7 @@ async def _execute_claimed_agent_run(
             lease_lost,
             on_event=tool_progress,
         )
-        knowledge_ledger = DurableToolLedger(
+        internal_ledger = DurableToolLedger(
             run,
             worker_task_id,
             settings,
@@ -704,8 +725,11 @@ async def _execute_claimed_agent_run(
         )
 
         async def before_tool_call(turn, call, metadata, arguments):
-            if metadata.get("kind") == "knowledge":
-                return await knowledge_ledger.before(
+            if (
+                metadata.get("kind") == "knowledge"
+                or metadata.get("policy_mode") == "workspace_image"
+            ):
+                return await internal_ledger.before(
                     turn,
                     call,
                     metadata,
@@ -714,15 +738,19 @@ async def _execute_claimed_agent_run(
             return await unified_runtime.before(turn, call, metadata, arguments)
 
         async def after_tool_call(turn, call, metadata, arguments, result):
-            if metadata.get("kind") == "knowledge":
-                await knowledge_ledger.after(
+            if (
+                metadata.get("kind") == "knowledge"
+                or metadata.get("policy_mode") == "workspace_image"
+            ):
+                await internal_ledger.after(
                     turn,
                     call,
                     metadata,
                     arguments,
                     result,
                 )
-                await _require_current_knowledge_snapshot(scope)
+                if metadata.get("kind") == "knowledge":
+                    await _require_current_knowledge_snapshot(scope)
                 return
             await unified_runtime.after(
                 turn,
@@ -752,6 +780,8 @@ async def _execute_claimed_agent_run(
     async def before_tool_call(turn, call, metadata, arguments):
         if metadata.get("policy_mode") == "harness_internal":
             return None
+        if metadata.get("policy_mode") == "question" and call["name"] == "ask_user":
+            return await ask_user(run.id, worker_task_id, turn, call["id"], arguments)
         return await durable_before(turn, call, metadata, arguments)
 
     async def after_tool_call(turn, call, metadata, arguments, result):
@@ -916,6 +946,8 @@ async def _execute_claimed_agent_run(
             await agent_repository.requeue_owned_agent_run(db, run.id, worker_task_id)
             await db.commit()
         return RUN_BUSY
+    except QuestionPaused:
+        return RUN_AWAITING_INPUT
     except (AgentExecutionPaused, AgentToolUncertain) as exc:
         paused, requeued = await _pause_agent_run_for_tool(
             run.id,

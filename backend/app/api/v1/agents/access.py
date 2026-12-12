@@ -36,7 +36,7 @@ from app.application.agents import (
     stream_external_agent_run,
     upload_public_agent_files,
 )
-from app.application.agents.runs.session import append_session_input
+from app.application.agents.runs.session import answer_question, append_session_input
 from app.application.artifacts.service import get_run_artifact
 from app.application.publications.service import PublishedApplicationContext
 from app.entities.agents import AgentApiCredential
@@ -45,6 +45,8 @@ from app.infra.config.settings import Settings
 from app.infra.db.session import get_db
 from app.schemas.agents.contracts import (
     AgentApiDocumentationResponse,
+    AgentQuestion,
+    AgentQuestionAnswer,
     AgentRunRegenerateRequest,
     AgentSessionInputRequest,
     AgentSessionInputResponse,
@@ -63,6 +65,20 @@ _api_key_scheme = HTTPBearer(auto_error=False)
 
 public_router = APIRouter(prefix="/public/agents/{agent_id}", tags=["public-agents"])
 api_router = APIRouter(prefix="/agent-api/{agent_id}", tags=["agent-api"])
+
+
+@public_router.post("/runs/{run_id}/answers", response_model=AgentQuestion)
+async def answer_public_agent_question(
+    agent_id: str,
+    run_id: str,
+    payload: AgentQuestionAnswer,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[User, Depends(require_password_changed)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AgentQuestion:
+    await get_workspace_published_agent_context(db, agent_id, user)
+    run = await get_external_agent_run(db, agent_id, run_id, "public", user.id)
+    return await answer_question(db, run, payload, settings)
 
 
 @public_router.post(

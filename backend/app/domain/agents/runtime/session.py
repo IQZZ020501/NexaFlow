@@ -33,6 +33,7 @@ class AgentSession:
         personal_context: Callable[[AgentState], Awaitable[str]] | None = None,
         *,
         turn_window: int | None = None,
+        image_messages: Callable[[AgentState], Awaitable[list[HumanMessage]]] | None = None,
     ) -> None:
         self.capabilities = capabilities
         self.context = context
@@ -40,6 +41,7 @@ class AgentSession:
         self.reference_source = reference_source
         self.personal_context = personal_context
         self.turn_window = turn_window
+        self.image_messages = image_messages
 
     async def apply_follow_ups(self, state: AgentState) -> tuple[AgentState, bool]:
         harness = dict(state.get("harness") or {})

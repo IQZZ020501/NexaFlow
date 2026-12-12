@@ -289,6 +289,7 @@ describe("Agent preview state", () => {
     } as AgentRun["events"][number]
     const call = {
       call_id: "call-1",
+      turn: 1,
       status: "awaiting_approval",
     } as AgentToolCall
     const timeline = processTimeline({ events: [thought] } as AgentRun)
@@ -303,12 +304,10 @@ describe("Agent preview state", () => {
       turn: 1,
       call_id: call.call_id,
     } as AgentRun["events"][number]
-    expect(
-      unrenderedAgentToolCalls(
-        processTimeline({ events: [thought, toolEvent] } as AgentRun),
-        [call]
-      )
-    ).toEqual([])
+    const withTool = processTimeline({ events: [thought, toolEvent] } as AgentRun)
+    expect(unrenderedAgentToolCalls(withTool, [call])).toEqual([])
+    const nextCall = { ...call, turn: 2 }
+    expect(unrenderedAgentToolCalls(withTool, [nextCall])).toEqual([nextCall])
   })
 
   test("keeps tool progress visible when the process panel is collapsed", () => {

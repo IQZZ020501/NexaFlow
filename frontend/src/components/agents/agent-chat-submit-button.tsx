@@ -9,12 +9,14 @@ import type { TFunction } from "@/i18n"
 /** Uses one action for sending drafts and stopping an active chat run. */
 export function AgentChatSubmitButton({
   isRunning,
+  answering = false,
   hasInput,
   sendDisabled = false,
   onStop,
   t,
 }: {
   isRunning: boolean
+  answering?: boolean
   hasInput: boolean
   sendDisabled?: boolean
   onStop: () => void | Promise<void>
@@ -24,7 +26,13 @@ export function AgentChatSubmitButton({
   const stoppingRef = React.useRef(false)
   const showStop = isRunning && !hasInput
   const label = t(
-    showStop ? "停止生成" : isRunning ? "追加后续任务" : "发送问题"
+    showStop
+      ? "停止生成"
+      : answering
+        ? "提交回答"
+        : isRunning
+          ? "追加后续任务"
+          : "发送问题"
   )
 
   async function handleStop() {

@@ -567,7 +567,7 @@ async def agent_node(
         runtime.context.session.turn_window if runtime.context.session else None,
     )
     allow_tools = turn < limit and not tool_budget_exhausted
-    model_messages = [
+    persistent_messages = [
         *state["messages"],
         runtime_status(
             turn, limit,
@@ -576,6 +576,13 @@ async def agent_node(
             retry_truncated=state.get("finish_reason") == "length",
         ),
     ]
+    model_messages = persistent_messages
+    # Image bytes are transient provider input. Keep them out of checkpoints,
+    # compaction prompts, chat transcripts and the streamed tool ledger.
+    if runtime.context.session is not None and runtime.context.session.image_messages:
+        previews = await runtime.context.session.image_messages(state)
+        if previews:
+            model_messages = [*persistent_messages, *previews]
     bound_model = (
         model.bind_tools(available_tools) if allow_tools and available_tools else model
     )
@@ -710,7 +717,7 @@ async def agent_node(
         await emit_answer_delta(trailing_text)
     message = sanitized_model_message(message, completion)
 
-    messages = [*model_messages, message]
+    messages = [*persistent_messages, message]
     tool_calls = [pending_tool_call(call) for call in completion.tool_calls]
     model_usage = merge_usage(state["model_usage"], usage_from_message(message))
     if tool_calls and answer_started:

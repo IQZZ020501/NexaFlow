@@ -68,7 +68,7 @@ from app.adapters.llm.response_limits import (
 )
 
 if TYPE_CHECKING:
-    from app.domain.models.registered import RegisteredModel
+    from app.entities.models import RegisteredModel
 from app.infra.config.settings import Settings
 from app.infra.models.output import normalize_output_parameters
 from app.infra.models.output import output_limit as model_output_limit

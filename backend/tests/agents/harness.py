@@ -967,6 +967,10 @@ def assert_session_input_api_isolation():
                     run = await agent_repository.get_agent_run_by_id(db, run_id)
                     assert run is not None
                     assert [item["function_name"] for item in run.tool_snapshots] == ["bash"]
+                    if run.access_source == "api":
+                        assert "interactive_tools" not in run.application_snapshot
+                    else:
+                        assert run.application_snapshot["interactive_tools"]["ask_user"]
 
             asyncio.run(check_implicit_shell())
             url = f"{base}/runs/{run_id}/inputs"
@@ -1254,6 +1258,9 @@ def main():
     asyncio.run(assert_compaction_checkpoint_resume_and_result_readback())
     asyncio.run(assert_durable_input_finalization())
     assert_session_input_api_isolation()
+    from tests.agents.interactive import assert_interactive_tools
+
+    assert_interactive_tools()
     print("AGENT_HARNESS_OK")
 
 

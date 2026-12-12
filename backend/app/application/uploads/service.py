@@ -9,7 +9,7 @@ from fastapi import HTTPException, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.agents.access.permissions import require_agent_view
-from app.domain.agents.service import get_agent
+from app.domain.agents.service import get_agent, get_agent_model
 from app.domain.artifacts.services import MAX_ARTIFACT_BYTES
 from app.domain.knowledge.documents.encoding import read_import_text
 from app.domain.knowledge.service import (
@@ -36,6 +36,8 @@ from app.infra.storage.object_storage import (
 )
 from app.ports.llm import (
     VISION_MODEL_REQUIRED_MESSAGE,
+    accepts_image_inputs,
+    build_chat_model,
     extract_image_text,
 )
 from app.schemas.agents.contracts import AgentInteractionConfig, AgentUploadResponse
@@ -104,6 +106,30 @@ async def _vision_text_extractor(
             VISION_MODEL_REQUIRED_MESSAGE,
         )
     return partial(extract_image_text, settings, model)
+
+
+async def _can_view_images(
+    db: AsyncSession,
+    agent: Agent,
+    user_id: str,
+    settings: Settings,
+    published_model_id: str | None,
+) -> bool:
+    if not settings.execution_enabled:
+        return False
+    model_user = None if published_model_id else user_id
+    vision = await get_default_knowledge_model(
+        db, agent.workspace_id, "VISION", user_id=model_user
+    )
+    if vision is not None:
+        return True
+    model = await get_agent_model(
+        db,
+        agent.workspace_id,
+        published_model_id or agent.model_id,
+        user_id=model_user,
+    )
+    return accepts_image_inputs(await asyncio.to_thread(build_chat_model, settings, model))
 
 
 async def upload_public_workflow_files(
@@ -183,6 +209,7 @@ async def upload_public_agent_files(
         settings,
         config,
         "agent",
+        published_model_id=context.publication.model_id if context.publication else None,
     )
     return [
         AgentUploadResponse(
@@ -236,6 +263,8 @@ async def _upload_files(
     settings: Settings,
     config: AgentInteractionConfig,
     application_type: str,
+    *,
+    published_model_id: str | None = None,
 ) -> list[WorkflowUpload]:
     if application_type == "agent":
         config = AGENT_ATTACHMENT_CONFIG
@@ -284,9 +313,14 @@ async def _upload_files(
         agent.id,
     ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Upload application not found.")
-    if any(
-        category == "image" and "/" not in filename
-        for _upload, filename, category in prepared_uploads
+    images = [
+        upload for upload, filename, category in prepared_uploads
+        if category == "image" and "/" not in filename
+    ]
+    if images and (
+        application_type != "agent"
+        or any((upload.size or 0) > MAX_ARTIFACT_BYTES for upload in images)
+        or not await _can_view_images(db, agent, user_id, settings, published_model_id)
     ):
         await _vision_text_extractor(db, agent.workspace_id, settings, user_id)
 
@@ -530,6 +564,7 @@ async def resolve_public_agent_files(
         user_id,
         file_ids,
         settings,
+        published_model_id=context.publication.model_id if context.publication else None,
     )
 
 
@@ -559,6 +594,8 @@ async def _resolve_agent_file_text(
     user_id: str,
     file_ids: list[str],
     settings: Settings,
+    *,
+    published_model_id: str | None = None,
 ) -> tuple[str, list[dict[str, object]], list[dict]]:
     if not file_ids:
         return "", [], []
@@ -615,11 +652,19 @@ async def _resolve_agent_file_text(
         raise HTTPException(422, str(exc)) from exc
     except (OSError, ObjectTooLargeError) as exc:
         raise HTTPException(422, "Agent upload could not be read.") from exc
+    image_ids = {
+        item.id
+        for item in ordered
+        if item.category == "image" and "/" not in item.filename
+    }
+    viewable = image_ids - text_only
+    if viewable and not await _can_view_images(
+        db, agent, user_id, settings, published_model_id
+    ):
+        viewable.clear()
     image_text_extractor = (
         await _vision_text_extractor(db, agent.workspace_id, settings, user_id)
-        if any(
-            item.category == "image" and "/" not in item.filename for item in ordered
-        )
+        if image_ids - viewable
         else None
     )
     sections: list[str] = []
@@ -628,6 +673,7 @@ async def _resolve_agent_file_text(
         for item in ordered:
             if (
                 not item.size_bytes
+                or item.id in viewable
                 or "/" in item.filename
                 or Path(item.filename).suffix.lower() == ".zip"
                 or Path(item.filename).suffix.lower()
@@ -657,6 +703,10 @@ async def _resolve_agent_file_text(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "Agent attachment text could not be extracted.",
         ) from exc
+    if viewable:
+        sections.append(
+            "Use view_image on the uploaded images in /workspace/project/ to examine them."
+        )
     if input_files:
         sections.append(
             "Files available in /workspace/project/ (read them as needed with bash):\n"

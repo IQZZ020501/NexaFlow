@@ -151,6 +151,8 @@ nexaflow-snapshot restore first restored
 nexaflow-preview --port 8000 --html page.html --check 'curl -fsS "$PREVIEW_URL"' -- \
     python -m http.server 8000 --bind 127.0.0.1 -d restored
 cmp page.html site/index.html
+python -c 'from PIL import Image; Image.new("RGB", (32, 20), "green").save("chart.png")'
+ln -s chart.png link.png
 """,
                 "timeout_seconds": 10,
             },
@@ -159,6 +161,17 @@ cmp page.html site/index.html
         max_output_bytes=16384,
     )
     assert local["exit_code"] == 0 and "<p>ok</p>" in local["stdout"], local
+    for name in ("chart.png", "link.png", "page.html"):
+        preview = await platform.execute(
+            {"execution_session": "agent_run", "view_image": f"/workspace/{name}"},
+            timeout_seconds=15,
+            max_output_bytes=128 * 1024,
+        )
+        if name == "chart.png":
+            assert preview["ok"], preview
+            assert base64.b64decode(preview["artifact"]["content_base64"]).startswith(b"\xff\xd8\xff")
+        else:
+            assert not preview["ok"]
     request = {
         "execution_session": "agent_run",
         "command": {

@@ -136,6 +136,7 @@ export type AgentRunStatus =
   | "queued"
   | "running"
   | "awaiting_approval"
+  | "awaiting_input"
   | "succeeded"
   | "failed"
   | "cancelled"
@@ -157,6 +158,14 @@ export type RunWaitingEvent = {
   waiting: RunWaiting | null
 }
 
+export type AgentQuestion = {
+  id: string
+  turn?: number
+  question: string
+  options: string[]
+  answer: string | null
+}
+
 export type AgentRun = {
   id: string
   workspace_id: string
@@ -165,6 +174,7 @@ export type AgentRun = {
   conversation_id: string
   regenerated_from_run_id?: string | null
   goal: string
+  questions?: AgentQuestion[]
   session_inputs?: AgentSessionInput[]
   attachments?: AgentRunAttachment[]
   approval_mode?: AgentApprovalMode
@@ -230,6 +240,7 @@ export type AgentToolCall = {
 
 export type AgentRunStreamEvent =
   | RunWaitingEvent
+  | { type: "question"; sequence: number; question: AgentQuestion }
   | { type: "run" | "recovering"; sequence: number; run: AgentRun }
   | { type: "process"; sequence: number; event: AgentRunEvent }
   | {
@@ -747,6 +758,24 @@ export function listAgentRunToolCalls(
   return request<AgentToolCall[]>(
     agentsPath(workspaceId, `/${agentId}/runs/${runId}/tool-calls`),
     { token }
+  )
+}
+
+export function answerAgentQuestion(
+  token: AccessToken,
+  workspaceId: string,
+  agentId: string,
+  runId: string,
+  questionId: string,
+  answer: string
+) {
+  return request<AgentQuestion>(
+    agentsPath(workspaceId, `/${agentId}/runs/${runId}/answers`),
+    {
+      method: "POST",
+      token,
+      body: JSON.stringify({ question_id: questionId, answer }),
+    }
   )
 }
 

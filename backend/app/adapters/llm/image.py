@@ -24,7 +24,7 @@ from app.infra.observability.logger import get_logger, log_event
 from app.ports.llm import MODEL_REQUEST_PARAMS_META_KEY, ModelProviderError
 
 if TYPE_CHECKING:
-    from app.domain.models.registered import RegisteredModel
+    from app.entities.models import RegisteredModel
     from app.infra.config.settings import Settings
 
 IMAGE_SIZES = {

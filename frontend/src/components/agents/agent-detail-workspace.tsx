@@ -1,4 +1,11 @@
 "use client"
+import {
+  AgentQuestions,
+  AnsweredQuestionStep,
+  type AnswerQuestion,
+} from "./agent-questions"
+import { questionSteps } from "@/lib/agent-questions"
+import { agentCallKey, agentProcessKey } from "@/lib/agent-process-stream"
 import { RunWaitingNotice } from "./run-waiting-notice"
 
 import { ConversationTurnWindow } from "./conversation-turn-window"
@@ -167,6 +174,7 @@ type AgentDetailWorkspaceProps = {
   onAskSuggestedQuestion?: (question: string) => void
   onCancelAsk: () => void | Promise<void>
   onNewConversation: () => void
+  onAnswer?: AnswerQuestion
   onToolCallDecision: (
     runId: string,
     callId: string,
@@ -246,6 +254,8 @@ function processSummary(
       value: Number(legacyKnowledgeMatch[1]),
     })
   }
+  if (event.tool_name === "ask_user" || event.tool_name === "view_image")
+    return t(event.status === "failed" ? "调用失败" : "完成")
   if (event.summary === "Integration operation completed.")
     return t("操作已完成")
   if (event.summary === "Stored Tool result read.") return t("已读取工具结果")
@@ -287,17 +297,22 @@ function ToolEventDetails({
   const isPreparing = event.summary === "agent.preparing_tool_call"
   const toolName = processToolName(event, t)
   const status = effectiveProcessStatus(event, run.status)
-  const detail = isPreparing
-    ? null
-    : event.summary === "agent.tool_running"
-      ? t(
-          status === "running"
-            ? "运行中"
-            : status === "failed"
-              ? "调用失败"
-              : "完成"
-        )
-      : processSummary(event, run, t)
+  const detail =
+    event.tool_name === "ask_user" &&
+    run.status === "awaiting_input" &&
+    status === "running"
+      ? t("等待回答")
+      : isPreparing
+        ? null
+        : event.summary === "agent.tool_running"
+          ? t(
+              status === "running"
+                ? "运行中"
+                : status === "failed"
+                  ? "调用失败"
+                  : "完成"
+            )
+          : processSummary(event, run, t)
 
   return (
     <AgentToolCallRow
@@ -384,22 +399,9 @@ function ToolEventDetails({
 }
 
 export function processTimeline(run: AgentRun) {
-  const deduplicated: AgentRun["events"] = []
-  for (const event of run.events) {
-    const eventIndex = deduplicated.findIndex((current) => {
-      if (event.call_id) return current.call_id === event.call_id
-      return (
-        !current.call_id &&
-        current.type === event.type &&
-        current.turn === event.turn &&
-        current.tool_name === event.tool_name
-      )
-    })
-    if (eventIndex === -1) deduplicated.push(event)
-    else deduplicated[eventIndex] = event
-  }
-
-  return deduplicated.map((event) => ({ event, count: 1 }))
+  const deduplicated = new Map<string, AgentRun["events"][number]>()
+  for (const event of run.events) deduplicated.set(agentProcessKey(event), event)
+  return Array.from(deduplicated.values(), (event) => ({ event, count: 1 }))
 }
 
 export function splitAgentRunTimeline(run: AgentRun) {
@@ -424,22 +426,37 @@ function visibleProcessTimeline(
       ].includes(event.summary) &&
       !(
         event.summary === "agent.preparing_tool_call" &&
-        inlineCallIds.has(event.call_id)
+        inlineCallIds.has(agentCallKey(event))
       )
   )
 }
 
+function processSteps(
+  timeline: ReturnType<typeof processTimeline>,
+  run: AgentRun,
+  completed = false
+) {
+  return questionSteps(
+    timeline.map(({ event }) => event),
+    run.events,
+    run.questions,
+    completed
+  )
+}
+
 function ProcessTimelineRows({
-  timeline,
+  steps,
   run,
   t,
 }: {
-  timeline: ReturnType<typeof processTimeline>
+  steps: ReturnType<typeof processSteps>
   run: AgentRun
   t: TFunction
 }) {
-  return timeline.map(({ event }, index) =>
-    event.type === "tool" ? (
+  return steps.map((event, index) =>
+    "question" in event ? (
+      <AnsweredQuestionStep key={event.id} question={event} t={t} />
+    ) : event.type === "tool" ? (
       <ToolEventDetails
         key={`${event.call_id || `${event.turn}-${event.tool_name}`}-${index}`}
         event={event}
@@ -463,9 +480,8 @@ export function unrenderedAgentToolCalls(
 ) {
   const renderedCallIds = new Set(
     timeline
-      .filter(({ event }) => event.type === "tool")
-      .map(({ event }) => event.call_id)
-      .filter(Boolean)
+      .filter(({ event }) => event.type === "tool" && event.call_id)
+      .map(({ event }) => agentCallKey(event))
   )
   return calls.filter(
     (call) =>
@@ -475,7 +491,7 @@ export function unrenderedAgentToolCalls(
         "approved",
         "running",
         "uncertain",
-      ].includes(call.status) && !renderedCallIds.has(call.call_id)
+      ].includes(call.status) && !renderedCallIds.has(agentCallKey(call))
   )
 }
 
@@ -524,6 +540,7 @@ const RunExchange = React.memo(function RunExchange({
   run,
   toolCalls,
   resolvingCallId,
+  onAnswer,
   onToolCallDecision,
   onRegenerateRun,
   onRunFeedback,
@@ -538,6 +555,7 @@ const RunExchange = React.memo(function RunExchange({
   run: AgentRun
   toolCalls: AgentToolCall[]
   resolvingCallId: string | null
+  onAnswer?: AnswerQuestion
   onToolCallDecision: (
     runId: string,
     callId: string,
@@ -593,7 +611,7 @@ const RunExchange = React.memo(function RunExchange({
           "uncertain",
         ].includes(call.status)
       )
-      .map((call) => call.call_id)
+      .map(agentCallKey)
   )
   const visibleTimeline = visibleProcessTimeline(timeline, inlineCallIds)
   const runCancelled = run.status === "cancelled"
@@ -605,7 +623,8 @@ const RunExchange = React.memo(function RunExchange({
         visibleProcessTimeline(timelineSegments.flat(), inlineCallIds),
         toolCalls
       )
-  const hasProcess = visibleTimeline.length > 0 || inlineToolCalls.length > 0
+  const steps = processSteps(visibleTimeline, run)
+  const hasProcess = steps.length > 0 || inlineToolCalls.length > 0
   const hasActiveCompaction = visibleTimeline.some(
     ({ event }) => event.type === "compaction" && event.status === "running"
   )
@@ -740,9 +759,10 @@ const RunExchange = React.memo(function RunExchange({
                       </summary>
                       <div className="mt-2 space-y-0.5">
                         <ProcessTimelineRows
-                          timeline={visibleProcessTimeline(
-                            completedTimeline,
-                            inlineCallIds
+                          steps={processSteps(
+                            visibleProcessTimeline(completedTimeline, inlineCallIds),
+                            run,
+                            true
                           )}
                           run={{ ...run, status: "succeeded" }}
                           t={t}
@@ -792,7 +812,7 @@ const RunExchange = React.memo(function RunExchange({
                 </summary>
                 <div className="mt-2 space-y-0.5">
                   <ProcessTimelineRows
-                    timeline={visibleTimeline}
+                    steps={steps}
                     run={run}
                     t={t}
                   />
@@ -805,6 +825,7 @@ const RunExchange = React.memo(function RunExchange({
             ) : null}
 
             <RunWaitingNotice waiting={run.waiting} />
+            <AgentQuestions run={run} onAnswer={onAnswer} t={t} />
             {run.status === "failed" ? (
               <p className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
                 {run.last_error
@@ -820,7 +841,8 @@ const RunExchange = React.memo(function RunExchange({
                 t={t}
                 className="text-sm leading-6"
               />
-            ) : run.status === "failed" ? null : hasActiveCompaction &&
+            ) : run.status === "failed" ||
+              run.status === "awaiting_input" ? null : hasActiveCompaction &&
               run.status === "running" ? (
               isProcessOpen ? null : (
                 <p className="text-sm text-muted-foreground">
@@ -901,6 +923,7 @@ const AgentWorkspaceComposer = React.memo(function AgentWorkspaceComposer({
   onDrop,
   approvalMode,
   onApprovalModeChange,
+  answering,
   isAsking,
   isDirty,
   isRunsLoading,
@@ -919,6 +942,7 @@ const AgentWorkspaceComposer = React.memo(function AgentWorkspaceComposer({
   onDrop: React.DragEventHandler<HTMLFormElement>
   approvalMode: AgentApprovalMode
   onApprovalModeChange: (value: AgentApprovalMode) => void
+  answering: boolean
   isAsking: boolean
   isDirty: boolean
   isRunsLoading: boolean
@@ -1013,9 +1037,13 @@ const AgentWorkspaceComposer = React.memo(function AgentWorkspaceComposer({
           }
         }}
         placeholder={
-          isDirty ? t("请先保存配置后再调试") : t("向 Agent 提问...")
+          isDirty
+            ? t("请先保存配置后再调试")
+            : answering
+              ? t("输入你的回答")
+              : t("向 Agent 提问...")
         }
-        aria-label={t("向 Agent 提问")}
+        aria-label={t(answering ? "输入你的回答" : "向 Agent 提问")}
         enterKeyHint="send"
         autoComplete="off"
         disabled={isDirty || isRunsLoading || agentStatus !== "active"}
@@ -1061,6 +1089,7 @@ const AgentWorkspaceComposer = React.memo(function AgentWorkspaceComposer({
             t={t}
           />
           <AgentChatSubmitButton
+            answering={answering}
             isRunning={isAsking}
             hasInput={Boolean(value.trim())}
             sendDisabled={
@@ -1121,6 +1150,7 @@ export function AgentDetailWorkspace({
   onAskSuggestedQuestion,
   onCancelAsk,
   onNewConversation,
+  onAnswer,
   onToolCallDecision,
   onRegenerateRun,
   onRunFeedback,
@@ -1619,6 +1649,7 @@ export function AgentDetailWorkspace({
                                     toolCallsByRun[run.id] ?? EMPTY_TOOL_CALLS
                                   }
                                   resolvingCallId={resolvingCallId}
+                                  onAnswer={onAnswer}
                                   onToolCallDecision={onToolCallDecision}
                                   onRegenerateRun={onRegenerateRun}
                                   onRunFeedback={onRunFeedback}
@@ -1662,6 +1693,9 @@ export function AgentDetailWorkspace({
                         onDrop={fileDrop.onDrop}
                         approvalMode={approvalMode}
                         onApprovalModeChange={onApprovalModeChange}
+                        answering={runs.some(
+                          (run) => run.status === "awaiting_input"
+                        )}
                         isAsking={isAsking}
                         isDirty={isDirty}
                         isRunsLoading={isRunsLoading}

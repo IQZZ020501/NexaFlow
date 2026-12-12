@@ -534,6 +534,7 @@ async def validate_regeneration_source(
                 "attachments",
                 "approval_mode",
                 "mcp_approval_version",
+                "interactive_tools",
                 "shell_turn_window",
                 "execution_profile",
                 "sandbox_requirements",
@@ -968,6 +969,11 @@ async def resolve_agent_run_tool_approval(
                 "Agent tool call identity is ambiguous.",
             )
         invocation = candidates[0]
+        internal = invocation.policy_snapshot.get("internal_tool")
+        if isinstance(internal, dict) and internal.get("policy_mode") in {
+            "question", "workspace_image"
+        }:
+            raise HTTPException(409, "This tool does not accept an approval decision.")
         if (
             approve
             and invocation.approved_by_user_id == actor.id
@@ -1487,6 +1493,15 @@ async def prepare_agent_run(
             },
             "execution_profile": execution_profile(runtime_settings),
         }
+    if not authorized_by_parent and access_source in {"console", "public"}:
+        from app.application.agents.tools.interactive import interactive_tools_snapshot
+
+        execution_snapshot["interactive_tools"] = await interactive_tools_snapshot(
+            db,
+            workspace_id,
+            actor.id if access_source == "console" else None,
+            shell=execution_enabled,
+        )
     run = AgentRun(
         workspace_id=workspace_id,
         agent_id=agent.id,

@@ -1,4 +1,15 @@
-import { compareLiveStreamIds } from "@/lib/api/agents"
+import { compareLiveStreamIds, type AgentRunEvent } from "@/lib/api/agents"
+
+// Providers may reuse a call ID in a later turn of the same Run.
+export function agentCallKey(call: { turn: number; call_id: string }) {
+  return `${call.turn}:${call.call_id}`
+}
+
+export function agentProcessKey(event: AgentRunEvent) {
+  return event.call_id
+    ? agentCallKey(event)
+    : `${event.type}:${event.turn}:${event.tool_name}`
+}
 
 export type AgentProcessPosition = {
   sequence?: number

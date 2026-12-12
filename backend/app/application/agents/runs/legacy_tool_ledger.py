@@ -299,6 +299,10 @@ class DurableToolLedger:
                 )
             if existing.status == "running":
                 raise AgentToolBusy(call["id"], "Tool call is owned by another worker.")
+            if metadata.get("policy_mode") == "workspace_image":
+                # The read only needs the Run lease. Claim and finish atomically
+                # after it returns, so capacity waits leave it replayable.
+                return None
             claimed = await agent_repository.claim_agent_tool_call(
                 db,
                 existing.id,
@@ -320,7 +324,7 @@ class DurableToolLedger:
         arguments: dict[str, Any],
         result: AgentToolResult,
     ) -> None:
-        del metadata, arguments
+        del arguments
         async with get_session_factory()() as db:
             stored = await agent_repository.get_agent_tool_call(
                 db,
@@ -330,6 +334,23 @@ class DurableToolLedger:
             )
             if stored is None:
                 raise AgentRunnerError("Tool ledger entry is missing.")
+            if metadata.get("policy_mode") == "workspace_image":
+                current = await agent_repository.get_agent_run_by_id(
+                    db, self.run.id, for_update=True
+                )
+                now = utc_now()
+                if (
+                    current is None
+                    or current.worker_task_id != self.worker_task_id
+                    or not await agent_repository.claim_agent_tool_call(
+                        db,
+                        stored.id,
+                        self.worker_task_id,
+                        now,
+                        now + timedelta(seconds=self.settings.agent_executor_lease_seconds),
+                    )
+                ):
+                    raise AgentToolBusy(call["id"], "Agent run lease was lost.")
             stored.status = (
                 "uncertain"
                 if result.outcome_uncertain

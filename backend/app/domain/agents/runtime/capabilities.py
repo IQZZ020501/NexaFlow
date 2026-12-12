@@ -29,6 +29,8 @@ GUIDE_TOOL_NAMES = frozenset(
     {"documents_skill", "pdf_skill", "pptx_skill", "spreadsheets_skill", "skill_creator"}
 )
 CORE_TOOL_KINDS = {
+    "ask_user": "builtin",
+    "view_image": "builtin",
     "bash": "builtin",
     "generate_image": "builtin",
     "search_knowledge": "knowledge",

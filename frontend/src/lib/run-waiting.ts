@@ -11,7 +11,7 @@ export function runWaitingLabel(waiting: RunWaiting, t: TFunction) {
 export function mergeRunWaiting<
   T extends { status: string; waiting_sequence?: number },
 >(run: T, event: RunWaitingEvent): T & { waiting?: RunWaiting | null } {
-  if (["succeeded", "failed", "cancelled"].includes(run.status)) return run
+  if (["succeeded", "failed", "cancelled", "awaiting_input"].includes(run.status)) return run
   if (
     event.sequence !== undefined &&
     event.sequence <= (run.waiting_sequence ?? -1)

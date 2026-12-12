@@ -5,7 +5,7 @@ import hmac
 import json
 from typing import Any
 
-from app.domain.models.registered import RegisteredModel
+from app.entities.models import RegisteredModel
 from app.ports.llm import DEFAULT_MODEL_REQUEST_PARAMS, MODEL_REQUEST_PARAMS_META_KEY
 
 MODEL_RUNTIME_SNAPSHOT_SCHEMA_VERSION = 1

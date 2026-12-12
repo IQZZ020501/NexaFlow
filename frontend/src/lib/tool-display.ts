@@ -121,6 +121,8 @@ export function withArtifactDownloadLinksInContent(content: string) {
 
 export function builtinToolDisplayName(functionName: string, t: TFunction) {
   if (functionName === "search_knowledge") return t("知识库检索")
+  if (functionName === "ask_user") return t("询问用户")
+  if (functionName === "view_image") return t("查看图片")
   if (functionName === "bash") return t("命令行")
   if (functionName === "network_bash") return t("联网命令")
   if (functionName === "install_dependencies") return t("安装命令依赖")

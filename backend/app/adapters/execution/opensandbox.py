@@ -22,6 +22,7 @@ from opensandbox.transport import RetryPolicy
 
 from app.adapters.execution import lifecycle, pool
 from app.adapters.execution.capacity import CapacityScope, SandboxCapacity
+from app.adapters.execution.image import image_request
 from app.adapters.execution.resources import RESOURCES, request_profile
 from app.adapters.execution.staging import (
     WorkspaceImportRejected,
@@ -146,7 +147,11 @@ class OpenSandboxExecution:
             raise ExecutionNotStarted(
                 "OpenSandbox is not configured; local execution is disabled."
             )
-        if imports and ("command" not in request or not request.get("execution_session")):
+        if "view_image" in request:
+            if request.get("execution_session") != "agent_run":
+                raise ExecutionNotStarted("Image viewing requires a Run.")
+            request = image_request(request["view_image"])
+        elif imports and ("command" not in request or not request.get("execution_session")):
             raise ExecutionNotStarted("File imports require a Run command.")
         await asyncio.to_thread(encode_request, request)
         # Creation, execution and cleanup share one budget. Without it a cold
