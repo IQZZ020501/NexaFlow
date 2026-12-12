@@ -239,34 +239,40 @@ def main():
             "quarterly/data.csv": b"amount\n12\n",
             "scripts/main.py": b"print(12)",
         }
-        imports = SimpleNamespace(execute=AsyncMock(return_value={"ok": True, "workspace_reset": True}))
-        assert asyncio.run(
-            runtime.restore_project_files(first, imports, timeout_seconds=20)
-        ) == {"workspace_reset": True}
-        imports.execute.return_value = {"ok": True}
-        assert len(imports.execute.await_args_list) == 2
-        assert all(
-            call.args[0]["restore_project_files"]["role"] == "work"
-            for call in imports.execute.await_args_list
-        )
-        failing_imports = SimpleNamespace(
-            execute=AsyncMock(
-                return_value={
-                    "ok": False,
-                    "error": "ValueError: Source project file differs from its frozen version.",
-                }
-            )
-        )
+        from app.adapters.execution.staging import import_workspace
         from app.ports.execution import ExecutionNotStarted
 
-        try:
-            asyncio.run(
-                runtime.restore_project_files(first, failing_imports, timeout_seconds=20)
+        async def restore(run, send):
+            await import_workspace(
+                await runtime.project_imports(run), SimpleNamespace(staged_packages=[]), send
             )
+
+        send = AsyncMock(return_value={"ok": True})
+        with patch.object(repository, "version_contents", wraps=repository.version_contents) as load:
+            asyncio.run(restore(first, send))
+            load.assert_awaited_once()
+        send.assert_awaited_once()
+        batch = send.await_args.args[0]["restore_project_files"]
+        assert batch["role"] == "work"
+        assert set(batch["files"]) == {"quarterly/data.csv", "scripts/main.py"}
+        failing = AsyncMock(return_value={
+            "ok": False,
+            "error": "ValueError: Source project file differs from its frozen version.",
+        })
+        try:
+            asyncio.run(restore(first, failing))
         except ExecutionNotStarted as exc:
             assert "frozen version" in str(exc), str(exc)
         else:
             raise AssertionError("Failed project file restoration did not preserve detail")
+        with patch.object(repository, "version_contents", AsyncMock(return_value={})):
+            try:
+                asyncio.run(restore(first, send))
+            except ExecutionNotStarted:
+                pass
+            else:
+                raise AssertionError("Missing project bytes were staged.")
+        send.assert_awaited_once()
         changed = {
             "quarterly/data.csv": b"amount\n24\n",
             "scripts/renamed.py": b"print(24)",
@@ -311,9 +317,10 @@ def main():
         empty_ids = upload(base, headers, [("package/__init__.py", b"")])
         empty_run = create(base, headers, "empty-files", empty_ids)
         assert asyncio.run(stored(empty_run)) == {"package/__init__.py": b""}
-        assert asyncio.run(
-            runtime.restore_project_files(empty_run, imports, timeout_seconds=20)
-        )
+        asyncio.run(restore(empty_run, send))
+        assert send.await_args.args[0]["restore_project_files"]["files"] == {
+            "package/__init__.py": ""
+        }
         assert asyncio.run(save(empty_run, {"package/__init__.py": b""}))[
             "project_saved"
         ]
@@ -382,9 +389,7 @@ def main():
         public_run = create(public, other_headers, "same-conversation", ids)
         assert public_run.execution_user_id != other_id
         assert public_run.application_snapshot["project"]["owner_id"] == other_id
-        asyncio.run(
-            runtime.restore_project_files(public_run, imports, timeout_seconds=20)
-        )
+        asyncio.run(restore(public_run, send))
         assert asyncio.run(
             save(public_run, {"app/main.ts": b"export const value = 2"})
         )["project_saved"]
@@ -409,9 +414,7 @@ def main():
             "project"
         ]
         try:
-            asyncio.run(
-                runtime.restore_project_files(public_run, imports, timeout_seconds=20)
-            )
+            asyncio.run(restore(public_run, send))
         except ExecutionError:
             pass
         else:

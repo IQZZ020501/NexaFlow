@@ -9,8 +9,8 @@ from app.application.agent_skills.scripts import (
     restore_skill_dependencies,
 )
 from app.application.artifacts.service import create_generated_artifact
-from app.application.artifacts.workspace import restore_conversation_files
-from app.application.projects.runtime import restore_project_files, save_project_files
+from app.application.artifacts.workspace import conversation_imports
+from app.application.projects.runtime import project_imports, save_project_files
 from app.domain.agent_skills.contracts import agent_skill_snapshot_from_payload
 from app.domain.agent_skills.paths import skill_mount_name
 from app.domain.agents.models import AGENT_RUN_RUNNING_STATUSES
@@ -19,6 +19,7 @@ from app.domain.tools.results import prepare_shell_result
 from app.entities.defaults import to_app_timezone, utc_now
 from app.infra.db.repositories.agents import repository as runs
 from app.infra.db.session import get_session_factory
+from app.infra.execution.network import command_domains
 from app.ports.execution import (
     ExecutionError,
     ExecutionNotStarted,
@@ -27,13 +28,21 @@ from app.ports.execution import (
 from app.ports.tools import ToolRuntimeResult
 
 
-async def execute_shell(settings, arguments, context):
+async def execute_shell(settings, arguments, context, *, network=False):
     if not settings.execution_enabled:
         raise ExecutionNotStarted(
             "OpenSandbox is not configured; local execution is disabled."
         )
     if not context.run_id or context.origin not in {"agent", "workflow"}:
         raise ValueError("Command execution requires an authorized Agent Run.")
+    grant = {}
+    if network:
+        if context.origin != "agent" or not context.approval_required or context.access_source not in {"console", "public"}:
+            raise ValueError("Network commands require interactive approval.")
+        grant = {
+            "approved_network_command": True,
+            "network_domains": command_domains(settings, arguments.get("domains")),
+        }
     mounts = {}
     dependencies = []
     async with get_session_factory()() as db:
@@ -46,6 +55,15 @@ async def execute_shell(settings, arguments, context):
             or run.status not in AGENT_RUN_RUNNING_STATUSES
         ):
             raise ValueError("Command execution requires an active authorized Run.")
+        if any(
+            item.get("execution_spec", {}).get("builtin") == "install_dependencies"
+            for item in getattr(run, "tool_snapshots", ())
+        ):
+            command_installs = await installed_dependency_plans(
+                db, context.workspace_id, context.run_id, None
+            )
+            if command_installs:
+                dependencies.append((None, command_installs))
         for payload in run.skill_snapshots:
             if context.origin == "workflow" and payload.get(
                 "version_id"
@@ -82,17 +100,20 @@ async def execute_shell(settings, arguments, context):
             await restore_skill_dependencies(skill, installed, context, platform)
             or reset
         )
-    reset = bool(await restore_conversation_files(run, platform, timeout_seconds=seconds + 10)) or reset
-    project = await restore_project_files(run, platform, timeout_seconds=seconds + 10)
-    reset = bool(isinstance(project, dict) and project.get("workspace_reset")) or reset
+    project = bool(run.application_snapshot.get("project"))
+    imports = await conversation_imports(run)
+    if project:
+        imports.extend(await project_imports(run))
     response = await platform.execute(
         {
             "execution_session": "agent_run",
+            **grant,
             "command": {"command": arguments["command"], "timeout_seconds": seconds, **({"project": True} if project else {})},
             "skill_mounts": mounts,
         },
         timeout_seconds=seconds + 10,
         max_output_bytes=256 * 1024,
+        imports=imports,
     )
     if response.get("ok") is not True or type(response.get("exit_code")) is not int:
         raise ExecutionError(
@@ -174,7 +195,7 @@ async def execute_shell(settings, arguments, context):
     if reset:
         data["workspace_reset"] = True
     if project:
-        locks = {skill.version_id: [{"manager": plan.manager, "packages": list(plan.packages), "environment_hash": digest} for plan, digest in installed] for skill, installed in dependencies if installed}
+        locks = {skill.version_id if skill else "run:bash": [{"manager": plan.manager, "packages": list(plan.packages), "environment_hash": digest} for plan, digest in installed] for skill, installed in dependencies if installed}
         data.update(await save_project_files(settings, run, context, platform, response, locks))
     data.update(artifacts=artifacts, warnings=warnings[:16])
     data, full_result = prepare_shell_result(data, context.idempotency_key)

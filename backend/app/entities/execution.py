@@ -25,6 +25,7 @@ class ExecutionSession:
     consumer_key: str | None = None
     capacity_reservation: dict = field(default_factory=dict)
     creation_pending: bool = False
+    pause_requested: bool = False
     holder: str | None = None
     holder_expires_at: datetime | None = None
     expires_at: datetime = field(default_factory=utc_now)

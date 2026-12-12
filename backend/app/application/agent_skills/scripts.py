@@ -27,11 +27,13 @@ from app.ports.tools import ToolRuntimeResult
 
 
 async def installed_dependency_plans(
-    db, workspace_id: str, run_id: str, version_id: str
+    db, workspace_id: str, run_id: str, version_id: str | None
 ):
+    from app.domain.tools.catalog.sandbox import build_dependency_installer_tool
     from app.domain.tools.catalog.service import build_skill_dependency_installer_tool
 
-    tool, _, _ = build_skill_dependency_installer_tool(workspace_id)
+    build = build_skill_dependency_installer_tool if version_id is not None else build_dependency_installer_tool
+    tool, _, _ = build(workspace_id)
     invocations = await tool_repository.list_tool_invocations(
         db,
         workspace_id,
@@ -77,7 +79,7 @@ async def restore_skill_dependencies(snapshot, installed, context, platform):
                     **dependency_shell_request(snapshot, plan),
                     "expected_environment_hash": expected_hash,
                 },
-                timeout_seconds=snapshot.definition.get("execution_timeout_seconds", 30),
+                timeout_seconds=snapshot.definition.get("execution_timeout_seconds", 30) if snapshot else 30,
                 max_output_bytes=256 * 1024,
             )
         except ExecutionOutcomeUnknown as exc:

@@ -17,16 +17,60 @@ from app.adapters.execution.placement import PlacedExecution
 from app.domain.agents.models import Agent, AgentRunState
 from app.domain.agents.models import AgentRun as RunRow
 from app.domain.execution.models import ExecutionPlacement as PlacementRow
+from app.domain.execution.models import ExecutionSession as SessionRow
 from app.domain.models.registered import RegisteredModel
 from app.domain.platform.models import User, Workspace
 from app.entities.defaults import utc_now
 from app.entities.runs import AgentRun
 from app.infra.config.execution_hosts import SandboxHost, host_settings
 from app.infra.db.repositories.agents import repository as runs
-from app.infra.db.repositories.execution import placements
+from app.infra.db.repositories.execution import idle, placements
 from app.infra.execution import placement
 from app.infra.execution.profile import execution_profile
 from app.ports.execution import ExecutionBusy, ExecutionScope
+
+
+async def check_idle_resume(factory, run, host):
+    now = utc_now()
+    old = now - timedelta(minutes=3)
+    async with factory() as db:
+        await db.execute(
+            update(AgentRunState)
+            .where(AgentRunState.run_id == run.id)
+            .values(status="awaiting_approval_v2", worker_task_id=None, updated_at=old)
+        )
+        db.add(
+            SessionRow(
+                workspace_id=run.workspace_id,
+                run_id=run.id,
+                host_id=host.opensandbox_host_id,
+                sandbox_id=uuid4().hex,
+                image=host.opensandbox_image,
+                profile_fingerprint=execution_profile(host)["fingerprint"],
+                state="ready",
+                last_used_at=old,
+                expires_at=run.execution_deadline_at,
+            )
+        )
+        await db.commit()
+        candidates = await idle.candidates(db, now, host.opensandbox_host_id)
+        [(session, version)] = [item for item in candidates if item[0].run_id == run.id]
+        digest = await idle.saved_digest(db, session)
+        assert digest
+    async with factory() as resume, factory() as sweep:
+        await resume.execute(
+            update(AgentRunState)
+            .where(AgentRunState.run_id == run.id)
+            .values(status="running_v2", worker_task_id="new-worker")
+        )
+        # A pending resume owns the Run lock. Maintenance should skip, not block.
+        async with asyncio.timeout(3):
+            assert not await idle.mark_closing(sweep, now, session, version, digest)
+        await sweep.rollback()
+        await resume.rollback()
+        assert await idle.mark_closing(sweep, now, session, version, digest)
+        await sweep.commit()
+    print("POSTGRES_IDLE_RESUME_OK")
 
 
 async def check(database, redis_url):
@@ -154,6 +198,7 @@ async def check(database, redis_url):
                     "PostgreSQL recovery lost outstanding host reservations."
                 )
             print("POSTGRES_CONCURRENT_PLACEMENT_OK")
+            await check_idle_resume(factory, created[0], same_run[0])
     finally:
         async with factory() as db:
             await db.execute(
@@ -171,6 +216,9 @@ async def check(database, redis_url):
                 keys.append(capacity._scope_key("workspace", workspace_id))
                 await redis.delete(*keys)
         async with factory() as db:
+            await db.execute(
+                delete(SessionRow).where(SessionRow.workspace_id == workspace_id)
+            )
             await db.execute(
                 delete(PlacementRow).where(PlacementRow.workspace_id == workspace_id)
             )

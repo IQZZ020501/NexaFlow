@@ -20,8 +20,7 @@ from tests.support import (
 from app.application.agents.access import service as access
 from app.application.agents.runs import service
 from app.application.artifacts.service import create_generated_artifact
-from app.application.projects.chat import frozen_source_files
-from app.application.projects.runtime import restore_project_files
+from app.application.projects.runtime import project_imports
 from app.infra.db.repositories.agents import repository as runs
 from app.infra.db.session import get_session_factory
 
@@ -32,8 +31,18 @@ async def stored_run(run_id):
 
 
 async def sources(run):
-    async with get_session_factory()() as db:
-        return await frozen_source_files(db, run)
+    from app.adapters.execution.staging import import_workspace
+
+    send = AsyncMock(return_value={"ok": True})
+    await import_workspace(
+        await project_imports(run), SimpleNamespace(staged_packages=[]), send
+    )
+    return {
+        path: base64.b64decode(content)
+        for call in send.await_args_list
+        if call.args[0]["restore_project_files"]["role"] == "source"
+        for path, content in call.args[0]["restore_project_files"]["files"].items()
+    }
 
 
 async def artifact(run, content=b"saved result"):
@@ -183,17 +192,6 @@ def main():
         assert not any(
             "has no uploaded or saved project files" in item["content"]
             for item in messages
-        )
-        platform = SimpleNamespace(execute=AsyncMock(return_value={"ok": True}))
-        asyncio.run(restore_project_files(run, platform, timeout_seconds=5))
-        restores = [
-            item.args[0]["restore_project_files"]
-            for item in platform.execute.call_args_list
-        ]
-        assert len(restores) == 1 and restores[0]["role"] == "source"
-        assert (
-            base64.b64decode(restores[0]["files"][f"{pid}/notes/a.txt"])
-            == b"original source"
         )
         call(
             "patch",

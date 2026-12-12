@@ -767,6 +767,7 @@ async def _execute_claimed_agent_run(
             "answer_reset",
             "reasoning_delta",
             "tool_input_delta",
+            "command_log",
         }:
             await live_stream.publish({**event, "stream_epoch": worker_task_id})
             return

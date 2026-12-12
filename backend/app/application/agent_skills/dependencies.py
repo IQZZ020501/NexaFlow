@@ -96,10 +96,12 @@ def dependency_shell_request(
     snapshot,
     plan: DependencyInstallPlan,
 ) -> dict:
+    definition = snapshot.definition if snapshot is not None else {}
+    identity = snapshot.version_id if snapshot is not None else "run:bash"
     return {
         "execution_session": "agent_run",
-        "skill_environment": skill_environment_id(snapshot.version_id),
-        "files": snapshot.definition["files"],
+        "skill_environment": skill_environment_id(identity),
+        "files": definition.get("files", {}),
         "shell": {
             "manager": plan.manager,
             "command": plan.command,
@@ -108,17 +110,25 @@ def dependency_shell_request(
         "network_domains": list(plan.network_domains),
         "limits": {
             "timeout_ms": round(
-                snapshot.definition.get("execution_timeout_seconds", 30) * 1000
+                definition.get("execution_timeout_seconds", 30) * 1000
             )
         },
     }
+
+
+def package_install_enabled(settings) -> bool:
+    allowed = set(settings.opensandbox_egress_domains)
+    return any(
+        allowed.issuperset(registry)
+        for registry in (PYTHON_PACKAGE_DOMAINS, NODE_PACKAGE_DOMAINS)
+    )
 
 
 def _require_package_domains(settings, plan: DependencyInstallPlan) -> None:
     missing = sorted(set(plan.network_domains) - set(settings.opensandbox_egress_domains))
     if missing:
         raise ValueError(
-            "Skill dependency installation is disabled until these package registry "
+            "Dependency installation is disabled until these package registry "
             "domains are deployment-approved: "
             + ", ".join(missing)
             + "."
@@ -129,21 +139,28 @@ async def execute_skill_dependency_install(
     settings,
     arguments: dict,
     context: ToolInvocationContext,
+    *,
+    for_command: bool = False,
 ) -> ToolRuntimeResult:
     if not settings.execution_enabled:
         raise ExecutionNotStarted(
             "OpenSandbox is not configured; local execution is disabled."
         )
-    snapshot = await load_authorized_run_skill(
-        settings,
-        context,
-        arguments["version_id"],
-    )
+    if for_command:
+        if (
+            context.origin != "agent" or not context.run_id or not context.approval_required
+            or context.access_source not in {"console", "public"} or "version_id" in arguments
+        ):
+            raise ValueError("Command dependencies require interactive approval.")
+        snapshot = None
+    else:
+        snapshot = await load_authorized_run_skill(settings, context, arguments["version_id"])
     plan = dependency_install_plan(arguments["manager"], arguments["packages"])
     _require_package_domains(settings, plan)
+    request = dependency_shell_request(snapshot, plan)
     response = await build_execution_platform(settings).execute(
-        dependency_shell_request(snapshot, plan),
-        timeout_seconds=snapshot.definition.get("execution_timeout_seconds", 30),
+        request,
+        timeout_seconds=request["limits"]["timeout_ms"] / 1000,
         max_output_bytes=256 * 1024,
     )
     try:
@@ -169,7 +186,7 @@ async def execute_skill_dependency_install(
             "stderr": stderr,
             "exit_code": exit_code,
         },
-        summary="Skill dependencies installed.",
+        summary="Command dependencies installed." if for_command else "Skill dependencies installed.",
         error_code=None,
         error_message=None,
         outcome="confirmed",
@@ -182,5 +199,6 @@ __all__ = [
     "dependency_install_plan",
     "dependency_shell_request",
     "execute_skill_dependency_install",
+    "package_install_enabled",
     "skill_environment_id",
 ]

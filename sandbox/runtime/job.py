@@ -21,14 +21,13 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
-try:
+if __package__:
     from .artifact_check import inspect_artifact
-except ImportError:
-    import importlib.util
-    _check_spec = importlib.util.spec_from_file_location("nexaflow_artifact_check", Path(__file__).with_name("artifact_check.py"))
-    _check_module = importlib.util.module_from_spec(_check_spec)
-    _check_spec.loader.exec_module(_check_module)
-    inspect_artifact = _check_module.inspect_artifact
+    from .process_limits import ProcessBudget
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from artifact_check import inspect_artifact
+    from process_limits import ProcessBudget
 
 MAX_INPUT = 8 * 1024 * 1024
 MAX_LOG = 128 * 1024
@@ -52,7 +51,7 @@ PACKAGE_DIR = Path("/tmp/nexaflow-skill")
 SESSION_DIR = Path("/tmp/nexaflow-session")
 
 
-def limits(seconds, address_space=True, file_size=MAX_FILE):
+def limits(seconds, address_space=True, file_size=MAX_FILE, *, tasks=None):
     resource.setrlimit(
         resource.RLIMIT_CPU, (math.ceil(seconds), math.ceil(seconds) + 1)
     )
@@ -64,7 +63,10 @@ def limits(seconds, address_space=True, file_size=MAX_FILE):
     # truncated to an apparently valid 5 MiB artifact by RLIMIT_FSIZE.
     resource.setrlimit(resource.RLIMIT_FSIZE, (file_size + 1,) * 2)
     resource.setrlimit(resource.RLIMIT_NOFILE, (64,) * 2)
-    resource.setrlimit(resource.RLIMIT_NPROC, (32,) * 2)
+    if tasks is None:
+        resource.setrlimit(resource.RLIMIT_NPROC, (32,) * 2)
+    else:
+        tasks.apply_in_child()
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
@@ -394,6 +396,7 @@ def execute(request):
             (directory / "stdout").open("w+b") as stdout,
             (directory / "stderr").open("w+b") as stderr,
         ):
+            tasks = ProcessBudget(32)
             process = subprocess.Popen(
                 command,
                 stdin=input_stream,
@@ -408,6 +411,7 @@ def execute(request):
                     # a JavaScript Skill; the sandbox cgroup remains authoritative.
                     _use_address_space_limit(request),
                     MAX_DEPENDENCY_FILE if shell is not None else MAX_FILE,
+                    tasks=tasks,
                 ),
             )
             try:
@@ -416,6 +420,8 @@ def execute(request):
                 while process.poll() is None:
                     if time.monotonic() >= deadline:
                         raise TimeoutError("Program execution timed out.")
+                    if tasks.exceeded():
+                        raise ValueError("Program exceeded its process and thread budget.")
                     if (
                         os.fstat(stdout.fileno()).st_size
                         + os.fstat(stderr.fileno()).st_size

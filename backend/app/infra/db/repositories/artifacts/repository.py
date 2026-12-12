@@ -141,15 +141,15 @@ async def list_conversation_files(
     return [tuple(row) for row in rows]
 
 
-async def get_conversation_file(
-    db: AsyncSession, run: AgentRun, artifact_id: str
-) -> GeneratedArtifact | None:
-    row = await db.scalar(
-        select(GeneratedArtifactOrm)
+async def conversation_file_contents(
+    db: AsyncSession, run: AgentRun, artifact_ids: list[str]
+) -> dict[str, bytes]:
+    rows = await db.execute(
+        select(GeneratedArtifactOrm.id, GeneratedArtifactOrm.content)
         .join(RunRow, RunRow.id == GeneratedArtifactOrm.run_id)
-        .where(*_conversation_scope(run), GeneratedArtifactOrm.id == artifact_id)
+        .where(*_conversation_scope(run), GeneratedArtifactOrm.id.in_(artifact_ids))
     )
-    return mapping.to_entity(GeneratedArtifact, row) if row is not None else None
+    return dict(rows.all())
 
 
 async def list_root_run_artifacts(

@@ -1,5 +1,6 @@
 import type { TFunction } from "@/i18n"
 import { artifactContentUrl } from "@/lib/agent-artifacts"
+import { recoverAgentMarkdown } from "@/lib/agent-markdown"
 import { integrationSourceName, integrationToolName } from "@/lib/integrations"
 
 export function executionWaitSummary(output: unknown, t: TFunction) {
@@ -62,6 +63,7 @@ const ARTIFACT_TOOL_FUNCTIONS = new Set([
   "spreadsheets_skill",
   "generate_image",
   "bash",
+  "network_bash",
   "run_skill_script",
 ])
 
@@ -110,6 +112,8 @@ export function withArtifactDownloadLinksInContent(content: string) {
 export function builtinToolDisplayName(functionName: string, t: TFunction) {
   if (functionName === "search_knowledge") return t("知识库检索")
   if (functionName === "bash") return t("命令行")
+  if (functionName === "network_bash") return t("联网命令")
+  if (functionName === "install_dependencies") return t("安装命令依赖")
   if (functionName === "create_artifact") return t("创建文件")
   if (functionName === "documents_skill") return t("生成 Word")
   if (functionName === "pdf_skill") return t("生成 PDF")
@@ -161,7 +165,9 @@ export function withArtifactDownloadLinks(
   events = events.flatMap((event) => {
     const output = event.output
     if (
-      (event.tool_name === "bash" || event.tool_name === "run_skill_script") &&
+      (event.tool_name === "bash" ||
+        event.tool_name === "network_bash" ||
+        event.tool_name === "run_skill_script") &&
       output &&
       typeof output === "object" &&
       "artifacts" in output &&
@@ -174,7 +180,7 @@ export function withArtifactDownloadLinks(
     }
     return [event]
   })
-  let value = content
+  let value = recoverAgentMarkdown(content)
   const artifacts: Array<{
     sourceFilename: string
     downloadUrl: string
@@ -233,6 +239,31 @@ export function withArtifactDownloadLinks(
     })
   }
 
+  // A copied signed URL can be truncated or refer to an older export. Match
+  // only whole names from this answer's successful tool results. Two files
+  // sharing a basename must be distinguished by path.
+  const byName = new Map<string, string | null>()
+  for (const { sourceFilename, downloadUrl, previewUrl } of artifacts) {
+    linkedUrls.add(downloadUrl)
+    if (previewUrl) continue
+    for (const name of new Set([
+      sourceFilename,
+      sourceFilename.split("/").at(-1)!,
+    ])) {
+      byName.set(
+        name,
+        byName.has(name) ? null : artifactLink(sourceFilename, downloadUrl)
+      )
+    }
+  }
+  if (byName.size) {
+    value = value.replace(
+      /(?<!!)\[([^\]\r\n]+)\]\s*\(\s*(?:https?:\/\/[^\s<>()\x5B\x5D]+)?(\/api\/v1\/artifacts\/[A-Za-z0-9._~-]+(?:\/content)?)\s*\)/g,
+      (link, label: string, url: string) =>
+        linkedUrls.has(url) ? link : (byName.get(label.trim()) ?? link)
+    )
+  }
+
   for (const {
     sourceFilename,
     downloadUrl,
@@ -256,7 +287,7 @@ export function withArtifactDownloadLinks(
     let wasMentioned = value.includes(sourceFilename)
     for (const referencedUrl of new Set([sourceDownloadUrl, downloadUrl])) {
       const escapedUrl = referencedUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-      const artifactUrl = `(?:https?:\\/\\/[^\\s<>()\\[\\]]+)?${escapedUrl}(?!/preview)`
+      const artifactUrl = `(?:https?:\\/\\/[^\\s<>()\\[\\]]+)?${escapedUrl}(?![A-Za-z0-9._~-]|/)`
       wasMentioned ||= new RegExp(artifactUrl).test(value)
       value = value.replace(
         new RegExp(

@@ -103,6 +103,21 @@ def collect_references(harness: dict[str, Any], events: list[dict[str, Any]]) ->
     }
 
 
+def _recent_artifacts(artifacts: dict) -> list[dict]:
+    # A chart bundle can push the source workbook out of the eight visible
+    # references. Keep one table in view, without changing the durable index.
+    items = list(artifacts.values())
+    recent = items[-8:]
+    if len(items) > 8:
+        for item in reversed(items):
+            path = item.get("relative_path") or item.get("filename")
+            if isinstance(path, str) and path.lower().endswith((".xlsx", ".xls", ".csv", ".tsv", ".parquet")):
+                if item not in recent:
+                    recent = [item, *recent[1:]]
+                break
+    return recent
+
+
 def reference_message(references: dict) -> HumanMessage | None:
     # The durable index retains every version. Project only recent references;
     # the scoped history reader resolves older files and original source text.
@@ -122,8 +137,11 @@ def reference_message(references: dict) -> HumanMessage | None:
     }
     # Paths and caller-controlled IDs can be long. Keep whole identities, never
     # truncated IDs, within a fixed context budget; the full index stays saved.
-    for key in ("artifacts", "results"):
-        for item in reversed(list(references.get(key, {}).values())[-8:]):
+    for key, items in (
+        ("artifacts", _recent_artifacts(references.get("artifacts", {}))),
+        ("results", list(references.get("results", {}).values())[-8:]),
+    ):
+        for item in reversed(items):
             projection[key].insert(0, item)
             if len(json.dumps(projection, ensure_ascii=False)) > PROJECTION_LIMIT:
                 projection[key].pop(0)

@@ -166,8 +166,10 @@ function DownloadFile({ artifact }: { artifact: PreviewArtifact }) {
 
 export function AgentArtifactPreviews({
   events,
+  captions,
 }: {
   events: readonly ArtifactEvent[]
+  captions?: ReadonlyMap<string, string>
 }) {
   const { t } = useLanguage()
   const preview = React.useContext(AgentArtifactPreviewContext)
@@ -213,8 +215,15 @@ export function AgentArtifactPreviews({
               <Icon
                 className={`shrink-0 text-2xl ${getDocumentFileIconColor(artifact.filename)}`}
               />
-              <span className="min-w-0 flex-1 truncate text-sm font-medium">
-                {artifact.relativePath ?? artifact.filename}
+              <span className="min-w-0 flex-1 text-sm font-medium">
+                <span className="block truncate">
+                  {artifact.relativePath ?? artifact.filename}
+                </span>
+                {captions?.has(artifact.downloadUrl) && (
+                  <span className="block text-xs font-normal [overflow-wrap:anywhere] text-muted-foreground">
+                    {captions.get(artifact.downloadUrl)}
+                  </span>
+                )}
               </span>
               <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
                 <EyeIcon className="size-3.5" />

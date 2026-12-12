@@ -23,7 +23,7 @@ import tests.support  # noqa: F401
 from redis.exceptions import RedisError
 from tests.support import settings
 
-from app.adapters.execution import capacity
+from app.adapters.execution import capacity, lifecycle, transport
 from app.adapters.execution import opensandbox as adapter
 from app.adapters.mcp import client as mcp
 from app.entities.defaults import utc_now
@@ -153,6 +153,9 @@ class FakeSessionStore:
 
     async def release_admission(self, identity):
         pass
+
+    async def idle_candidates(self, host_id):
+        return []
 
     async def due_admissions(self, host_id):
         return []
@@ -529,7 +532,7 @@ async def assert_platform_failure_boundaries():
     with patch.object(adapter.Sandbox, "create", AsyncMock()) as create:
         try:
             await adapter.OpenSandboxExecution(runtime_settings()).execute(
-                {"code": "x" * adapter.MAX_REQUEST_BYTES},
+                {"code": "x" * transport.MAX_REQUEST_BYTES},
                 timeout_seconds=5,
                 max_output_bytes=1000,
             )
@@ -1212,7 +1215,7 @@ async def assert_orphan_cleanup_respects_live_work():
         close=AsyncMock(),
     )
     with patch.object(
-        adapter.SandboxManager, "create", AsyncMock(return_value=manager)
+        lifecycle.SandboxManager, "create", AsyncMock(return_value=manager)
     ):
         await platform.reclaim_sessions()
         assert {call.args[0] for call in manager.kill_sandbox.await_args_list} == {
@@ -1318,6 +1321,71 @@ async def assert_conversation_files_stage_once_per_guest():
             await platform.close_session("restore-workspace", "restore-run")
     finally:
         execution_scope.reset(scope)
+
+
+@patch.object(adapter.OpenSandboxExecution, "_require_enforcement", new=AsyncMock())
+@patch.object(
+    adapter.OpenSandboxExecution,
+    "_fetch_policy",
+    new=AsyncMock(return_value=policy_state()),
+)
+async def assert_batched_workspace():
+    from app.ports.execution import WorkspaceImport
+
+    class Responses(Files):
+        async def read_bytes_stream(self, path):
+            return await super().read_bytes_stream("/tmp/nexaflow-response.json")
+
+    guest = sandbox(files=Responses(b'{"ok":true,"exit_code":0}'))
+    platform = adapter.OpenSandboxExecution(runtime_settings())
+    token = execution_scope.set(ExecutionScope("workspace", "batch", "batch-run"))
+    content = {str(i): str(i).encode() for i in range(64)}
+    load = AsyncMock(side_effect=lambda ids: {key: content[key] for key in ids})
+    files = [(key, key + ".txt", len(data)) for key, data in content.items()]
+    plan = WorkspaceImport(files, load, "project", "work")
+
+    async def command():
+        return await platform.execute(
+            {"execution_session": "agent_run", "command": {"command": "true"}},
+            timeout_seconds=10, max_output_bytes=4096, imports=[plan],
+        )
+
+    try:
+        with patch.object(adapter.Sandbox, "create", AsyncMock(return_value=guest)):
+            await command()
+            load.assert_awaited_once()
+            restored = json.loads(guest.files.entries[0].data)["restore_project_files"]
+            assert len(restored["files"]) == 64 and guest.commands.run.await_count == 2
+            await command()
+            load.assert_awaited_once()
+            guest.renew.assert_awaited_once()
+            assert guest.commands.run.await_count == 3
+            await platform.close_session("workspace", "batch-run")
+            await command()
+            assert load.await_count == 2 and guest.commands.run.await_count == 5
+            await platform.close_session("workspace", "batch-run")
+            guest.files.value = b'{"ok":false,"error":"missing workspace file"}'
+            try:
+                await command()
+            except ExecutionNotStarted as exc:
+                assert "missing workspace file" in str(exc)
+            else:
+                raise AssertionError("A failed restore dispatched the command")
+            assert guest.commands.run.await_count == 6
+            assert not execution_scope.get().attempt.unconfirmed
+            # A confirmed import rejection must not discard prior guest edits.
+            assert guest.destroy.await_count == 2
+            guest.files.value = b'{"ok":true,"exit_code":0}'
+            with patch("app.adapters.execution.staging.MAX_BATCH_BYTES", 32):
+                load.reset_mock()
+                await command()
+                batches = [call.args[0] for call in load.await_args_list]
+                assert len(batches) > 1
+                assert [key for batch in batches for key in batch] == list(content)
+                assert all(sum(len(content[key]) for key in batch) <= 32 for batch in batches)
+            await platform.close_session("workspace", "batch-run")
+    finally:
+        execution_scope.reset(token)
 
 
 async def assert_stdio_and_mcp_host_removed():
@@ -1535,6 +1603,27 @@ async def assert_network_enforcement():
         else:
             raise AssertionError("Invalid execution domain accepted")
     assert validate_egress_domain("*.Example.COM") == "*.example.com"
+    for mode in ("offline", "allowlist", "public"):
+        options = replace(
+            runtime_settings(), opensandbox_command_network=mode,
+            opensandbox_command_domains=("docs.example.com",),
+        )
+        platform = adapter.OpenSandboxExecution(options)
+        for domain in ("docs.example.com", "other.example.com", "*.example.com", "127.0.0.1", "service.internal"):
+            for approved in (True, False):
+                permitted = approved and (
+                    (mode != "offline" and domain == "docs.example.com")
+                    or (mode == "public" and domain == "other.example.com")
+                )
+                try:
+                    result = platform._network_domains({
+                        "command": {}, "execution_session": "agent_run",
+                        "network_domains": [domain], "approved_network_command": approved,
+                    })
+                except ExecutionNotStarted:
+                    assert not permitted
+                else:
+                    assert permitted and result == [domain]
 
 
 async def assert_egress_reconciliation_keeps_the_workspace():
@@ -1641,11 +1730,12 @@ async def assert_disabled_and_unreachable_control_plane_behavior():
     unreachable = adapter.OpenSandboxExecution(runtime_settings())
     unreachable.store = SimpleNamespace(
         reclaimable=AsyncMock(return_value=[]),
+        idle_candidates=AsyncMock(return_value=[]),
         due_admissions=AsyncMock(return_value=[]),
         tracked=AsyncMock(return_value={}),
     )
     with patch.object(
-        adapter.SandboxManager,
+        lifecycle.SandboxManager,
         "create",
         AsyncMock(side_effect=httpx.ConnectError("control plane offline")),
     ):
@@ -1785,6 +1875,7 @@ def main():
     for changed in (
         replace(original, opensandbox_image="different-image"),
         replace(original, opensandbox_egress_domains=("approved.example",)),
+        replace(original, opensandbox_command_network="public"),
     ):
         try:
             require_execution_profile(changed, profile)
@@ -1792,6 +1883,23 @@ def main():
             pass
         else:
             raise AssertionError("A retried run used a different execution profile")
+    online = replace(
+        original,
+        opensandbox_command_network="allowlist",
+        opensandbox_command_domains=("docs.example.com",),
+    )
+    selected = execution_profile(online)
+    require_execution_profile(online, selected)
+    for changed in (
+        original,
+        replace(online, opensandbox_command_domains=("other.example.com",)),
+    ):
+        try:
+            require_execution_profile(changed, selected)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("A retry changed its command network policy")
     for check in (
         assert_execution_lifecycle,
         assert_agent_run_session_lifecycle,
@@ -1812,6 +1920,7 @@ def main():
         assert_orphan_cleanup_respects_live_work,
         assert_lease_loss_during_staging_never_starts_program,
         assert_conversation_files_stage_once_per_guest,
+        assert_batched_workspace,
         assert_stdio_and_mcp_host_removed,
         assert_execution_response_contracts,
         assert_network_enforcement,

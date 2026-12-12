@@ -14,6 +14,7 @@ import { AgentAnswer } from "@/components/agents/agent-source-references"
 import { useLanguage } from "@/contexts/language-provider"
 import {
   previewArtifactsForEvents,
+  separateArtifactDownloads,
   htmlPreviewDocument,
   MAX_PREVIEW_BYTES,
   PREVIEW_MIME_TYPES,
@@ -235,6 +236,41 @@ test("renders worksheet values as text, uses cached formulas, switches sheets an
   expect(container.childElementCount).toBe(0)
 })
 
+test("keeps wide worksheet columns, merged cells and numeric values readable", async () => {
+  const workbook = new ExcelJS.Workbook()
+  const sheet = workbook.addWorksheet("Employees")
+  sheet.getColumn(1).width = 28
+  sheet.mergeCells("A1:P2")
+  sheet.getCell("A1").value = "Annual report"
+  sheet.getCell("A3").value = "EMP0001"
+  sheet.getCell("B3").value = new Date("2024-01-01")
+  sheet.getCell("C3").value = { formula: "1/8", result: 0.125 }
+  sheet.getCell("C3").numFmt = "0.0%"
+  sheet.getCell("P3").value = 691701.1
+  sheet.getCell("P3").numFmt = "#,##0.00"
+  const container = document.createElement("div")
+  const viewer = await openSpreadsheet(
+    container,
+    new Uint8Array(await workbook.xlsx.writeBuffer()).buffer,
+    "Empty"
+  )
+  viewer.render({ page: 1, sheet: 0, zoom: 1 })
+  const table = container.querySelector("table")!
+  expect(parseInt(table.style.minWidth)).toBeGreaterThan(1200)
+  expect(table.querySelector("td")!.colSpan).toBe(16)
+  expect(table.querySelector("td")!.rowSpan).toBe(2)
+  expect(table.querySelectorAll("tbody td")).toHaveLength(17)
+  expect(table.textContent).toContain("2024-01-01")
+  expect(table.textContent).toContain("12.5%")
+  expect(table.textContent).toContain("691,701.10")
+  expect(
+    table
+      .querySelector("tbody tr:last-child td:last-child")!
+      .getAttribute("style")
+  ).toContain("nowrap")
+  viewer.destroy()
+})
+
 test("previews openpyxl workbooks containing charts without modifying the source bytes", async () => {
   // openpyxl uses the valid default spreadsheetDrawing namespace; ExcelJS's
   // drawing parser expects the literal xdr: prefix and otherwise fails to load.
@@ -247,6 +283,9 @@ test("previews openpyxl workbooks containing charts without modifying the source
   const viewer = await openSpreadsheet(container, bytes, "Empty")
   viewer.render({ page: 1, sheet: 0, zoom: 1 })
   expect(viewer.metadata.sheets).toEqual(["Summary"])
+  expect(container.querySelector("figure meter")?.getAttribute("value")).toBe(
+    "7"
+  )
   expect(container.querySelectorAll("tbody tr")).toHaveLength(3)
   expect(container.querySelector("tbody tr:nth-child(2) td")?.textContent).toBe(
     "00123"
@@ -276,6 +315,9 @@ test("previews cell values in workbooks with images and comments", async () => {
   const viewer = await openSpreadsheet(container, bytes, "Empty")
   viewer.render({ page: 1, sheet: 0, zoom: 1 })
   expect(container.querySelector("tbody tr td")?.textContent).toBe("00123")
+  expect(container.querySelector("img")?.getAttribute("src")).toStartWith(
+    "data:image/png;base64,"
+  )
   expect(
     container.querySelector("tbody tr td:nth-of-type(2)")?.textContent
   ).toBe("3")
@@ -514,6 +556,50 @@ test("rejects mislabeled and oversized files before executing a preview", async 
     expect(document.querySelector("iframe")).toBeNull()
     cleanup()
   }
+})
+
+test("preserves mixed download sections and fenced examples", () => {
+  const code =
+    "~~~md\n## 下载\n[page.html](/api/v1/artifacts/signed-token)\n~~~"
+  const other = "[archive.zip](/api/v1/artifacts/zip)"
+  const { body } = separateArtifactDownloads(
+    "## 下载\n\n[page.html](/api/v1/artifacts/signed-token)\n" +
+      other +
+      "\n\n" +
+      code,
+    [event]
+  )
+  expect(body).toBe("## 下载\n\n" + other + "\n\n" + code)
+})
+
+test("shows file descriptions on cards without duplicate links or an empty download section", () => {
+  function Answer() {
+    const { t } = useLanguage()
+    return (
+      <AgentAnswer
+        t={t}
+        events={[event]}
+        content={[
+          "## 下载",
+          "",
+          "- [page.html](/api/v1/artifacts/signed-token) — 12 KB",
+          "",
+          "## 说明",
+          "See [page.html](/api/v1/artifacts/signed-token) and [archive.zip](/api/v1/artifacts/zip).",
+        ].join("\n")}
+      />
+    )
+  }
+  renderPage(<Answer />)
+  expect(screen.queryByRole("heading", { name: "下载" })).toBeNull()
+  expect(screen.getByRole("heading", { name: "说明" })).toBeTruthy()
+  expect(
+    screen.getByRole("button", { name: "预览文件：page.html" }).textContent
+  ).toContain("12 KB")
+  expect(screen.getByRole("link", { name: "archive.zip" })).toBeTruthy()
+  expect(
+    document.querySelectorAll('a[href="/api/v1/artifacts/signed-token"]')
+  ).toHaveLength(1)
 })
 
 test("keeps the loaded frame stable while answer text streams and does not execute code fences", async () => {

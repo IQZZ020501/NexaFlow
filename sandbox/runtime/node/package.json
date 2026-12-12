@@ -1,0 +1,11 @@
+{
+  "name": "nexaflow-sandbox-tools",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "@types/node": "22.20.8",
+    "pnpm": "10.28.2",
+    "tsx": "4.21.0",
+    "typescript": "5.9.3"
+  }
+}

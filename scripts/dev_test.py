@@ -91,6 +91,10 @@ class OpenSandboxUrlTests(unittest.TestCase):
 
 
 class OpenSandboxConfigurationTests(unittest.TestCase):
+    def test_guest_pid_budget(self) -> None:
+        config = server_config(Path("/tmp"), "test", development=True)
+        self.assertEqual(tomllib.loads(config)["docker"]["pids_limit"], 96)
+
     def test_upgrades_generated_legacy_execd_without_changing_other_settings(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "server.toml"

@@ -40,7 +40,9 @@ class PreparedConversationMemory:
 
 
 def _bounded(value: str, limit: int = MAX_MEMORY_TURN_CHARS) -> str:
-    return " ".join((value or "").strip().split())[:limit]
+    # Replayed turns are Markdown examples for the next generation. Preserve
+    # block boundaries, table rows and indentation inside code fences.
+    return (value or "").strip()[:limit]
 
 
 def _bounded_summary(value: str, limit: int = MAX_SUMMARY_CHARS) -> str:

@@ -7,11 +7,11 @@ from uuid import uuid4
 from sqlalchemy.exc import IntegrityError
 
 from app.entities.execution import ExecutionSession
-from app.infra.db.repositories.execution import placements
+from app.infra.db.repositories.execution import idle, placements
 from app.infra.db.repositories.execution import sessions as repository
 from app.infra.db.session import database_now, get_session_factory
 from app.infra.execution.placement import host_fingerprint, require_host
-from app.infra.execution.profile import execution_profile, require_execution_profile
+from app.infra.execution.profile import require_execution_profile
 from app.ports.execution import ExecutionBusy, ExecutionNotStarted
 
 
@@ -109,7 +109,8 @@ class SessionStore:
                 session.expires_at is not None
                 and repository.aware(session.expires_at) <= now
                 or session.profile_fingerprint
-                != execution_profile(settings)["fingerprint"]
+                != profile["fingerprint"]
+                or session.image != profile["image"]
             ):
                 await repository.mark_closing(db, session.id)
                 await db.commit()
@@ -128,8 +129,8 @@ class SessionStore:
                     host_fingerprint=host_fingerprint(settings),
                     purpose=purpose,
                     owner_key=owner_key,
-                    image=settings.opensandbox_image,
-                    profile_fingerprint=execution_profile(settings)["fingerprint"],
+                    image=profile["image"],
+                    profile_fingerprint=profile["fingerprint"],
                     holder=holder,
                     holder_expires_at=until,
                     expires_at=expires,
@@ -207,7 +208,8 @@ class SessionStore:
                 raise ExecutionNotStarted("Run sandbox expired.")
             if (
                 session.profile_fingerprint
-                != execution_profile(settings)["fingerprint"]
+                != profile["fingerprint"]
+                or session.image != profile["image"]
             ):
                 raise ExecutionNotStarted(
                     "Execution image or network profile changed after run creation."
@@ -323,6 +325,31 @@ class SessionStore:
                 for record in records
                 if host_id is None or record.host_id == host_id
             ]
+
+    async def idle_candidates(self, host_id):
+        async with get_session_factory()() as db:
+            return await idle.candidates(db, await database_now(db), host_id, include_installed=True)
+
+    async def reserve_pause(self, session, version):
+        holder = uuid4().hex
+        async with get_session_factory()() as db:
+            if not await idle.reserve_pause(db, await database_now(db), session, version, holder):
+                return False
+            await db.commit()
+        session.holder = holder
+        session.pause_requested = True
+        return True
+
+    async def saved_digest(self, session):
+        async with get_session_factory()() as db:
+            return await idle.saved_digest(db, session)
+
+    async def close_if_idle(self, session, version, digest):
+        async with get_session_factory()() as db:
+            if not await idle.mark_closing(db, await database_now(db), session, version, digest):
+                return False
+            await db.commit()
+            return True
 
     async def tracked(self, host_id=None):
         async with get_session_factory()() as db:

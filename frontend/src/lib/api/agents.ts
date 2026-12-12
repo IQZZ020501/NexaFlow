@@ -258,6 +258,13 @@ export type AgentRunStreamEvent =
       >[]
     }
   | {
+      type: "command_log"
+      live_sequence?: string
+      stream_epoch?: string
+      call_id: string
+      tail: string
+    }
+  | {
       type: "tool_input_delta"
       sequence?: number
       live_sequence?: string

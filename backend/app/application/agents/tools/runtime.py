@@ -28,6 +28,7 @@ from app.domain.agents.runtime.callbacks import (
     AgentEventBus,
     AgentEventHandler,
     NexaFlowCallback,
+    safe_event_value,
 )
 from app.domain.agents.runtime.state import PendingToolCall
 from app.domain.tools.runtime import TOOL_INVOCATION_AWAITING_APPROVAL
@@ -188,6 +189,14 @@ class UnifiedAgentToolRuntime:
                     }
                 )
 
+        async def command_log(tail: str) -> None:
+            if self.on_event is not None and not self.lease_lost.is_set():
+                await self.on_event({
+                    "type": "command_log",
+                    "call_id": call["id"],
+                    "tail": safe_event_value(tail),
+                })
+
         try:
             result = await execute_tool_invocation(
                 invocation.id,
@@ -196,6 +205,7 @@ class UnifiedAgentToolRuntime:
                 run_worker_task_id=self.worker_task_id,
                 lease_lost=self.lease_lost,
                 on_started=started if self.on_event is not None else None,
+                on_log=command_log if self.on_event and call["name"] in {"bash", "network_bash"} else None,
             )
         except ToolInvocationBusy as exc:
             raise AgentToolBusy(call["id"], str(exc), exc.resource_wait) from exc
@@ -229,7 +239,7 @@ class UnifiedAgentToolRuntime:
             and snapshot.execution_spec.get("builtin") == "image_generation"
             else self.settings.agent_tool_timeout_seconds
         )
-        if snapshot is not None and snapshot.execution_spec.get("builtin") == "shell":
+        if snapshot is not None and snapshot.execution_spec.get("builtin") in {"shell", "network_bash"}:
             command_timeout = (arguments or {}).get("timeout_seconds", 60)
             if type(command_timeout) is int and 1 <= command_timeout <= 300:
                 timeout_seconds = command_timeout + 60

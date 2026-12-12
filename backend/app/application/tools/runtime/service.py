@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.tools.runtime.adapters import build_tool_adapter
 from app.application.tools.runtime.ownership import invoke_owned
 from app.domain.tools.access.permissions import evaluate_tool_authorization
+from app.domain.tools.catalog.visibility import INTERACTIVE_SANDBOX_TOOLS
 from app.domain.tools.runtime import (
     TOOL_APPROVAL_AUTO,
     TOOL_APPROVAL_DISABLED,
@@ -110,6 +111,10 @@ async def queue_tool_invocation(
             else snapshot.approval == TOOL_APPROVAL_EACH_CALL
         ),
     }
+    if snapshot.execution_spec.get("builtin") in INTERACTIVE_SANDBOX_TOOLS:
+        if context.origin != "agent" or not context.run_id or context.access_source not in {"console", "public"}:
+            raise ValueError("This operation requires an interactive Agent Run.")
+        payload["approval_required"] = True
     if snapshot.execution_spec.get("builtin") == "image_generation":
         payload["dispatch_state"] = "not_started"
     approval_required = bool(payload["approval_required"])
@@ -159,6 +164,7 @@ async def execute_tool_invocation(
     run_worker_task_id: str | None = None,
     lease_lost: asyncio.Event | None = None,
     on_started: Callable[[], Awaitable[None]] | None = None,
+    on_log: Callable[[str], Awaitable[None]] | None = None,
 ) -> ToolRuntimeResult:
     async with get_session_factory()() as db:
         invocation = await tool_repository.get_tool_invocation_by_id(db, invocation_id)
@@ -322,6 +328,7 @@ async def execute_tool_invocation(
             context.invocation_id,
             context.run_id,
             run_worker_task_id,
+            on_log=on_log if context.access_source == "console" else None,
         )
         try:
             async with asyncio.timeout(remaining):

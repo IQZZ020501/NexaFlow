@@ -499,6 +499,7 @@ async def run_checks() -> None:
                 assert "sandbox_requirements" not in disabled_run.application_snapshot
                 messages = agent_runs.execution_messages(disabled_run)
                 assert "use bash to create and export" not in messages[0]["content"]
+                assert "nexaflow-env" not in messages[0]["content"]
                 assert "Execution discipline:" not in messages[0]["content"]
 
             # Guidance skill (load_skill + read_skill_file) and ordinary chat succeed
@@ -777,6 +778,35 @@ async def run_checks() -> None:
             )
             enabled_messages = agent_runs.execution_messages(enabled_run)
             assert "use bash to create and export" in enabled_messages[0]["content"]
+            assert "nexaflow-env" in enabled_messages[0]["content"]
+            assert "network_bash" not in names
+            interactive = replace(
+                enabled, opensandbox_command_network="allowlist",
+                opensandbox_command_domains=("docs.example.com",),
+                opensandbox_egress_domains=("registry.npmjs.org",),
+            )
+            granted, _ = await agent_runs.prepare_agent_run(
+                db, fx.workspace.id, fx.agent.id, "Use an approved package",
+                fx.owner, "admin", settings=interactive, approval_mode="full_access",
+            )
+            assert granted.application_snapshot["execution_profile"] == execution_profile(interactive)
+            assert granted.application_snapshot["sandbox_requirements"]["profiles"] == ["heavy"]
+            from app.application.tools.runtime.service import queue_tool_invocation
+
+            tools = {item["function_name"]: tool_snapshot_from_payload(item) for item in granted.tool_snapshots}
+            for name, args in (
+                ("network_bash", {"command": "echo ok", "domains": ["docs.example.com"]}),
+                ("install_dependencies", {"manager": "node", "packages": ["is-number@7.0.0"]}),
+            ):
+                invocation = await queue_tool_invocation(
+                    db, tools[name], args, ToolInvocationContext(
+                        workspace_id=fx.workspace.id, origin="agent", root_run_id=granted.id,
+                        run_id=granted.id, invocation_id=name, execution_user_id=fx.owner.id,
+                        access_source="console", deadline_at=utc_now() + timedelta(seconds=60),
+                        idempotency_key=name, approval_required=False,
+                    ),
+                )
+                assert invocation.status == "awaiting_approval"
 
         # 5. Enabled-but-unreachable control plane: non-execution Run (remote HTTP MCP)
         # completes via real UnifiedAgentToolRuntime + ToolInvocation ledger without touching OpenSandbox;
@@ -887,7 +917,7 @@ async def run_checks() -> None:
         with (
             patch("app.infra.execution.sessions.get_session_factory", return_value=factory),
             patch.object(
-                opensandbox_adapter.SandboxManager,
+                opensandbox_adapter.lifecycle.SandboxManager,
                 "create",
                 AsyncMock(side_effect=httpx.ConnectError("control plane down")),
             ),

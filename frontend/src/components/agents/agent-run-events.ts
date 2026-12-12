@@ -130,6 +130,27 @@ export function mergeAgentRunStreamEvent(
       }
     })
   }
+  if (streamEvent.type === "command_log") {
+    return runs.map((run) => {
+      if (run.id !== runId || run.status !== "running") return run
+      const events = run.events.map((event) => {
+        if (
+          event.call_id !== streamEvent.call_id ||
+          event.status !== "running" ||
+          !["bash", "network_bash"].includes(event.tool_name) ||
+          (event.stream_epoch && event.stream_epoch !== streamEvent.stream_epoch) ||
+          includesAgentProcessDelta(event, streamEvent)
+        )
+          return event
+        return {
+          ...event,
+          live_sequence: streamEvent.live_sequence,
+          output: streamEvent.tail,
+        }
+      })
+      return { ...run, events }
+    })
+  }
   if (streamEvent.type === "tool_input_delta") {
     return runs.map((run) => {
       if (run.id !== runId) return run

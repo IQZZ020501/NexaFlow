@@ -317,7 +317,7 @@ function ToolEventDetails({
     >
       {() => (
         <>
-          {event.tool_name === "bash" &&
+          {(event.tool_name === "bash" || event.tool_name === "network_bash") &&
           event.output &&
           typeof event.output === "object" &&
           "exit_code" in event.output ? (
@@ -336,7 +336,9 @@ function ToolEventDetails({
           {event.output !== null && event.output !== undefined ? (
             <div>
               <p className="mb-1 font-medium text-muted-foreground">
-                {t("调用结果")}
+                {status === "running" && typeof event.output === "string"
+                  ? t("实时日志")
+                  : t("调用结果")}
               </p>
               {event.tool_kind === "knowledge" &&
               typeof event.output === "object" &&

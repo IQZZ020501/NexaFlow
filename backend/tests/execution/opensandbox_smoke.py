@@ -28,7 +28,7 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from tests.support import settings
 
-from app.adapters.execution import pool
+from app.adapters.execution import lifecycle, pool
 from app.adapters.execution.capacity import CapacityScope, SandboxCapacity
 from app.adapters.execution.opensandbox import OpenSandboxExecution
 from app.domain.agents.models import AgentRunState
@@ -86,7 +86,79 @@ async def isolated_run_store(runtime):
             await engine.dispose()
 
 
+async def assert_pause_recovery(platform):
+    # Uncommitted scratch state must survive an idle wait, without a new guest.
+    before = (await platform.store.for_run("smoke-workspace", "smoke-run"))[0]
+    async with sessions.get_session_factory()() as db:
+        old = utc_now() - timedelta(minutes=3)
+        await db.execute(update(SessionRow).where(SessionRow.id == before.id).values(last_used_at=old))
+        await db.execute(
+            update(AgentRunState).where(AgentRunState.run_id == "smoke-run")
+            .values(status="awaiting_approval_v2", worker_task_id=None, updated_at=old)
+        )
+        await db.commit()
+    await lifecycle.reclaim_idle(platform)
+    paused = (await platform.store.for_run("smoke-workspace", "smoke-run"))[0]
+    assert paused.pause_requested and not paused.holder
+    info = await platform._sessions[before.id].sandbox.get_info()
+    assert info.status.state.lower() == "paused"
+    async with sessions.get_session_factory()() as db:
+        await db.execute(
+            update(AgentRunState).where(AgentRunState.run_id == "smoke-run")
+            .values(status="running_v2", worker_task_id="smoke-worker")
+        )
+        await db.commit()
+    logs = []
+
+    async def output(tail):
+        logs.append(tail)
+
+    token = execution_scope.set(replace(execution_scope.get(), on_log=output))
+    try:
+        response = await platform.execute(
+            {"execution_session": "agent_run", "command": {
+                "command": "cat state; sleep 1; echo resumed", "timeout_seconds": 6,
+            }},
+            timeout_seconds=16, max_output_bytes=16384,
+        )
+    finally:
+        execution_scope.reset(token)
+    assert "preserved" in response["stdout"] and logs and "preserved" in logs[0], (response, logs)
+    after = (await platform.store.for_run("smoke-workspace", "smoke-run"))[0]
+    assert not after.pause_requested and after.sandbox_id == before.sandbox_id
+    assert after.expires_at == before.expires_at
+    print("OPENSANDBOX_PAUSE_AND_LOGS_OK")
+
+
 async def assert_live_shell(platform):
+    local = await platform.execute(
+        {
+            "execution_session": "agent_run",
+            "command": {
+                "command": """
+set -eu
+test "$(ulimit -Sn)" = 128
+test "$(ulimit -Hn)" = 128
+exec 127>/dev/null
+exec 127>&-
+nexaflow-process start job bash -c 'echo done'
+nexaflow-process wait job > job.log
+grep -qx done job.log
+mkdir site
+echo '<p>ok</p>' > site/index.html
+nexaflow-snapshot save first site
+nexaflow-snapshot restore first restored
+nexaflow-preview --port 8000 --html page.html --check 'curl -fsS "$PREVIEW_URL"' -- \
+    python -m http.server 8000 --bind 127.0.0.1 -d restored
+cmp page.html site/index.html
+""",
+                "timeout_seconds": 10,
+            },
+        },
+        timeout_seconds=20,
+        max_output_bytes=16384,
+    )
+    assert local["exit_code"] == 0 and "<p>ok</p>" in local["stdout"], local
     request = {
         "execution_session": "agent_run",
         "command": {
@@ -158,6 +230,7 @@ async def assert_live_shell(platform):
         and truncated["stdout"].startswith("BEGIN")
         and truncated["stdout"].endswith("END")
     ), truncated
+    await assert_pause_recovery(platform)
 
     # A dead worker's UID processes must stop before a successor uses the guest.
     record = (await platform.store.for_run("smoke-workspace", "smoke-run"))[0]
@@ -191,7 +264,7 @@ async def assert_live_shell(platform):
     # Lose the guest between commands, then rebuild while importing a saved
     # artifact. Temporary files disappear; a durable environment event remains
     # even though the subsequent bash response has workspace_reset=False.
-    assert await platform._destroy_sandbox(platform._sessions[record.id].sandbox)
+    assert await lifecycle.destroy_sandbox(platform, platform._sessions[record.id].sandbox)
     restored = await platform.execute(
         {"execution_session": "agent_run", "restore_files": {"result.txt": encoded("artifact")}},
         timeout_seconds=15, max_output_bytes=4096,
@@ -227,7 +300,7 @@ async def assert_live_pool_and_capacity(runtime, redis_url):
         guest = await platform._create_sandbox(
             None, [], 10, persistent=False, profile="standard"
         )
-        await platform._destroy_sandbox(guest)
+        await lifecycle.destroy_sandbox(platform, guest)
         guest = None
         sdk_pool = pool._pools[
             (asyncio.get_running_loop(), pool.pool_name(platform.settings, "standard"))
@@ -295,7 +368,7 @@ async def assert_live_pool_and_capacity(runtime, redis_url):
         for token, scope in slots:
             await capacity.release(token, scope)
         if guest is not None:
-            await platform._destroy_sandbox(guest)
+            await lifecycle.destroy_sandbox(platform, guest)
         for key, sdk_pool in list(pool._pools.items()):
             if key[0] is asyncio.get_running_loop():
                 await sdk_pool.shutdown()

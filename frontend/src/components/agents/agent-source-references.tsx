@@ -12,7 +12,10 @@ import {
   MarkdownLink,
 } from "@/components/knowledge/markdown-content"
 import type { TFunction } from "@/i18n"
-import type { ArtifactEvent } from "@/lib/agent-artifacts"
+import {
+  separateArtifactDownloads,
+  type ArtifactEvent,
+} from "@/lib/agent-artifacts"
 import type { AgentRunSource } from "@/lib/api/agents"
 import { cn } from "@/lib/utils"
 
@@ -321,13 +324,17 @@ export const AgentAnswer = React.memo(function AgentAnswer({
       ),
     [sources]
   )
+  const { body, captions } = React.useMemo(
+    () => separateArtifactDownloads(content, events),
+    [content, events]
+  )
   const normalizedContent = React.useMemo(
     () =>
       normalizeAgentSourceLinks(
-        normalizeAgentSourcePlacement(content),
+        normalizeAgentSourcePlacement(body),
         sourceByRef
       ),
-    [content, sourceByRef]
+    [body, sourceByRef]
   )
   const deduplicatedContent = React.useMemo(
     () =>
@@ -381,13 +388,15 @@ export const AgentAnswer = React.memo(function AgentAnswer({
   return (
     <>
       <AgentAnswerLinkContext.Provider value={linkContext}>
-        <MarkdownContent
-          content={deduplicatedContent}
-          className={className}
-          components={components}
-        />
+        {deduplicatedContent && (
+          <MarkdownContent
+            content={deduplicatedContent}
+            className={cn("[overflow-wrap:anywhere]", className)}
+            components={components}
+          />
+        )}
       </AgentAnswerLinkContext.Provider>
-      <AgentArtifactPreviews events={events} />
+      <AgentArtifactPreviews events={events} captions={captions} />
       {hasInlineSource && !hasUnresolvedSource ? null : (
         <AgentSourceReferences
           sources={hasInlineSource ? fallbackSources : sources}

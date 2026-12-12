@@ -296,7 +296,9 @@ not trigger unrelated cleanup.
   executes, the latest saved version of each file in that same workspace,
   application, access source, consumer, execution user and conversation is
   restored into the Run-private `/workspace/outputs/`. Restoring a path happens
-  once per guest and never replaces in-progress edits; each changed export
+  once per guest and never replaces in-progress edits. Pass authorized file
+  metadata to the execution port and load only missing paths in batches of up
+  to 64 files and 5 MiB under the command's lease. Each changed export
   creates a separate immutable artifact and preserves its relative path.
   Generated PNGs use random UUIDv4 bearer
   URLs instead, limited to image content and the same 24-hour download lifetime; older
@@ -395,9 +397,18 @@ not trigger unrelated cleanup.
   `runtime/job.py` accepts bounded JSON jobs for artifact
   rendering, pinned Python/JavaScript Skill scripts and bash commands; it adds
   program/file/output/time limits inside the platform's container/VM boundary.
-  The image includes Node.js/npm/npx, python-docx, PyMuPDF, openpyxl,
-  python-pptx, pandas, Pillow, MarkItDown, headless LibreOffice Writer/Calc/Impress,
-  Noto CJK fonts and the standard library. Business secrets and mounts are
+  The base image includes Node.js/npm/npx, locked tools under `runtime/node/`
+  (pnpm, tsx and TypeScript), SQLite, archive and shell tools,
+  python-docx, PyMuPDF, openpyxl, python-pptx, pandas, Pillow, MarkItDown, SciPy,
+  DuckDB, Matplotlib, Seaborn, Plotly, headless LibreOffice and Noto CJK fonts.
+  All Runs use one execution image. Bash and its children inherit soft and
+  hard file descriptor limits of 128. Standalone script jobs and artifact
+  checks retain their limits of 64.
+  Under a bounded PID cgroup the supervisor counts
+  guest tasks to avoid cross-container UID interference. Other environments
+  retain the per-UID fallback. `nexaflow-env` lists tools. `nexaflow-process` and
+  `nexaflow-preview` are scoped to one command. `nexaflow-snapshot` saves local
+  directories for the guest lifetime. Business secrets and mounts are
   never forwarded. `app/ports/execution.py` and the OpenSandbox adapter own
   authenticated lifecycle, UID 65532 execution, bounded I/O, destruction and
   native TTL cleanup. `execution_sessions` persists Run guests, staged packages
@@ -405,14 +416,24 @@ not trigger unrelated cleanup.
   guest; short holders check Run ownership, fence old workers and stop stale
   processes before takeover. TTL follows the Run deadline plus 60 seconds;
   terminal/cancelled Runs close guests and Beat reconciles cleanup and orphans.
+  After two idle minutes in approval, input, child or model admission waits,
+  Beat may reclaim an unheld guest with no dependency locks. The image verifier
+  and the persisted file checkpoint must agree. Recheck the Run and guest under
+  lock before closing. A resumed Run acquires fresh capacity on its original
+  host and keeps its deadline. For unsaved files or installed dependencies,
+  persist pause intent under a lease, pause the guest and retain capacity
+  and TTL. The next holder confirms state and resumes the original guest.
   Bash's trusted guest supervisor remains root solely for UID process cleanup
   and immutable exports; model commands run as UID 65532. Authorized Skills
   mount read-only under `/skills/`, logs are bounded to 30 KiB, and generated
   files stream through the execution port into the shared artifact store.
   Effective `dns+nft` default-deny policy is required before
-  staging code or secrets; private/metadata ranges stay denied. Only the approved
-  Skill dependency installer may request a subset of
-  deployment-approved public egress domains.
+  staging code or secrets. Private and metadata ranges stay denied. The
+  dependency installers request deployment-approved package registries.
+  Interactive `install_dependencies` and `network_bash` require a separate
+  approval on every call, even in full-access mode. Command network access
+  defaults off and grants exact public domains for one command only.
+  Send bounded live command tails only to the console through Redis.
   `OPENSANDBOX_MAX_SANDBOXES` bounds live sandboxes across workers through
   Redis slots that expire with each sandbox's native TTL; exhausted capacity
   raises `ExecutionBusy`, which callers map to `ToolAdapterBusy` so the
@@ -677,6 +698,10 @@ examples.
   deferred the Kata test environment on 2026-10-14; production VM and resource
   calibration remain pending. See `deploy/opensandbox/README.md` for the check
   procedure and `docs/EXECUTION_HOSTS.md` for placement and capacity boundaries.
+  For a four-guest concurrency check, run
+  `uv run python -m tests.execution.opensandbox_load --url "$OPENSANDBOX_URL" --image "$OPENSANDBOX_IMAGE" --redis-url "$NEXAFLOW_TEST_REDIS_URL"`
+  from `backend/` against an isolated test server and an empty test Redis
+  database, with `OPENSANDBOX_API_KEY` in the private environment.
 - Run full coverage only for coverage work, release/CI validation, or changes
   broad enough to put a repository gate at risk. Do not claim a percentage
   unless it was measured in the current task. The configured gates and commands

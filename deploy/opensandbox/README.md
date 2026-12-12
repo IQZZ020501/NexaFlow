@@ -40,8 +40,8 @@ docker build -f deploy/dockerfiles/sandbox.Dockerfile \
   -t nexaflow/execution:local .
 ```
 
-The image includes Python, Node.js/npm/npx, the four fixed renderers and their
-locked dependencies. It is a standalone image: build, publish, pull, and pin it
+The base image includes the [command toolchain](../../sandbox/README.md),
+Python and Node.js with locked dependencies. Build, publish, pull and pin it
 independently of the NexaFlow business image. OpenSandbox creates short-lived
 execution containers from this image; the API and Worker never run its code
 locally and never mount business data into it. Production must publish this image
@@ -52,6 +52,11 @@ request exact-version PyPI or npm packages through the built-in dependency
 installer. Every request is recorded in the unified Tool ledger and requires user
 approval; Python source builds and npm lifecycle scripts are disabled. Bake fixed
 renderer dependencies into a versioned execution image.
+
+All Runs use the same base image and pin the image and network policy at
+creation. Bash commands have soft and hard file descriptor limits of 128.
+Child processes inherit both limits. Standalone script jobs and artifact
+checks have a limit of 64.
 
 ## Optional dedicated Linux/Kata host
 
@@ -122,12 +127,27 @@ an explicitly bound development endpoint via `host.docker.internal`). Configure
 the reverse proxy/listening address deliberately; do not bind the control plane
 to all interfaces without network protection.
 
-Python programs, renderers and imported Skill scripts have no external network.
-The approval-backed Skill installer temporarily enables only its required package
-registry domains, and restores default-deny before any Skill script runs. Enable
+### Interactive command access
+
+Ordinary bash, renderers and imported Skill scripts run offline.
+The Skill and command dependency installers temporarily enable only their required
+registry domains and restore default-deny before the next command. Enable
 `pypi.org,files.pythonhosted.org` for Python installs and/or `registry.npmjs.org`
 for Node installs in `OPENSANDBOX_EGRESS_DOMAINS`; leaving them out disables that
-installer.
+manager. `install_dependencies` works without a Skill, accepts pinned versions
+and records locks for replay on guest replacement. For instance, specify
+`{"manager":"node","packages":["is-number@7.0.0"]}` or
+`{"manager":"python","packages":["boltons==24.1.0"]}`.
+
+`OPENSANDBOX_COMMAND_NETWORK` defaults to `offline`. Set `allowlist` with
+`OPENSANDBOX_COMMAND_DOMAINS` containing comma-separated exact lowercase domains,
+or set `public` to allow requests for public domains beyond a deployment list.
+In both modes `network_bash` requires a list of 1–8 exact public domains for
+one command. The adapter verifies the effective policy and revokes the grant
+before reuse. An unconfirmed revocation closes the guest. Both new tools
+require interactive approval for each call, including in full-access mode.
+They are excluded from Workflow, API and automation Runs.
+
 Requests always deny private, loopback ranges and metadata addresses. Guest-local
 loopback remains usable for helper processes; it is not business-host loopback.
 
@@ -155,11 +175,10 @@ retry uncertain execution or MCP writes.
 Set `OPENSANDBOX_MAX_SANDBOXES` in Compose's shared `x-backend-environment`
 (or the private root `.env` for host development) to the number of live
 sandboxes this host can carry. The single-host Compose starts with `4`.
-Workers reserve a slot in Redis before creating a
-sandbox and free it after a confirmed destroy; a slot left by a crashed worker
-expires with the sandbox's native TTL. A request that finds no slot within five
-seconds is requeued with its Run instead of failing, and nothing is created
-while Redis is unavailable.
+Workers reserve a slot in Redis before creating a sandbox and free it after a
+confirmed destroy. A slot left by a crashed worker expires with the sandbox's
+native TTL. When a Run cannot obtain a slot, admission returns `ExecutionBusy`
+and the invocation is requeued. No guest is created while Redis is unavailable.
 
 Capacity is booked on three dimensions: the deployment-wide host limit, the
 external consumer of a public or API Run
@@ -186,6 +205,31 @@ guests; minute-level maintenance recovers expired, orphaned and pending cleanup.
 Standalone Tool tests keep using ephemeral guests; Run bash commands, artifact
 renderers and pinned Skill scripts share a single Run execution guest.
 
+### Guest recovery
+
+Before bash runs, the adapter checks the authorized conversation and project
+file lists against the guest's staged paths. It fetches only missing contents
+in batches of up to 64 files and 5 MiB each under the same lease as the command.
+Reconnecting to the same guest preserves edits. A new guest reloads saved files
+before the command runs.
+
+After two minutes without a command and two minutes waiting for approval,
+input, a child Run or model admission, maintenance may reclaim an unheld
+guest. The guest must have no installed dependency locks. The image's
+`runtime/idle.py` compares the work and output files with the saved checkpoint
+using a digest. Scratch data, unsupported file types, more than 128 files or
+128 MiB, or an inconclusive check prevent eviction. Maintenance rechecks
+the Run version, session and checkpoint under lock before closing it.
+Resume requires fresh capacity on the same host. The original deadline holds.
+When an installed dependency or unsaved state requires retaining the guest,
+maintenance records pause intent under the session lease, then asks OpenSandbox
+to pause it. The next holder verifies its state and resumes the same guest.
+Native TTL, capacity reservation and Run deadline continue while paused.
+If the guest is destroyed, only durable files and recorded installations can
+be reconstructed. Local directory snapshots expire with the guest.
+
+### Command limits
+
 New Agent Runs automatically include bash, hidden from Tool catalogs and manual
 bindings, and default to 24 turns, 64 tool calls and 900 seconds;
 `AGENT_SHELL_MAX_TURNS`, `AGENT_SHELL_MAX_TOOL_CALLS` and
@@ -195,6 +239,12 @@ and streams up to eight generated files of 5 MiB each. Its trusted supervisor
 stays root inside the guest to stop all UID 65532 processes after the command;
 the model's shell and all of its descendants run as UID 65532. Authorized Skills
 are root-owned read-only files under `/skills/`.
+
+The default PID limit is 96 tasks per guest. Within that limit the supervisor
+monitors up to 64 additional tasks for Bash and 32 for program jobs. Hosts
+without a readable PID controller capped at 96 or lower use the per-UID
+resource limit. That fallback can count tasks belonging to concurrent Docker
+guests that share the same host UID.
 
 Guest storage is bounded inside the guest: the shell workspace is capped at
 512 MiB and 20 000 files, and a program that keeps growing it is stopped with
@@ -233,6 +283,20 @@ timeouts, output limits and native expiry/cancellation on the production runtime
 Add `--redis-url redis://127.0.0.1:<test-port>/0` only for an explicit isolated
 Redis instance to test the SDK warm pool, deducted host capacity and visitor
 limits. The smoke uses an isolated SQLite Run store rather than the business DB.
+
+To check concurrency, use a dedicated test control plane with room for four
+guests, a preloaded execution image and an empty isolated Redis database.
+Set `OPENSANDBOX_API_KEY` privately and run from `backend/`.
+
+```bash
+uv run python -m tests.execution.opensandbox_load \
+  --url "$OPENSANDBOX_URL" --image "$OPENSANDBOX_IMAGE" \
+  --redis-url "$NEXAFLOW_TEST_REDIS_URL"
+```
+
+The test times three waves across four real guests with 64 small files each.
+It checks reuse, admission of a fifth Run after a slot is released, and cleanup
+of the test sessions and slots. These timings describe this fixture only.
 
 For the remaining Tools redesign, run the phase-zero probe **on an isolated
 execution host** with the locked execution, execd and egress images already

@@ -25,6 +25,34 @@ async def save_project(db, project):
     return mapping.to_entity(AgentProject, row)
 
 
+def _version_metadata():
+    return [
+        getattr(VersionRow, name)
+        for name in ProjectFileVersion.__dataclass_fields__
+        if name != "content"
+    ]
+
+
+async def version_metadata(db, project_id, version_ids):
+    if not version_ids:
+        return {}
+    rows = await db.execute(
+        select(*_version_metadata()).where(
+            VersionRow.project_id == project_id, VersionRow.id.in_(version_ids)
+        )
+    )
+    return {row["id"]: ProjectFileVersion(**row) for row in rows.mappings()}
+
+
+async def version_contents(db, project_id, version_ids):
+    rows = await db.execute(
+        select(VersionRow.id, VersionRow.content).where(
+            VersionRow.project_id == project_id, VersionRow.id.in_(version_ids)
+        )
+    )
+    return dict(rows.all())
+
+
 async def latest_files(db, project_id):
     # Metadata only: do not read every historical file blob for each listing.
     ranked = (
@@ -37,15 +65,10 @@ async def latest_files(db, project_id):
         .where(VersionRow.project_id == project_id)
         .subquery()
     )
-    fields = [
-        getattr(VersionRow, name)
-        for name in ProjectFileVersion.__dataclass_fields__
-        if name != "content"
-    ]
     rows = (
         (
             await db.execute(
-                select(*fields)
+                select(*_version_metadata())
                 .join(ranked, ranked.c.id == VersionRow.id)
                 .where(ranked.c.rank == 1)
                 .order_by(VersionRow.path)

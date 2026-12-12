@@ -737,6 +737,9 @@ def test_agent_approval_modes_only_change_interactive_consent() -> None:
     assert agent_tool_requires_approval("ask_risky", external_read) is False
     assert agent_tool_requires_approval("ask_risky", risky) is True
     assert agent_tool_requires_approval("full_access", risky) is False
+    for name in ("network_bash", "install_dependencies"):
+        command = replace(risky, execution_spec={"builtin": name})
+        assert agent_tool_requires_approval("full_access", command)
     assert agent_mcp_requires_approval("always_ask", "read_only") is True
     assert agent_mcp_requires_approval("ask_risky", "read_only") is False
     assert agent_mcp_requires_approval("full_access", "approval_required") is False
@@ -3392,6 +3395,11 @@ def test_web_page_delivery_instructions_match_preview_capabilities() -> None:
     assert "use bash to create and export" in protocol
     assert "/workspace/outputs/" in protocol
     assert "artifacts[].download_url" in protocol
+    assert "use the actual rows" in protocol
+    assert "reconcile" in protocol
+    assert "one short summary" in protocol
+    assert "code fences on separate lines" in protocol
+    assert "pymupdf.Font('cjk')" in protocol
     assert "PDF, Word, spreadsheet or presentation Skills" in protocol
     assert "only when the user requests those formats" in protocol
     assert "authorized file-producing tool" not in protocol
@@ -4911,6 +4919,26 @@ def test_agent_memory_rolling_batches_constraints_and_attachment_fallback() -> N
     asyncio.run(check())
 
 
+def test_follow_up_preserves_markdown_and_data_source() -> None:
+    from app.application.agents.runs.memory import _run_messages
+    from app.domain.agents.runtime.references import reference_message
+
+    answer = "## Summary\n\n| total |\n|---|\n| 42 |\n\n```python\nif x:\n    print(x)\n```"
+    history = _run_messages(SimpleNamespace(
+        id="source", status="succeeded", goal="Analyze orders", result=answer,
+        checkpoint={}, attachment_context="",
+    ))
+    assert history[-1]["content"] == answer
+    refs = {"orders": {"artifact_id": "orders", "relative_path": "sales/Orders.XLSX"}}
+    for n in range(12):
+        refs[str(n)] = {"artifact_id": str(n), "relative_path": f"chart-{n}.html"}
+    message = reference_message({"artifacts": refs})
+    visible = json.loads(message.content.rsplit("\n", 1)[-1])["artifacts"]
+    assert visible[0] == refs["orders"] and visible[-1] == refs["11"]
+    assert len(visible) <= 8
+    assert len(refs) == 13
+
+
 def test_exact_references_preserve_historical_run_id_and_failed_result_id() -> None:
     from app.domain.agents.runtime.references import collect_references
 
@@ -5036,6 +5064,7 @@ def main() -> None:
     test_context_compaction_reserves_tool_declarations_before_header()
     test_context_optional_consolidation_failure_keeps_fitting_memory()
     test_agent_memory_rolling_batches_constraints_and_attachment_fallback()
+    test_follow_up_preserves_markdown_and_data_source()
     test_exact_references_preserve_historical_run_id_and_failed_result_id()
     test_mcp_server_to_response()
     test_unified_mcp_policy_projection_fails_closed_and_honors_kill_switch()

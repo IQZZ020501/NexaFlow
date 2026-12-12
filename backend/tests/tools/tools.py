@@ -1847,6 +1847,8 @@ async def assert_workspace_system_catalog(workspace_id: str) -> None:
         tools = await repository.list_tools(db, workspace_id)
         assert {tool.stable_key for tool in tools} == {
             "bash",
+            "network_bash",
+            "install_dependencies",
             "image_generation",
             "install_skill_dependencies",
             "skill_documents",

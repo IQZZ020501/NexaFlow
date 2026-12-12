@@ -148,7 +148,7 @@ async def check():
         patch.object(shell, "installed_dependency_plans", AsyncMock(return_value=[])),
         patch.object(shell, "require_pinned_skill_access", AsyncMock()) as access,
         patch.object(shell, "build_execution_platform", return_value=platform),
-        patch.object(shell, "restore_conversation_files", AsyncMock(return_value=False)) as restore,
+        patch.object(shell, "conversation_imports", AsyncMock(return_value=[])) as restore,
         patch.object(
             shell, "create_generated_artifact", AsyncMock(return_value=link)
         ) as create,
@@ -172,28 +172,41 @@ async def check():
             skill_mount_name(skill.name, skill.version_id)
         }
         access.assert_awaited_once()
-        await shell.execute_shell(config, {"command": "true"}, context)
-        assert create.call_args.kwargs["idempotency_key"] == key
-        response.update(stdout='"' * 10000, stderr='\\' * 10000, exit_code=0)
-        result = await shell.execute_shell(config, {"command": "verbose"}, context)
         from app.entities.tools import ToolSource
 
         snapshot = build_tool_snapshot(
             tool, ToolSource(id=tool.source_id, workspace_id="workspace"),
             version, policy, "user",
         )
+        online = replace(
+            config,
+            opensandbox_command_network="allowlist",
+            opensandbox_command_domains=("example.org",),
+        )
+        request = {"command": "echo ready", "domains": ["example.org"]}
+        network_tool = replace(snapshot, execution_spec={"builtin": "network_bash"})
+        count = platform.execute.await_count
+        for denied in (context, replace(context, approval_required=True, access_source="api")):
+            failure = await BuiltinToolAdapter(online).invoke(network_tool, request, denied)
+            assert not failure.ok and platform.execute.await_count == count
+        approved = replace(context, approval_required=True)
+        granted = await BuiltinToolAdapter(online).invoke(network_tool, request, approved)
+        assert granted.ok
+        assert platform.execute.call_args.args[0]["network_domains"] == ["example.org"]
+        assert platform.execute.call_args.args[0]["approved_network_command"] is True
+        await shell.execute_shell(config, {"command": "true"}, context)
+        assert "network_domains" not in platform.execute.call_args.args[0]
+        assert create.call_args.kwargs["idempotency_key"] == key
+        response.update(stdout='"' * 10000, stderr='\\' * 10000, exit_code=0)
+        result = await shell.execute_shell(config, {"command": "verbose"}, context)
         validate_tool_output(snapshot, result.data)
         assert result.data["exit_code"] == 0
         assert result.data["artifacts"][0]["artifact_id"] == "artifact"
         assert result.data["truncated"] is True
         assert result.data["result_id"] == context.idempotency_key
-        # Rebuilding while importing saved files must survive the later command,
-        # whose response only knows it reconnected to an existing guest.
+        # Restoration is now part of the same guest command.
+        assert platform.execute.await_args.kwargs["imports"] == []
         response["workspace_reset"] = False
-        restore.return_value = True
-        restored_result = await shell.execute_shell(config, {"command": "true"}, context)
-        assert restored_result.data["workspace_reset"] is True
-        restore.return_value = False
         original = json.loads(result.full_result)
         assert original["stdout"] == response["stdout"]
         assert original["stderr"] == response["stderr"]
@@ -256,6 +269,29 @@ async def check():
     from app.application.agent_skills import dependencies, scripts
     from app.infra.sandbox.client import WorkflowSandboxError
     from app.ports.execution import ExecutionScope, execution_scope
+
+    installer = replace(snapshot, execution_spec={"builtin": "install_dependencies"})
+    registry = replace(config, opensandbox_egress_domains=("registry.npmjs.org",))
+    assert dependencies.package_install_enabled(registry)
+    assert not dependencies.package_install_enabled(
+        replace(config, opensandbox_egress_domains=("pypi.org",))
+    )
+    packages = {"manager": "node", "packages": ["is-number@7.0.0"]}
+    installed = {"ok": True, "exit_code": 0, "stdout": "", "stderr": "",
+                 "environment_hash": "a" * 64, "environment_lock": {"node": "7.0.0"}}
+    executor = SimpleNamespace(execute=AsyncMock(return_value=installed))
+    with patch.object(dependencies, "build_execution_platform", return_value=executor):
+        adapter = BuiltinToolAdapter(registry)
+        assert not (await adapter.invoke(installer, packages, context)).ok
+        assert not (await adapter.invoke(installer, {**packages, "version_id": "x"}, approved)).ok
+        executor.execute.assert_not_awaited()
+        success = await adapter.invoke(installer, packages, approved)
+        assert success.ok and success.data["environment_hash"] == "a" * 64
+        plan = executor.execute.await_args.args[0]
+        assert plan["files"] == {}
+        assert plan["network_domains"] == ["registry.npmjs.org"]
+        assert "--ignore-scripts" in plan["shell"]["command"]
+        assert plan["skill_environment"] == dependencies.skill_environment_id("run:bash")
 
     with patch.object(
         shell,
@@ -421,7 +457,7 @@ async def check_html_export_for_chat_sources():
                 shell.runs, "get_agent_run_by_id", AsyncMock(return_value=run)
             ),
             patch.object(shell, "build_execution_platform", return_value=platform),
-            patch.object(shell, "restore_conversation_files", AsyncMock()),
+            patch.object(shell, "conversation_imports", AsyncMock(return_value=[])),
             patch.object(
                 shell, "create_generated_artifact", AsyncMock(return_value=link)
             ) as create,

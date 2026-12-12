@@ -50,6 +50,45 @@ def _office_container(content, kind):
         raise ValueError("File is not a readable Office document.") from exc
 
 
+def _check_cjk_render(page):
+    """Sample painted Han characters, including broken fonts with zero-width glyphs."""
+    import pymupdf
+
+    scale = min(2, 1080 / max(page.rect.width, page.rect.height))
+    matrix = pymupdf.Matrix(scale, scale)
+    transform = page.rotation_matrix * matrix
+    boxes = []
+    for span in page.get_texttrace():
+        # Ignore invisible OCR text and vertical/rotated runs. A bad CID mapping
+        # can return a valid Unicode value but an empty glyph bounding box.
+        size = span["size"]
+        if (
+            span["type"] not in (0, 1) or span["opacity"] < 0.1
+            or span["dir"] != (1, 0) or size * scale < 7
+        ):
+            continue
+        for code, _, (x, y), _ in span["chars"]:
+            if 0x3400 <= code <= 0x9fff:
+                box = pymupdf.Rect(x + .1 * size, y - .76 * size, x + .9 * size, y)
+                if page.rect.contains(box * page.rotation_matrix):
+                    boxes.append(box * transform)
+            if len(boxes) == 96:
+                break
+        if len(boxes) == 96:
+            break
+    if len(boxes) < 4:
+        return False
+    pixmap = page.get_pixmap(matrix=matrix, annots=False, alpha=False)
+    blank = sum(pixmap.color_topusage(clip=box)[0] >= .99 for box in boxes)
+    if blank >= .85 * len(boxes):
+        raise ValueError(
+            f"Page {page.number + 1} has extractable CJK text but most glyphs render blank. "
+            "Rebuild with page.insert_font(fontname='CN', fontbuffer=pymupdf.Font('cjk').buffer), "
+            "insert_text(..., fontname='CN'), then doc.subset_fonts() before saving."
+        )
+    return True
+
+
 def _inspect_content(filename, content):
     kind = Path(filename).suffix.removeprefix(".").lower() or "file"
     if not 0 < len(content) <= MAX_FILE:
@@ -158,10 +197,15 @@ def _inspect_content(filename, content):
                 raise ValueError("PDF must be unencrypted and have between 1 and 500 pages.")
             if document.is_repaired:
                 raise ValueError("PDF required structural repair; regenerate it before delivery.")
+            checked = 0
             for page in document:
-                # Parse page content without an unbounded raster allocation.
-                _ = page.get_text("text")
+                text = page.get_text("text")
+                if checked < 12 and any("\u3400" <= c <= "\u9fff" for c in text):
+                    checked += int(_check_cjk_render(page))
             details = {"pages": document.page_count}
+            if checked:
+                details["cjk_pages_checked"] = checked
+                checks.append("pdf_cjk_render")
         checks.append("pdf_parse")
     elif kind in {"txt", "md", "markdown", "html", "csv", "json", "xml"}:
         text = content.decode("utf-8-sig")
@@ -198,7 +242,6 @@ def _limits():
         resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
     resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_REPORT,) * 2)
     resource.setrlimit(resource.RLIMIT_NOFILE, (64,) * 2)
-    resource.setrlimit(resource.RLIMIT_NPROC, (32,) * 2)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if os.geteuid() == 0:
         os.setgroups([])
@@ -250,6 +293,9 @@ def inspect_artifact(filename, content, *, python_binary=sys.executable, timeout
 
 
 if __name__ == "__main__":
+    # Apply after the UID transition and exec. Other guests may share this
+    # UID, but cannot prevent the single-process parser from starting.
+    resource.setrlimit(resource.RLIMIT_NPROC, (32,) * 2)
     request = json.loads(sys.stdin.buffer.read(8 * 1024 * 1024))
     blob = base64.b64decode(request["content"], validate=True)
     try:

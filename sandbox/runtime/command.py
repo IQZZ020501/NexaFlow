@@ -14,14 +14,14 @@ import time
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
-try:
+if __package__:
     from .artifact_check import inspect_artifact
-except ImportError:
-    import importlib.util
-    _check_spec = importlib.util.spec_from_file_location("nexaflow_artifact_check", Path(__file__).with_name("artifact_check.py"))
-    _check_module = importlib.util.module_from_spec(_check_spec)
-    _check_spec.loader.exec_module(_check_module)
-    inspect_artifact = _check_module.inspect_artifact
+    from .process_limits import ProcessBudget
+else:
+    # Isolated guest entry points load only the immutable runtime directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from artifact_check import inspect_artifact
+    from process_limits import ProcessBudget
 
 UID = 65532
 WORKSPACE = Path("/workspace")
@@ -87,11 +87,11 @@ def kill_user_processes():
     raise RuntimeError("Command user processes could not be stopped.")
 
 
-def _child_limits(seconds):
+def _child_limits(seconds, tasks):
     resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 1))
     resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024 * 1024,) * 2)
-    resource.setrlimit(resource.RLIMIT_NOFILE, (64,) * 2)
-    resource.setrlimit(resource.RLIMIT_NPROC, (64,) * 2)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
+    tasks.apply_in_child()
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.setgroups([])
     os.setgid(UID)
@@ -264,16 +264,27 @@ def execute(command, *, python_binary):
         os.chown(project_root, UID, UID)
     env = {"PATH": f"{Path(python_binary).parent}:/usr/local/bin:/usr/bin:/bin", "HOME": str(WORKSPACE), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "NEXAFLOW_OUTPUT_DIR": str(outputs)}
     env.update(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", TZ="Asia/Shanghai")
+    env["BASH_ENV"] = "/opt/nexaflow/runtime/processes.sh"
     environments = sorted(path for path in SESSION.glob("[a-f0-9]" * 32) if path.is_dir())
     env["PYTHONPATH"] = os.pathsep.join(str(path / "python") for path in environments)
-    env["NODE_PATH"] = os.pathsep.join(str(path / "node/node_modules") for path in environments)
+    env["NODE_PATH"] = os.pathsep.join([
+        *(str(path / "node/node_modules") for path in environments),
+        "/opt/nexaflow/node/node_modules",
+    ])
     stdout, stderr = BoundedLog(MAX_LOG // 2), BoundedLog(MAX_LOG // 2)
     usage = _workspace_usage()
+    tasks = ProcessBudget(64)
     process = subprocess.Popen(["/bin/bash", "--noprofile", "--norc", "-c", text], cwd=WORKSPACE, env=env,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
-        preexec_fn=lambda: _child_limits(seconds))
+        preexec_fn=lambda: _child_limits(seconds, tasks))
     timed_out = False
     quota_exceeded = False
+    process_limit_exceeded = False
+    # Only the supervisor writes to the transport. Never forward an unbounded
+    # pipe or let arbitrary child output be parsed as protocol messages.
+    updates = 0
+    next_update = 0.0
+    tail = bytearray()
     try:
         with selectors.DefaultSelector() as selector:
             for stream, log in ((process.stdout, stdout), (process.stderr, stderr)):
@@ -284,6 +295,9 @@ def execute(command, *, python_binary):
             while process.poll() is None:
                 if time.monotonic() >= deadline:
                     timed_out = True
+                    break
+                if tasks.exceeded():
+                    process_limit_exceeded = quota_exceeded = True
                     break
                 if time.monotonic() >= quota_check:
                     quota_check = time.monotonic() + WORKSPACE_CHECK_SECONDS
@@ -303,6 +317,13 @@ def execute(command, *, python_binary):
                     data = os.read(key.fd, 65536)
                     if data:
                         key.data.append(data)
+                        if command.get("stream") is True and updates < 30:
+                            tail.extend(data)
+                            del tail[:-720]
+                            if time.monotonic() >= next_update:
+                                print("LOG " + base64.b64encode(tail).decode(), flush=True)
+                                next_update = time.monotonic() + max(1, seconds / 30)
+                                updates += 1
                     else:
                         selector.unregister(key.fileobj)
             # Descendants may hold pipes after the foreground shell has exited.
@@ -407,7 +428,9 @@ def execute(command, *, python_binary):
             project_error = str(exc)[:300]
     _prune_exports()
     total, files = _workspace_usage()
-    if quota_exceeded:
+    if process_limit_exceeded:
+        warnings.append("Command exceeded its process and thread budget.")
+    elif quota_exceeded:
         warnings.append(
             "Workspace exceeded its size limit while writing; the command was "
             "stopped. Remove temporary files before continuing."

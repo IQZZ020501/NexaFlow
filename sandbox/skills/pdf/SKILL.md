@@ -62,6 +62,23 @@ sensitive; compare relevant blocks or page images when needed.
   return values for overflow. CJK text needs a compatible bundled/embedded font;
   do not assume a Latin built-in font contains Chinese glyphs.
 
+For Chinese text created with PyMuPDF, register the built-in CJK TrueType font
+on each page before writing. Reuse the buffer across pages.
+
+```python
+font_data = pymupdf.Font("cjk").buffer
+page.insert_font(fontname="CN", fontbuffer=font_data)
+page.insert_text((48, 72), "年度销售报告", fontname="CN", fontsize=16)
+# After writing every page, subset the document once.
+doc.subset_fonts()
+doc.save(output_path, garbage=4, deflate=True)
+```
+
+Avoid manually renumbering glyphs in Noto CJK CFF subsets. Text extraction can
+succeed while the embedded font paints blank characters. Rebuild from the
+source if the export check reports missing CJK glyphs. The check samples
+rendered text and does not establish that the layout is correct.
+
 Page copying/editing can invalidate signatures and affect document-level forms,
 bookmarks, links or attachments. Inspect and preserve those relevant to the task,
 or state the unsupported part. Never label an edited file as signature-valid

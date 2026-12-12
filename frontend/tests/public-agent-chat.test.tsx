@@ -1881,7 +1881,7 @@ describe("PublicAgentChat", () => {
     }
   })
 
-  test("renders generated artifacts as filename download links", async () => {
+  test("uses a single file card for generated document downloads", async () => {
     const downloadUrl = "/api/v1/artifacts/signed-token"
     const testWindow = window as typeof window & {
       happyDOM: { setURL: (url: string) => void }
@@ -1915,10 +1915,18 @@ describe("PublicAgentChat", () => {
     )
 
     const link = await screen.findByRole("link", {
-      name: "公司内部管理制度汇编.docx",
+      name: "下载原文",
     })
     expect(link.getAttribute("href")).toBe(downloadUrl)
-    expect(link.className).toContain("text-sky-600")
+    expect(
+      screen.getByRole("button", {
+        name: "预览文件：公司内部管理制度汇编.docx",
+      })
+    ).toBeTruthy()
+    expect(screen.queryByText("暂无内容")).toBeNull()
+    expect(document.querySelectorAll(`a[href="${downloadUrl}"]`)).toHaveLength(
+      1
+    )
     expect(link.hasAttribute("download")).toBe(true)
     expect(link.getAttribute("target")).toBeNull()
     expect(screen.queryByText(downloadUrl)).toBeNull()

@@ -669,6 +669,8 @@ def start_stack(
             "OPENSANDBOX_URL",
             "OPENSANDBOX_API_KEY",
             "OPENSANDBOX_IMAGE",
+            "OPENSANDBOX_COMMAND_NETWORK",
+            "OPENSANDBOX_COMMAND_DOMAINS",
             "OPENSANDBOX_EGRESS_DOMAINS",
             "OPENSANDBOX_HOSTS",
         ):

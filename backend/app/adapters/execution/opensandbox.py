@@ -1,7 +1,6 @@
 """OpenSandbox lifecycle, bounded I/O and cancellation in one private adapter."""
 
 import asyncio
-import base64
 import hashlib
 import json
 import logging
@@ -10,25 +9,34 @@ import time
 from collections.abc import Hashable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import PurePosixPath
 from urllib.parse import urlparse
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
 import httpx
-from opensandbox import Sandbox, SandboxManager
+from opensandbox import Sandbox
 from opensandbox.config import ConnectionConfig
-from opensandbox.models import NetworkPolicy, NetworkRule, SandboxFilter, WriteEntry
-from opensandbox.models.execd import ExecutionHandlers, RunCommandOpts
+from opensandbox.models import NetworkPolicy, NetworkRule
+from opensandbox.models.execd import RunCommandOpts
 from opensandbox.transport import RetryPolicy
 
-from app.adapters.execution import pool
+from app.adapters.execution import lifecycle, pool
 from app.adapters.execution.capacity import CapacityScope, SandboxCapacity
 from app.adapters.execution.resources import RESOURCES, request_profile
+from app.adapters.execution.staging import (
+    WorkspaceImportRejected,
+    import_workspace,
+    prepare_restore,
+)
+from app.adapters.execution.transport import encode_request, run_request
 from app.entities.execution import ExecutionPlacement
 from app.infra.config.settings import Settings
-from app.infra.execution.network import DENIED_NETWORKS, validate_egress_domain
-from app.infra.execution.placement import host_fingerprint, require_host
+from app.infra.execution.network import (
+    DENIED_NETWORKS,
+    command_domains,
+    validate_egress_domain,
+)
+from app.infra.execution.placement import host_fingerprint
 from app.infra.execution.profile import execution_profile
 from app.infra.execution.sessions import SessionStore
 from app.infra.http_clients import (
@@ -46,10 +54,8 @@ from app.ports.execution import (
 )
 
 logger = logging.getLogger(__name__)
-MAX_REQUEST_BYTES = 8 * 1024 * 1024
 # Cold guest creation and cleanup happen inside the caller's budget.
 DEADLINE_OVERHEAD_SECONDS = 15.0
-CLEANUP_TIMEOUT_SECONDS = 10.0
 MAX_METADATA_LABEL_LENGTH = 63
 _INVALID_METADATA_LABEL_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
 _UNAVAILABLE = "OpenSandbox execution is unavailable or failed."
@@ -134,15 +140,15 @@ class OpenSandboxExecution:
             else sandbox_id
         )
 
-    async def execute(self, request, *, timeout_seconds, max_output_bytes):
+    async def execute(self, request, *, timeout_seconds, max_output_bytes, imports=()):
         settings = self.settings
         if not settings.execution_enabled:
             raise ExecutionNotStarted(
                 "OpenSandbox is not configured; local execution is disabled."
             )
-        payload = json.dumps(request, ensure_ascii=False, allow_nan=False).encode()
-        if len(payload) > MAX_REQUEST_BYTES:
-            raise ExecutionNotStarted("Execution input exceeds 8 MiB.")
+        if imports and ("command" not in request or not request.get("execution_session")):
+            raise ExecutionNotStarted("File imports require a Run command.")
+        await asyncio.to_thread(encode_request, request)
         # Creation, execution and cleanup share one budget. Without it a cold
         # guest plus a failed destroy can occupy the caller for far longer than
         # the requested timeout.
@@ -151,7 +157,7 @@ class OpenSandboxExecution:
         try:
             async with asyncio.timeout_at(deadline):
                 return await self._execute_request(
-                    request, timeout_seconds, max_output_bytes, deadline, progress
+                    request, timeout_seconds, max_output_bytes, deadline, progress, imports
                 )
         except Exception as exc:
             if progress.response is not None:
@@ -167,9 +173,9 @@ class OpenSandboxExecution:
                 ) from exc
             raise
 
-    async def _execute_request(self, request, timeout, max_bytes, deadline, progress):
+    async def _execute_request(self, request, timeout, max_bytes, deadline, progress, imports):
         work_deadline = deadline - min(
-            CLEANUP_TIMEOUT_SECONDS, DEADLINE_OVERHEAD_SECONDS
+            lifecycle.CLEANUP_TIMEOUT_SECONDS, DEADLINE_OVERHEAD_SECONDS
         )
         scope = execution_scope.get()
         sandbox = record = lock = None
@@ -190,8 +196,8 @@ class OpenSandboxExecution:
                         profile=request_profile(request),
                         deadline=deadline,
                     )
-                    response = await self._run_request(
-                        sandbox, request, timeout, max_bytes, progress=progress
+                    response = await run_request(
+                        self.store, sandbox, request, timeout, max_bytes, progress=progress
                     )
                 else:
                     lock = self._session_locks.setdefault(session_key, asyncio.Lock())
@@ -224,6 +230,14 @@ class OpenSandboxExecution:
                             return cached
                         domains = self._network_domains(request)
                         await self._reconcile_egress(sandbox, domains)
+                        if imports:
+                            async def send(batch):
+                                # Private imports never mark the model command dispatched.
+                                return await self._execute_record(
+                                    sandbox, record, batch, timeout, 4096, _RequestProgress()
+                                )
+
+                            await import_workspace(imports, record, send)
                         return await self._execute_record(
                             sandbox, record, request, timeout, max_bytes, progress
                         )
@@ -234,6 +248,10 @@ class OpenSandboxExecution:
                 progress.response = response
                 failed = False
                 return response
+        except WorkspaceImportRejected:
+            # No user command ran. Keep edits and retry any unstaged paths.
+            failed = False
+            raise
         finally:
             try:
                 async with asyncio.timeout_at(deadline):
@@ -241,8 +259,8 @@ class OpenSandboxExecution:
                         try:
                             if failed and sandbox is not None:
                                 # Only the current holder may destroy this guest.
-                                await self._close_record(
-                                    record, owned=True, deadline=deadline
+                                await lifecycle.close_record(
+                                    self, record, owned=True, deadline=deadline
                                 )
                             elif sandbox is not None and domains:
                                 # Leave time to fence a guest whose policy cannot
@@ -254,13 +272,13 @@ class OpenSandboxExecution:
                                     async with asyncio.timeout_at(revoke_deadline):
                                         await self._revoke_egress(sandbox, domains)
                                 except Exception:
-                                    await self._close_record(
-                                        record, owned=True, deadline=deadline
+                                    await lifecycle.close_record(
+                                        self, record, owned=True, deadline=deadline
                                     )
                         finally:
                             await self.store.release(record)
                     elif sandbox is not None:
-                        await self._destroy_sandbox(sandbox, deadline=deadline)
+                        await lifecycle.destroy_sandbox(self, sandbox, deadline=deadline)
             except Exception:
                 logger.warning(
                     "OpenSandbox cleanup deferred to reconciliation or native TTL"
@@ -295,49 +313,9 @@ class OpenSandboxExecution:
         self, sandbox, record, request, timeout, max_bytes, progress
     ):
         staged = set(record.staged_packages)
-        restore = request.get("restore_files")
-        project_restore = request.get("restore_project_files")
-        project_key = None
-        if project_restore is not None:
-            if (
-                restore is not None
-                or not isinstance(project_restore, dict)
-                or project_restore.get("role") not in {"source", "work"}
-                or not isinstance(project_restore.get("project_id"), str)
-                or not 1 <= len(project_restore["project_id"]) <= 36
-                or not isinstance(project_restore.get("files"), dict)
-                or not all(
-                    isinstance(path, str) and isinstance(content, str)
-                    for path, content in project_restore["files"].items()
-                )
-            ):
-                raise ExecutionNotStarted("Invalid project file restoration.")
-            project_key = (
-                f"project:{project_restore['project_id']}:{project_restore['role']}:"
-            )
-            files = {
-                path: content
-                for path, content in project_restore["files"].items()
-                if project_key + path not in staged
-            }
-            if not files:
-                return {"ok": True, "exit_code": 0}
-            project_restore = {**project_restore, "files": files}
-            request = {**request, "restore_project_files": project_restore}
-        if restore is not None:
-            if not isinstance(restore, dict) or not all(
-                isinstance(path, str) and isinstance(content, str)
-                for path, content in restore.items()
-            ):
-                raise ExecutionNotStarted("Invalid conversation files.")
-            restore = {
-                path: content
-                for path, content in restore.items()
-                if f"workspace:{path}" not in staged
-            }
-            if not restore:
-                return {"ok": True, "exit_code": 0}
-            request = {**request, "restore_files": restore}
+        request, restored_keys = prepare_restore(request, staged)
+        if request is None:
+            return {"ok": True, "exit_code": 0}
         shell = request.get("shell")
         environment_key = None
         if isinstance(shell, dict) and isinstance(shell.get("bootstrap_id"), str):
@@ -347,8 +325,8 @@ class OpenSandboxExecution:
             cached = self._cached_environment(record, request)
             if cached is not None:
                 return cached
-        response = await self._run_request(
-            sandbox,
+        response = await run_request(
+            self.store, sandbox,
             request,
             timeout,
             max_bytes,
@@ -356,10 +334,8 @@ class OpenSandboxExecution:
             record=record,
             progress=progress,
         )
-        if restore and response.get("ok"):
-            staged.update(f"workspace:{path}" for path in restore)
-        if project_key and response.get("ok"):
-            staged.update(project_key + path for path in project_restore["files"])
+        if response.get("ok"):
+            staged.update(restored_keys)
         environments = dict(record.environments)
         if environment_key and response.get("ok") and response.get("environment_hash"):
             environments[environment_key] = {
@@ -407,12 +383,19 @@ class OpenSandboxExecution:
         )
         if record.sandbox_id:
             try:
+                if record.pause_requested:
+                    await lifecycle.pause_or_resume(self, record, pause=False)
+                    if sandbox is not None:
+                        await sandbox.close()
+                        sandbox = None
                 if sandbox is None:
                     sandbox = await Sandbox.connect(
                         record.sandbox_id,
                         connection_config=self._connection_config(timeout),
                     )
                 await sandbox.renew(timedelta(seconds=lifetime))
+                if record.pause_requested:
+                    await self.store.publish(record, scope=scope, pause_requested=False)
             except Exception as exc:
                 # Do not turn a transient control-plane outage into a second guest.
                 status = getattr(exc, "status_code", None) or getattr(
@@ -433,7 +416,7 @@ class OpenSandboxExecution:
                     record.capacity_token, self._record_scope(record)
                 )
                 if not allow_create:
-                    await self._record_closed(record)
+                    await lifecycle.record_closed(self, record)
                     raise ExecutionNotStarted("Run sandbox no longer exists.") from exc
                 sandbox = None
                 reset = True
@@ -462,10 +445,11 @@ class OpenSandboxExecution:
                     staged_packages=[],
                     environments={},
                     creation_pending=False,
+                    pause_requested=False,
                     workspace_reset=reset,
                 )
             except BaseException:
-                await self._destroy_sandbox(sandbox, deadline=deadline)
+                await lifecycle.destroy_sandbox(self, sandbox, deadline=deadline)
                 raise
         else:
             await self.capacity.renew(
@@ -534,6 +518,13 @@ class OpenSandboxExecution:
 
     def _network_domains(self, request) -> list[str]:
         domains = request.get("network_domains", [])
+        if "command" in request and domains:
+            if request.get("execution_session") != "agent_run" or not request.get("approved_network_command"):
+                raise ExecutionNotStarted("Network commands require interactive approval.")
+            try:
+                return command_domains(self.settings, domains)
+            except ValueError as exc:
+                raise ExecutionNotStarted(str(exc)) from exc
         if not isinstance(domains, list) or any(
             not isinstance(domain, str)
             or domain not in self.settings.opensandbox_egress_domains
@@ -729,7 +720,7 @@ class OpenSandboxExecution:
             await self._require_enforcement(sandbox, domains)
         except BaseException as exc:
             if sandbox is not None:
-                await self._destroy_sandbox(sandbox, deadline=deadline)
+                await lifecycle.destroy_sandbox(self, sandbox, deadline=deadline)
             else:
                 await config.close_transport_if_owned()
                 # The SDK can wrap transport/ready failures and failed cleanup
@@ -764,213 +755,6 @@ class OpenSandboxExecution:
             )
             raise
 
-    def _package_root(self, request) -> str:
-        environment = request.get("skill_environment")
-        if environment is not None and (
-            not isinstance(environment, str)
-            or re.fullmatch(r"[a-f0-9]{32}", environment) is None
-        ):
-            raise ExecutionNotStarted("Invalid Skill environment.")
-        return (
-            f"/tmp/nexaflow-skill/{environment}"
-            if environment is not None
-            else "/tmp/nexaflow-skill"
-        )
-
-    def _package_files(self, request) -> dict:
-        files = request.get("files", {})
-        if not isinstance(files, dict):
-            raise ExecutionNotStarted("Invalid execution package.")
-        for name in files:
-            if (
-                not isinstance(name, str)
-                or PurePosixPath(name).is_absolute()
-                or any(part in {"", ".", ".."} for part in name.split("/"))
-                or "\\" in name
-                or ":" in name
-            ):
-                raise ExecutionNotStarted("Invalid execution package path.")
-        return files
-
-    def _package_key(self, package_root: str, files: dict) -> str:
-        """Identity of a package: its root plus a digest of its content.
-
-        Computed from the encoded payload so an already staged package can be
-        recognized without decoding it again.
-        """
-        digest = hashlib.sha256(
-            json.dumps(files, sort_keys=True, separators=(",", ":")).encode()
-        ).hexdigest()
-        return f"{package_root}:{digest}"
-
-    def _package_entries(self, package_root: str, files: dict) -> list[WriteEntry]:
-        entries = []
-        for name, encoded in files.items():
-            try:
-                data = base64.b64decode(encoded, validate=True)
-            except (TypeError, ValueError) as exc:
-                raise ExecutionNotStarted("Invalid execution package content.") from exc
-            entries.append(
-                WriteEntry(
-                    path=f"{package_root}/{name}",
-                    data=data,
-                    mode=444,
-                    owner="root",
-                    group="root",
-                )
-            )
-        return entries
-
-    async def _run_request(
-        self,
-        sandbox,
-        request,
-        timeout_seconds,
-        max_output_bytes,
-        *,
-        staged: set[str] | None = None,
-        record=None,
-        progress,
-    ):
-        package_root = self._package_root(request)
-        files = self._package_files(request)
-        package_key = self._package_key(package_root, files)
-        entries = []
-        package_pending = False
-        if staged is None or package_key not in staged:
-            # Decode only what still has to be written. A reused session
-            # already holds these bytes in the guest.
-            entries = self._package_entries(package_root, files)
-            package_pending = bool(entries)
-        mounted = request.get("skill_mounts", {})
-        if not isinstance(mounted, dict):
-            raise ExecutionNotStarted("Invalid Skill mounts.")
-        for name, mount_files in mounted.items():
-            if not isinstance(name, str) or not re.fullmatch(
-                r"[a-z0-9][a-z0-9-]{0,63}", name
-            ):
-                raise ExecutionNotStarted("Invalid Skill mount name.")
-            mount_files = self._package_files({"files": mount_files})
-            mount_root = self._package_root({})
-            mount_key = f"/skills/{name}:{self._package_key(mount_root, mount_files)}"
-            if staged is not None and mount_key in staged:
-                continue
-            entries.extend(
-                WriteEntry(
-                    path=entry.path.replace(
-                        "/tmp/nexaflow-skill/", f"/skills/{name}/", 1
-                    ),
-                    data=entry.data,
-                    mode=444,
-                    owner="root",
-                    group="root",
-                )
-                for entry in self._package_entries(mount_root, mount_files)
-            )
-            if staged is not None:
-                staged.add(mount_key)
-        # Package contents are staged as root-owned files; job.py only needs
-        # their names, so a reused session does not upload them again.
-        job_request = (
-            {**request, "files": dict.fromkeys(files, "")} if files else request
-        )
-        job_request = {
-            key: value for key, value in job_request.items() if key != "skill_mounts"
-        }
-        command_mode = (
-            "command" in request
-            or "restore_files" in request
-            or "restore_project_files" in request
-        )
-        protocol = (
-            f"/tmp/nexaflow-protocol/{uuid4().hex}"
-            if command_mode
-            else "/tmp/nexaflow"
-        )
-        request_path, response_path = (
-            f"{protocol}-request.json",
-            f"{protocol}-response.json",
-        )
-        if record is not None and not await self.store.current(
-            record, execution_scope.get()
-        ):
-            raise ExecutionBusy("Run sandbox lease was lost.")
-        try:
-            await sandbox.files.write_files(
-                [
-                    WriteEntry(
-                        path=request_path,
-                        data=json.dumps(
-                            job_request, ensure_ascii=False, allow_nan=False
-                        ).encode(),
-                        mode=400,
-                        owner="root" if command_mode else "nexaflow",
-                        group="root" if command_mode else "nexaflow",
-                    )
-                ]
-            )
-            if entries:
-                await sandbox.files.write_files(entries)
-                if staged is not None and package_pending:
-                    staged.add(package_key)
-        except Exception as exc:
-            raise ExecutionNotStarted(_UNAVAILABLE) from exc
-        count = 0
-
-        async def bound_output(message):
-            nonlocal count
-            count += len(message.text.encode())
-            if count > 8192:
-                raise ExecutionError("Execution command output exceeds its limit.")
-
-        async with asyncio.timeout(timeout_seconds + 5):
-            if record is not None and not await self.store.current(
-                record, execution_scope.get()
-            ):
-                raise ExecutionBusy("Run sandbox lease was lost.")
-            # From dispatch onward, losing the reply cannot prove nothing ran.
-            progress.dispatched = True
-            scope = execution_scope.get()
-            private_import = (
-                ("restore_files" in request or "restore_project_files" in request)
-                and "command" not in request
-                and "shell" not in request
-            )
-            if scope is not None and not private_import:
-                scope.attempt.unconfirmed = True
-            result = await sandbox.commands.run(
-                f"/opt/nexaflow/.venv/bin/python -I /opt/nexaflow/job.py {request_path} {response_path}",
-                opts=RunCommandOpts(
-                    timeout=timedelta(seconds=timeout_seconds),
-                    uid=0 if command_mode else 65532,
-                    gid=0 if command_mode else 65532,
-                ),
-                handlers=ExecutionHandlers(
-                    on_stdout=bound_output,
-                    on_stderr=bound_output,
-                    skip_accumulation=True,
-                ),
-            )
-            if result.error or result.exit_code not in (None, 0):
-                raise ExecutionError("OpenSandbox execution failed.")
-            content = bytearray()
-            stream = await sandbox.files.read_bytes_stream(response_path)
-            async for chunk in stream:
-                content.extend(chunk)
-                if len(content) > max_output_bytes:
-                    raise ExecutionError("Execution output exceeds its limit.")
-            try:
-                value = json.loads(content)
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                raise ExecutionError(
-                    "OpenSandbox returned an invalid response."
-                ) from exc
-            if not isinstance(value, dict):
-                raise ExecutionError("OpenSandbox returned an invalid response.")
-            if scope is not None and not private_import:
-                scope.attempt.unconfirmed = False
-            return value
-
     async def close_session(self, workspace_id: str, run_id: str) -> None:
         if not self.settings.execution_enabled:
             return
@@ -980,91 +764,10 @@ class OpenSandboxExecution:
         for record in await self.store.for_run(
             workspace_id, run_id, self.settings.opensandbox_host_id
         ):
-            await self._close_record(record)
+            await lifecycle.close_record(self, record)
 
     async def reclaim_sessions(self) -> None:
-        if not self.settings.execution_enabled:
-            return
-        for record in await self.store.reclaimable(self.settings.opensandbox_host_id):
-            try:
-                await self._close_record(record)
-            except Exception:
-                logger.warning("OpenSandbox session cleanup deferred", extra={"session_id": record.id})
-        for admission in await self.store.due_admissions(self.settings.opensandbox_host_id):
-            if admission.host_id == self.settings.opensandbox_host_id:
-                try:
-                    require_host(self.settings, admission)
-                    await self.capacity.release_reservation(
-                        admission.id,
-                        CapacityScope(workspace_key=admission.workspace_id, consumer_key=admission.consumer_key),
-                    )
-                except Exception:
-                    logger.warning(
-                        "OpenSandbox quota cleanup deferred", extra={"admission_id": admission.id}
-                    )
-        tracked = await self.store.tracked(self.settings.opensandbox_host_id)
-        manager = None
-        try:
-            manager = await SandboxManager.create(
-                connection_config=self._connection_config(10, request_timeout_seconds=10)
-            )
-            page = 1
-            orphans = []
-            while True:
-                result = await manager.list_sandbox_infos(
-                    SandboxFilter(
-                        metadata={"owner": "nexaflow"}, page=page, page_size=100
-                    )
-                )
-                for info in result.sandbox_infos:
-                    metadata = info.metadata or {}
-                    if metadata.get("owner") != "nexaflow":
-                        raise ExecutionError(
-                            "Control plane ignored the sandbox owner filter."
-                        )
-                    if (
-                        metadata.get("control_plane") not in {None, host_fingerprint(self.settings)[:32]}
-                        or (self.settings.opensandbox_hosts and metadata.get("control_plane") is None)
-                    ):
-                        continue
-                    # Creation/publish is not atomic across the DB and control plane.
-                    if (
-                        info.id not in tracked.values()
-                        and not (
-                            metadata.get("session") in tracked
-                            and tracked[metadata["session"]] is None
-                        )
-                        and metadata.get("purpose") != "ephemeral"
-                        and metadata.get("pool")
-                        not in pool.current_pool_names(self.settings)
-                        and (datetime.now(UTC) - info.created_at).total_seconds() > 120
-                    ):
-                        orphans.append((info.id, metadata.get("session")))
-                if not result.pagination.has_next_page:
-                    break
-                page += 1
-            # An acquired warm guest can be old while its new DB owner is still
-            # publishing; refresh before deletion and honor creating intents.
-            tracked = await self.store.tracked(self.settings.opensandbox_host_id)
-            for sandbox_id, session_id in orphans:
-                if sandbox_id not in tracked.values() and not (
-                    session_id in tracked and tracked[session_id] is None
-                ):
-                    try:
-                        await manager.kill_sandbox(sandbox_id)
-                    except Exception:
-                        logger.warning(
-                            "OpenSandbox orphan cleanup deferred", extra={"sandbox_id": sandbox_id}
-                        )
-        except ExecutionError:
-            raise
-        except Exception:
-            logger.warning(
-                "OpenSandbox orphan reconciliation deferred; control plane is unavailable."
-            )
-        finally:
-            if manager is not None:
-                await manager.close()
+        await lifecycle.reclaim_sessions(self)
 
     async def read_session_file(self, workspace_id, run_id, path, max_bytes):
         if (
@@ -1113,97 +816,6 @@ class OpenSandboxExecution:
             return await self._fenced(record, scope, read())
         finally:
             await self.store.release(record)
-
-    async def _close_record(self, record, *, owned=False, deadline=None):
-        require_host(self.settings, record)
-        if not await self.store.closing(record, owned=owned):
-            return
-        cached = self._sessions.pop(record.id, None)
-        if not record.sandbox_id:
-            if record.creation_pending and _utc_time(record.expires_at) > datetime.now(
-                UTC
-            ):
-                return
-            await self._record_closed(record)
-            return
-        if cached is not None and cached.sandbox.id != record.sandbox_id:
-            await cached.sandbox.close()
-            cached = None
-        try:
-            sandbox = (
-                cached.sandbox
-                if cached
-                else await Sandbox.connect(
-                    record.sandbox_id,
-                    connection_config=self._connection_config(
-                        10, request_timeout_seconds=10
-                    ),
-                )
-            )
-        except Exception as exc:
-            if _sandbox_is_missing(exc):
-                await self.capacity.release(
-                    record.capacity_token, self._record_scope(record)
-                )
-                await self._record_closed(record)
-            return
-        self._capacity_slots[self._sandbox_key(sandbox.id)] = record.capacity_token
-        self._scope_slots[self._sandbox_key(sandbox.id)] = self._record_scope(record)
-        if await self._destroy_sandbox(sandbox, deadline=deadline):
-            await self._record_closed(record)
-
-    async def _record_closed(self, record):
-        await self.store.closed(record)
-        if not record.sandbox_id and record.capacity_token:
-            await self.capacity.release(
-                record.capacity_token, self._record_scope(record)
-            )
-        if (
-            record.capacity_reservation
-            and not await self.store.reservation_held(record.capacity_reservation["id"])
-            and not await self.store.for_run(record.workspace_id, record.run_id)
-        ):
-            await self.capacity.release_reservation(
-                record.capacity_reservation["id"], self._record_scope(record)
-            )
-
-    async def _destroy_sandbox(self, sandbox, *, deadline=None) -> bool:
-        key = self._sandbox_key(sandbox.id)
-        slot = self._capacity_slots.get(key)
-        scope = self._scope_slots.get(key)
-
-        async def destroy() -> None:
-            try:
-                await sandbox.destroy()
-            except Exception as exc:
-                if not _sandbox_is_missing(exc):
-                    raise
-            if scope and scope.reservation.get("ephemeral"):
-                await self.store.release_admission(scope.reservation["id"])
-            await self.capacity.release(slot, scope)
-
-        cleanup = asyncio.create_task(destroy())
-        try:
-            remaining = CLEANUP_TIMEOUT_SECONDS
-            if deadline is not None:
-                remaining = min(remaining, max(0, deadline - time.monotonic()))
-            await asyncio.wait_for(asyncio.shield(cleanup), remaining)
-        except asyncio.CancelledError:
-            cleanup.add_done_callback(_consume_cleanup)
-            raise
-        except Exception:
-            # A late successful destruction releases the slot in destroy().
-            # Otherwise retain the distributed reservation until TTL or recovery.
-            logger.warning(
-                "OpenSandbox cleanup deferred to native TTL",
-                extra={"sandbox_id": sandbox.id},
-            )
-            cleanup.add_done_callback(_consume_cleanup)
-            return False
-        finally:
-            self._capacity_slots.pop(key, None)
-            self._scope_slots.pop(key, None)
-        return True
 
     async def _read_policy(self, sandbox) -> tuple[dict, dict, set, set]:
         """Read the effective egress policy of a guest.
@@ -1284,19 +896,3 @@ class OpenSandboxExecution:
             raise ExecutionNotStarted(str(exc)) from exc
         except Exception as exc:
             raise ExecutionNotStarted(_UNAVAILABLE) from exc
-
-
-def _sandbox_is_missing(exc: BaseException) -> bool:
-    while exc is not None:
-        if (
-            getattr(exc, "status_code", None) == 404
-            or getattr(getattr(exc, "response", None), "status_code", None) == 404
-        ):
-            return True
-        exc = exc.__cause__
-    return False
-
-
-def _consume_cleanup(task):
-    if not task.cancelled():
-        task.exception()

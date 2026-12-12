@@ -4576,6 +4576,28 @@ describe("run stream merge pure functions", () => {
     expect(replaced[0].events[0].status).toBe("succeeded")
   })
 
+  test("only the running command receives current-worker log previews", () => {
+    const event = thoughtEvent({
+      type: "tool", tool_name: "bash", call_id: "cmd", stream_epoch: "worker",
+      status: "running", live_sequence: "4-0",
+    })
+    const run = makeRun({ status: "running", events: [event] })
+    const log = {
+      type: "command_log" as const, call_id: "cmd", stream_epoch: "worker",
+      live_sequence: "5-0", tail: "ready",
+    }
+    const next = mergeAgentRunStreamEvent([run], run.id, log)
+    expect(next[0].events[0].output).toBe("ready")
+    for (const stale of [
+      { stream_epoch: "old" }, { live_sequence: "4-0" }, { call_id: "other" },
+    ]) {
+      const ignored = mergeAgentRunStreamEvent(next, run.id, {
+        ...log, live_sequence: "6-0", tail: "ignored", ...stale,
+      })
+      expect(ignored[0].events[0].output).toBe("ready")
+    }
+  })
+
   test("reasoning deltas append, dedupe by live cursor, and skip other runs", () => {
     const run = makeRun({
       status: "running",

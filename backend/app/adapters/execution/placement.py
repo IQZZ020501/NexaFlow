@@ -2,8 +2,10 @@
 
 from app.adapters.execution.capacity import CapacityScope
 from app.adapters.execution.opensandbox import OpenSandboxExecution
+from app.entities.defaults import utc_now
 from app.infra.config.execution_hosts import host_settings
 from app.infra.db.repositories.execution.placements import capacity_record
+from app.infra.db.repositories.execution.sessions import aware
 from app.infra.execution.placement import PlacementStore
 from app.ports.execution import ExecutionBusy, ExecutionNotStarted, execution_scope
 
@@ -17,7 +19,7 @@ class PlacedExecution:
         capacity = OpenSandboxExecution(settings).capacity
         await capacity.restore(records)
         await capacity.acquire(
-            max(1, (placement.expires_at - placement.created_at).total_seconds()),
+            max(1, (aware(placement.expires_at) - utc_now()).total_seconds()),
             CapacityScope(
                 workspace_key=placement.workspace_id,
                 consumer_key=placement.consumer_key,
@@ -45,7 +47,7 @@ class PlacedExecution:
                 )
         return OpenSandboxExecution(selected)
 
-    async def execute(self, request, *, timeout_seconds, max_output_bytes):
+    async def execute(self, request, *, timeout_seconds, max_output_bytes, imports=()):
         if not self.settings.execution_enabled:
             raise ExecutionNotStarted(
                 "OpenSandbox is not configured; local execution is disabled."
@@ -58,7 +60,10 @@ class PlacedExecution:
                 request,
                 timeout_seconds=timeout_seconds,
                 max_output_bytes=max_output_bytes,
+                imports=imports,
             )
+        if imports:
+            raise ExecutionNotStarted("File imports require a Run.")
         # Ephemeral jobs have no reusable guest. A confirmed pre-dispatch Busy
         # may try another host; any other failure retains its outcome semantics.
         busy = None

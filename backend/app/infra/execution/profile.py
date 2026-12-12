@@ -9,7 +9,7 @@ from app.infra.config.settings import Settings
 
 def sandbox_resource_profile(tools, skills) -> str:
     builtins = {tool.get("execution_spec", {}).get("builtin") for tool in tools}
-    if builtins & {"artifact", "python_artifact", "skill", "skill_dependency_install"}:
+    if builtins & {"artifact", "python_artifact", "skill", "skill_dependency_install", "install_dependencies"}:
         return "heavy"
     return "standard" if skills or builtins & {"shell", "skill_script"} else "small"
 
@@ -21,6 +21,9 @@ def execution_profile(settings: Settings) -> dict:
         "image": settings.opensandbox_image,
         "egress_domains": sorted(settings.opensandbox_egress_domains),
     }
+    if settings.opensandbox_command_network != "offline":
+        payload["command_network"] = settings.opensandbox_command_network
+        payload["command_domains"] = sorted(settings.opensandbox_command_domains)
     if settings.opensandbox_hosts:
         payload["schema_version"] = 2
         payload["hosts"] = sorted(
@@ -43,13 +46,14 @@ def execution_profile(settings: Settings) -> dict:
 
 
 def require_execution_profile(settings: Settings, snapshot: dict | None) -> None:
+    expected = execution_profile(settings)
     if (
         not isinstance(snapshot, dict)
         or not hmac.compare_digest(
             str(snapshot.get("fingerprint", "")),
-            execution_profile(settings)["fingerprint"],
+            expected["fingerprint"],
         )
-        or snapshot != execution_profile(settings)
+        or snapshot != expected
     ):
         raise ValueError(
             "Execution image or network profile changed after run creation."

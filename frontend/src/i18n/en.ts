@@ -462,6 +462,9 @@ export const en = {
   "预览仅显示前 500 行、50 列，完整内容请下载文件。":
     "Preview shows the first 500 rows and 50 columns. Download the file for all content.",
   命令行: "Command line",
+  联网命令: "Network command",
+  安装命令依赖: "Install command dependencies",
+  实时日志: "Live logs",
   "在 Run 的私有沙箱中执行命令，保留文件并生成可下载的结果。":
     "Run commands in the Run’s private sandbox, preserving files and creating downloadable results.",
   退出码: "Exit code",
@@ -471,8 +474,8 @@ export const en = {
   按策略自动执行: "Run by policy",
   完全访问: "Full access",
   "启用完全访问？": "Enable full access?",
-  "完全访问会自动运行已授权的工具，不再逐步询问。请确认你了解该模式的安全影响。":
-    "Full access runs authorized tools automatically without asking first. Confirm that you understand the security impact of this mode.",
+  "完全访问会自动运行已授权的工具。沙箱联网命令和命令依赖安装仍需逐次确认。请确认你了解该模式的安全影响。":
+    "Full access runs authorized tools automatically. Sandbox network commands and command dependency installations still require approval each time. Confirm that you understand the security impact of this mode.",
   启用完全访问: "Enable full access",
   外部读取或副作用操作前询问: "Ask for external reads or side effects",
   "模型判断 MCP 调用是否需要确认": "Model decides when MCP calls need approval",

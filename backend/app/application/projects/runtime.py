@@ -1,10 +1,9 @@
 """Lease-fenced project imports and immutable work-file checkpoints."""
 
-import base64
 import hashlib
 
 from app.application.artifacts.service import create_generated_artifact
-from app.application.projects.chat import frozen_source_files
+from app.application.projects.chat import frozen_source_versions
 from app.application.projects.service import require_project, save_changes
 from app.application.workspaces.service import build_workspace_context
 from app.domain.projects.services import (
@@ -20,7 +19,7 @@ from app.infra.db.session import get_session_factory
 from app.ports.execution import (
     ExecutionError,
     ExecutionNotStarted,
-    ExecutionOutcomeUnknown,
+    WorkspaceImport,
     execution_scope,
 )
 
@@ -68,64 +67,59 @@ async def _cursor(db, run, project):
 
 
 async def _versions(db, project, state):
+    metadata = await repository.version_metadata(
+        db, project.id, list(state.file_heads.values())
+    )
     versions = {}
     for path, version_id in state.file_heads.items():
-        version = await repository.get_version(db, project.id, version_id)
-        if (
-            version is None
-            or version.path != path
-            or hashlib.sha256(version.content).hexdigest() != version.content_hash
-        ):
+        version = metadata.get(version_id)
+        if version is None or version.path != path:
             raise ExecutionError("Project file checkpoint is invalid.")
         project_file_path(path, version.role)
         versions[path] = version
     return versions
 
 
-async def restore_project_files(run, platform, *, timeout_seconds):
+def _import(project_id, role, versions):
+    hashes = {file.id: file.content_hash for file in versions.values()}
+
+    async def load(ids):
+        async with get_session_factory()() as db:
+            contents = await repository.version_contents(db, project_id, ids)
+        for identity in ids:
+            content = contents.get(identity)
+            if content is None or hashlib.sha256(content).hexdigest() != hashes[identity]:
+                raise ExecutionNotStarted("Project file checkpoint is invalid.")
+        return contents
+
+    return WorkspaceImport(
+        [(file.id, path, file.size_bytes) for path, file in versions.items()],
+        load,
+        project_id,
+        role,
+    )
+
+
+async def project_imports(run) -> list[WorkspaceImport]:
     if not run.application_snapshot.get("project"):
-        return False
+        return []
     async with get_session_factory()() as db:
         project = await _authorized_project(db, run)
         state = await _cursor(db, run, project)
         files = await _versions(db, project, state)
-        shared = await frozen_source_files(db, run)
-    restored = [
-        (path, file.content, file.role)
-        for path, file in files.items()
-        if not file.deleted
-    ]
-    restored.extend((path, content, "source") for path, content in shared.items())
-    reset = False
-    for path, content, role in restored:
-        # Guest staging is per path and per role; imports never replace edits
-        # already made in that guest. A rebuilt guest receives this cursor.
-        try:
-            response = await platform.execute(
-                {
-                    "execution_session": "agent_run",
-                    "restore_project_files": {
-                        "project_id": project.id,
-                        "role": role,
-                        "files": {path: base64.b64encode(content).decode("ascii")},
-                    },
-                },
-                timeout_seconds=timeout_seconds,
-                max_output_bytes=4096,
-            )
-        except ExecutionOutcomeUnknown as exc:
-            raise ExecutionNotStarted(
-                "Project restoration failed before command execution."
-            ) from exc
-        if response.get("ok") is not True:
-            detail = str(response.get("error") or "").strip()[:300]
-            raise ExecutionNotStarted(
-                f"Project file could not be restored: {detail}"
-                if detail
-                else "Project file could not be restored."
-            )
-        reset = reset or bool(response.get("workspace_reset"))
-    return {"workspace_reset": reset}
+        shared = await frozen_source_versions(db, run)
+    plans = []
+    for role in ("work", "source"):
+        live = {
+            path: file for path, file in files.items()
+            if file.role == role and not file.deleted
+        }
+        if live:
+            plans.append(_import(project.id, role, live))
+    if shared:
+        source_tree = run.application_snapshot["chat_project"]["source_tree"]
+        plans.append(_import(source_tree["id"], "source", shared))
+    return plans
 
 
 def _manifest(response):
@@ -304,6 +298,6 @@ async def save_project_files(
 
 
 __all__ = [
-    "restore_project_files",
+    "project_imports",
     "save_project_files",
 ]

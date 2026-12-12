@@ -46,3 +46,21 @@ def validate_egress_domain(value: str) -> str:
     ):
         raise ValueError("Egress requires a public domain name, not a local address.")
     return ("*." if value.startswith("*.") else "") + domain
+
+
+def command_domains(settings, requested: object) -> list[str]:
+    """The interactive grant covers one command and at most eight exact DNS names."""
+    mode = settings.opensandbox_command_network
+    if mode not in {"allowlist", "public"}:
+        raise ValueError("Network commands are disabled.")
+    if not isinstance(requested, list) or not 1 <= len(requested) <= 8:
+        raise ValueError("A network command requires 1 to 8 public domains.")
+    domains = []
+    for value in requested:
+        domain = validate_egress_domain(value)
+        if domain.startswith("*.") or domain != value:
+            raise ValueError("Use exact lowercase public domains.")
+        if mode == "allowlist" and domain not in settings.opensandbox_command_domains:
+            raise ValueError("Command domain is outside the deployment allowlist.")
+        domains.append(domain)
+    return list(dict.fromkeys(domains))

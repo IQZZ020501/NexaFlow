@@ -2,6 +2,7 @@
 
 from typing import Literal, TypeAlias
 
+from app.domain.tools.catalog.visibility import INTERACTIVE_SANDBOX_TOOLS
 from app.domain.tools.runtime import TOOL_APPROVAL_EACH_CALL
 from app.entities.runs import AgentRun
 from app.entities.tools import ToolSnapshot
@@ -47,6 +48,8 @@ def agent_tool_requires_approval(
     model_requires_approval: bool | None = None,
 ) -> bool:
     """Apply interactive consent without weakening the frozen Tool policy."""
+    if snapshot.execution_spec.get("builtin") in INTERACTIVE_SANDBOX_TOOLS:
+        return True
     if mode == "full_access":
         return False
     if mode == "always_ask":

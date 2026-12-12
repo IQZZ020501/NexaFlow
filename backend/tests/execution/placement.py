@@ -130,6 +130,43 @@ async def check(redis_url):
             else:
                 raise AssertionError("Legacy MCP execution session was admitted.")
 
+            # Idle eviction frees fleet capacity but never changes the host,
+            # even if another workspace takes the released slot before resume.
+            async with factory() as db:
+                await db.execute(
+                    update(AgentRunState).where(AgentRunState.run_id == a.id)
+                    .values(status="awaiting_approval_v2", worker_task_id=None)
+                )
+                await db.commit()
+            assert not await platform.store.release_due()
+            await sessions.SessionStore().closed(record)
+            await platform._release_due()
+            temporary, temp_scope = await create_run("temporary-" + label)
+            assert await platform.store.select(config, temp_scope, platform._reserve) == first
+            async with factory() as db:
+                await db.execute(
+                    update(AgentRunState).where(AgentRunState.run_id == a.id)
+                    .values(status="running_v2", worker_task_id="worker")
+                )
+                await db.commit()
+            try:
+                await platform.store.select(config, scope_a, platform._reserve)
+            except ExecutionBusy as exc:
+                assert exc.reason == "host_capacity"
+            else:
+                raise AssertionError("Resume skipped capacity admission")
+            async with factory() as db:
+                await db.execute(
+                    update(AgentRunState).where(AgentRunState.run_id == temporary.id)
+                    .values(status="cancelled")
+                )
+                await db.commit()
+            await platform._release_due()
+            assert await platform.store.select(config, scope_a, platform._reserve) == first
+            record, _, reset, _ = await sessions.SessionStore().acquire(first, scope_a, 10)
+            assert reset
+            await sessions.SessionStore().release(record)
+
             # Restore both host and cross-host tenant accounting after loss of
             # Redis arbitration state. No third bundle may overcommit the hosts.
             for capacity in adapters:
