@@ -40,7 +40,9 @@ class PreparedConversationMemory:
 
 
 def _bounded(value: str, limit: int = MAX_MEMORY_TURN_CHARS) -> str:
-    return " ".join((value or "").strip().split())[:limit]
+    # Replayed turns are Markdown examples for the next generation. Preserve
+    # block boundaries, table rows and indentation inside code fences.
+    return (value or "").strip()[:limit]
 
 
 def _bounded_summary(value: str, limit: int = MAX_SUMMARY_CHARS) -> str:
@@ -62,6 +64,14 @@ def _run_messages(
         return []
     attachment_context = _bounded(run.attachment_context)
     user_content = f"Historical source run_id: {run.id}\n{goal}"
+    questions = (run.checkpoint or {}).get("harness", {}).get("questions", [])
+    if questions:
+        clarifications = "\n".join(
+            f"Clarification: {question['question']}\nUser: {question['answer']}"
+            for question in questions
+            if question.get("answer")
+        )
+        user_content += "\n" + _bounded(clarifications)
     if attachment_context:
         if compact_attachments and len(attachment_context) > COMPACT_ATTACHMENT_THRESHOLD:
             attachment_block = (

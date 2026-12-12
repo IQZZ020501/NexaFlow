@@ -1,11 +1,9 @@
 "use client"
 
 import * as React from "react"
+import Image from "next/image"
 import { DownloadIcon, EyeIcon, LoaderCircleIcon, XIcon } from "lucide-react"
-import {
-  getDocumentFileIcon,
-  getDocumentFileIconColor,
-} from "@/components/knowledge/document-file-icon"
+
 import { ArtifactDownloadLink } from "@/components/knowledge/markdown-content"
 import { Button } from "@/components/ui/button"
 import { IconButton } from "@/components/ui/icon-button"
@@ -18,11 +16,20 @@ import {
   PREVIEW_MIME_TYPES,
   type ArtifactEvent,
   type PreviewArtifact,
+  type PreviewFormat,
 } from "@/lib/agent-artifacts"
 import { ApiError, requestBlob } from "@/lib/api-client"
 import { FilePreviewFrame } from "./file-preview-frame"
 import { AgentArtifactPreviewContext } from "./agent-artifact-preview-context"
 import { ArtifactPreviewPane } from "./artifact-preview-pane"
+
+const ARTIFACT_ICONS = {
+  docx: "/skill-icons/docx.png",
+  xlsx: "/skill-icons/excel.png",
+  pptx: "/skill-icons/pptx.png",
+  pdf: "/skill-icons/pdf.png",
+  html: "/skill-icons/html.svg",
+} satisfies Record<PreviewFormat, string>
 
 type PreviewState =
   | { status: "html"; document: string }
@@ -166,8 +173,10 @@ function DownloadFile({ artifact }: { artifact: PreviewArtifact }) {
 
 export function AgentArtifactPreviews({
   events,
+  captions,
 }: {
   events: readonly ArtifactEvent[]
+  captions?: ReadonlyMap<string, string>
 }) {
   const { t } = useLanguage()
   const preview = React.useContext(AgentArtifactPreviewContext)
@@ -190,7 +199,7 @@ export function AgentArtifactPreviews({
   return (
     <div className="mt-3 grid min-w-0 gap-2">
       {artifacts.map((artifact) => {
-        const Icon = getDocumentFileIcon(artifact.filename)
+        const icon = ARTIFACT_ICONS[artifact.format]
         return (
           <div
             key={artifact.downloadUrl}
@@ -210,11 +219,24 @@ export function AgentArtifactPreviews({
               }}
               className="flex min-w-0 flex-1 items-center gap-3 rounded-md px-2 py-2 text-left transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-expanded:bg-muted"
             >
-              <Icon
-                className={`shrink-0 text-2xl ${getDocumentFileIconColor(artifact.filename)}`}
+              <Image
+                src={icon}
+                alt=""
+                aria-hidden="true"
+                width={32}
+                height={32}
+                unoptimized
+                className="-m-1 size-8 shrink-0 object-contain"
               />
-              <span className="min-w-0 flex-1 truncate text-sm font-medium">
-                {artifact.relativePath ?? artifact.filename}
+              <span className="min-w-0 flex-1 text-sm font-medium">
+                <span className="block truncate">
+                  {artifact.relativePath ?? artifact.filename}
+                </span>
+                {captions?.has(artifact.downloadUrl) && (
+                  <span className="block text-xs font-normal [overflow-wrap:anywhere] text-muted-foreground">
+                    {captions.get(artifact.downloadUrl)}
+                  </span>
+                )}
               </span>
               <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
                 <EyeIcon className="size-3.5" />

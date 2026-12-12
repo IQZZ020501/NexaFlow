@@ -1,8 +1,13 @@
 "use client"
+import {
+  AgentQuestions,
+  AnsweredQuestionStep,
+  useAgentQuestions,
+  type AnswerQuestion,
+} from "./agent-questions"
 
 import * as React from "react"
-import { RunWaitingNotice } from "./run-waiting-notice"
-import { mergeRunWaiting } from "@/lib/run-waiting"
+import { mergeRunWaiting, runWaitingLabel } from "@/lib/run-waiting"
 import { createUuid } from "@/lib/uuid"
 import { useAutoFollowScroll } from "@/lib/use-auto-follow-scroll"
 import { PublicChatHistory as ConversationHistory } from "@/components/agents/public-chat-history"
@@ -19,6 +24,11 @@ import {
   updateChatProject,
   type ChatProject,
 } from "@/lib/api/public-chat-projects"
+import {
+  hasOlderQuestions,
+  mergeAgentQuestion,
+  questionSteps,
+} from "@/lib/agent-questions"
 import { isStaleRunSnapshot } from "@/lib/run-state"
 import {
   includesAgentProcessDelta,
@@ -109,6 +119,7 @@ import {
   observePublicAgentRun,
   regeneratePublicAgentRun,
   resolvePublicAgentRunToolCall,
+  answerPublicAgentQuestion,
   sendPublicAgentSessionInput,
   setPublicAgentRunFeedback,
   streamPublicAgentRun,
@@ -131,6 +142,7 @@ import {
   toolActivityName,
   withArtifactDownloadLinks,
   executionWaitSummary,
+  commandFailure,
 } from "@/lib/tool-display"
 
 type PublicAgentChatProps = {
@@ -404,10 +416,12 @@ function PublicExecutionProcess({
         : [event]
     )
   }, [progress])
+  const steps = questionSteps(timeline, run.progress, run.questions, completed)
   const runCancelled = run.status === "cancelled"
   const hasToolCalls = React.Children.count(children) > 0
 
   function effectiveStatus(event: ExternalAgentProgressEvent) {
+    if (commandFailure(event, t)) return "failed"
     if (completed && (event.type === "answer" || event.status === "running"))
       return "succeeded"
     if (
@@ -457,6 +471,12 @@ function PublicExecutionProcess({
     const status = effectiveStatus(event)
     if (event.status === "running" && status !== "running") return null
     if (event.type === "analysis" || event.type === "answer") return null
+    if (
+      event.tool_name === "ask_user" &&
+      run.status === "awaiting_input" &&
+      status === "running"
+    )
+      return t("等待回答")
     if (event.stage === "preparing") return null
     if (event.stage === "waiting_resources" && status === "running")
       return executionWaitSummary(event.output, t)
@@ -464,6 +484,8 @@ function PublicExecutionProcess({
       return t("运行中")
     }
     if (status === "failed") {
+      const failure = commandFailure(event, t)
+      if (failure) return failure
       return typeof event.output === "string" && event.output
         ? getErrorMessage(new Error(event.output), t)
         : t("调用失败")
@@ -487,7 +509,35 @@ function PublicExecutionProcess({
     return <CircleCheckIcon className="size-3.5 shrink-0" />
   }
 
-  if (timeline.length === 0 && runCancelled && !hasToolCalls) return null
+  const empty = steps.length === 0 && !hasToolCalls
+  if (
+    empty &&
+    (completed ||
+      runCancelled ||
+      run.status === "succeeded" ||
+      run.status === "failed")
+  )
+    return null
+
+  const waitLabel =
+    !completed && run.waiting
+      ? runWaitingLabel(run.waiting, t)
+      : empty && run.status === "queued"
+        ? t("等待执行")
+        : null
+  const statusRow =
+    empty || waitLabel ? (
+      <div
+        role="status"
+        className="flex items-center gap-2 py-1 text-xs text-muted-foreground"
+      >
+        {run.status !== "awaiting_input" && (
+          <LoaderCircleIcon className="size-4 animate-spin" />
+        )}
+        {waitLabel ??
+          t(run.status === "awaiting_input" ? "等待回答" : "正在生成回答")}
+      </div>
+    ) : null
 
   return (
     <>
@@ -501,38 +551,38 @@ function PublicExecutionProcess({
           <span className="flex-1">{t("执行过程")}</span>
         </summary>
         <div className="mt-2 space-y-0.5">
-          {timeline.length === 0 && !hasToolCalls ? (
-            <div className="flex items-center gap-2 py-1 text-xs text-muted-foreground">
-              <LoaderCircleIcon className="size-4 animate-spin" />
-              {t(run.status === "queued" ? "等待执行" : "正在生成回答")}
-            </div>
-          ) : (
-            timeline.map((event) => {
-              const eventDetail = detail(event)
-              return event.type === "knowledge" || event.type === "tool" ? (
-                <PublicToolEventRow
-                  key={event.id}
-                  event={event}
-                  title={title(event)}
-                  detail={eventDetail}
-                  statusIcon={statusIcon(event)}
-                />
-              ) : (
-                <AgentReasoningStep
-                  key={event.id}
-                  title={title(event)}
-                  status={effectiveStatus(event)}
-                  reasoning={event.reasoning}
-                />
+          {steps.map((event) => {
+            if ("question" in event)
+              return (
+                <AnsweredQuestionStep key={event.id} question={event} t={t} />
               )
-            })
-          )}
+            const eventDetail = detail(event)
+            return event.type === "knowledge" || event.type === "tool" ? (
+              <PublicToolEventRow
+                key={event.id}
+                event={event}
+                title={title(event)}
+                detail={eventDetail}
+                statusIcon={statusIcon(event)}
+              />
+            ) : (
+              <AgentReasoningStep
+                key={event.id}
+                title={title(event)}
+                status={effectiveStatus(event)}
+                reasoning={event.reasoning}
+              />
+            )
+          })}
           {isOpen ? children : null}
+          {isOpen ? statusRow : null}
         </div>
       </details>
-      <RunWaitingNotice waiting={run.waiting} />
-      {!isOpen && hasToolCalls ? (
-        <div className="mb-3 space-y-1.5">{children}</div>
+      {!isOpen && (hasToolCalls || waitLabel) ? (
+        <div className="mb-3 space-y-1.5">
+          {children}
+          {statusRow}
+        </div>
       ) : null}
     </>
   )
@@ -542,10 +592,17 @@ function mergePublicRunSnapshot(
   current: ExternalAgentRun,
   incoming: ExternalAgentRun
 ): ExternalAgentRun {
-  if (isStaleRunSnapshot(current, incoming)) return current
-  const active = ["queued", "running", "awaiting_approval"].includes(
-    incoming.status
+  if (
+    isStaleRunSnapshot(current, incoming) ||
+    hasOlderQuestions(current, incoming)
   )
+    return current
+  const active = [
+    "queued",
+    "running",
+    "awaiting_approval",
+    "awaiting_input",
+  ].includes(incoming.status)
   const sameStream =
     !incoming.live_stream_epoch ||
     !current.live_stream_epoch ||
@@ -642,6 +699,8 @@ export function mergePublicRunEvent(
   event: PublicAgentRunStreamEvent,
   placeholderId: string
 ) {
+  if (event.type === "question")
+    return mergeAgentQuestion(runs, runId, event.question)
   if (event.type === "waiting")
     return runs.map((run) =>
       run.id === runId ? mergeRunWaiting(run, event) : run
@@ -1049,6 +1108,7 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
   onEditDraftChange,
   onRegenerateRun,
   onRunFeedback,
+  onAnswer,
   onToolCallDecision,
   onSelectSuggestion,
   t,
@@ -1072,6 +1132,7 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
   onEditDraftChange: (value: string) => void
   onRegenerateRun: (runId: string, goal?: string) => void
   onRunFeedback: (runId: string, value: "positive" | "negative" | null) => void
+  onAnswer?: AnswerQuestion
   onToolCallDecision: (
     runId: string,
     callId: string,
@@ -1259,6 +1320,14 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
                 )
               )}
             </PublicExecutionProcess>
+            <AgentQuestions run={run} onAnswer={onAnswer} t={t} />
+            {run.status === "failed" ? (
+              <p className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+                {run.error
+                  ? getErrorMessage(new Error(run.error), t)
+                  : t("回答失败，请稍后重试。")}
+              </p>
+            ) : null}
             {run.result ? (
               <AgentAnswer
                 events={currentProgress}
@@ -1267,13 +1336,7 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
                 t={t}
                 className="text-sm leading-6"
               />
-            ) : run.status === "failed" ? (
-              <p className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
-                {run.error
-                  ? getErrorMessage(new Error(run.error), t)
-                  : t("回答失败，请稍后重试。")}
-              </p>
-            ) : run.status === "cancelled" ? (
+            ) : run.status === "failed" ? null : run.status === "cancelled" ? (
               <p className="text-sm text-muted-foreground">{t("运行已取消")}</p>
             ) : null}
           </div>
@@ -1336,6 +1399,7 @@ const PublicAgentComposer = React.memo(function PublicAgentComposer({
   composerApiRef,
   files,
   setFiles,
+  answering,
   isSending,
   isRunsLoading,
   isReadingFiles,
@@ -1351,6 +1415,7 @@ const PublicAgentComposer = React.memo(function PublicAgentComposer({
   composerApiRef: React.RefObject<PublicAgentComposerApi | null>
   files: File[]
   setFiles: React.Dispatch<React.SetStateAction<File[]>>
+  answering: boolean
   isSending: boolean
   isRunsLoading: boolean
   isReadingFiles: boolean
@@ -1414,8 +1479,8 @@ const PublicAgentComposer = React.memo(function PublicAgentComposer({
             event.currentTarget.form?.requestSubmit()
           }
         }}
-        placeholder={t("请输入问题")}
-        aria-label={t("请输入问题")}
+        placeholder={t(answering ? "输入你的回答" : "请输入问题")}
+        aria-label={t(answering ? "输入你的回答" : "请输入问题")}
         enterKeyHint="send"
         autoComplete="off"
         maxLength={4000}
@@ -1453,6 +1518,7 @@ const PublicAgentComposer = React.memo(function PublicAgentComposer({
             t={t}
           />
           <AgentChatSubmitButton
+            answering={answering}
             isRunning={isSending}
             hasInput={Boolean(question.trim())}
             sendDisabled={isReadingFiles || projectUnavailable}
@@ -1729,7 +1795,12 @@ export function PublicAgentChat({
               void loadRunToolCalls(run.id)
             }
             if (
-              !["queued", "running", "awaiting_approval"].includes(run.status)
+              ![
+                "queued",
+                "running",
+                "awaiting_approval",
+                "awaiting_input",
+              ].includes(run.status)
             )
               continue
             if (streamControllerRef.current) continue
@@ -2358,6 +2429,26 @@ export function PublicAgentChat({
     }
   }
 
+  const { waiting, answerDraft, answerQuestion } = useAgentQuestions(
+    runs,
+    setRuns,
+    sessionInputBusyRef,
+    composerApiRef,
+    (runId, questionId, answer) => {
+      if (!token || projectUnavailable) return
+      setSendError(null)
+      followOutput()
+      return answerPublicAgentQuestion(
+        agentId,
+        token,
+        runId,
+        questionId,
+        answer
+      )
+    },
+    (error) => setSendError(getErrorMessage(error, t))
+  )
+
   async function handleFollowUp(draftText?: string) {
     const runId = activeRunIdRef.current
     const content = (draftText ?? "").trim()
@@ -2415,6 +2506,7 @@ export function PublicAgentChat({
       setSendError(t("项目已归档或不可访问"))
       return
     }
+    if (waiting) return answerDraft(draftText)
     if (isSending) {
       await handleFollowUp(draftText)
       return
@@ -2796,6 +2888,7 @@ export function PublicAgentChat({
                             onEditDraftChange={setEditDraft}
                             onRegenerateRun={handleTurnRegenerate}
                             onRunFeedback={handleTurnFeedback}
+                            onAnswer={answerQuestion}
                             onToolCallDecision={handleTurnToolCallDecision}
                             onSelectSuggestion={handleSelectSuggestion}
                             t={t}
@@ -2834,7 +2927,8 @@ export function PublicAgentChat({
                   composerApiRef={composerApiRef}
                   files={files}
                   setFiles={setFiles}
-                  isSending={isSending}
+                  answering={!!waiting}
+                  isSending={isSending || !!waiting}
                   isRunsLoading={isRunsLoading}
                   isReadingFiles={fileDrop.isReadingFiles}
                   projectUnavailable={projectUnavailable}

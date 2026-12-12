@@ -33,6 +33,7 @@ from app.domain.execution.models import (  # noqa: F401
 from app.domain.governance.models import (  # noqa: F401
     ModelMinuteUsage,
     ModelUsageReservation,
+    SandboxNetworkSettings,
     WorkspaceQuotaAlertPeriod,
     WorkspaceTokenMonth,
 )

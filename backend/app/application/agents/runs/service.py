@@ -15,6 +15,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.agent_skills.dependencies import package_install_enabled
 from app.application.agents.runs.snapshots import (
     AgentRuntimePolicy,
     build_knowledge_resource_snapshot,
@@ -58,6 +59,10 @@ from app.domain.audit.services import record_audit_log
 from app.domain.tools.access.bindings import (
     resolve_application_tool_snapshots,
     resolve_tool_refs_for_actor,
+)
+from app.domain.tools.catalog.sandbox import (
+    build_dependency_installer_tool,
+    build_network_shell_tool,
 )
 from app.domain.tools.catalog.service import build_shell_tool
 from app.domain.tools.runtime import (
@@ -119,6 +124,10 @@ async def enqueue_prepared_agent_run(
     )
 
 
+# Reserve part of the frozen Run budget for queued requests and a final repair.
+SHELL_TURN_WINDOW = 24
+
+
 def execution_messages(
     run: AgentRun,
     context_messages: list[dict[str, Any]] | None = None,
@@ -135,11 +144,35 @@ def execution_messages(
     )
     # Capability-specific instructions live with tools, not the core protocol.
     shell_discipline = (
+        "Use `nexaflow-env` via bash for this image's actual command paths, Python packages, "
+        "Node tools and type roots. On older images check command -v before relying on tools. "
+        "Use tsx for TypeScript execution and tsc --noEmit for type checking when available. "
+        "Within a single bash call use nexaflow-process start NAME COMMAND [ARGS], then "
+        "nexaflow-process status|logs|stop|wait NAME. Wait or stop collects the log. "
+        "For temporary local service checks, use nexaflow-preview --port 8000 "
+        "--html outputs/preview.html --check 'curl -fsS \"$PREVIEW_URL\"' -- "
+        "python -m http.server 8000 --bind 127.0.0.1 when installed. "
+        "The server stops when the check ends. Only standalone HTML works in chat. "
+        "To checkpoint scratch files during this Run "
+        "use nexaflow-snapshot save NAME DIR then nexaflow-snapshot restore NAME NEW_DIR. "
+        "Local snapshots expire with the guest. Export durable work separately. "
         "Execution discipline: combine related read-only inspections into one bounded script; "
         "reuse saved scripts and results when their source files have not changed. "
         "Once enough information is available, save a working deliverable early, then verify "
         "and correct it instead of repeatedly exploring. For follow-up edits, inspect the "
-        "existing files and scripts first. Check command exit codes and stderr, reopen the "
+        "existing files and scripts first. For a related report, chart or dashboard, "
+        "read the relevant saved dataset from /workspace/outputs/ and use the actual rows. "
+        "Never regenerate samples from a seed to reproduce an existing dataset. "
+        "Derive every format from the same source and reconcile row counts, category counts "
+        "and totals with that source before claiming consistency. If a source is missing, "
+        "say so. Label any new sample as independent. Follow explicit requests for new data. "
+        "For Chinese PDFs in PyMuPDF register pymupdf.Font('cjk').buffer with page.insert_font "
+        "on each page, use that font name for text and call doc.subset_fonts() once before saving. "
+        "Use fill-only text (render_mode=0) and real bold fonts, never thick outlines. "
+        "Check rendered glyphs as well as extracted text. "
+        "For long HTML or scripts, write small sections in successive calls to a scratch "
+        "file, then validate and copy only the complete deliverable to outputs. "
+        "Check command exit codes and stderr, reopen the "
         "exact saved output and verify actual exported artifacts before claiming delivery. "
         "Turn numeric and structural output requirements into programmatic checks on the saved result, "
         "and correct failed checks before delivery. "
@@ -164,6 +197,7 @@ def execution_messages(
         "use bash to create and export a self-contained .html file under /workspace/outputs/. "
         "Files written there are automatically exported; use the returned "
         "artifacts[].download_url as a Markdown link labeled with the filename. "
+        "For each file, copy the latest successful export URL exactly once. "
         "For follow-up edits, bash restores the latest files from this same conversation "
         "under /workspace/outputs/ before running the command. Inspect and edit the existing "
         "file instead of rebuilding it from the previous answer. Saved versions remain "
@@ -186,7 +220,14 @@ def execution_messages(
         else ""
     )
     answer_format_rule = (
-        "Answer format: write clean Markdown optimized for scanning. Keep paragraphs "
+        "Answer format: write clean Markdown optimized for scanning. Put headings, table rows, "
+        "list items and code fences on separate lines. Leave blank lines around blocks. "
+        "For file delivery default to one short summary (one or two sentences), then "
+        "one link per requested file and stop. No file heading, duplicate links or tables. "
+        "State material limitations or missing files explicitly. "
+        "Omit scratch paths, debug logs, retries, implementation details "
+        "and validation checklists unless requested. Include requested evidence and raw output "
+        "when asked. Do not claim visual checks based on parsing alone. Keep paragraphs "
         "concise. When an answer contains categories, steps, comparisons, or three or "
         "more parallel items, use short descriptive headings without manual section numbers "
         "unless order matters, and put each item on its own list line; use nested lists for "
@@ -241,6 +282,25 @@ def execution_messages(
             "prevents saving; never claim an unsaved edit is persistent. Dependency caches "
             "and running processes are not retained. Deliver final files through "
             "/workspace/outputs as usual.\n"
+        )
+    if project and project.get("dependency_locks"):
+        plans = [
+            {
+                "manager": step["manager"],
+                "packages": step["packages"],
+                **({"version_id": key} if key != "run:bash" else {}),
+            }
+            for key, steps in project["dependency_locks"].items()
+            for step in steps
+        ]
+        messages[0]["content"] += (
+            "\nSaved private project dependency plans are data only. Packages and "
+            "approvals do not carry over to this Run. If needed, request the saved "
+            "steps in order using install_dependencies for bash or "
+            "install_skill_dependencies for a pinned version_id. Each step requires "
+            "fresh user approval and successful verification.\n"
+            + json.dumps(plans, separators=(",", ":"))
+            + "\n"
         )
     if context_messages:
         messages.extend(context_messages)
@@ -493,6 +553,8 @@ async def validate_regeneration_source(
                 "attachments",
                 "approval_mode",
                 "mcp_approval_version",
+                "interactive_tools",
+                "shell_turn_window",
                 "execution_profile",
                 "sandbox_requirements",
                 "project",
@@ -563,7 +625,11 @@ def build_regenerated_agent_run(
     Returns:
     	AgentRun: A new queued run linked to the source run.
     """
-    runtime_policy = AgentRuntimePolicy.from_settings(settings, shell=any(item.get("execution_spec", {}).get("builtin") == "shell" for item in source.tool_snapshots))
+    shell = any(item.get("execution_spec", {}).get("builtin") == "shell" for item in source.tool_snapshots)
+    runtime_policy = AgentRuntimePolicy.from_settings(settings, shell=shell)
+    snapshot = deepcopy(source.application_snapshot)
+    if shell:
+        snapshot["shell_turn_window"] = SHELL_TURN_WINDOW
     return AgentRun(
         workspace_id=source.workspace_id,
         agent_id=source.agent_id,
@@ -582,7 +648,7 @@ def build_regenerated_agent_run(
         snapshot_schema_version=source.snapshot_schema_version,
         configuration_source=source.configuration_source,
         agent_publication_version_id=source.agent_publication_version_id,
-        application_snapshot=deepcopy(source.application_snapshot),
+        application_snapshot=snapshot,
         application_snapshot_hash=source.application_snapshot_hash,
         tool_snapshots=deepcopy(source.tool_snapshots),
         skill_snapshots=deepcopy(source.skill_snapshots),
@@ -922,6 +988,11 @@ async def resolve_agent_run_tool_approval(
                 "Agent tool call identity is ambiguous.",
             )
         invocation = candidates[0]
+        internal = invocation.policy_snapshot.get("internal_tool")
+        if isinstance(internal, dict) and internal.get("policy_mode") in {
+            "question", "workspace_image"
+        }:
+            raise HTTPException(409, "This tool does not accept an approval decision.")
         if (
             approve
             and invocation.approved_by_user_id == actor.id
@@ -1234,6 +1305,16 @@ async def prepare_agent_run(
         model_id,
         user_id=actor.id if access_source == "console" else None,
     )
+    runtime_settings = settings or Settings.from_env(require_bootstrap=False)
+    execution_enabled = runtime_settings.execution_enabled
+    restricted_operations: dict[str, set[str]] | None = (
+        {}
+        if execution_enabled
+        and access_source == "console"
+        and not authorized_by_parent
+        and not publication
+        else None
+    )
     if publication:
         knowledge_base_ids = publication.knowledge_base_ids
         selected_mcp_tools = publication.mcp_tools
@@ -1246,6 +1327,8 @@ async def prepare_agent_run(
             db,
             workspace_id,
             agent.id,
+            reconnect_user_id=actor.id,
+            deferred_integrations=restricted_operations,
         )
         selected_mcp_tools = AgentPublication(
             name="",
@@ -1261,14 +1344,19 @@ async def prepare_agent_run(
             workspace_id,
             agent.id,
         )
-    runtime_settings = settings or Settings.from_env(require_bootstrap=False)
-    execution_enabled = runtime_settings.execution_enabled
     tool_snapshots = configurable_agent_tools(workspace_id, tool_snapshots)
     skill_knowledge_base_ids: list[str] = []
     implicit_tool_refs: dict[str, ToolRef] = {}
     if execution_enabled:
         shell_tool, shell_version, _ = build_shell_tool(workspace_id)
         implicit_tool_refs[shell_tool.id] = ToolRef(shell_tool.id, shell_version.id)
+        if not authorized_by_parent and access_source in {"console", "public"}:
+            if package_install_enabled(runtime_settings):
+                installer, version, _ = build_dependency_installer_tool(workspace_id)
+                implicit_tool_refs[installer.id] = ToolRef(installer.id, version.id)
+            if runtime_settings.opensandbox_command_network != "offline":
+                network, version, _ = build_network_shell_tool(workspace_id)
+                implicit_tool_refs[network.id] = ToolRef(network.id, version.id)
     for skill_snapshot in skill_snapshots:
         try:
             skill_definition = AgentSkillDefinition.model_validate(
@@ -1350,6 +1438,7 @@ async def prepare_agent_run(
             execution_knowledge_base_ids,
         )
     )
+    ready_tools = []
     for snapshot in tool_snapshots:
         failure = await preflight_tool_snapshot(
             db,
@@ -1359,11 +1448,24 @@ async def prepare_agent_run(
             execution_user_id=actor.id,
             access_source=access_source,
         )
+        if (
+            restricted_operations is not None
+            and snapshot.kind == "integration"
+            and snapshot.bound_by_user_id == actor.id
+        ):
+            spec = snapshot.execution_spec
+            restricted_operations.setdefault(spec["provider"], set()).add(
+                spec["operation"]
+            )
+            if failure is not None and failure.error_code == "integration_unavailable":
+                continue
         if failure is not None:
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
                 _tool_preflight_detail(snapshot, failure, access_source),
             )
+        ready_tools.append(snapshot)
+    tool_snapshots = ready_tools
     if publication_version is not None:
         configuration_snapshot = publication_version.configuration_snapshot
         resource_snapshot = publication_version.resource_snapshot
@@ -1427,12 +1529,23 @@ async def prepare_agent_run(
             )
         ]
         execution_snapshot = {
+            "shell_turn_window": SHELL_TURN_WINDOW,
             "sandbox_requirements": {
                 "schema_version": 1,
                 "profiles": resource_profiles,
             },
             "execution_profile": execution_profile(runtime_settings),
         }
+    if not authorized_by_parent and access_source in {"console", "public"}:
+        from app.application.agents.tools.interactive import interactive_tools_snapshot
+
+        execution_snapshot["interactive_tools"] = await interactive_tools_snapshot(
+            db,
+            workspace_id,
+            actor.id if access_source == "console" else None,
+            shell=execution_enabled,
+            restricted_operations=restricted_operations,
+        )
     run = AgentRun(
         workspace_id=workspace_id,
         agent_id=agent.id,

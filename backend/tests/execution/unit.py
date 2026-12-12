@@ -20,10 +20,11 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import tests.support  # noqa: F401
+from opensandbox.exceptions import SandboxApiException, SandboxError
 from redis.exceptions import RedisError
 from tests.support import settings
 
-from app.adapters.execution import capacity
+from app.adapters.execution import capacity, lifecycle, transport
 from app.adapters.execution import opensandbox as adapter
 from app.adapters.mcp import client as mcp
 from app.entities.defaults import utc_now
@@ -39,6 +40,7 @@ from app.ports.execution import (
     ExecutionScope,
     execution_scope,
 )
+from app.ports.integrations import CLI_VERSIONS, install_cli
 from app.ports.mcp import McpConnection
 
 
@@ -74,6 +76,9 @@ class FakeSessionStore:
     """Durable-store port double; real transaction checks live in sessions suite."""
 
     records = {}
+
+    async def current_network_rules(self):
+        return {}
 
     async def admit(self, settings, record, scope, reserve, *, intent=None):
         token, reservation = await reserve([])
@@ -153,6 +158,9 @@ class FakeSessionStore:
 
     async def release_admission(self, identity):
         pass
+
+    async def idle_candidates(self, host_id):
+        return []
 
     async def due_admissions(self, host_id):
         return []
@@ -529,7 +537,7 @@ async def assert_platform_failure_boundaries():
     with patch.object(adapter.Sandbox, "create", AsyncMock()) as create:
         try:
             await adapter.OpenSandboxExecution(runtime_settings()).execute(
-                {"code": "x" * adapter.MAX_REQUEST_BYTES},
+                {"code": "x" * transport.MAX_REQUEST_BYTES},
                 timeout_seconds=5,
                 max_output_bytes=1000,
             )
@@ -816,9 +824,10 @@ async def assert_dependency_cache_and_missing_guest():
             assert create.await_count == 2 and replacement.commands.run.await_count == 1
             # A different worker may have replaced the ID behind a cached handle.
             platform._sessions[record.id] = adapter._Session(first, row.expires_at)
-            connect.return_value = replacement
-            await platform.close_session("tenant-cache", "run-cache")
-            replacement.destroy.assert_awaited_once()
+            with patch.object(platform, "_delete_sandbox", AsyncMock()) as delete:
+                await platform.close_session("tenant-cache", "run-cache")
+            delete.assert_awaited_once_with(replacement.id)
+            connect.assert_awaited_once()
     finally:
         execution_scope.reset(scope)
 
@@ -845,6 +854,85 @@ async def assert_failed_cleanup_keeps_capacity():
             raise AssertionError("Unenforced guest accepted")
     guest.destroy.assert_awaited_once()
     platform.capacity.release.assert_not_awaited()
+
+
+@patch.object(adapter.OpenSandboxExecution, "_require_enforcement", new=AsyncMock())
+@patch.object(
+    adapter.OpenSandboxExecution, "_fetch_policy", new=AsyncMock(return_value=policy_state())
+)
+async def assert_sidecar_start_retry_before_dispatch():
+    def failure(
+        message="Egress sidecar container failed to start.",
+        *,
+        status=500,
+        code="DOCKER::SANDBOX_START_FAILED",
+    ):
+        return SandboxApiException(
+            status_code=status,
+            error=SandboxError(code, message),
+        )
+
+    for persistent in (False, True):
+        scope = ExecutionScope("sidecar", "call", "sidecar-run")
+        platform = adapter.OpenSandboxExecution(runtime_settings())
+        platform.capacity.acquire = AsyncMock(return_value="one-slot")
+        platform.capacity.release = AsyncMock()
+        guest = sandbox()
+        token = execution_scope.set(scope)
+        try:
+            with patch.object(
+                adapter.Sandbox, "create", AsyncMock(side_effect=[failure(), guest])
+            ) as create:
+                assert await platform.execute(
+                    {"execution_session": "agent_run"} if persistent else {},
+                    timeout_seconds=5,
+                    max_output_bytes=1000,
+                ) == {"ok": True}
+                first, second = create.await_args_list
+                assert second.kwargs["metadata"] == first.kwargs["metadata"]
+                assert second.kwargs["network_policy"] == first.kwargs["network_policy"]
+                assert timedelta(seconds=60) <= second.kwargs["timeout"]
+                assert second.kwargs["timeout"] <= first.kwargs["timeout"]
+                platform.capacity.acquire.assert_awaited_once()
+                guest.commands.run.assert_awaited_once()
+                if persistent:
+                    platform.capacity.release.assert_not_awaited()
+                    await platform.close_session(scope.workspace_id, scope.run_id)
+                guest.destroy.assert_awaited_once()
+                platform.capacity.release.assert_awaited_once()
+        finally:
+            execution_scope.reset(token)
+
+    for error, attempts in (
+        (failure(), 2),
+        (failure("Sandbox container failed to start."), 1),
+        (failure(code="UNKNOWN"), 1),
+        (failure(status=503), 1),
+        (TimeoutError("response lost"), 1),
+    ):
+        platform = adapter.OpenSandboxExecution(runtime_settings())
+        with patch.object(adapter.Sandbox, "create", AsyncMock(side_effect=error)) as create:
+            try:
+                await platform.execute({}, timeout_seconds=5, max_output_bytes=1000)
+            except ExecutionNotStarted:
+                assert create.await_count == attempts
+            else:
+                raise AssertionError("A failed sandbox creation was accepted")
+
+    # A retry must not extend the reservation to satisfy the server's minimum TTL.
+    platform = adapter.OpenSandboxExecution(runtime_settings())
+
+    async def late_failure(*args, **kwargs):
+        await asyncio.sleep(0.01)
+        raise failure()
+
+    with patch.object(adapter.Sandbox, "create", side_effect=late_failure) as create:
+        try:
+            await platform._create_sandbox(None, [], 5, persistent=False, lifetime=60)
+        except ExecutionNotStarted:
+            create.assert_awaited_once()
+        else:
+            raise AssertionError("An expired reservation was extended")
 
 
 async def assert_wrapped_creation_failure_keeps_durable_capacity():
@@ -976,6 +1064,61 @@ async def assert_dispatched_timeout_is_uncertain():
             guest.destroy.assert_awaited_once()
         finally:
             execution_scope.reset(scope)
+
+
+async def assert_execution_uses_event_loop_clock():
+    # Uvicorn can select uvloop, whose clock epoch differs from time.monotonic().
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+    guest = sandbox()
+
+    async def create(*args, **kwargs):
+        await asyncio.sleep(0)
+        return guest
+
+    with (
+        patch.object(loop, "time", lambda: clock() + 100_000),
+        patch.object(adapter.OpenSandboxExecution, "_create_sandbox", create),
+        patch.object(
+            adapter, "run_cached", AsyncMock(return_value={"ok": True})
+        ) as install,
+    ):
+        await install_cli("tencent_meeting", "workspace", runtime_settings())
+        install.assert_awaited_once()
+        guest.destroy.assert_awaited_once()
+
+    platform = adapter.OpenSandboxExecution(runtime_settings())
+    with patch.object(loop, "time", lambda: clock() - 100_000):
+        assert await lifecycle.destroy_sandbox(
+            platform, sandbox(), deadline=loop.time() + 5
+        )
+
+    record = SimpleNamespace(
+        id="idle",
+        host_id="local",
+        host_fingerprint="",
+        environments={"python": {}},
+        profile_fingerprint=execution_profile(platform.settings)["fingerprint"],
+    )
+    platform.store = SimpleNamespace(
+        idle_candidates=AsyncMock(return_value=[(record, 1)]),
+        reserve_pause=AsyncMock(return_value=True),
+        release=AsyncMock(),
+    )
+    paused = []
+
+    async def pause_guest(_platform, guest_record, *, pause):
+        await asyncio.sleep(0)
+        if pause:
+            paused.append(guest_record.id)
+
+    with (
+        patch.object(loop, "time", lambda: clock() + 100_000),
+        patch.object(lifecycle, "pause_or_resume", pause_guest),
+    ):
+        await lifecycle.reclaim_idle(platform)
+        assert paused == ["idle"]
+        platform.store.release.assert_awaited_once_with(record)
 
 
 @patch.object(adapter.OpenSandboxExecution, "_require_enforcement", new=AsyncMock())
@@ -1181,6 +1324,37 @@ async def assert_egress_cleanup_timeout_preserves_result_and_fences_guest():
         execution_scope.reset(scope)
 
 
+async def assert_uncached_cleanup_uses_control_plane_only():
+    for code in (204, 404, 503):
+        platform = adapter.OpenSandboxExecution(runtime_settings())
+        row = ExecutionSession(
+            workspace_id="cleanup", run_id=f"uncached-{code}",
+            sandbox_id=f"guest-{code}", state="ready", capacity_token="slot",
+            expires_at=utc_now() + timedelta(seconds=300),
+        )
+        FakeSessionStore.records[(row.workspace_id, row.run_id, "run", "")] = row
+        url = f"{platform.settings.opensandbox_url.rstrip('/')}/v1/sandboxes/{row.sandbox_id}"
+        response = httpx.Response(code, request=httpx.Request("DELETE", url))
+        client = SimpleNamespace(delete=AsyncMock(return_value=response))
+        platform.capacity.release = AsyncMock()
+        with (
+            patch.object(adapter, "_sandbox_http_client", return_value=client),
+            patch.object(adapter.Sandbox, "connect", AsyncMock()) as connect,
+        ):
+            await lifecycle.close_record(platform, row)
+        connect.assert_not_awaited()
+        client.delete.assert_awaited_once_with(
+            url, headers={"OPEN-SANDBOX-API-KEY": platform.settings.opensandbox_api_key},
+            timeout=lifecycle.CLEANUP_TIMEOUT_SECONDS,
+        )
+        assert row.state == ("closing" if code == 503 else "closed")
+        assert platform.capacity.release.await_count == (0 if code == 503 else 1)
+
+    error = RuntimeError("SDK re-raised the original error")
+    error.__cause__ = error
+    assert not lifecycle._sandbox_is_missing(error)
+
+
 async def assert_orphan_cleanup_respects_live_work():
     platform = adapter.OpenSandboxExecution(runtime_settings())
     platform.store.reclaimable = AsyncMock(return_value=[])
@@ -1212,7 +1386,7 @@ async def assert_orphan_cleanup_respects_live_work():
         close=AsyncMock(),
     )
     with patch.object(
-        adapter.SandboxManager, "create", AsyncMock(return_value=manager)
+        lifecycle.SandboxManager, "create", AsyncMock(return_value=manager)
     ):
         await platform.reclaim_sessions()
         assert {call.args[0] for call in manager.kill_sandbox.await_args_list} == {
@@ -1318,6 +1492,71 @@ async def assert_conversation_files_stage_once_per_guest():
             await platform.close_session("restore-workspace", "restore-run")
     finally:
         execution_scope.reset(scope)
+
+
+@patch.object(adapter.OpenSandboxExecution, "_require_enforcement", new=AsyncMock())
+@patch.object(
+    adapter.OpenSandboxExecution,
+    "_fetch_policy",
+    new=AsyncMock(return_value=policy_state()),
+)
+async def assert_batched_workspace():
+    from app.ports.execution import WorkspaceImport
+
+    class Responses(Files):
+        async def read_bytes_stream(self, path):
+            return await super().read_bytes_stream("/tmp/nexaflow-response.json")
+
+    guest = sandbox(files=Responses(b'{"ok":true,"exit_code":0}'))
+    platform = adapter.OpenSandboxExecution(runtime_settings())
+    token = execution_scope.set(ExecutionScope("workspace", "batch", "batch-run"))
+    content = {str(i): str(i).encode() for i in range(64)}
+    load = AsyncMock(side_effect=lambda ids: {key: content[key] for key in ids})
+    files = [(key, key + ".txt", len(data)) for key, data in content.items()]
+    plan = WorkspaceImport(files, load, "project", "work")
+
+    async def command():
+        return await platform.execute(
+            {"execution_session": "agent_run", "command": {"command": "true"}},
+            timeout_seconds=10, max_output_bytes=4096, imports=[plan],
+        )
+
+    try:
+        with patch.object(adapter.Sandbox, "create", AsyncMock(return_value=guest)):
+            await command()
+            load.assert_awaited_once()
+            restored = json.loads(guest.files.entries[0].data)["restore_project_files"]
+            assert len(restored["files"]) == 64 and guest.commands.run.await_count == 2
+            await command()
+            load.assert_awaited_once()
+            guest.renew.assert_awaited_once()
+            assert guest.commands.run.await_count == 3
+            await platform.close_session("workspace", "batch-run")
+            await command()
+            assert load.await_count == 2 and guest.commands.run.await_count == 5
+            await platform.close_session("workspace", "batch-run")
+            guest.files.value = b'{"ok":false,"error":"missing workspace file"}'
+            try:
+                await command()
+            except ExecutionNotStarted as exc:
+                assert "missing workspace file" in str(exc)
+            else:
+                raise AssertionError("A failed restore dispatched the command")
+            assert guest.commands.run.await_count == 6
+            assert not execution_scope.get().attempt.unconfirmed
+            # A confirmed import rejection must not discard prior guest edits.
+            assert guest.destroy.await_count == 2
+            guest.files.value = b'{"ok":true,"exit_code":0}'
+            with patch("app.adapters.execution.staging.MAX_BATCH_BYTES", 32):
+                load.reset_mock()
+                await command()
+                batches = [call.args[0] for call in load.await_args_list]
+                assert len(batches) > 1
+                assert [key for batch in batches for key in batch] == list(content)
+                assert all(sum(len(content[key]) for key in batch) <= 32 for batch in batches)
+            await platform.close_session("workspace", "batch-run")
+    finally:
+        execution_scope.reset(token)
 
 
 async def assert_stdio_and_mcp_host_removed():
@@ -1535,6 +1774,62 @@ async def assert_network_enforcement():
         else:
             raise AssertionError("Invalid execution domain accepted")
     assert validate_egress_domain("*.Example.COM") == "*.example.com"
+    for mode in ("offline", "allowlist", "public"):
+        options = replace(
+            runtime_settings(), opensandbox_command_network=mode,
+            opensandbox_command_domains=("docs.example.com",),
+        )
+        platform = adapter.OpenSandboxExecution(options)
+        for domain in ("docs.example.com", "other.example.com", "*.example.com", "127.0.0.1", "service.internal"):
+            for approved in (True, False):
+                permitted = approved and (
+                    (mode != "offline" and domain == "docs.example.com")
+                    or (mode == "public" and domain == "other.example.com")
+                )
+                try:
+                    result = platform._network_domains({
+                        "command": {}, "execution_session": "agent_run",
+                        "network_domains": [domain], "approved_network_command": approved,
+                    })
+                except ExecutionNotStarted:
+                    assert not permitted
+                else:
+                    assert permitted and result == [domain]
+
+
+async def assert_admin_network_rules():
+    platform = adapter.OpenSandboxExecution(replace(
+        runtime_settings(), opensandbox_command_network="public",
+        opensandbox_egress_domains=("registry.npmjs.org",),
+    ))
+    cli = {"provider": "dida", "version": CLI_VERSIONS["dida"]}
+    command = {
+        "command": {}, "execution_session": "agent_run",
+        "network_domains": ["api.dida365.com"], "approved_network_command": True,
+    }
+    denied = {"api.dida365.com": "deny", "registry.npmjs.org": "deny"}
+    scope = execution_scope.set(ExecutionScope("tenant-a", "policy", "run-a"))
+    try:
+        with patch.object(platform, "_create_sandbox", AsyncMock()) as create:
+            for request, rules, reason in (
+                (command, denied, "denied"),
+                ({**command, "automatic_network_approval": True}, {}, "approval"),
+                ({"integration_cli": {**cli, "action": "invoke"}, "limits": {}}, denied, "denied"),
+                ({"integration_cli": {**cli, "action": "install"}, "limits": {}}, denied, "denied"),
+                ({"network_domains": ["registry.npmjs.org"]}, denied, "denied"),
+                (command, RuntimeError("no database"), "unavailable"),
+            ):
+                read = AsyncMock(side_effect=rules) if isinstance(rules, Exception) else AsyncMock(return_value=rules)
+                with patch.object(platform.store, "current_network_rules", read):
+                    try:
+                        await platform.execute(request, timeout_seconds=5, max_output_bytes=1000)
+                    except ExecutionNotStarted as exc:
+                        assert reason in str(exc)
+                    else:
+                        raise AssertionError("Revoked network grant used")
+            create.assert_not_awaited()
+    finally:
+        execution_scope.reset(scope)
 
 
 async def assert_egress_reconciliation_keeps_the_workspace():
@@ -1641,11 +1936,12 @@ async def assert_disabled_and_unreachable_control_plane_behavior():
     unreachable = adapter.OpenSandboxExecution(runtime_settings())
     unreachable.store = SimpleNamespace(
         reclaimable=AsyncMock(return_value=[]),
+        idle_candidates=AsyncMock(return_value=[]),
         due_admissions=AsyncMock(return_value=[]),
         tracked=AsyncMock(return_value={}),
     )
     with patch.object(
-        adapter.SandboxManager,
+        lifecycle.SandboxManager,
         "create",
         AsyncMock(side_effect=httpx.ConnectError("control plane offline")),
     ):
@@ -1777,6 +2073,8 @@ async def assert_placed_release_due_isolates_host_mismatch():
 
 
 def main():
+    from tests.execution.availability import assert_execution_host_startup
+
     assert_private_server_configuration()
     original = runtime_settings()
     profile = execution_profile(original)
@@ -1785,6 +2083,7 @@ def main():
     for changed in (
         replace(original, opensandbox_image="different-image"),
         replace(original, opensandbox_egress_domains=("approved.example",)),
+        replace(original, opensandbox_command_network="public"),
     ):
         try:
             require_execution_profile(changed, profile)
@@ -1792,7 +2091,25 @@ def main():
             pass
         else:
             raise AssertionError("A retried run used a different execution profile")
+    online = replace(
+        original,
+        opensandbox_command_network="allowlist",
+        opensandbox_command_domains=("docs.example.com",),
+    )
+    selected = execution_profile(online)
+    require_execution_profile(online, selected)
+    for changed in (
+        original,
+        replace(online, opensandbox_command_domains=("other.example.com",)),
+    ):
+        try:
+            require_execution_profile(changed, selected)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("A retry changed its command network policy")
     for check in (
+        assert_execution_host_startup,
         assert_execution_lifecycle,
         assert_agent_run_session_lifecycle,
         assert_failure_and_cancellation_cleanup,
@@ -1802,19 +2119,24 @@ def main():
         assert_capacity_bounds_live_sandboxes,
         assert_dependency_cache_and_missing_guest,
         assert_failed_cleanup_keeps_capacity,
+        assert_sidecar_start_retry_before_dispatch,
         assert_wrapped_creation_failure_keeps_durable_capacity,
         assert_export_reads_never_replace_a_missing_guest,
         assert_dispatched_timeout_is_uncertain,
+        assert_execution_uses_event_loop_clock,
         assert_execution_deadline_covers_dispatch_and_cleanup,
         assert_execution_deadline_covers_pre_dispatch_waits,
         assert_timed_out_session_cleanup_stays_pending,
         assert_egress_cleanup_timeout_preserves_result_and_fences_guest,
+        assert_uncached_cleanup_uses_control_plane_only,
         assert_orphan_cleanup_respects_live_work,
         assert_lease_loss_during_staging_never_starts_program,
         assert_conversation_files_stage_once_per_guest,
+        assert_batched_workspace,
         assert_stdio_and_mcp_host_removed,
         assert_execution_response_contracts,
         assert_network_enforcement,
+        assert_admin_network_rules,
         assert_egress_reconciliation_keeps_the_workspace,
         assert_disabled_and_unreachable_control_plane_behavior,
         assert_cached_dependency_replay_skips_egress_and_replays_on_rebuild,

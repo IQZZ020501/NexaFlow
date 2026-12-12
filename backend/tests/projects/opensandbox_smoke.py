@@ -7,14 +7,18 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import tests.support  # noqa: F401
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from tests.support import settings
 
+from app.adapters.execution import lifecycle
 from app.adapters.execution.opensandbox import OpenSandboxExecution
 from app.application.artifacts import service as artifacts
 from app.application.artifacts import workspace
 from app.application.projects import runtime, service
 from app.application.tools.runtime.adapters import shell
+from app.domain.agents.models import AgentRunState
+from app.domain.execution.models import ExecutionSession
 from app.entities.defaults import utc_now
 from app.entities.identity.user import User
 from app.entities.projects import AgentProject
@@ -103,6 +107,31 @@ async def check(config):
             finally:
                 execution_scope.reset(token)
 
+        async def idle_sweep(run, *, keep):
+            # Backdate only this isolated fixture instead of sleeping two minutes.
+            old = utc_now() - timedelta(minutes=3)
+            async with factory() as db:
+                await db.execute(
+                    update(AgentRunState).where(AgentRunState.run_id == run.id)
+                    .values(status="awaiting_approval_v2", worker_task_id=None,
+                            lease_expires_at=None, updated_at=old)
+                )
+                await db.execute(
+                    update(ExecutionSession).where(ExecutionSession.run_id == run.id)
+                    .values(last_used_at=old)
+                )
+                await db.commit()
+            await lifecycle.reclaim_idle(platform)
+            live = await platform.store.for_run(run.workspace_id, run.id)
+            assert bool(live) == keep, (keep, [row.state for row in live])
+            async with factory() as db:
+                await db.execute(
+                    update(AgentRunState).where(AgentRunState.run_id == run.id)
+                    .values(status="running_v2", worker_task_id="worker",
+                            lease_expires_at=run.execution_deadline_at)
+                )
+                await db.commit()
+
         async def finish(run):
             async with factory() as db:
                 assert await runs.finalize_agent_run(
@@ -185,14 +214,19 @@ async def check(config):
                     "script.py",
                     "main.py",
                 }
-                await platform.close_session(first.workspace_id, first.id)
+                await command(first, "echo private > scratch.txt", "project-scratch")
+                await idle_sweep(first, keep=True)
+                await command(first, "grep -q private scratch.txt && rm scratch.txt", "clean")
+                await idle_sweep(first, keep=False)
                 rebuilt = await command(
                     first,
-                    "test ! -e project/script.py && python3 project/main.py && cat /project/sources/source.csv",
+                    "test ! -e project/script.py && grep -q 24 outputs/result.txt "
+                    "&& python3 project/main.py && cat /project/sources/source.csv",
                     "project-rebuild",
                 )
                 assert (
                     rebuilt["stdout"] == "24\namount\n12\n"
+                    and rebuilt["workspace_reset"]
                     and not rebuilt["project_files"]
                 )
                 await finish(first)

@@ -412,7 +412,7 @@ DIDA_OPERATIONS = [
         "update_tag",
         "tag update",
         "Update supplied tag fields.",
-        {**_TAG_FIELDS, "type": _integer()},
+        {**_TAG_FIELDS, "type": {"type": "integer", "enum": [1, 2]}},
         ["name"],
         write=True,
         minProperties=2,

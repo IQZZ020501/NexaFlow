@@ -36,7 +36,8 @@ _TIME = _text(
 _MEETING = {"meeting_id": _ID}
 _TIMES = {"start_time": _TIME, "end_time": _TIME}
 _FILE = {"record_file_id": _ID}
-_LANGUAGE = {"lang": _text(32), "password": _text(256)}
+_LANG = {"enum": ["default", "zh", "en", "ja"]}
+_LANGUAGE = {"lang": _LANG, "password": _text(256)}
 
 
 def _page(maximum=30):
@@ -61,7 +62,7 @@ _SETTINGS = _object(
         "allow_screen_shared_watermark": {"type": "boolean"},
         "water_mark_type": {"enum": [0, 1]},
         "audio_watermark": {"type": "boolean"},
-        "auto_record_type": {"enum": ["none", "local", "cloud"]},
+        "auto_record_type": {"enum": ["none", "cloud"]},
         "auto_asr": {"type": "boolean"},
     },
     minProperties=1,
@@ -282,7 +283,7 @@ TENCENT_OPERATIONS = [
     _operation(
         "record_timeline",
         "Read the AI timeline of a Tencent recording file.",
-        {**_FILE, "lang": _text(32)},
+        {**_FILE, "lang": _LANG},
         ["record_file_id"],
     ),
     _operation(
@@ -404,7 +405,7 @@ TENCENT_OPERATIONS = [
             "todos": {"type": "boolean"},
             **_page(),
         },
-        anyOf=[{"required": ["minute_id"]}, {"required": ["meeting_id"]}],
+        oneOf=[{"required": ["minute_id"]}, {"required": ["meeting_id"]}],
     ),
     _operation(
         "live_minutes",

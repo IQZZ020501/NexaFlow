@@ -9,9 +9,9 @@
 | [部署说明](DEPLOYMENT.md) | 单机 Compose 安装、配置、升级、存储与容量 |
 | [后端 README](../backend/README.md) | FastAPI 开发入口、Worker 角色、迁移和检查命令 |
 | [前端 README](../frontend/README.md) | Next.js 开发、API 代理与检查命令 |
-| [OpenSandbox 部署](../deploy/opensandbox/README.md) | 可选执行环境、网络边界、Kata 主机和执行平面检查 |
+| [OpenSandbox 部署](../deploy/opensandbox/README.md) | 必选执行环境、网络边界、Kata 主机和执行平面检查 |
 
-根 Compose 将 API、前端、后台 Worker 和 Agent Worker 分别运行在独立容器中，共享 PostgreSQL、Redis 和 Qdrant。OpenSandbox 通过可选 `sandbox` profile 或外部执行主机启用；后台 Worker 的 Beat 保持单例。
+根 Compose 将 API、前端、后台 Worker 和 Agent Worker 分别运行在独立容器中，共享 PostgreSQL、Redis 和 Qdrant。部署须提供 OpenSandbox，默认启动本地控制面，也可配置外部主机。后台 Worker 的 Beat 保持单例。
 
 ## 开发与架构
 

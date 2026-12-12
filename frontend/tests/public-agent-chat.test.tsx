@@ -356,6 +356,7 @@ type AgentFetchRoutes = {
   streamResponses?: Array<() => Response | Promise<Response>>
   toolCalls?: () => Response | Promise<Response>
   resolveRun?: () => Response | Promise<Response>
+  answer?: (body: Record<string, unknown>) => Response | Promise<Response>
   sessionInput?: (body: Record<string, unknown>) => Response | Promise<Response>
   uploads?: unknown
 }
@@ -401,6 +402,9 @@ function agentFetchHandler(routes: AgentFetchRoutes, requests: string[] = []) {
     if (url.includes("/tool-calls")) {
       const respond = routes.toolCalls ?? (() => jsonResponse([]))
       return respond()
+    }
+    if (method === "POST" && url.endsWith("/answers") && routes.answer) {
+      return routes.answer(JSON.parse(String(init?.body ?? "{}")))
     }
     if (method === "POST" && url.endsWith("/inputs")) {
       return routes.sessionInput
@@ -1664,6 +1668,39 @@ describe("PublicWorkflowChat", () => {
 
 describe("PublicAgentChat", () => {
   test.each([
+    ["worker", "等待执行"],
+    ["model_capacity", "等待模型调用名额"],
+  ] as const)(
+    "shows one %s wait across process toggles",
+    async (reason, label) => {
+      fetchHandler = agentFetchHandler({
+        history: {
+          items: [run({ status: "queued", result: "", waiting: { reason } })],
+        },
+        streamResponses: [() => new Response(new ReadableStream())],
+      })
+      renderPage(
+        <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+      )
+      const heading = await screen.findByText("执行过程")
+      const process = heading.closest("details")!
+      expect(screen.getAllByText(/等待执行|等待模型调用名额/)).toHaveLength(1)
+      const status = within(process).getByRole("status")
+      expect(status.textContent).toBe(label)
+      expect(status.querySelector(".animate-spin")).toBeTruthy()
+
+      fireEvent.click(heading)
+      await waitFor(() =>
+        expect(screen.getByText(label).closest("details")).toBeNull()
+      )
+      fireEvent.click(heading)
+      await waitFor(() =>
+        expect(screen.getByText(label).closest("details")).toBe(process)
+      )
+    }
+  )
+
+  test.each([
     ["running", "正在压缩历史对话"],
     ["succeeded", "历史对话已压缩"],
     ["failed", "历史对话压缩未完成"],
@@ -1760,6 +1797,188 @@ describe("PublicAgentChat", () => {
     expect(
       screen.getByRole("button", { name: "Which documents do I need?" })
     ).toBeTruthy()
+  })
+
+  test("submits only the confirmed choice from a streamed question on the same public Run", async () => {
+    const question = {
+      id: "q1",
+      question: "面向谁？",
+      options: ["公司高管", "部门同事", "外部客户"],
+      answer: null,
+    }
+    let finishAnswer!: (response: Response) => void
+    const answers: unknown[] = []
+    const requests: string[] = []
+    const events = [
+      {
+        type: "progress",
+        sequence: 1,
+        event: toolEvent("stream-id", "running", {
+          tool_name: "ask_user",
+          stage: "preparing",
+        }),
+      },
+      { type: "question", question, sequence: 2 },
+    ]
+    fetchHandler = agentFetchHandler(
+      {
+        streamResponses: [
+          () =>
+            new Response(
+              new ReadableStream({
+                start(controller) {
+                  for (const event of events)
+                    controller.enqueue(
+                      new TextEncoder().encode(JSON.stringify(event) + "\n")
+                    )
+                },
+              })
+            ),
+        ],
+        answer(body) {
+          answers.push(body)
+          return new Promise<Response>((resolve) => {
+            finishAnswer = resolve
+          })
+        },
+      },
+      requests
+    )
+    renderPage(<PublicAgentChat agentId="agent-1" />)
+    await screen.findByText("开始新对话")
+    sendMessage("生成 PPT")
+    const group = await screen.findByRole("group", { name: question.question })
+    const choices = within(group).getAllByRole("radio") as HTMLInputElement[]
+    expect(group.closest("details")).toBeNull()
+    expect(choices.map((choice) => choice.value)).toEqual(question.options)
+    const submit = within(group).getByRole("button", {
+      name: "提交回答",
+    }) as HTMLButtonElement
+    expect(submit.disabled).toBe(true)
+    expect(screen.getByLabelText("输入你的回答")).toBeTruthy()
+    fireEvent.click(choices[1])
+    expect(choices[1].checked).toBe(true)
+    fireEvent.click(within(group).getByText("公司高管"))
+    expect(choices[1].checked).toBe(false)
+    expect(choices[0].checked).toBe(true)
+    expect(submit.disabled).toBe(false)
+    expect(answers).toEqual([])
+    fireEvent.click(submit)
+    fireEvent.click(submit)
+    await waitFor(() => expect(answers).toHaveLength(1))
+    expect(submit.disabled).toBe(true)
+    finishAnswer(jsonResponse({ ...question, answer: "公司高管" }))
+    await waitFor(() => expect(screen.queryByRole("radio")).toBeNull())
+    const answered = screen.getByRole("button", { name: "已回答 · 公司高管" })
+    expect(answered.closest("details")).toBeTruthy()
+    expect(screen.queryByText("询问用户")).toBeNull()
+    expect(screen.queryByText(question.question)).toBeNull()
+    fireEvent.click(answered)
+    expect(screen.getByText(question.question)).toBeTruthy()
+    expect(screen.getByText("公司高管")).toBeTruthy()
+    fireEvent.click(answered)
+    expect(screen.queryByText(question.question)).toBeNull()
+    expect(answers).toEqual([{ question_id: "q1", answer: "公司高管" }])
+    expect(requests.some((url) => url.endsWith("/runs/run-1/answers"))).toBe(
+      true
+    )
+  })
+
+  test("restores each answer in place before later work without repeating the form", async () => {
+    const questions = [
+      { id: "q1", question: "面向谁？", options: [], answer: "外部客户" },
+      { id: "q2", question: "几页？", options: [], answer: "十页", turn: 2 },
+    ]
+    fetchHandler = agentFetchHandler({
+      conversations: { items: [conversation("conv-1", "生成 PPT")] },
+      history: {
+        items: [
+          run({
+            questions,
+            progress: [
+              toolEvent("public-1", "succeeded", {
+                tool_name: "ask_user",
+                input: { question: questions[0].question },
+                output: { answer: questions[0].answer },
+              }),
+              toolEvent("public-2", "succeeded", {
+                turn: 2,
+                tool_name: "ask_user",
+              }),
+              toolEvent("public-3", "succeeded", {
+                turn: 3,
+                tool_name: "bash",
+              }),
+            ],
+          }),
+        ],
+      },
+    })
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    const summary = await screen.findByText("执行过程")
+    const process = summary.closest("details")!
+    expect(process.open).toBe(false)
+    fireEvent.click(summary)
+    const rows = within(process).getAllByRole("button")
+    expect(rows.map((item) => item.textContent)).toEqual([
+      "已回答 · 外部客户",
+      "已回答 · 十页",
+    ])
+    expect(process.textContent).toMatch(/已回答 · 十页.*运行命令/)
+    expect(screen.queryByText("询问用户")).toBeNull()
+    expect(screen.queryByText("面向谁？")).toBeNull()
+    fireEvent.click(rows[1])
+    expect(within(process).getByText("几页？")).toBeTruthy()
+    expect(screen.queryByText("面向谁？")).toBeNull()
+    expect(screen.queryByText("调用输入")).toBeNull()
+  })
+
+  test("keeps a restored selection available to retry after a failed answer", async () => {
+    const question = {
+      id: "q1",
+      question: "需要几页？",
+      options: ["五页", "十页"],
+      answer: null,
+    }
+    const answers: unknown[] = []
+    fetchHandler = agentFetchHandler({
+      conversations: { items: [conversation("conv-1", "生成 PPT")] },
+      history: {
+        items: [
+          run({ status: "awaiting_input", result: "", questions: [question] }),
+        ],
+      },
+      streamResponses: [() => new Promise<Response>(() => undefined)],
+      answer(body) {
+        answers.push(body)
+        return answers.length === 1
+          ? jsonResponse({ detail: "服务暂不可用" }, 503)
+          : jsonResponse({ ...question, answer: body.answer })
+      },
+    })
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    const option = (await screen.findByRole("radio", {
+      name: "十页",
+    })) as HTMLInputElement
+    const submit = screen.getByRole("button", {
+      name: "提交回答",
+    }) as HTMLButtonElement
+    fireEvent.click(option)
+    fireEvent.click(submit)
+    expect(await screen.findByText("服务暂不可用")).toBeTruthy()
+    expect(option.checked).toBe(true)
+    expect(submit.disabled).toBe(false)
+    fireEvent.click(submit)
+    await waitFor(() => expect(screen.queryByRole("radio")).toBeNull())
+    expect(screen.queryByText("服务暂不可用")).toBeNull()
+    expect(answers).toEqual([
+      { question_id: "q1", answer: "十页" },
+      { question_id: "q1", answer: "十页" },
+    ])
   })
 
   test.each(["queued", "running", "awaiting_approval"] as const)(
@@ -1881,7 +2100,7 @@ describe("PublicAgentChat", () => {
     }
   })
 
-  test("renders generated artifacts as filename download links", async () => {
+  test("uses a single file card for generated document downloads", async () => {
     const downloadUrl = "/api/v1/artifacts/signed-token"
     const testWindow = window as typeof window & {
       happyDOM: { setURL: (url: string) => void }
@@ -1915,10 +2134,18 @@ describe("PublicAgentChat", () => {
     )
 
     const link = await screen.findByRole("link", {
-      name: "公司内部管理制度汇编.docx",
+      name: "下载原文",
     })
     expect(link.getAttribute("href")).toBe(downloadUrl)
-    expect(link.className).toContain("text-sky-600")
+    expect(
+      screen.getByRole("button", {
+        name: "预览文件：公司内部管理制度汇编.docx",
+      })
+    ).toBeTruthy()
+    expect(screen.queryByText("暂无内容")).toBeNull()
+    expect(document.querySelectorAll(`a[href="${downloadUrl}"]`)).toHaveLength(
+      1
+    )
     expect(link.hasAttribute("download")).toBe(true)
     expect(link.getAttribute("target")).toBeNull()
     expect(screen.queryByText(downloadUrl)).toBeNull()
@@ -2825,6 +3052,40 @@ describe("PublicAgentChat", () => {
     await waitFor(() => expect(screen.getByText("模型超时")).toBeTruthy())
     expect(screen.getAllByText("模型超时")).toHaveLength(1)
     expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  test("ends empty progress on failure and preserves a partial delivery explanation", async () => {
+    fetchHandler = agentFetchHandler({
+      streamResponses: [
+        () =>
+          ndjsonResponse([
+            {
+              type: "run",
+              sequence: 0,
+              run: run({ status: "running", result: "", progress: [] }),
+            },
+            {
+              type: "error",
+              sequence: 1,
+              run: run({
+                status: "failed",
+                result: "The deck was not saved.",
+                error: "Agent file delivery incomplete.",
+                progress: [],
+              }),
+            },
+          ]),
+      ],
+    })
+    const { container } = renderPage(<PublicAgentChat agentId="agent-1" />)
+    await screen.findByText("开始新对话")
+    sendMessage("Create slides")
+    expect(await screen.findByText("The deck was not saved.")).toBeTruthy()
+    expect(
+      screen.getByText("部分文件未交付，已生成的文件仍可下载。")
+    ).toBeTruthy()
+    expect(screen.queryByText("正在生成回答")).toBeNull()
+    expect(container.querySelectorAll(".animate-spin")).toHaveLength(0)
   })
 
   test("does not label a truncated public response as generated", async () => {

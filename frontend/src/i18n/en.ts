@@ -141,6 +141,26 @@ export const en = {
   查看腾讯会议列表: "List Tencent meetings",
   读取腾讯会议详情: "Read Tencent meeting details",
   正在加载集成: "Loading integrations",
+  "正在安装并验证 CLI…": "Installing and verifying the CLI…",
+  "安装、更新和运行集成需要 OpenSandbox，请联系管理员启用。":
+    "Ask your administrator to enable OpenSandbox to install, update, and run integrations.",
+  "集成 CLI 安装失败，请检查沙箱镜像和网络配置。":
+    "Integration CLI installation failed. Check the sandbox image and network configuration.",
+  "集成安装程序启动失败，请检查 OpenSandbox 和执行镜像。":
+    "Could not start the integration installer. Check OpenSandbox and the execution image.",
+  "沙箱网络策略已阻止下载集成 CLI，请联系管理员。":
+    "The sandbox network policy blocks the integration download. Contact your administrator.",
+  "集成 CLI 下载失败，请检查沙箱网络连接后重试。":
+    "Could not download the integration CLI. Check sandbox connectivity and retry.",
+  "集成 CLI 校验失败，请检查安装包和执行镜像。":
+    "Integration CLI verification failed. Check the package and execution image.",
+  "无法读写集成 CLI 缓存，请检查共享存储。":
+    "Could not read or save the integration CLI cache. Check shared storage.",
+  "集成 CLI 不可用，请检查沙箱配置并更新工具。":
+    "Integration CLI is unavailable. Check the sandbox configuration and update tools.",
+  "集成 CLI 执行失败。": "Integration CLI execution failed.",
+  "集成 CLI 正忙，请稍后重试。":
+    "Integration CLI is busy. Please try again later.",
   集成: "Integrations",
   滴答清单: "Dida365",
   腾讯会议: "Tencent Meeting",
@@ -459,9 +479,12 @@ export const en = {
     "This file has expired or is unavailable. Please generate it again.",
   选择工作表: "Select worksheet",
   工作表为空: "This worksheet is empty",
-  "预览仅显示前 500 行、50 列，完整内容请下载文件。":
-    "Preview shows the first 500 rows and 50 columns. Download the file for all content.",
+  "预览仅显示前 501 行、50 列，完整内容请下载文件。":
+    "Preview shows the first 501 rows and 50 columns. Download the file for all content.",
   命令行: "Command line",
+  联网命令: "Network command",
+  安装命令依赖: "Install command dependencies",
+  实时日志: "Live logs",
   "在 Run 的私有沙箱中执行命令，保留文件并生成可下载的结果。":
     "Run commands in the Run’s private sandbox, preserving files and creating downloadable results.",
   退出码: "Exit code",
@@ -471,8 +494,8 @@ export const en = {
   按策略自动执行: "Run by policy",
   完全访问: "Full access",
   "启用完全访问？": "Enable full access?",
-  "完全访问会自动运行已授权的工具，不再逐步询问。请确认你了解该模式的安全影响。":
-    "Full access runs authorized tools automatically without asking first. Confirm that you understand the security impact of this mode.",
+  "完全访问会自动运行已授权的工具。沙箱联网命令和命令依赖安装仍需逐次确认。请确认你了解该模式的安全影响。":
+    "Full access runs authorized tools automatically. Network commands skip approval only when an administrator has set every requested domain to Always allow. Each installation of command or skill dependencies still requires approval. Confirm that you understand the security impact of this mode.",
   启用完全访问: "Enable full access",
   外部读取或副作用操作前询问: "Ask for external reads or side effects",
   "模型判断 MCP 调用是否需要确认": "Model decides when MCP calls need approval",
@@ -1607,6 +1630,13 @@ export const en = {
   "Agent 已删除": "Agent deleted",
   "Agent 回答超时": "Agent response timed out",
   "Agent 回答失败": "Agent response failed",
+  "部分文件未交付，已生成的文件仍可下载。":
+    "Some files were not delivered. Generated files are still available to download.",
+  "文件未生成，请重试。": "The file was not generated. Please retry.",
+  命令执行超时: "Command timed out",
+  "命令失败，退出码 {code}": "Command failed with exit code {code}",
+  "回答被截断，已重新尝试":
+    "Response truncated. Retried with a shorter request.",
   "模型回答被截断，请重试。": "The model response was truncated. Please retry.",
   "返回 Agent 列表": "Back to Agents",
   新建对话: "New conversation",
@@ -1668,6 +1698,34 @@ export const en = {
   不重试并继续: "Continue without retrying",
   拒绝: "Reject",
   批准并执行: "Approve and run",
+  "询问用户": "Ask user",
+  "查看图片": "View image",
+  "请先完成账号授权再继续。":
+    "Finish connecting this account before continuing.",
+  "请先在集成页面更新工具，再继续任务。":
+    "Update the tools on the Integrations page before continuing.",
+  "此集成没有已授权的可用工具。":
+    "No authorized tools are available for this integration.",
+  "集成运行环境已变更，请重新发起任务。":
+    "The integration runtime has changed. Start a new task.",
+  "请选择允许或跳过本次集成授权。":
+    "Choose whether to allow or skip this integration.",
+  "连接集成": "Connect integration",
+  "允许本次任务使用{name}吗？": "Allow this task to use {name}?",
+  "如需安装或登录，将打开授权页面。集成会保留在当前工作空间的个人账号下。":
+    "If needed, an authorization page will open for installation or sign-in. The integration stays installed for your account in this workspace.",
+  "本次授权仅对当前任务生效。若 Agent 已绑定此集成，只能使用已绑定的操作。工具调用仍遵循本次对话的审批设置。":
+    "Permission applies only to this task. If this Agent already has access to specific operations, it can use only those operations. Tool calls still follow this chat’s approval settings.",
+  "允许并继续": "Allow and continue",
+  "跳过并继续": "Skip and continue",
+  "已跳过{name}": "Skipped {name}",
+  "已允许使用{name}": "Allowed {name} for this task",
+  "请在上方确认是否使用集成": "Choose whether to use the integration above",
+  "输入你的回答": "Enter your answer",
+  "提交回答": "Send answer",
+  "已回答 · {answer}": "Answered · {answer}",
+  "也可以在下方输入回答": "You can also type your answer below",
+  "该问题已结束，请查看最新消息": "This question has closed. Check the latest message.",
   等待工具调用确认: "Waiting for tool approval",
   "等待可用执行名额": "Waiting for execution capacity",
   "等待模型调用名额": "Waiting for model capacity",
@@ -2417,6 +2475,40 @@ export const en = {
   "仅系统管理员可见，敏感字段已脱敏":
     "Global admins only; sensitive fields are redacted",
   会话安全: "Session security",
+  安全中心: "Security center",
+  规则版本: "Policy version",
+  修改前: "Before",
+  修改后: "After",
+  更新沙箱网络策略: "Update sandbox network policy",
+  网络策略已保存: "Network policy saved",
+  "其他管理员已修改策略，请刷新后重试。": "Another administrator updated this policy. Refresh and try again.",
+  "请填写不重复的公网域名，不含协议、路径、端口、IP 或通配符。": "Enter unique public domain names without protocols, paths, ports, IP addresses or wildcards.",
+  每次询问: "Always ask",
+  始终允许: "Always allow",
+  部署已关闭联网命令: "Network commands are disabled in this deployment",
+  联网命令仅限部署允许的域名: "Network commands can only request these domains",
+  联网命令可申请访问公网域名: "Network commands can request public domains",
+  "平台规则适用于所有工作空间。私网和云元数据地址始终禁止访问。": "Platform rules apply to all workspaces. Private networks and cloud metadata addresses are always blocked.",
+  "每次运行使用独立的文件空间。单个生成文件上限为 5 MiB，下载链接 24 小时后过期。": "Each run has its own file space. Generated files are limited to 5 MiB each. Download links expire after 24 hours.",
+  "普通 Bash 保持离线。单条命令最长运行 300 秒，联网命令每次最多申请 8 个域名。": "Standard Bash stays offline. Commands can run for up to 300 seconds. A network command can request up to 8 domains.",
+  "工具须经授权。安装命令或技能依赖时，即使启用完全访问也须逐次批准。": "Tools require authorization. Each installation of command or skill dependencies requires approval, even with full access.",
+  沙箱网络策略: "Sandbox network policy",
+  沙箱未启用: "Sandbox disabled",
+  "默认每次询问。仅在完全访问对话中，且所有请求域名均设为始终允许时，联网命令才免于询问。规则不能突破部署限制。": "Network commands ask every time by default. They skip approval only in full-access chats when every requested domain is set to Always allow. Deployment limits still apply.",
+  "拒绝任一域名会阻止整次访问，包括依赖安装和专用集成。最多配置 256 个精确域名。": "Denying any requested domain blocks the entire operation, including package installations and integrations. Add up to 256 exact domains.",
+  "公网域名 {n}": "Public domain {n}",
+  "例如 api.example.com": "e.g. api.example.com",
+  "访问规则 {n}": "Access rule {n}",
+  "删除规则 {n}": "Delete rule {n}",
+  添加域名: "Add domain",
+  部署未放行: "Blocked by deployment",
+  专用域名: "Dedicated domains",
+  "这些域名仅供对应操作使用，不会授予普通命令联网权限。询问和始终允许仅适用于联网命令。": "These domains are reserved for the listed operations. They grant no network access to standard commands. Always ask and Always allow apply only to network commands.",
+  "Python 依赖安装": "Python dependencies",
+  "npm 依赖安装": "npm dependencies",
+  "登录 {name}": "Sign in to {name}",
+  "调用 {name}": "Call {name}",
+  "调用 Lark": "Call Lark",
   企业登录: "Enterprise sign-in",
   飞书: "Feishu",
   钉钉: "DingTalk",

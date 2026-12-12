@@ -150,13 +150,18 @@ def _memory_run_query():
         AgentRunState.result,
         AgentRunState.context_summary,
         AgentRunState.checkpoint["harness"]["inputs"].label("input_history"),
+        AgentRunState.checkpoint["harness"]["questions"].label("question_history"),
     ).join(AgentRunState, AgentRunState.run_id == AgentRun.id)
 
 
 def _to_memory_run_entity(row: Any) -> AgentRunEntity:
     values = dict(row)
     inputs = values.pop("input_history", None) or []
-    return AgentRunEntity(**values, checkpoint={"harness": {"inputs": inputs}})
+    questions = values.pop("question_history", None)
+    harness = {"inputs": inputs}
+    if questions:
+        harness["questions"] = questions
+    return AgentRunEntity(**values, checkpoint={"harness": harness})
 
 
 
@@ -1370,6 +1375,39 @@ async def create_agent_tool_call(
     if current is None:
         raise RuntimeError("Stored tool invocation is missing.")
     return current
+
+
+async def answer_agent_question(
+    db: AsyncSession,
+    run_id: str,
+    question_id: str,
+    answer: str,
+    now: datetime,
+    *,
+    tool_name: str = "ask_user",
+) -> bool:
+    output = {"answer": answer}
+    updated = await db.execute(
+        update(ToolInvocation)
+        .where(
+            ToolInvocation.run_id == run_id,
+            ToolInvocation.id == question_id,
+            ToolInvocation.origin == "agent",
+            ToolInvocation.tool_id.is_(None),
+            ToolInvocation.status == "queued",
+            ToolInvocation.policy_snapshot["internal_tool"]["tool_name"].as_string()
+            == tool_name,
+        )
+        .values(
+            status="succeeded",
+            result_data={"content": json.dumps(output, ensure_ascii=False), "output": output},
+            result_summary="User answered.",
+            outcome="confirmed",
+            finished_at=now,
+            updated_at=now,
+        )
+    )
+    return bool(updated.rowcount)
 
 
 async def claim_agent_tool_call(

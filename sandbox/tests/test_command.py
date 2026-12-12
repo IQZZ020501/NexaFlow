@@ -6,10 +6,17 @@ import tempfile
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from ..runtime import artifact_check, command
+
+
+class CommandLimitTests(unittest.TestCase):
+    def test_shell_file_descriptor_limits(self):
+        with patch.object(command.resource, "setrlimit") as limit, patch.object(command, "os"):
+            command._child_limits(5, Mock())
+        limit.assert_any_call(command.resource.RLIMIT_NOFILE, (128, 128))
 
 
 class CommandTests(unittest.TestCase):
@@ -67,6 +74,17 @@ class CommandTests(unittest.TestCase):
         log = command.BoundedLog(128)
         log.append(b"\xff" * 1000)
         self.assertLessEqual(len(log.text().encode()), 128)
+
+    def test_log_updates_are_bounded_and_opt_in(self):
+        with patch("builtins.print") as output:
+            self.run_command("echo ordinary")
+            output.assert_not_called()
+            result = command.execute(
+                {"command": "printf 'test log'; sleep 0.1", "stream": True},
+                python_binary=sys.executable,
+            )
+            self.assertEqual(result["stdout"], "test log")
+            output.assert_called_once_with("LOG dGVzdCBsb2c=", flush=True)
 
     def test_persistent_workspace_and_changed_artifacts(self):
         first = self.run_command("echo saved > state; echo first > outputs/result.txt")

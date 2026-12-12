@@ -5,7 +5,6 @@ snapshots retain their existing lifetime and isolation rules.
 """
 
 import asyncio
-import hashlib
 
 from fastapi import HTTPException
 
@@ -356,7 +355,7 @@ async def freeze_project_context(db, run):
     }
 
 
-async def frozen_source_files(db, run):
+async def frozen_source_versions(db, run):
     """Frozen versions remain readable after source edits or project dissolution."""
     snapshot = run.application_snapshot.get("chat_project")
     if not snapshot:
@@ -370,19 +369,22 @@ async def frozen_source_files(db, run):
         raise ValueError("Chat project file scope is invalid.")
     tree = snapshot["source_tree"]
     await require_project(db, run.workspace_id, tree["id"], run.consumer_id)
+    live = [item for item in tree["files"] if not item["deleted"]]
+    versions = await files.version_metadata(
+        db, tree["id"], [item["version_id"] for item in live]
+    )
     result = {}
-    for item in tree["files"]:
-        if item["deleted"]:
-            continue
-        version = await files.get_version(db, tree["id"], item["version_id"])
+    for item in live:
+        version = versions.get(item["version_id"])
         if (
             version is None
             or version.path != item["path"]
             or version.role != "source"
-            or hashlib.sha256(version.content).hexdigest() != item["sha256"]
+            or version.deleted
+            or version.content_hash != item["sha256"]
         ):
             raise ValueError("Chat project file snapshot is invalid.")
-        result[f"{snapshot['id']}/{version.path}"] = version.content
+        result[f"{snapshot['id']}/{version.path}"] = version
     return result
 
 

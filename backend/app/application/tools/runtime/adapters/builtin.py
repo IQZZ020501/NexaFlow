@@ -71,9 +71,11 @@ class BuiltinToolAdapter:
                 outcome="confirmed",
                 usage={},
             )
-        if builtin == "shell":
+        if builtin in {"shell", "network_bash"}:
             from app.application.tools.runtime.adapters.shell import execute_shell
             try:
+                if builtin == "network_bash":
+                    return await execute_shell(self.settings, arguments, context, network=True)
                 return await execute_shell(self.settings, arguments, context)
             except ExecutionBusy as exc:
                 raise ToolAdapterBusy("Command runtime is busy.") from exc
@@ -123,12 +125,16 @@ class BuiltinToolAdapter:
                 return _failure("skill_script_failed", str(exc.detail)[:1000])
             except (ValueError, WorkflowSandboxError, ExecutionError, OSError, TimeoutError) as exc:
                 return _failure("skill_script_failed", str(exc)[:1000])
-        if builtin == "skill_dependency_install":
+        if builtin in {"skill_dependency_install", "install_dependencies"}:
             from app.application.agent_skills.dependencies import (
                 execute_skill_dependency_install,
             )
 
             try:
+                if builtin == "install_dependencies":
+                    return await execute_skill_dependency_install(
+                        self.settings, arguments, context, for_command=True
+                    )
                 return await execute_skill_dependency_install(
                     self.settings,
                     arguments,

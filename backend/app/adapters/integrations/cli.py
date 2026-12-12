@@ -1,0 +1,225 @@
+"""Backend-controlled argv and single-purpose, ephemeral integration guests."""
+
+import asyncio
+import logging
+from dataclasses import replace
+from uuid import uuid4
+
+from app.adapters.integrations import dida_cli, feishu_cli, tencent_cli
+from app.infra.observability.logger import get_logger, log_event
+from app.ports.execution import (
+    ExecutionBusy,
+    ExecutionError,
+    ExecutionNetworkDenied,
+    ExecutionNotStarted,
+    ExecutionScope,
+    build_execution_platform,
+    execution_scope,
+)
+from app.ports.integrations import (
+    CLI_BUSY,
+    CLI_DOMAINS,
+    CLI_INSTALL_ERRORS,
+    CLI_INSTALL_FAILED,
+    CLI_REQUIRED,
+    CLI_UNAVAILABLE,
+    CLI_VERSIONS,
+    IntegrationProviderError,
+)
+from app.ports.tools import ToolAdapterBusy
+
+_FAILED = "Integration CLI execution failed."
+logger = get_logger(__name__)
+
+
+def _install_error(provider, stage):
+    # Never interpolate SDK errors, guest output or signed download URLs.
+    if not isinstance(stage, str) or stage not in CLI_INSTALL_ERRORS:
+        stage = "unknown"
+    log_event(
+        logger,
+        logging.WARNING,
+        "Integration CLI installation failed.",
+        provider=provider,
+        stage=stage,
+    )
+    return IntegrationProviderError(CLI_INSTALL_ERRORS.get(stage, CLI_INSTALL_FAILED))
+
+
+def network_domains(job):
+    """Fixed service endpoints, never taken from tool arguments or shell grants."""
+    provider, action = job.get("provider"), job.get("action")
+    if (
+        "credentials" in job
+        or provider not in CLI_VERSIONS
+        or job.get("version") != CLI_VERSIONS[provider]
+    ):
+        raise ExecutionNotStarted(CLI_UNAVAILABLE)
+    if (
+        action not in {"install", "login", "invoke"}
+        or action not in CLI_DOMAINS[provider]
+    ):
+        raise ExecutionNotStarted(CLI_UNAVAILABLE)
+    if action == "invoke" and provider == "feishu" and job.get("brand") == "lark":
+        action = "invoke_lark"
+    return list(CLI_DOMAINS[provider][action])
+
+
+async def _execute(
+    settings, scope, provider, action, timeout, *, write=False, **options
+):
+    if not settings.execution_enabled:
+        raise IntegrationProviderError(CLI_REQUIRED)
+    timeout = min(timeout, 330 if action == "login" else 90)
+    if timeout < 1:
+        raise IntegrationProviderError("Integration operation timed out.")
+    request = {
+        "integration_cli": {
+            "provider": provider,
+            "version": CLI_VERSIONS[provider],
+            "action": action,
+            **options,
+        },
+        "limits": {"timeout_ms": int(timeout * 1000)},
+    }
+    # A Run's ordinary Bash guest, imported files and log handler are never
+    # used for credentials. Keep the tool ledger's dispatch evidence.
+    token = execution_scope.set(scope)
+    try:
+        return await build_execution_platform(settings).execute(
+            request, timeout_seconds=timeout, max_output_bytes=3 * 1024 * 1024
+        )
+    except ExecutionBusy as exc:
+        if action == "invoke":
+            raise ToolAdapterBusy(CLI_BUSY) from exc
+        raise IntegrationProviderError(CLI_BUSY) from exc
+    except ExecutionError as exc:
+        if action == "install":
+            if isinstance(exc, ExecutionNetworkDenied):
+                raise _install_error(provider, "policy") from exc
+            if isinstance(exc, ExecutionNotStarted):
+                raise _install_error(provider, "startup") from exc
+            raise _install_error(provider, "unknown") from exc
+        if isinstance(exc, ExecutionNotStarted):
+            raise IntegrationProviderError(CLI_UNAVAILABLE) from exc
+        raise IntegrationProviderError(_FAILED, uncertain=write) from exc
+    finally:
+        execution_scope.reset(token)
+
+
+async def install(provider, workspace_id, settings):
+    result = await _execute(
+        settings, ExecutionScope(workspace_id, str(uuid4())), provider, "install", 85
+    )
+    if result.get("ok") is not True:
+        raise _install_error(provider, result.get("install_error"))
+
+
+async def login(workspace_id, settings, on_login):
+    scope = ExecutionScope(workspace_id, str(uuid4()), on_cli_login=on_login)
+    result = await _execute(settings, scope, "tencent_meeting", "login", 325)
+    if result.get("ok") is not True or not result.get("profile"):
+        raise IntegrationProviderError(
+            "Integration authorization failed. Please authorize again."
+        )
+    return result["profile"]
+
+
+def _isolated_scope(scope, provider, argv, output, grant, check_connection):
+    """One delivery, bound to this invocation and the exact prepared command."""
+    expected = {
+        "provider": provider,
+        "version": CLI_VERSIONS[provider],
+        "action": "invoke",
+        "argv": list(argv),
+        "output": output,
+    }
+    if provider == "feishu":
+        expected["brand"] = grant["brand"]
+    used = False
+
+    async def deliver(job):
+        nonlocal used
+        if (
+            used
+            or execution_scope.get() is not isolated
+            or not job.get("digest")
+            or {k: v for k, v in job.items() if k != "digest"} != expected
+        ):
+            raise ExecutionNotStarted(CLI_UNAVAILABLE)
+        used = True
+        await check_connection()
+        return grant
+
+    isolated = replace(
+        scope,
+        run_id=None,
+        worker_task_id=None,
+        on_log=None,
+        on_cli_login=None,
+        deliver_cli_credentials=deliver,
+    )
+    return isolated
+
+
+async def invoke(
+    provider,
+    operation,
+    arguments,
+    credentials,
+    request_id,
+    settings,
+    timeout,
+    write,
+    *,
+    check_connection,
+):
+    output = "json"
+    if provider == "feishu":
+        argv = await asyncio.to_thread(
+            feishu_cli.prepare, operation, arguments, request_id
+        )
+        if isinstance(argv, dict):
+            return argv
+        grant = {k: credentials[k] for k in ("brand", "client_id", "access_token")}
+    elif provider == "dida":
+        (argv,) = dida_cli.commands(operation, arguments)
+        grant = {"access_token": credentials["access_token"]}
+        if operation in dida_cli.TEXT_OPERATIONS:
+            output = "empty"
+        elif operation == "complete_tasks":
+            output = "batch"
+    elif provider == "tencent_meeting":
+        (argv,) = tencent_cli.commands(operation, arguments)
+        grant = {"profile": credentials["profile"]}
+    else:
+        raise IntegrationProviderError("Unsupported integration provider.")
+    scope = execution_scope.get()
+    if not scope or any(
+        len(value.encode()) >= 131072 or "\0" in value for value in argv
+    ):
+        raise IntegrationProviderError("Invalid integration operation arguments.")
+    isolated = _isolated_scope(scope, provider, argv, output, grant, check_connection)
+    response = await _execute(
+        settings,
+        isolated,
+        provider,
+        "invoke",
+        timeout,
+        write=write,
+        argv=argv,
+        output=output,
+        **({"brand": grant["brand"]} if provider == "feishu" else {}),
+    )
+    if provider == "tencent_meeting" and response.get("profile"):
+        credentials["profile"] = response["profile"]
+    if response.get("ok") is not True or "payload" not in response:
+        unauthorized = response.get("unauthorized") is True
+        raise IntegrationProviderError(
+            "Integration authorization expired. Please install again."
+            if unauthorized
+            else _FAILED,
+            uncertain=write and response.get("started") is not False,
+            unauthorized=unauthorized,
+        )
+    return response["payload"]

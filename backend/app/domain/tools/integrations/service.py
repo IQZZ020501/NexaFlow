@@ -5,11 +5,11 @@ import hashlib
 import json
 import secrets
 from datetime import UTC, timedelta
-from urllib.parse import urlencode
 
 from fastapi import HTTPException
 
 from app.domain.tools.catalog.service import canonical_definition_hash
+from app.domain.tools.integrations import tencent_login
 from app.domain.tools.integrations.catalog import OPERATIONS, PROVIDERS
 from app.domain.tools.integrations.feishu_catalog import FEISHU_CATALOG_REVISION
 from app.domain.tools.integrations.redirects import browser_redirect_uri
@@ -55,7 +55,9 @@ def unseal(value, settings):
 def _application_matches(provider, connection):
     # Zero means this authorization is independent of a configured application.
     # Retired manually configured Feishu/Dida grants must authorize again.
-    return provider not in ("dida", "feishu") or connection.application_revision == 0
+    if provider == "tencent_meeting":
+        return connection.application_revision == tencent_login.PROFILE_REVISION
+    return connection.application_revision == 0
 
 
 async def status(db, workspace_id, user_id, provider):
@@ -102,6 +104,8 @@ async def _archive_source(db, connection):
 
 async def begin(db, workspace_id, actor, provider, settings, *, browser_origin=None):
     provider_definition(provider)
+    if not settings.execution_enabled:
+        raise HTTPException(503, provider_api.CLI_REQUIRED)
     await workspaces.lock_workspace(db, workspace_id)
     callback_uri = (
         browser_redirect_uri(settings, browser_origin) if provider == "dida" else ""
@@ -128,7 +132,9 @@ async def begin(db, workspace_id, actor, provider, settings, *, browser_origin=N
         )
     await _archive_source(db, connection)
     connection.generation += 1
-    connection.application_revision = 0
+    connection.application_revision = (
+        tencent_login.PROFILE_REVISION if provider == "tencent_meeting" else 0
+    )
     connection.secrets_ciphertext = ""
     connection.refreshable = False
     connection.access_expires_at = None
@@ -143,13 +149,28 @@ async def begin(db, workspace_id, actor, provider, settings, *, browser_origin=N
         connection_id=connection.id,
         state_hash=hashlib.sha256(state.encode()).hexdigest(),
         generation=connection.generation,
-        status="registering" if provider in ("dida", "feishu") else "pending",
+        status="registering",
         redirect_uri=callback_uri,
         secrets_ciphertext=seal({"verifier": verifier}, settings),
         expires_at=utc_now() + timedelta(minutes=5),
     )
     await repository.save_authorization(db, attempt)
     await db.commit()
+    try:
+        await provider_api.install_cli(provider, workspace_id, settings)
+    except provider_api.IntegrationProviderError as exc:
+        # An install may finish after a second tab replaced this attempt.
+        failed = await repository.authorization(db, attempt.state_hash, lock=True)
+        if (
+            failed
+            and failed.generation == attempt.generation
+            and failed.status == "registering"
+        ):
+            failed.status = "failed"
+            failed.secrets_ciphertext = ""
+            await repository.save_authorization(db, failed)
+            await db.commit()
+        raise HTTPException(503, str(exc)) from exc
     if provider == "feishu":
         try:
             response = await provider_api.feishu_authorization("start", {})
@@ -182,32 +203,18 @@ async def begin(db, workspace_id, actor, provider, settings, *, browser_origin=N
         await db.commit()
         return {**authorization, "state": state}
     if provider == "tencent_meeting":
-        device_id = secrets.token_hex(32)
-        try:
-            response = await provider_api.device_authorization(
-                "init", {"device_id": device_id}
-            )
-            code = response.get("auth_code")
-            if not isinstance(code, str) or not 1 <= len(code) <= 4096:
-                raise provider_api.IntegrationProviderError(
-                    "Integration authorization failed. Please authorize again."
-                )
-        except provider_api.IntegrationProviderError as exc:
-            raise HTTPException(502, str(exc)) from exc
         current = await repository.connection_by_id(db, connection.id, lock=True)
-        if not current or current.generation != attempt.generation:
+        pending = await repository.authorization(db, attempt.state_hash, lock=True)
+        if not current or current.generation != attempt.generation or not pending:
             raise HTTPException(
                 409, "Integration authorization was cancelled. Please install again."
             )
-        attempt.secrets_ciphertext = seal(
-            {"device_id": device_id, "auth_code": code}, settings
-        )
-        await repository.save_authorization(db, attempt)
+        pending.status = "pending"
+        pending.secrets_ciphertext = ""
+        pending.expires_at = utc_now() + timedelta(seconds=345)
+        await repository.save_authorization(db, pending)
         await db.commit()
-        url = (
-            "https://meeting.tencent.com/marketplace/tencentmeeting-cli-auth.html?"
-            + urlencode({"code": code})
-        )
+        url = await tencent_login.start(workspace_id, pending, settings, seal)
         return {
             "authorization_url": url,
             "state": state,
@@ -240,6 +247,8 @@ async def begin(db, workspace_id, actor, provider, settings, *, browser_origin=N
         current_attempt.secrets_ciphertext = seal(
             {"verifier": verifier, "client_id": client_id}, settings
         )
+        # A cold CLI install must not consume the user's browser login window.
+        current_attempt.expires_at = utc_now() + timedelta(minutes=5)
         await repository.save_authorization(db, current_attempt)
         await db.commit()
     url = provider_api.authorization_url(
@@ -299,28 +308,7 @@ def accept_tokens(connection, response, settings, previous=None):
             ):
                 raise invalid(key)
             credentials[key] = value
-    if connection.provider == "tencent_meeting":
-        for key in ("open_id", "sdk_id"):
-            value = response.get(key, previous.get(key))
-            if (
-                not isinstance(value, str)
-                or not 1 <= len(value) <= 256
-                or any(ord(c) <= 32 for c in value)
-            ):
-                raise provider_api.IntegrationProviderError(
-                    "Integration returned invalid authorization data."
-                )
-            credentials[key] = value
-        credentials["device_id"] = previous["device_id"]
-        try:
-            expiry = int(response["access_token_expire_time"])
-            lifetime = expiry - int(utc_now().timestamp())
-        except (KeyError, TypeError, ValueError) as exc:
-            raise provider_api.IntegrationProviderError(
-                "Integration returned invalid authorization data."
-            ) from exc
-    else:
-        lifetime = response.get("expires_in")
+    lifetime = response.get("expires_in")
     if lifetime is not None and (
         type(lifetime) is not int or not 1 <= lifetime <= 366 * 86400
     ):
@@ -333,6 +321,19 @@ def accept_tokens(connection, response, settings, previous=None):
     connection.refresh_owner = connection.refresh_expires_at = None
     connection.status = "connected"
     connection.updated_at = utc_now()
+
+
+def operation_spec(connection, name):
+    spec = {
+        "connection_id": connection.id,
+        "provider": connection.provider,
+        "operation": name,
+        "cli_version": provider_api.CLI_VERSIONS[connection.provider],
+        "generation": connection.generation,
+    }
+    if connection.provider == "feishu":
+        spec["catalog_revision"] = FEISHU_CATALOG_REVISION
+    return spec
 
 
 async def install_tools(db, connection):
@@ -364,14 +365,7 @@ async def install_tools(db, connection):
             created_by_user_id=connection.user_id,
         )
         await tools.save_tool(db, tool)
-        spec = {
-            "connection_id": connection.id,
-            "provider": connection.provider,
-            "operation": operation["name"],
-            "generation": connection.generation,
-        }
-        if connection.provider == "feishu":
-            spec["catalog_revision"] = FEISHU_CATALOG_REVISION
+        spec = operation_spec(connection, operation["name"])
         digest = canonical_definition_hash(
             {"operation": operation, "execution_spec": spec}
         )
@@ -408,7 +402,9 @@ async def install_tools(db, connection):
         policy.effect = "external_write" if operation["write"] else "external_read"
         policy.allowed_access_sources = ["console"]
         policy.workflow_callable = False
-        policy.parallel_safe = not operation["write"]
+        policy.parallel_safe = (
+            not operation["write"] and connection.provider != "tencent_meeting"
+        )
         await tools.save_tool_policy(db, policy)
         tool.current_version_id, tool.status, tool.availability = (
             version.id,
@@ -466,25 +462,41 @@ async def complete(db, workspace_id, actor, provider, payload, settings):
         )
     if attempt.status == "completed":
         return await status(db, workspace_id, actor.id, provider)
+    # Chat may check this exact redirect attempt while its popup exchanges
+    # the code. A different tab's successful login cannot satisfy this state.
+    if (
+        provider == "dida"
+        and payload.code is None
+        and attempt.status in {"pending", "processing"}
+    ):
+        return await status(db, workspace_id, actor.id, provider)
+    if provider == "tencent_meeting":
+        if attempt.status == "pending":
+            return await status(db, workspace_id, actor.id, provider)
+        if attempt.status != "ready" or not attempt.secrets_ciphertext:
+            raise HTTPException(
+                409, "Integration authorization failed. Please authorize again."
+            )
+        connection.secrets_ciphertext = attempt.secrets_ciphertext
+        connection.status = "connected"
+        connection.updated_at = utc_now()
+        await install_tools(db, connection)
+        attempt.status, attempt.secrets_ciphertext = "completed", ""
+        await repository.save_authorization(db, attempt)
+        await db.commit()
+        return await status(db, workspace_id, actor.id, provider)
     if attempt.status != "pending":
         raise HTTPException(
             409, "Integration authorization was already used. Please install again."
         )
-    if (
-        provider in ("tencent_meeting", "feishu")
-        and utc(attempt.next_poll_at) > utc_now()
-    ):
+    if provider == "feishu" and utc(attempt.next_poll_at) > utc_now():
         return await status(db, workspace_id, actor.id, provider)
-    if provider == "dida" and not payload.code:
-        raise HTTPException(422, "Integration authorization code is required.")
     values = unseal(attempt.secrets_ciphertext, settings)
     attempt.status, attempt.secrets_ciphertext = "processing", ""
     await repository.save_authorization(db, attempt)
     await db.commit()
     try:
-        if provider == "tencent_meeting":
-            response = await provider_api.device_authorization("poll", values)
-        elif provider == "feishu":
+        if provider == "feishu":
             response = await provider_api.feishu_authorization("poll", values)
         else:
             response = await provider_api.exchange_tokens(
@@ -528,13 +540,6 @@ async def complete(db, workspace_id, actor, provider, payload, settings):
             if authorization:
                 result["authorization"] = {**authorization, "state": payload.state}
             return result
-        if provider == "tencent_meeting" and not response.get("open_id"):
-            attempt.status = "pending"
-            attempt.secrets_ciphertext = seal(values, settings)
-            attempt.next_poll_at = utc_now() + timedelta(seconds=5)
-            await repository.save_authorization(db, attempt)
-            await db.commit()
-            return await status(db, workspace_id, actor.id, provider)
         accept_tokens(current, response, settings, values)
         await install_tools(db, current)
         attempt.status = "completed"
@@ -565,6 +570,30 @@ async def complete(db, workspace_id, actor, provider, payload, settings):
         raise HTTPException(502, str(exc)) from exc
 
 
+async def cancel(db, workspace_id, actor, provider, state):
+    """Invalidate only this login attempt, even if a late callback is in flight."""
+    provider_definition(provider)
+    connection = await repository.connection(
+        db, workspace_id, actor.id, provider, lock=True
+    )
+    if not connection or connection.status == "connected":
+        return
+    attempt = await repository.authorization(
+        db, hashlib.sha256(state.encode()).hexdigest(), lock=True
+    )
+    if (
+        attempt
+        and attempt.connection_id == connection.id
+        and attempt.generation == connection.generation
+        and attempt.status != "completed"
+    ):
+        connection.generation += 1
+        connection.updated_at = utc_now()
+        await repository.save_connection(db, connection)
+        await repository.clear_authorizations(db, connection.id)
+        await db.commit()
+
+
 async def uninstall(db, workspace_id, actor, provider):
     provider_definition(provider)
     connection = await repository.connection(
@@ -585,7 +614,14 @@ async def uninstall(db, workspace_id, actor, provider):
 
 
 async def credentials(
-    db, connection_id, workspace_id, user_id, generation, settings, *, rejected_token=None
+    db,
+    connection_id,
+    workspace_id,
+    user_id,
+    generation,
+    settings,
+    *,
+    rejected_token=None,
 ):
     connection = await repository.connection_by_id(db, connection_id, lock=True)
     if (
@@ -603,6 +639,25 @@ async def credentials(
             "Integration application changed. Please install again."
         )
     values = unseal(connection.secrets_ciphertext, settings)
+    if connection.provider == "tencent_meeting":
+        if not values.get("profile"):
+            raise provider_api.IntegrationProviderError(
+                "Integration authorization expired. Please install again.",
+                unauthorized=True,
+            )
+        if (
+            connection.refresh_owner
+            and connection.refresh_expires_at
+            and utc(connection.refresh_expires_at) > utc_now()
+        ):
+            raise ToolAdapterBusy(provider_api.CLI_BUSY)
+        # Native CLI refresh can rotate the profile even on a read. Serialize
+        # holders across Runs without leaving a database transaction open.
+        connection.refresh_owner = new_id()
+        connection.refresh_expires_at = utc_now() + timedelta(seconds=120)
+        await repository.save_connection(db, connection)
+        await db.commit()
+        return {**values, "profile_owner": connection.refresh_owner}
     if values["access_token"] != rejected_token and (
         not connection.access_expires_at
         or utc(connection.access_expires_at) > utc_now() + timedelta(seconds=60)
@@ -624,7 +679,8 @@ async def credentials(
         await repository.save_connection(db, connection)
         await db.commit()
         raise provider_api.IntegrationProviderError(
-            "Integration authorization expired. Please install again."
+            "Integration authorization expired. Please install again.",
+            unauthorized=True,
         )
     owner = new_id()
     connection.refresh_owner, connection.refresh_expires_at = (
@@ -634,15 +690,7 @@ async def credentials(
     await repository.save_connection(db, connection)
     await db.commit()
     try:
-        if connection.provider == "tencent_meeting":
-            response = await provider_api.device_authorization(
-                "refresh",
-                {
-                    key: values[key]
-                    for key in ("device_id", "refresh_token", "open_id", "sdk_id")
-                },
-            )
-        elif connection.provider == "feishu":
+        if connection.provider == "feishu":
             response = await provider_api.feishu_authorization("refresh", values)
         else:
             response = await provider_api.exchange_tokens(
@@ -678,6 +726,21 @@ async def credentials(
             await repository.save_connection(db, current)
             await db.commit()
         raise
+
+
+async def release_profile(db, connection_id, generation, grant, settings):
+    current = await repository.connection_by_id(db, connection_id, lock=True)
+    if (
+        not current
+        or current.generation != generation
+        or current.status != "connected"
+        or current.refresh_owner != grant["profile_owner"]
+    ):
+        return
+    current.secrets_ciphertext = seal({"profile": grant["profile"]}, settings)
+    current.refresh_owner = current.refresh_expires_at = None
+    await repository.save_connection(db, current)
+    await db.commit()
 
 
 async def require_reauthorization(db, connection_id, generation):

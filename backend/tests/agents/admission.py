@@ -76,6 +76,35 @@ async def check():
                 return granted
 
         try:
+            # An explicit resume needs one new delivery even inside the lease window.
+            resumed = await enqueue("resume", "owner")
+            async with factory() as db:
+                assert await admission.ready_deliveries(db, policy) == [
+                    (resumed.id, "unified")
+                ]
+                await db.commit()
+            for wait in ("approval", "child"):
+                assert await claim(resumed)
+                async with factory() as db:
+                    if wait == "approval":
+                        assert await runs.pause_agent_run(
+                            db, resumed.id, resumed.id, wait
+                        )
+                        assert await leases.queue_agent_run(db, resumed.id)
+                    else:
+                        assert await runs.pause_agent_run_for_child(
+                            db, resumed.id, resumed.id
+                        )
+                        assert await leases.queue_agent_run_from_child(db, resumed.id)
+                    assert await admission.ready_deliveries(db, policy) == [
+                        (resumed.id, "unified")
+                    ], f"Resuming from {wait} retained the previous delivery"
+                    assert await admission.ready_deliveries(db, policy) == []
+                    await db.commit()
+            async with factory() as db:
+                await leases.cancel_agent_run_tree(db, resumed.id, utc_now())
+                await db.commit()
+
             a1, a2 = await enqueue("A", "a1"), await enqueue("A", "a2")
             b1, b2 = await enqueue("B", "b1"), await enqueue("B", "b2")
             assert await claim(a1)

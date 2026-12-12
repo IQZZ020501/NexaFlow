@@ -28,15 +28,17 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from tests.support import settings
 
-from app.adapters.execution import pool
+from app.adapters.execution import lifecycle, pool
 from app.adapters.execution.capacity import CapacityScope, SandboxCapacity
 from app.adapters.execution.opensandbox import OpenSandboxExecution
 from app.domain.agents.models import AgentRunState
 from app.domain.execution.models import ExecutionSession as SessionRow
 from app.entities.defaults import utc_now
+from app.entities.governance.models import SandboxNetworkSettings
 from app.entities.runs import AgentRun
 from app.infra.db.base import Base
 from app.infra.db.repositories.agents import repository as runs
+from app.infra.db.repositories.governance import network
 from app.infra.execution import sessions
 from app.infra.execution.network import DENIED_NETWORKS
 from app.infra.execution.profile import execution_profile
@@ -86,7 +88,92 @@ async def isolated_run_store(runtime):
             await engine.dispose()
 
 
+async def assert_pause_recovery(platform):
+    # Uncommitted scratch state must survive an idle wait, without a new guest.
+    before = (await platform.store.for_run("smoke-workspace", "smoke-run"))[0]
+    async with sessions.get_session_factory()() as db:
+        old = utc_now() - timedelta(minutes=3)
+        await db.execute(update(SessionRow).where(SessionRow.id == before.id).values(last_used_at=old))
+        await db.execute(
+            update(AgentRunState).where(AgentRunState.run_id == "smoke-run")
+            .values(status="awaiting_approval_v2", worker_task_id=None, updated_at=old)
+        )
+        await db.commit()
+    await lifecycle.reclaim_idle(platform)
+    paused = (await platform.store.for_run("smoke-workspace", "smoke-run"))[0]
+    assert paused.pause_requested and not paused.holder
+    info = await platform._sessions[before.id].sandbox.get_info()
+    assert info.status.state.lower() == "paused"
+    async with sessions.get_session_factory()() as db:
+        await db.execute(
+            update(AgentRunState).where(AgentRunState.run_id == "smoke-run")
+            .values(status="running_v2", worker_task_id="smoke-worker")
+        )
+        await db.commit()
+    logs = []
+
+    async def output(tail):
+        logs.append(tail)
+
+    token = execution_scope.set(replace(execution_scope.get(), on_log=output))
+    try:
+        response = await platform.execute(
+            {"execution_session": "agent_run", "command": {
+                "command": "cat state; sleep 1; echo resumed", "timeout_seconds": 6,
+            }},
+            timeout_seconds=16, max_output_bytes=16384,
+        )
+    finally:
+        execution_scope.reset(token)
+    assert "preserved" in response["stdout"] and logs and "preserved" in logs[0], (response, logs)
+    after = (await platform.store.for_run("smoke-workspace", "smoke-run"))[0]
+    assert not after.pause_requested and after.sandbox_id == before.sandbox_id
+    assert after.expires_at == before.expires_at
+    print("OPENSANDBOX_PAUSE_AND_LOGS_OK")
+
+
 async def assert_live_shell(platform):
+    local = await platform.execute(
+        {
+            "execution_session": "agent_run",
+            "command": {
+                "command": """
+set -eu
+test "$(ulimit -Sn)" = 128
+test "$(ulimit -Hn)" = 128
+exec 127>/dev/null
+exec 127>&-
+nexaflow-process start job bash -c 'echo done'
+nexaflow-process wait job > job.log
+grep -qx done job.log
+mkdir site
+echo '<p>ok</p>' > site/index.html
+nexaflow-snapshot save first site
+nexaflow-snapshot restore first restored
+nexaflow-preview --port 8000 --html page.html --check 'curl -fsS "$PREVIEW_URL"' -- \
+    python -m http.server 8000 --bind 127.0.0.1 -d restored
+cmp page.html site/index.html
+python -c 'from PIL import Image; Image.new("RGB", (32, 20), "green").save("chart.png")'
+ln -s chart.png link.png
+""",
+                "timeout_seconds": 10,
+            },
+        },
+        timeout_seconds=20,
+        max_output_bytes=16384,
+    )
+    assert local["exit_code"] == 0 and "<p>ok</p>" in local["stdout"], local
+    for name in ("chart.png", "link.png", "page.html"):
+        preview = await platform.execute(
+            {"execution_session": "agent_run", "view_image": f"/workspace/{name}"},
+            timeout_seconds=15,
+            max_output_bytes=128 * 1024,
+        )
+        if name == "chart.png":
+            assert preview["ok"], preview
+            assert base64.b64decode(preview["artifact"]["content_base64"]).startswith(b"\xff\xd8\xff")
+        else:
+            assert not preview["ok"]
     request = {
         "execution_session": "agent_run",
         "command": {
@@ -158,6 +245,7 @@ async def assert_live_shell(platform):
         and truncated["stdout"].startswith("BEGIN")
         and truncated["stdout"].endswith("END")
     ), truncated
+    await assert_pause_recovery(platform)
 
     # A dead worker's UID processes must stop before a successor uses the guest.
     record = (await platform.store.for_run("smoke-workspace", "smoke-run"))[0]
@@ -191,7 +279,7 @@ async def assert_live_shell(platform):
     # Lose the guest between commands, then rebuild while importing a saved
     # artifact. Temporary files disappear; a durable environment event remains
     # even though the subsequent bash response has workspace_reset=False.
-    assert await platform._destroy_sandbox(platform._sessions[record.id].sandbox)
+    assert await lifecycle.destroy_sandbox(platform, platform._sessions[record.id].sandbox)
     restored = await platform.execute(
         {"execution_session": "agent_run", "restore_files": {"result.txt": encoded("artifact")}},
         timeout_seconds=15, max_output_bytes=4096,
@@ -227,7 +315,7 @@ async def assert_live_pool_and_capacity(runtime, redis_url):
         guest = await platform._create_sandbox(
             None, [], 10, persistent=False, profile="standard"
         )
-        await platform._destroy_sandbox(guest)
+        await lifecycle.destroy_sandbox(platform, guest)
         guest = None
         sdk_pool = pool._pools[
             (asyncio.get_running_loop(), pool.pool_name(platform.settings, "standard"))
@@ -295,7 +383,7 @@ async def assert_live_pool_and_capacity(runtime, redis_url):
         for token, scope in slots:
             await capacity.release(token, scope)
         if guest is not None:
-            await platform._destroy_sandbox(guest)
+            await lifecycle.destroy_sandbox(platform, guest)
         for key, sdk_pool in list(pool._pools.items()):
             if key[0] is asyncio.get_running_loop():
                 await sdk_pool.shutdown()
@@ -462,6 +550,25 @@ async def assert_live_export_reads(platform):
         create.assert_not_awaited()
     assert await platform.store.for_run("smoke-workspace", "smoke-run") == []
     print("OPENSANDBOX_EXPORT_READ_OK")
+
+
+async def assert_live_uncached_cleanup(platform):
+    for already_gone in (False, True):
+        await platform.execute(
+            {"execution_session": "agent_run", "code": "print('cleanup')"},
+            timeout_seconds=10, max_output_bytes=10000,
+        )
+        record = (await platform.store.for_run("smoke-workspace", "smoke-run"))[0]
+        guest = platform._sessions.pop(record.id).sandbox
+        if already_gone:
+            await guest.destroy()
+        else:
+            await guest.close()
+        with patch.object(Sandbox, "connect", AsyncMock()) as connect:
+            await platform.close_session("smoke-workspace", "smoke-run")
+            connect.assert_not_awaited()
+        assert not await platform.store.for_run("smoke-workspace", "smoke-run")
+    print("OPENSANDBOX_UNCACHED_CLEANUP_OK")
 
 
 async def assert_live_execution_deadline(platform):
@@ -643,6 +750,7 @@ async def run_checks(runtime) -> None:
         await assert_live_worker_crash(platform)
         await assert_live_workspace_quota(platform)
         await assert_live_export_reads(platform)
+        await assert_live_uncached_cleanup(platform)
         await assert_live_execution_deadline(platform)
         await platform.close_session("smoke-workspace", "smoke-run")
         probe = await platform.execute(
@@ -670,6 +778,49 @@ async def run_checks(runtime) -> None:
         execution_scope.reset(scope)
 
 
+async def assert_live_network_policy(runtime):
+    """Exercise temporary egress and revocation without contacting any service."""
+    host = "docs.example.org"
+    runtime = replace(
+        runtime, opensandbox_command_network="allowlist", opensandbox_command_domains=(host,)
+    )
+    async with isolated_run_store(runtime):
+        platform = OpenSandboxExecution(runtime)
+        token = execution_scope.set(
+            ExecutionScope("smoke-workspace", "network", "smoke-run", "smoke-worker")
+        )
+        request = {
+            "execution_session": "agent_run",
+            "command": {"command": "printf approved", "timeout_seconds": 5},
+            "network_domains": [host],
+            "approved_network_command": True,
+            "automatic_network_approval": True,
+        }
+        try:
+            for revision, action in enumerate(("allow", "ask", "deny"), 1):
+                async with sessions.get_session_factory()() as db:
+                    policy = SandboxNetworkSettings(
+                        revision=revision, rules={host: action}, updated_by_user_id="smoke-admin"
+                    )
+                    assert await network.save(db, policy)
+                    await db.commit()
+                if action == "deny":
+                    request.pop("automatic_network_approval")
+                try:
+                    result = await platform.execute(request, timeout_seconds=10, max_output_bytes=4096)
+                except ExecutionNotStarted as exc:
+                    assert action != "allow"
+                    assert ("approval" if action == "ask" else "denied") in str(exc)
+                else:
+                    assert action == "allow" and result["stdout"] == "approved"
+                record, = await platform.store.for_run("smoke-workspace", "smoke-run")
+                await platform._require_enforcement(platform._sessions[record.id].sandbox, [])
+        finally:
+            await platform.close_session("smoke-workspace", "smoke-run")
+            execution_scope.reset(token)
+    print("OPENSANDBOX_NETWORK_POLICY_OK")
+
+
 async def run(url: str, image: str, redis_url: str | None = None) -> None:
     runtime = replace(
         settings(),
@@ -677,6 +828,7 @@ async def run(url: str, image: str, redis_url: str | None = None) -> None:
         opensandbox_image=image,
         opensandbox_api_key=os.environ["OPENSANDBOX_API_KEY"],
     )
+    await assert_live_network_policy(runtime)
     async with isolated_run_store(runtime):
         await run_checks(runtime)
         if redis_url:

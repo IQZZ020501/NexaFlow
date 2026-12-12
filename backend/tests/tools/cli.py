@@ -1,0 +1,316 @@
+"""Isolated integration guests and private login delivery without network calls."""
+
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+from app.adapters.execution.transport import run_request
+from app.adapters.integrations import cli
+from app.ports.execution import (
+    ExecutionBusy,
+    ExecutionError,
+    ExecutionNotStarted,
+    ExecutionOutcomeUnknown,
+    ExecutionScope,
+    execution_scope,
+)
+from app.ports.integrations import CLI_VERSIONS, IntegrationProviderError
+from app.ports.tools import ToolAdapterBusy
+
+
+class CliAdapterTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.settings = SimpleNamespace(execution_enabled=True)
+        self.parent_scope = ExecutionScope(
+            "workspace", "invocation", "run", "worker", on_log=AsyncMock()
+        )
+        self.addCleanup(execution_scope.reset, execution_scope.set(self.parent_scope))
+        self.calls = []
+        self.check_connection = AsyncMock()
+        self.deliveries = []
+        self.reply = {"ok": True, "payload": {"result": 1}, "profile": "updated"}
+
+        async def execute(request, *, timeout_seconds, max_output_bytes):
+            self.assertEqual(set(request), {"integration_cli", "limits"})
+            self.assertEqual(
+                request["limits"], {"timeout_ms": int(timeout_seconds * 1000)}
+            )
+            self.assertEqual(max_output_bytes, 3 * 1024 * 1024)
+            self.calls.append(
+                (execution_scope.get(), request["integration_cli"], timeout_seconds)
+            )
+            job = request["integration_cli"]
+            self.assertNotIn("credentials", job)
+            if job["action"] == "invoke":
+                deliver = execution_scope.get().deliver_cli_credentials
+                with self.assertRaises(ExecutionNotStarted):
+                    await deliver(job)
+                staged = {**job, "digest": "a" * 64}
+                with self.assertRaises(ExecutionNotStarted):
+                    await deliver({**staged, "argv": ["other"]})
+                self.deliveries.append(await deliver(staged))
+                with self.assertRaises(ExecutionNotStarted):
+                    await deliver(staged)
+            if isinstance(self.reply, Exception):
+                raise self.reply
+            return self.reply
+
+        platform = SimpleNamespace(execute=execute)
+        self.enterContext(
+            patch.object(cli, "build_execution_platform", return_value=platform)
+        )
+
+    async def invoke(
+        self,
+        provider="dida",
+        operation="list_projects",
+        arguments=None,
+        *,
+        write=False,
+        timeout: float = 15,
+    ):
+        self.credentials = {
+            "brand": "lark",
+            "client_id": "client",
+            "access_token": "access",
+            "refresh_token": "private",
+            "client_secret": "private",
+            "profile": "original",
+        }
+        return await cli.invoke(
+            provider,
+            operation,
+            arguments or {},
+            self.credentials,
+            "request",
+            self.settings,
+            timeout,
+            write,
+            check_connection=self.check_connection,
+        )
+
+    async def test_install_and_invoke_use_distinct_scopes_and_egress(self):
+        for provider, operation, args, keys, install_domains, invoke_domains in (
+            (
+                "dida",
+                "list_projects",
+                {},
+                {"access_token"},
+                ["registry.npmjs.org"],
+                ["api.dida365.com"],
+            ),
+            (
+                "tencent_meeting",
+                "list_meetings",
+                {},
+                {"profile"},
+                ["registry.npmjs.org"],
+                ["work.medialab.qq.com", "api.meeting.qq.com"],
+            ),
+            (
+                "feishu",
+                "read_api",
+                {
+                    "operation": "calendar.events.get",
+                    "params": {"calendar_id": "calendar", "event_id": "event"},
+                },
+                {"brand", "client_id", "access_token"},
+                ["github.com", "release-assets.githubusercontent.com"],
+                ["open.larksuite.com"],
+            ),
+        ):
+            with self.subTest(provider=provider):
+                await cli.install(provider, "workspace", self.settings)
+                result = await self.invoke(provider, operation, args, timeout=120)
+                self.assertEqual(result, {"result": 1})
+                (install, package, _), (invoke, job, timeout) = self.calls[-2:]
+                self.assertEqual(
+                    package,
+                    {
+                        "provider": provider,
+                        "action": "install",
+                        "version": CLI_VERSIONS[provider],
+                    },
+                )
+                self.assertEqual(cli.network_domains(package), install_domains)
+                self.assertEqual(cli.network_domains(job), invoke_domains)
+                self.assertEqual(job["action"], "invoke")
+                self.assertEqual(set(self.deliveries[-1]), keys)
+                self.assertNotIn("access_token", repr(invoke))
+                self.assertNotIn("access_token", repr(job))
+                self.assertNotIn("private", str(job))
+                self.assertNotIn("access", job["argv"])
+                self.assertEqual(timeout, 90)
+                self.assertNotEqual(install.invocation_id, invoke.invocation_id)
+                self.assertIsNot(install.attempt, self.parent_scope.attempt)
+                self.assertIs(invoke.attempt, self.parent_scope.attempt)
+                self.assertEqual(invoke.invocation_id, self.parent_scope.invocation_id)
+                for scope in (install, invoke):
+                    self.assertEqual(scope.workspace_id, self.parent_scope.workspace_id)
+                    self.assertIsNone(scope.run_id)
+                    self.assertIsNone(scope.worker_task_id)
+                    self.assertIsNone(scope.on_log)
+                self.assertIs(execution_scope.get(), self.parent_scope)
+                if provider == "tencent_meeting":
+                    self.assertEqual(self.credentials["profile"], "updated")
+                if provider == "feishu":
+                    job["brand"] = "feishu"
+                    self.assertEqual(cli.network_domains(job), ["open.feishu.cn"])
+
+    async def test_revoked_connection_stops_credential_delivery(self):
+        self.check_connection.side_effect = IntegrationProviderError("Revoked")
+        with self.assertRaisesRegex(IntegrationProviderError, "Revoked"):
+            await self.invoke()
+        self.assertFalse(self.deliveries)
+        self.assertIs(execution_scope.get(), self.parent_scope)
+
+    async def test_local_discovery_and_rejected_requests_do_not_launch_guests(self):
+        self.assertIn("operations", await self.invoke("feishu", "list_operations"))
+        with self.assertRaisesRegex(IntegrationProviderError, "timed out"):
+            await self.invoke(timeout=0.5)
+        with self.assertRaises(IntegrationProviderError):
+            await self.invoke("unknown")
+        self.addCleanup(execution_scope.reset, execution_scope.set(None))
+        with self.assertRaises(IntegrationProviderError):
+            await self.invoke()
+        self.settings.execution_enabled = False
+        with self.assertRaisesRegex(IntegrationProviderError, "OpenSandbox"):
+            await cli.install("dida", "workspace", self.settings)
+        for provider, action, version in (
+            ("dida", "login", CLI_VERSIONS["dida"]),
+            ("dida", "install", "latest"),
+            ("unknown", "invoke", "1"),
+        ):
+            with self.assertRaises(ExecutionNotStarted):
+                cli.network_domains(
+                    {"provider": provider, "action": action, "version": version}
+                )
+        self.assertFalse(self.calls)
+
+    async def test_dida_acknowledgements_and_batch_results_are_distinct(self):
+        await self.invoke(
+            operation="complete_task",
+            arguments={"project_id": "p", "task_id": "a"},
+            write=True,
+        )
+        await self.invoke(
+            operation="complete_tasks", arguments={"task_ids": ["a", "b"]}, write=True
+        )
+        self.assertEqual(
+            [job["output"] for _, job, _ in self.calls], ["empty", "batch"]
+        )
+
+    async def test_failed_installation_or_missing_profile_never_indicate_success(self):
+        for error, message in (
+            (ExecutionNotStarted("private"), "Could not start"),
+            ({"ok": False}, "installation failed"),
+            ({"ok": False, "install_error": ["private"]}, "installation failed"),
+            ({"ok": False, "install_error": "private"}, "installation failed"),
+            ({"ok": False, "install_error": "download"}, "Could not download"),
+            ({"ok": False, "install_error": "verification"}, "verification failed"),
+            ({"ok": False, "install_error": "cache"}, "shared storage"),
+        ):
+            self.reply = error
+            with self.assertRaisesRegex(IntegrationProviderError, message) as caught:
+                await cli.install("dida", "workspace", self.settings)
+            self.assertNotIn("private", str(caught.exception))
+        self.reply = {"ok": True}
+        with self.assertRaisesRegex(IntegrationProviderError, "authorization failed"):
+            await cli.login("workspace", self.settings, Mock())
+
+    async def test_capacity_and_write_uncertainty_preserve_the_parent_attempt(self):
+        self.reply = ExecutionBusy("no slot")
+        with self.assertRaises(ToolAdapterBusy):
+            await self.invoke()
+        with self.assertRaisesRegex(IntegrationProviderError, "busy"):
+            await cli.install("dida", "workspace", self.settings)
+        for error, write, uncertain in (
+            (ExecutionNotStarted("preparation failed"), True, False),
+            (ExecutionOutcomeUnknown("lost"), True, True),
+            (ExecutionOutcomeUnknown("lost"), False, False),
+            ({"ok": False, "started": False}, True, False),
+            ({"ok": False, "started": True, "unauthorized": True}, True, True),
+        ):
+            with self.subTest(error=error, write=write):
+                self.reply = error
+                with self.assertRaises(IntegrationProviderError) as caught:
+                    if write:
+                        await self.invoke(
+                            operation="create_project",
+                            arguments={"name": "project"},
+                            write=True,
+                        )
+                    else:
+                        await self.invoke()
+                self.assertEqual(caught.exception.uncertain, uncertain)
+                self.assertEqual(
+                    caught.exception.unauthorized,
+                    isinstance(error, dict) and bool(error.get("unauthorized")),
+                )
+                self.assertIs(execution_scope.get(), self.parent_scope)
+
+    async def test_login_is_private_and_restricted_to_the_identity_endpoint(self):
+        callback = Mock()
+        self.reply = {"ok": True, "profile": "profile"}
+        self.assertEqual(
+            await cli.login("workspace", self.settings, callback), "profile"
+        )
+        [(scope, job, timeout)] = self.calls
+        self.assertIs(scope.on_cli_login, callback)
+        self.assertIsNone(scope.on_log)
+        self.assertIsNone(scope.run_id)
+        self.assertEqual(timeout, 325)
+        self.assertEqual(cli.network_domains(job), ["work.medialab.qq.com"])
+        self.assertIs(execution_scope.get(), self.parent_scope)
+
+    async def test_only_login_receives_a_complete_bounded_sdk_message(self):
+        callback, log = Mock(), AsyncMock()
+        scope = ExecutionScope("workspace", "login", on_cli_login=callback, on_log=log)
+        self.addCleanup(execution_scope.reset, execution_scope.set(scope))
+        url = "https://meeting.tencent.com/marketplace/tencentmeeting-cli-auth.html?code=test"
+
+        async def run(command, *, opts, handlers):
+            self.assertTrue(handlers.skip_accumulation)
+            self.assertEqual((opts.uid, opts.gid), (65532, 65532))
+            for chunk in fragments:
+                await handlers.on_stdout(SimpleNamespace(text=chunk))
+            return SimpleNamespace(error=None, exit_code=0)
+
+        async def read(path):
+            yield b'{"ok":true}'
+
+        sandbox = SimpleNamespace(
+            commands=SimpleNamespace(run=run),
+            files=SimpleNamespace(
+                write_files=AsyncMock(),
+                read_bytes_stream=AsyncMock(side_effect=read),
+            ),
+        )
+
+        async def dispatch(action):
+            return await run_request(
+                None,
+                sandbox,
+                {"integration_cli": {"action": action, "provider": "tencent_meeting"}},
+                5,
+                1024,
+                progress=SimpleNamespace(),
+            )
+
+        fragments = ["CLI_LO", "GIN " + url[:30], url[30:] + " CLI_E", "ND\n"]
+        for action in ("invoke", "install"):
+            await dispatch(action)
+        callback.assert_not_called()
+        await dispatch("login")
+        callback.assert_called_once_with(url)
+        self.assertFalse(scope.attempt.unconfirmed)
+        fragments = ["CLI_LOGIN incomplete", "x" * 8192]
+        with self.assertRaises(ExecutionError):
+            await dispatch("login")
+        self.assertTrue(scope.attempt.unconfirmed)
+        callback.assert_called_once_with(url)
+        log.assert_not_awaited()
+
+
+if __name__ == "__main__":
+    unittest.main()

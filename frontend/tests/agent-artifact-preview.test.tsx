@@ -14,6 +14,7 @@ import { AgentAnswer } from "@/components/agents/agent-source-references"
 import { useLanguage } from "@/contexts/language-provider"
 import {
   previewArtifactsForEvents,
+  separateArtifactDownloads,
   htmlPreviewDocument,
   MAX_PREVIEW_BYTES,
   PREVIEW_MIME_TYPES,
@@ -34,6 +35,7 @@ import {
 } from "@/components/agents/artifacts/preview-protocol"
 import { openSpreadsheet } from "@/components/agents/artifacts/preview-runtime/spreadsheet"
 import ExcelJS from "exceljs"
+import JSZip from "jszip"
 
 function PreviewWorkspace({
   children,
@@ -69,6 +71,40 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   globalThis.fetch = originalFetch
+})
+
+test("uses the matching decorative icon for each generated file in a bundle", () => {
+  const files = [
+    ["report.PDF", "pdf.png"],
+    ["plan.docx", "docx.png"],
+    ["sales.xlsx", "excel.png"],
+    ["slides.pptx", "pptx.png"],
+    ["dashboard.html", "html.svg"],
+    ["index.HTM", "html.svg"],
+  ] as const
+  renderPage(
+    <AgentArtifactPreviews
+      events={[
+        {
+          tool_name: "bash",
+          status: "succeeded",
+          output: {
+            artifacts: files.map(([filename], index) => ({
+              filename,
+              download_url: `/api/v1/artifacts/file-${index}`,
+            })),
+          },
+        },
+      ]}
+    />
+  )
+  for (const [filename, icon] of files) {
+    const button = screen.getByRole("button", { name: `预览文件：${filename}` })
+    const image = button.querySelector("img")
+    expect(image?.getAttribute("src")).toBe(`/skill-icons/${icon}`)
+    expect(image?.getAttribute("alt")).toBe("")
+    expect(image?.getAttribute("aria-hidden")).toBe("true")
+  }
 })
 
 test.each([
@@ -210,7 +246,8 @@ test("renders worksheet values as text, uses cached formulas, switches sheets an
     "<script>window.injected=1</script>",
     { formula: "1+2", result: 3 },
   ])
-  first.getCell("A501").value = "Beyond preview"
+  first.getCell("A501").value = "Employee 500"
+  first.getCell("A502").value = "Beyond preview"
   workbook.addWorksheet("Detail").addRow(["Second sheet"])
   workbook.addWorksheet("Private", { state: "hidden" }).addRow(["Hidden"])
   const container = document.createElement("div")
@@ -226,13 +263,160 @@ test("renders worksheet values as text, uses cached formulas, switches sheets an
   expect(
     container.querySelector("tbody tr td:nth-of-type(2)")?.textContent
   ).toBe("3")
-  expect(container.querySelectorAll("tbody tr")).toHaveLength(500)
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(501)
+  expect(container.textContent).toContain("Employee 500")
+  expect(container.textContent).not.toContain("Beyond preview")
   expect(viewer.metadata.truncated).toBe(true)
   viewer.render({ page: 1, sheet: 1, zoom: 1.25 })
   expect(container.textContent).toContain("Second sheet")
   expect(viewer.metadata.truncated).toBe(false)
   viewer.destroy()
   expect(container.childElementCount).toBe(0)
+})
+
+test("keeps wide worksheet columns, merged cells and numeric values readable", async () => {
+  const workbook = new ExcelJS.Workbook()
+  const sheet = workbook.addWorksheet("Employees")
+  sheet.getColumn(1).width = 28
+  sheet.mergeCells("A1:P2")
+  sheet.getCell("A1").value = "Annual report"
+  sheet.getCell("A3").value = "EMP0001"
+  sheet.getCell("B3").value = new Date("2024-01-01")
+  sheet.getCell("C3").value = { formula: "1/8", result: 0.125 }
+  sheet.getCell("C3").numFmt = "0.0%"
+  sheet.getCell("P3").value = 691701.1
+  sheet.getCell("P3").numFmt = "#,##0.00"
+  const container = document.createElement("div")
+  const viewer = await openSpreadsheet(
+    container,
+    new Uint8Array(await workbook.xlsx.writeBuffer()).buffer,
+    "Empty"
+  )
+  viewer.render({ page: 1, sheet: 0, zoom: 1 })
+  const table = container.querySelector("table")!
+  expect(parseInt(table.style.minWidth)).toBeGreaterThan(1200)
+  expect(table.querySelector("td")!.colSpan).toBe(16)
+  expect(table.querySelector("td")!.rowSpan).toBe(2)
+  expect(table.querySelectorAll("tbody td")).toHaveLength(17)
+  expect(table.textContent).toContain("2024-01-01")
+  expect(table.textContent).toContain("12.5%")
+  expect(table.textContent).toContain("691,701.10")
+  expect(
+    table
+      .querySelector("tbody tr:last-child td:last-child")!
+      .getAttribute("style")
+  ).toContain("nowrap")
+  viewer.destroy()
+})
+
+test("shows single-series pies using only local worksheet values", async () => {
+  const archive = await JSZip.loadAsync(
+    await Bun.file(
+      new URL("./fixtures/openpyxl-chart.xlsx", import.meta.url)
+    ).arrayBuffer()
+  )
+  const path = "xl/charts/chart1.xml"
+  const worksheet = "xl/worksheets/sheet1.xml"
+  archive.file(
+    worksheet,
+    (await archive.file(worksheet)!.async("string")).replace(
+      "<f>SUM(B2:B2)</f><v></v>",
+      "<f>10-B2</f><v>3</v>"
+    )
+  )
+  const chart = (await archive.file(path)!.async("string"))
+    .replaceAll("barChart", "pieChart")
+    .replace("$B$2", "$B$2:$B$3")
+    .replace(
+      "<val>",
+      "<cat><strRef><f>'Summary'!$A$2:$A$3</f></strRef></cat><val>"
+    )
+  for (const external of [false, true]) {
+    archive.file(path, external ? chart.replaceAll("Summary", "Other") : chart)
+    const container = document.createElement("div")
+    const viewer = await openSpreadsheet(
+      container,
+      await archive.generateAsync({ type: "arraybuffer" }),
+      "Empty"
+    )
+    viewer.render({ page: 1, sheet: 0, zoom: 1 })
+    expect(container.querySelectorAll("figure li")).toHaveLength(
+      external ? 0 : 2
+    )
+    if (!external) {
+      expect(container.querySelector("figure li")!.textContent).toContain(
+        "00123"
+      )
+      expect(container.querySelector("figure li")!.textContent).toContain("70%")
+      expect(container.querySelector("figure meter")).toBeNull()
+    }
+    viewer.destroy()
+  }
+})
+
+test("renders bounded numeric conditional formats and ignores unsupported expressions", async () => {
+  const workbook = new ExcelJS.Workbook()
+  const sheet = workbook.addWorksheet("Metrics")
+  sheet.addRows([
+    [1, 10, 5],
+    [2, 20, 20],
+  ])
+  sheet.addConditionalFormatting({
+    ref: "B1:B2",
+    rules: [
+      {
+        type: "colorScale",
+        priority: 1,
+        cfvo: [{ type: "min" }, { type: "max" }],
+        color: [{ argb: "FFFF0000" }, { argb: "FF0000FF" }],
+      },
+    ],
+  })
+  sheet.addConditionalFormatting({
+    ref: "C1:C2",
+    rules: [
+      {
+        type: "dataBar",
+        priority: 2,
+        cfvo: [{ type: "num", value: 0 }, { type: "max" }],
+        color: { argb: "FF224488" },
+      } as ExcelJS.DataBarRuleType,
+    ],
+  })
+  sheet.addConditionalFormatting({
+    ref: "A1:A2",
+    rules: [
+      {
+        type: "expression",
+        priority: 3,
+        formulae: ["$B1>=20"],
+        style: { font: { bold: true } },
+      },
+      {
+        type: "expression",
+        priority: 4,
+        formulae: ["OTHER!A1>0"],
+        style: { font: { italic: true } },
+      },
+    ],
+  })
+  const container = document.createElement("div")
+  const viewer = await openSpreadsheet(
+    container,
+    new Uint8Array(await workbook.xlsx.writeBuffer()).buffer,
+    "Empty"
+  )
+  viewer.render({ page: 1, sheet: 0, zoom: 1 })
+  const cells = container.querySelectorAll("td")
+  expect(cells[1].style.backgroundColor).not.toBe("")
+  expect(cells[1].style.backgroundColor).not.toBe(
+    cells[4].style.backgroundColor
+  )
+  expect(cells[2].getAttribute("style")).toContain("linear-gradient")
+  expect(cells[0].style.fontWeight).toBe("400")
+  expect(cells[3].style.fontWeight).toBe("700")
+  expect(cells[3].style.fontStyle).toBe("normal")
+  viewer.destroy()
 })
 
 test("previews openpyxl workbooks containing charts without modifying the source bytes", async () => {
@@ -247,6 +431,9 @@ test("previews openpyxl workbooks containing charts without modifying the source
   const viewer = await openSpreadsheet(container, bytes, "Empty")
   viewer.render({ page: 1, sheet: 0, zoom: 1 })
   expect(viewer.metadata.sheets).toEqual(["Summary"])
+  expect(container.querySelector("figure meter")?.getAttribute("value")).toBe(
+    "7"
+  )
   expect(container.querySelectorAll("tbody tr")).toHaveLength(3)
   expect(container.querySelector("tbody tr:nth-child(2) td")?.textContent).toBe(
     "00123"
@@ -276,6 +463,9 @@ test("previews cell values in workbooks with images and comments", async () => {
   const viewer = await openSpreadsheet(container, bytes, "Empty")
   viewer.render({ page: 1, sheet: 0, zoom: 1 })
   expect(container.querySelector("tbody tr td")?.textContent).toBe("00123")
+  expect(container.querySelector("img")?.getAttribute("src")).toStartWith(
+    "data:image/png;base64,"
+  )
   expect(
     container.querySelector("tbody tr td:nth-of-type(2)")?.textContent
   ).toBe("3")
@@ -514,6 +704,76 @@ test("rejects mislabeled and oversized files before executing a preview", async 
     expect(document.querySelector("iframe")).toBeNull()
     cleanup()
   }
+})
+
+test("removes delivery headings only when cards replace the entire section", () => {
+  const link = "[page.html](/api/v1/artifacts/signed-token)"
+  for (const title of ["交付文件", "交付檔案", "Deliverables", "生成的文件"]) {
+    const content = `Done\n\n## ${title}\n\n- ${link}`
+    expect(separateArtifactDownloads(content, [event]).body).toBe("Done")
+    expect(
+      separateArtifactDownloads(content + "\nNotes", [event]).body
+    ).toContain(title)
+  }
+  expect(
+    previewArtifactsForEvents([
+      {
+        tool_name: "bash",
+        status: "failed",
+        output: { exit_code: 1, artifacts: [file] },
+      },
+    ])
+  ).toHaveLength(1)
+})
+
+test("preserves mixed download sections and fenced examples", () => {
+  const code =
+    "~~~md\n## 下载\n[page.html](/api/v1/artifacts/signed-token)\n~~~"
+  const other = "[archive.zip](/api/v1/artifacts/zip)"
+  const { body } = separateArtifactDownloads(
+    "## 下载\n\n[page.html](/api/v1/artifacts/signed-token)\n" +
+      other +
+      "\n\n" +
+      code,
+    [event]
+  )
+  expect(body).toBe("## 下载\n\n" + other + "\n\n" + code)
+})
+
+test("shows file descriptions on cards without duplicate links or an empty download section", () => {
+  function Answer() {
+    const { t } = useLanguage()
+    return (
+      <AgentAnswer
+        t={t}
+        events={[event]}
+        content={[
+          "## 下载",
+          "",
+          "- [page.html](/api/v1/artifacts/signed-token) — 12 KB",
+          "",
+          "## 重新读取后的校验结果",
+          "Saved 500 records.",
+          "",
+          "## 说明",
+          "See [page.html](/api/v1/artifacts/signed-token) and [archive.zip](/api/v1/artifacts/zip).",
+        ].join("\n")}
+      />
+    )
+  }
+  renderPage(<Answer />)
+  expect(screen.queryByRole("heading", { name: "下载" })).toBeNull()
+  const details = screen.getByText("重新读取后的校验结果").closest("details")!
+  expect(details.open).toBe(false)
+  expect(details.textContent).toContain("Saved 500 records.")
+  expect(screen.getByRole("heading", { name: "说明" })).toBeTruthy()
+  expect(
+    screen.getByRole("button", { name: "预览文件：page.html" }).textContent
+  ).toContain("12 KB")
+  expect(screen.getByRole("link", { name: "archive.zip" })).toBeTruthy()
+  expect(
+    document.querySelectorAll('a[href="/api/v1/artifacts/signed-token"]')
+  ).toHaveLength(1)
 })
 
 test("keeps the loaded frame stable while answer text streams and does not execute code fences", async () => {

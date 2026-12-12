@@ -7,6 +7,7 @@ from app.domain.execution.models import ExecutionPlacement as Row
 from app.domain.execution.models import ExecutionSession as SessionRow
 from app.entities.execution import ExecutionPlacement, ExecutionSession
 from app.infra.db.mapping import to_entity, to_orm
+from app.infra.db.repositories.execution.idle import paused
 
 
 async def get(db, placement_id):
@@ -51,6 +52,10 @@ async def release(db, placement_id):
     await db.execute(update(Row).where(Row.id == placement_id).values(released=True))
 
 
+async def reactivate(db, placement_id):
+    await db.execute(update(Row).where(Row.id == placement_id).values(released=False))
+
+
 async def releasable(db, now, host_id=None):
     rows = (
         await db.scalars(
@@ -65,6 +70,7 @@ async def releasable(db, now, host_id=None):
                         Row.run_id.is_not(None)
                         & or_(
                             AgentRunState.run_id.is_(None),
+                            paused(),
                             AgentRunState.execution_deadline_at <= now,
                             ~AgentRunState.status.in_(AGENT_RUN_ACTIVE_STATUSES),
                         )
@@ -79,6 +85,7 @@ async def releasable(db, now, host_id=None):
                 .exists(),
             )
             .limit(200)
+            .with_for_update(of=Row, skip_locked=True)
         )
     ).all()
     return [to_entity(ExecutionPlacement, row) for row in rows]

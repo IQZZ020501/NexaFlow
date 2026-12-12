@@ -32,6 +32,20 @@ if exists then
   return member == 'run' and 1 or count
 end
 local workspace = ARGV[13]
+local costs = cjson.decode(ARGV[17])
+local cpu_limit, memory_limit = tonumber(ARGV[16]), tonumber(ARGV[15])
+local cpu, memory = 0, 0
+if cpu_limit > 0 or memory_limit > 0 then
+  for _, token in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do
+    local saved = redis.call('HGET', KEYS[7], token)
+    local cost = saved and cjson.decode(saved) or {2,2048}
+    cpu, memory = cpu + cost[1], memory + cost[2]
+  end
+end
+local function fits_budget(cost)
+  return (memory_limit == 0 or memory + cost[2] <= memory_limit)
+     and (cpu_limit == 0 or cpu + cost[1] <= cpu_limit)
+end
 local queue = redis.call('HGETALL', KEYS[5])
 local queued, workspace_count = false, 0
 local entries = {}
@@ -41,13 +55,20 @@ for i=1,#queue,2 do
     redis.call('HDEL', KEYS[5], queue[i])
   else
     entries[#entries+1] = {id=queue[i], data=item}
-    if queue[i] == id then queued = true end
+    if queue[i] == id then
+      queued = true
+      -- Upgrade waiters left by an earlier worker without losing their age.
+      if not item.cost then
+        item.cost = costs[1]
+        redis.call('HSET', KEYS[5], id, cjson.encode(item))
+      end
+    end
     if item.workspace == workspace then workspace_count = workspace_count + 1 end
   end
 end
 if not queued then
   if #entries >= 1000 or workspace_count >= 100 then return -6 end
-  local item = {workspace=workspace, consumer=ARGV[14], count=count, arrived=now, expires=math.min(expiry,now+300000)}
+  local item = {workspace=workspace, consumer=ARGV[14], count=count, cost=costs[1], arrived=now, expires=math.min(expiry,now+300000)}
   redis.call('HSET', KEYS[5], id, cjson.encode(item))
   entries[#entries+1] = {id=id, data=item}
 end
@@ -62,29 +83,24 @@ for _, item in ipairs(entries) do
     redis.call('ZREMRANGEBYSCORE', ckey, '-inf', now)
     fits = fits and redis.call('ZCARD', ckey) + item.data.count <= tonumber(ARGV[9])
   end
-  if fits then
-  local grant = tonumber(redis.call('HGET', KEYS[6], item.data.workspace) or '0')
-  if not selected or grant < selected_grant or
-     (grant == selected_grant and (item.data.arrived < selected.data.arrived or
-      (item.data.arrived == selected.data.arrived and item.id < selected.id))) then
-    selected, selected_grant = item, grant
-  end
+  if fits and fits_budget(item.data.cost or {2,2048}) then
+    local grant = tonumber(redis.call('HGET', KEYS[6], item.data.workspace) or '0')
+    -- Prefer the oldest eligible waiter after a minute, even under a
+    -- continuous stream of new workspaces with no previous grant.
+    if now - item.data.arrived >= 60000 then grant = -1 end
+    if not selected or grant < selected_grant or
+       (grant == selected_grant and (item.data.arrived < selected.data.arrived or
+        (item.data.arrived == selected.data.arrived and item.id < selected.id))) then
+      selected, selected_grant = item, grant
+    end
   end
 end
 if tonumber(ARGV[8]) > 0 and redis.call('ZCARD', KEYS[1]) + count > tonumber(ARGV[8]) then return -1 end
 if ARGV[11] == '1' and redis.call('ZCARD', KEYS[2]) + count > tonumber(ARGV[9]) then return -2 end
 if ARGV[12] == '1' and redis.call('ZCARD', KEYS[3]) + count > tonumber(ARGV[10]) then return -3 end
+if memory_limit > 0 and memory + costs[1][2] > memory_limit then return -7 end
+if cpu_limit > 0 and cpu + costs[1][1] > cpu_limit then return -8 end
 if not selected or selected.id ~= id then return -5 end
-local costs = cjson.decode(ARGV[17])
-local cpu, memory = 0, 0
-for _, token in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do
-  local saved = redis.call('HGET', KEYS[7], token)
-  local cost = saved and cjson.decode(saved) or {2,2048}
-  cpu, memory = cpu + cost[1], memory + cost[2]
-end
-for _, cost in ipairs(costs) do cpu, memory = cpu + cost[1], memory + cost[2] end
-if tonumber(ARGV[15]) > 0 and memory > tonumber(ARGV[15]) then return -7 end
-if tonumber(ARGV[16]) > 0 and cpu > tonumber(ARGV[16]) then return -8 end
 for i=1,count do
   local token = id .. ':' .. i
   redis.call('ZADD', KEYS[1], expiry, token)

@@ -890,13 +890,13 @@ describe("AgentDetailWorkspace preview", () => {
     const menuLabel = await screen.findByText("应如何批准工具调用？")
     expect(
       menuLabel.closest("[data-slot='dropdown-menu-content']")?.className
-    ).toContain("w-[min(21rem,calc(100vw-1rem))]")
+    ).toContain("w-[min(19rem,calc(100vw-1rem))]")
     for (const description of [
       "外部读取或副作用操作前询问",
       "模型判断 MCP 调用是否需要确认",
       "自动运行已授权工具，仍受安全限制",
     ]) {
-      expect(screen.getByText(description).className).toContain("truncate")
+      expect(screen.getByText(description).className).toContain("whitespace-normal")
     }
     fireEvent.click(
       screen.getByRole("menuitem", {
@@ -1051,7 +1051,7 @@ describe("AgentDetailWorkspace preview", () => {
     expect(timestamps[0]?.getAttribute("datetime")).toBe("2026-08-04T00:00:01Z")
   })
 
-  test("renders generated artifacts as filename download links", () => {
+  test("uses a single file card for generated document downloads", () => {
     const downloadUrl = "/api/v1/artifacts/signed-token"
     const run = makeRun({
       result: `📄 下载地址：\`${downloadUrl}\``,
@@ -1079,10 +1079,18 @@ describe("AgentDetailWorkspace preview", () => {
     renderPage(<Harness activeView="settings" runs={[run]} />)
 
     const link = screen.getByRole("link", {
-      name: "公司内部管理制度汇编.docx",
+      name: "下载原文",
     })
     expect(link.getAttribute("href")).toBe(downloadUrl)
-    expect(link.className).toContain("text-sky-600")
+    expect(
+      screen.getByRole("button", {
+        name: "预览文件：公司内部管理制度汇编.docx",
+      })
+    ).toBeTruthy()
+    expect(screen.queryByText("暂无内容")).toBeNull()
+    expect(document.querySelectorAll(`a[href="${downloadUrl}"]`)).toHaveLength(
+      1
+    )
     expect(link.hasAttribute("download")).toBe(true)
     expect(link.getAttribute("target")).toBeNull()
     expect(screen.queryByText(downloadUrl)).toBeNull()
@@ -1899,6 +1907,7 @@ describe("AgentDetailWorkspace preview", () => {
     const button = screen.getByText("运行命令").closest("button")!
     expect(button.getAttribute("aria-expanded")).toBe("false")
     expect(within(button).getByText("printf hello; exit 7")).toBeTruthy()
+    expect(within(button).getByText("命令失败，退出码 7")).toBeTruthy()
     fireEvent.click(button)
     const card = button.parentElement!
     expect(within(card).getByText("退出码: 7")).toBeTruthy()

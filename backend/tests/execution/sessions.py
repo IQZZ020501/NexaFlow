@@ -186,6 +186,58 @@ async def check():
             async with factory() as db:
                 restored = await runs.get_agent_run_by_id(db, run.id, include_events=True)
                 assert len([event for event in restored.events if event["type"] == "environment"]) == 1
+            # An idle sweep can never reclaim a held or resumed session.
+            async def pause(**values):
+                async with factory() as db:
+                    await db.execute(
+                        update(AgentRunState)
+                        .where(AgentRunState.run_id == run.id)
+                        .values(status="awaiting_approval_v2", worker_task_id=None,
+                                updated_at=utc_now() - timedelta(minutes=3))
+                    )
+                    await db.execute(
+                        update(Row).where(Row.id == replacement.id).values(**values)
+                    )
+                    await db.commit()
+
+            old = utc_now() - timedelta(minutes=3)
+            await pause(last_used_at=old)
+            assert not await store.idle_candidates("local")  # holder
+            await store.release(replacement)
+            await pause(last_used_at=utc_now())
+            assert not await store.idle_candidates("local")  # still warm
+            await pause(last_used_at=old, environments={"pinned": {}})
+            [(candidate, version)] = await store.idle_candidates("local")
+            assert not await store.reserve_pause(candidate, version + 1)
+            assert await store.reserve_pause(candidate, version)
+            await store.release(candidate)
+            assert not await store.idle_candidates("local")
+            await pause(last_used_at=old, environments={}, pause_requested=False)
+            assert not await store.idle_candidates("other")
+            async with factory() as db:
+                await db.execute(
+                    update(AgentRunState).where(AgentRunState.run_id == run.id)
+                    .values(status="queued_v2", wait_reason="model_capacity",
+                            queued_at=old, updated_at=utc_now())
+                )
+                await db.commit()
+            # Repeated attempts update updated_at but preserve the model wait.
+            assert len(await store.idle_candidates("local")) == 1
+            await pause(last_used_at=old)
+            [(candidate, version)] = await store.idle_candidates("local")
+            digest = await store.saved_digest(candidate)
+            assert digest and not await store.close_if_idle(candidate, version, "stale")
+            async with factory() as db:
+                await db.execute(
+                    update(AgentRunState).where(AgentRunState.run_id == run.id)
+                    .values(status="running_v2", worker_task_id="worker-2")
+                )
+                await db.commit()
+            assert not await store.close_if_idle(candidate, version, digest)
+            await pause(last_used_at=old)
+            [(candidate, version)] = await store.idle_candidates("local")
+            assert await store.close_if_idle(candidate, version, digest)
+            assert not await store.close_if_idle(candidate, version, digest)
             async with factory() as db:
                 try:
                     await repository.create(

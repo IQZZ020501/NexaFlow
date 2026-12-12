@@ -315,6 +315,65 @@ describe("tool display helpers", () => {
     )
   })
 
+  test("repairs flattened lists and tables without flattening normal source code", () => {
+    const flat =
+      "## 下载 - [a.xlsx](/api/v1/artifacts/x) ## 结构 | 工作表 | 列 | |---|---| | 员工 | 15 | ## 校验 - 通过 - 完成"
+    const result = withArtifactDownloadLinks(flat, [])
+    expect(result).toContain(
+      "## 结构\n\n| 工作表 | 列 |\n|---|---|\n| 员工 | 15 |"
+    )
+    expect(result).toContain("## 校验\n\n- 通过\n- 完成")
+    const normal =
+      "## A - B\n\n```md\n" + flat + "\n```\n\n# A title with spaces"
+    expect(withArtifactDownloadLinks(normal, [])).toBe(normal)
+  })
+
+  test("recovers a code opener after a heading and leaves its body intact", () => {
+    const answer =
+      "## 原始输出（主探测脚本） ``` === 进程信息 ===\n  a  b\n```\n\n## 结论 1. **打开**：100 2. **关闭**：100"
+    const result = withArtifactDownloadLinks(answer, [])
+    expect(result).toContain(
+      "## 原始输出（主探测脚本）\n\n```\n=== 进程信息 ===\n  a  b\n```"
+    )
+    expect(result).toContain("## 结论\n\n1. **打开**：100\n2. **关闭**：100")
+    expect(withArtifactDownloadLinks(result, [])).toBe(result)
+  })
+
+  test("never guesses a shared basename or overwrites a longer known URL", () => {
+    const files = ["north", "south"].map((folder, index) => ({
+      filename: "sales.pdf",
+      relative_path: folder + "/sales.pdf",
+      download_url: "/api/v1/artifacts/sales" + (index ? "-2" : ""),
+    }))
+    const value = withArtifactDownloadLinks(
+      "[sales.pdf](/api/v1/artifacts/old)\n[north/sales.pdf](/api/v1/artifacts/expired)\n[north/sales.pdf](/api/v1/artifacts/sales-2)",
+      [{ tool_name: "bash", status: "succeeded", output: { artifacts: files } }]
+    )
+    expect(value).toBe(
+      "[sales.pdf](/api/v1/artifacts/old)\n[north/sales.pdf](/api/v1/artifacts/sales)\n[south/sales.pdf](/api/v1/artifacts/sales-2)"
+    )
+  })
+
+  test("resolves stale links against distinct successful paths with multiple files", () => {
+    const id = "6c266a92-ef83-41f0-aea7-2fcfa44b5001"
+    const files = [
+      { filename: "a.xlsx", download_url: "/api/v1/artifacts/x" },
+      {
+        filename: "b.pdf",
+        download_url: "/api/v1/artifacts/ok",
+        artifact_id: id,
+      },
+    ]
+    const value = withArtifactDownloadLinks(
+      "[a.xlsx](/api/v1/artifacts/x)\n[b.pdf](/api/v1/artifacts/stale)\n[website](https://example.org)",
+      [{ tool_name: "bash", status: "succeeded", output: { artifacts: files } }]
+    )
+    expect(value).not.toContain("stale")
+    expect(value).toContain("[website](https://example.org)")
+    expect(value.match(/\[b\.pdf\]/g)).toHaveLength(1)
+    expect(value).toContain(`/api/v1/artifacts/${id}/content`)
+  })
+
   test("normalizes absolute artifact URLs and keeps the latest file version", () => {
     const oldUrl = "/api/v1/artifacts/old-token"
     const latestUrl = "/api/v1/artifacts/latest-token"

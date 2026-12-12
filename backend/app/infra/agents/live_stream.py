@@ -14,7 +14,7 @@ from app.infra.redis_pool import pooled_redis
 logger = get_logger("agent_live_stream")
 
 LIVE_EVENT_TYPES = frozenset(
-    {"answer_delta", "answer_reset", "reasoning_delta", "tool_input_delta"}
+    {"answer_delta", "answer_reset", "reasoning_delta", "tool_input_delta", "command_log"}
 )
 LIVE_STREAM_MAXLEN = 4096
 LIVE_STREAM_TTL_SECONDS = 900

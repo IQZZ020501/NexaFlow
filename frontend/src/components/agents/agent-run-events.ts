@@ -1,8 +1,10 @@
 import { compareLiveStreamIds } from "@/lib/api/agents"
+import { hasOlderQuestions, mergeAgentQuestion } from "@/lib/agent-questions"
 import { isStaleRunSnapshot } from "@/lib/run-state"
 import { mergeRunWaiting } from "@/lib/run-waiting"
 import { sessionInputsAfterAnswerHandoff } from "@/lib/agent-session-handoff"
 import {
+  agentProcessKey,
   includesAgentProcessDelta,
   mergeAgentProcessEvent,
   mergeAgentProcessSnapshot,
@@ -10,10 +12,17 @@ import {
 import type { AgentRun, AgentRunStreamEvent } from "@/lib/api/agents"
 
 export function mergeInitialAgentRun(pendingRun: AgentRun, liveRun: AgentRun) {
-  if (isStaleRunSnapshot(pendingRun, liveRun)) return pendingRun
-  const keepLiveAnswer = ["queued", "running", "awaiting_approval"].includes(
-    liveRun.status
+  if (
+    isStaleRunSnapshot(pendingRun, liveRun) ||
+    hasOlderQuestions(pendingRun, liveRun)
   )
+    return pendingRun
+  const keepLiveAnswer = [
+    "queued",
+    "running",
+    "awaiting_approval",
+    "awaiting_input",
+  ].includes(liveRun.status)
   return {
     ...liveRun,
     attachments: liveRun.attachments?.length
@@ -23,8 +32,7 @@ export function mergeInitialAgentRun(pendingRun: AgentRun, liveRun: AgentRun) {
       ? mergeAgentProcessSnapshot(
           pendingRun.events,
           liveRun.events,
-          (event) =>
-            event.call_id || `${event.type}:${event.turn}:${event.tool_name}`
+          agentProcessKey
         )
       : liveRun.events.length > 0
         ? liveRun.events
@@ -62,6 +70,8 @@ export function mergeAgentRunStreamEvent(
   streamEvent: AgentRunStreamEvent,
   placeholderId?: string
 ): AgentRun[] {
+  if (streamEvent.type === "question")
+    return mergeAgentQuestion(runs, runId, streamEvent.question)
   if (streamEvent.type === "waiting")
     return runs.map((run) =>
       run.id === runId ? mergeRunWaiting(run, streamEvent) : run
@@ -72,13 +82,9 @@ export function mergeAgentRunStreamEvent(
   if (streamEvent.type === "process") {
     return runs.map((run) => {
       if (run.id !== runId) return run
-      const eventIndex = run.events.findIndex((event) =>
-        streamEvent.event.call_id
-          ? event.call_id === streamEvent.event.call_id
-          : !event.call_id &&
-            event.type === streamEvent.event.type &&
-            event.turn === streamEvent.event.turn &&
-            event.tool_name === streamEvent.event.tool_name
+      const key = agentProcessKey(streamEvent.event)
+      const eventIndex = run.events.findIndex(
+        (event) => agentProcessKey(event) === key
       )
       if (eventIndex === -1) {
         return {
@@ -130,6 +136,27 @@ export function mergeAgentRunStreamEvent(
       }
     })
   }
+  if (streamEvent.type === "command_log") {
+    return runs.map((run) => {
+      if (run.id !== runId || run.status !== "running") return run
+      const events = run.events.map((event) => {
+        if (
+          event.call_id !== streamEvent.call_id ||
+          event.status !== "running" ||
+          !["bash", "network_bash"].includes(event.tool_name) ||
+          (event.stream_epoch && event.stream_epoch !== streamEvent.stream_epoch) ||
+          includesAgentProcessDelta(event, streamEvent)
+        )
+          return event
+        return {
+          ...event,
+          live_sequence: streamEvent.live_sequence,
+          output: streamEvent.tail,
+        }
+      })
+      return { ...run, events }
+    })
+  }
   if (streamEvent.type === "tool_input_delta") {
     return runs.map((run) => {
       if (run.id !== runId) return run
@@ -149,7 +176,11 @@ export function mergeAgentRunStreamEvent(
       }
       let found = false
       const events = run.events.map((event) => {
-        if (event.call_id !== streamEvent.call_id) return event
+        if (
+          event.turn !== streamEvent.turn ||
+          event.call_id !== streamEvent.call_id
+        )
+          return event
         found = true
         if (
           event.summary !== "agent.preparing_tool_call" ||

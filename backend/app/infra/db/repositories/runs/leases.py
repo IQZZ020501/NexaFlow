@@ -281,6 +281,9 @@ async def queue_agent_run(
             last_error=None,
             worker_task_id=None,
             lease_expires_at=None,
+            # The previous delivery was consumed before the pause. A resume
+            # needs its own first delivery, then normal duplicate suppression.
+            redispatched_at=None,
             execution_deadline_at=execution_deadline_at,
             updated_at=resumed_at,
         )
@@ -318,6 +321,7 @@ async def queue_agent_run_from_input(
             last_error=None,
             worker_task_id=None,
             lease_expires_at=None,
+            redispatched_at=None,
             execution_deadline_at=execution_deadline_at,
             updated_at=resumed_at,
         )
@@ -346,6 +350,7 @@ async def queue_agent_run_from_child(
             last_error=None,
             worker_task_id=None,
             lease_expires_at=None,
+            redispatched_at=None,
             updated_at=func.now(),
         )
     )

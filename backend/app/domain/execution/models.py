@@ -59,6 +59,9 @@ class ExecutionSession(Base):
     creation_pending: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
+    pause_requested: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     holder: Mapped[str | None] = mapped_column(String(64), nullable=True)
     holder_expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

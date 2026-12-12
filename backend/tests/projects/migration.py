@@ -11,6 +11,38 @@ from alembic.operations import Operations
 
 
 class MigrationTests(unittest.TestCase):
+    def test_dependency_locks_preserve_project_rows(self):
+        filename = (
+            Path(__file__).parents[2]
+            / "alembic/versions/202612120005_project_dependency_locks.py"
+        )
+        spec = importlib.util.spec_from_file_location("dependency_locks", filename)
+        migration = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(migration)
+        engine = sa.create_engine("sqlite://")
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "CREATE TABLE agent_projects (id TEXT PRIMARY KEY)"
+            )
+            connection.exec_driver_sql("INSERT INTO agent_projects VALUES ('existing')")
+            with patch.object(
+                migration, "op", Operations(MigrationContext.configure(connection))
+            ):
+                migration.upgrade()
+                self.assertEqual(
+                    connection.scalar(
+                        sa.text("SELECT dependency_locks FROM agent_projects")
+                    ),
+                    "{}",
+                )
+                migration.downgrade()
+                self.assertEqual(
+                    connection.scalar(sa.text("SELECT id FROM agent_projects")),
+                    "existing",
+                )
+                migration.upgrade()
+        engine.dispose()
+
     def test_chat_projects_upgrade_and_downgrade(self):
         filename = (
             Path(__file__).parents[2]

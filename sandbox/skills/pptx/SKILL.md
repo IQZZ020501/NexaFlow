@@ -30,6 +30,11 @@ Python may run in a quoted heredoc or a workspace script when iteration benefits
 from reusing code. Use `Inches`/`Pt` for geometry and the actual deck dimensions.
 Do not confuse points with pixels or EMUs. A common 16:9 deck is 13.333×7.5 inches.
 
+Save a complete working deck in scratch before adding optional chart styling.
+For a python-pptx line series, use `series.marker.format.fill` and
+`series.marker.format.line`. Test on one chart first. If styling fails, reopen
+the saved deck, verify the requested content and export the working version.
+
 ## Read before changing
 
 For a quick text pass use `python -m markitdown <file.pptx>`. For a structural

@@ -3,6 +3,8 @@
 import base64
 import json
 import os
+import subprocess
+import tempfile
 from pathlib import Path
 
 try:
@@ -99,10 +101,53 @@ def check_execution():
             assert not result["ok"], "Unsafe artifact accepted"
 
 
+def check_toolchain():
+    with tempfile.TemporaryDirectory() as directory:
+        def run(*args):
+            return subprocess.check_output(
+                args, cwd=directory, text=True, timeout=30,
+                env={"PATH": os.environ["PATH"], "HOME": directory, "OPENBLAS_NUM_THREADS": "1"},
+            )
+
+        env = json.loads(run("nexaflow-env"))
+        run("bash", "-ec", """
+source /opt/nexaflow/runtime/processes.sh
+nexaflow-process start check bash -c 'echo ready; exit 7'
+result=0
+nexaflow-process wait check > log || result=$?
+test "$result" = 7
+grep -qx ready log
+nexaflow-process start service sleep 10
+nexaflow-process status service | grep -q running
+nexaflow-process logs service
+nexaflow-process stop service
+""")
+        required = {"tsc", "tsx", "git", "rg", "jq", "yq", "sqlite3", "zip", "unzip", "7z", "pnpm"}
+        assert env["profile"] == "base", env
+        assert required <= env["commands"].keys(), env
+        Path(directory, "check.ts").write_text(
+            "enum Code { Ready = 42 }\nconst n: Code = Code.Ready; console.log(n);"
+        )
+        run("tsc", "--noEmit", "--strict", "check.ts")
+        assert run("tsx", "check.ts").strip() == "42"
+        assert run("sqlite3", ":memory:", "select 6*7").strip() == "42"
+        run("zip", "code.zip", "check.ts")
+        run("unzip", "-t", "code.zip")
+        run("python", "-I", "-c", """
+import duckdb, scipy, seaborn, plotly
+import matplotlib.pyplot as plt
+assert duckdb.sql('select 6*7').fetchone() == (42,)
+plt.plot([1, 2])
+plt.savefig('plot.png')
+""")
+        assert Path(directory, "plot.png").read_bytes().startswith(b"\x89PNG")
+
+
 def main():
     assert os.geteuid() == 65532, (
         "Run the image checks as the unprivileged execution UID"
     )
+    check_toolchain()
     check_execution()
     print("EXECUTION_IMAGE_OK")
 

@@ -448,6 +448,7 @@ def run_to_response(run: AgentRun, *, trace_id: str = "") -> AgentRunResponse:
         conversation_id=run.conversation_id,
         regenerated_from_run_id=run.regenerated_from_run_id,
         goal=run.goal,
+        questions=(run.checkpoint or {}).get("harness", {}).get("questions", []),
         session_inputs=session_inputs_to_response(run),
         attachments=run.application_snapshot.get("attachments", []),
         approval_mode=run_agent_approval_mode(run),

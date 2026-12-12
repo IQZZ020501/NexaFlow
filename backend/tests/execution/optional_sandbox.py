@@ -53,6 +53,7 @@ from app.domain.workflows.runtime.engine import NodeExecutionContext
 from app.entities.agent_skills import AgentSkill, AgentSkillBinding, AgentSkillVersion
 from app.entities.agents import Agent
 from app.entities.defaults import utc_now
+from app.entities.governance.models import SandboxNetworkSettings
 from app.entities.identity.user import User
 from app.entities.tools import ApplicationToolBinding, McpServer, ToolSource
 from app.entities.workflows import WorkflowDefinition
@@ -62,6 +63,7 @@ from app.infra.db import session as db_session
 from app.infra.db.base import Base
 from app.infra.db.repositories.agent_skills import repository as skill_repository
 from app.infra.db.repositories.agents import repository as agent_repository
+from app.infra.db.repositories.governance import network as network_repository
 from app.infra.db.repositories.identity import users as user_repository
 from app.infra.db.repositories.models import registry as model_repository
 from app.infra.db.repositories.tools import mcp as mcp_repository
@@ -495,10 +497,12 @@ async def run_checks() -> None:
                     disabled_run.max_turns,
                     disabled_run.max_tool_calls,
                 ) == (300.0, 8, 12)
+                assert disabled_run.application_snapshot["interactive_tools"] == {"ask_user": True}
                 assert "execution_profile" not in disabled_run.application_snapshot
                 assert "sandbox_requirements" not in disabled_run.application_snapshot
                 messages = agent_runs.execution_messages(disabled_run)
                 assert "use bash to create and export" not in messages[0]["content"]
+                assert "nexaflow-env" not in messages[0]["content"]
                 assert "Execution discipline:" not in messages[0]["content"]
 
             # Guidance skill (load_skill + read_skill_file) and ordinary chat succeed
@@ -771,12 +775,83 @@ async def run_checks() -> None:
                 enabled_run.max_runtime_seconds,
                 enabled_run.max_turns,
                 enabled_run.max_tool_calls,
-            ) == (900.0, 24, 64)
+            ) == (900.0, 36, 64)
+            assert enabled_run.application_snapshot["interactive_tools"]["view_image"] is True
+            assert enabled_run.application_snapshot["shell_turn_window"] == 24
             assert enabled_run.application_snapshot["execution_profile"] == execution_profile(
                 enabled
             )
             enabled_messages = agent_runs.execution_messages(enabled_run)
             assert "use bash to create and export" in enabled_messages[0]["content"]
+            assert "nexaflow-env" in enabled_messages[0]["content"]
+            assert "network_bash" not in names
+            interactive = replace(
+                enabled, opensandbox_command_network="allowlist",
+                opensandbox_command_domains=("docs.example.com",),
+                opensandbox_egress_domains=("registry.npmjs.org",),
+            )
+            granted, _ = await agent_runs.prepare_agent_run(
+                db, fx.workspace.id, fx.agent.id, "Use an approved package",
+                fx.owner, "admin", settings=interactive, approval_mode="full_access",
+            )
+            assert granted.application_snapshot["execution_profile"] == execution_profile(interactive)
+            assert granted.application_snapshot["sandbox_requirements"]["profiles"] == ["heavy"]
+            from app.application.tools.runtime.service import queue_tool_invocation
+
+            tools = {item["function_name"]: tool_snapshot_from_payload(item) for item in granted.tool_snapshots}
+            for name, args in (
+                ("network_bash", {"command": "echo ok", "domains": ["docs.example.com"]}),
+                ("install_dependencies", {"manager": "node", "packages": ["is-number@7.0.0"]}),
+            ):
+                invocation = await queue_tool_invocation(
+                    db, tools[name], args, ToolInvocationContext(
+                        workspace_id=fx.workspace.id, origin="agent", root_run_id=granted.id,
+                        run_id=granted.id, invocation_id=name, execution_user_id=fx.owner.id,
+                        access_source="console", deadline_at=utc_now() + timedelta(seconds=60),
+                        idempotency_key=name, approval_required=False,
+                    ),
+                )
+                assert invocation.status == "awaiting_approval"
+
+            policy = SandboxNetworkSettings(
+                revision=1, updated_by_user_id=fx.owner.id,
+                rules={
+                    "docs.example.com": "allow",
+                    "other.example.com": "ask",
+                    "blocked.example.com": "deny",
+                    "registry.npmjs.org": "allow",
+                },
+            )
+            assert await network_repository.save(db, policy)
+            context = ToolInvocationContext(
+                workspace_id=fx.workspace.id, origin="agent", root_run_id=granted.id,
+                run_id=granted.id, invocation_id="auto", execution_user_id=fx.owner.id,
+                access_source="console", deadline_at=utc_now() + timedelta(seconds=60),
+                idempotency_key="auto", approval_required=True,
+            )
+            command = {"command": "echo ok", "domains": ["docs.example.com"]}
+            queued = await queue_tool_invocation(db, tools["network_bash"], command, context)
+            assert queued.status == "queued" and not queued.policy_snapshot["approval_required"]
+            for host in ("other.example.com", "unlisted.example.com"):
+                mixed = await queue_tool_invocation(
+                    db, tools["network_bash"], {**command, "domains": [*command["domains"], host]},
+                    replace(context, idempotency_key=host, invocation_id=host),
+                )
+                assert mixed.status == "awaiting_approval"
+            install = await queue_tool_invocation(
+                db, tools["install_dependencies"], {"manager": "node", "packages": ["is-number@7.0.0"]},
+                replace(context, idempotency_key="npm", invocation_id="npm", approval_required=False),
+            )
+            assert install.status == "awaiting_approval"
+            try:
+                await queue_tool_invocation(
+                    db, tools["network_bash"], {**command, "domains": ["blocked.example.com"]},
+                    replace(context, idempotency_key="denied", invocation_id="denied"),
+                )
+            except ValueError as exc:
+                assert "denied" in str(exc)
+            else:
+                raise AssertionError("Denied command was queued")
 
         # 5. Enabled-but-unreachable control plane: non-execution Run (remote HTTP MCP)
         # completes via real UnifiedAgentToolRuntime + ToolInvocation ledger without touching OpenSandbox;
@@ -887,7 +962,7 @@ async def run_checks() -> None:
         with (
             patch("app.infra.execution.sessions.get_session_factory", return_value=factory),
             patch.object(
-                opensandbox_adapter.SandboxManager,
+                opensandbox_adapter.lifecycle.SandboxManager,
                 "create",
                 AsyncMock(side_effect=httpx.ConnectError("control plane down")),
             ),
@@ -979,7 +1054,7 @@ async def run_checks() -> None:
             resumed_fleet.max_runtime_seconds,
             resumed_fleet.max_turns,
             resumed_fleet.max_tool_calls,
-        ) == (900.0, 24, 64)
+        ) == (900.0, 36, 64)
         assert resumed_fleet.execution_deadline_at.replace(tzinfo=None) == fleet_deadline.replace(tzinfo=None)
 
         # 6c. Enabled drift still fails closed when execution is enabled.

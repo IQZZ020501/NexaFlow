@@ -429,6 +429,9 @@ def main() -> None:
             client, "workspace-admin", ADMIN_PASSWORD
         )["access_token"]
         workspace_admin_headers = auth_headers(workspace_admin_token)
+        from tests.platform.network_policy import assert_network_policy
+
+        assert_network_policy(client, admin_headers, workspace_admin_headers)
         assert (
             client.get(
                 f"/api/v1/workspaces/{workspace_id}/governance",

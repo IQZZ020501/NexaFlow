@@ -39,8 +39,7 @@ jobs:
         run: |
           docker compose config --quiet
           docker compose config --images
-          docker compose --profile sandbox config --quiet
-          docker compose --profile sandbox config --images
+          docker compose config --services | grep -x opensandbox
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -74,6 +73,7 @@ jobs:
           uv run python -m tests.agents.reliability
           uv run python -m tests.agent_skills.unit
           uv run python -m tests.execution.unit
+          uv run python -m tests.execution.cli_cache
           uv run python -m tests.execution.probe_unit
           uv run python -m tests.execution.sessions
           uv run python -m tests.execution.wakeup
@@ -156,6 +156,7 @@ jobs:
           uv run python -m tests.tools.retirement
           uv run python -m tests.tools.personal
           uv run python -m tests.tools.integrations
+          uv run python -m tests.tools.cli
           uv run python -m tests.tools.integration_providers
           uv run python -m tests.tools.feishu
           uv run python -m tests.tools.tencent_meeting

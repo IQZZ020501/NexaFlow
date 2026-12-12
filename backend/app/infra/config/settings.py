@@ -102,7 +102,7 @@ class Settings:
     agent_run_timeout_seconds: float = 300.0
     agent_max_turns: int = 8
     agent_max_tool_calls: int = 12
-    agent_shell_max_turns: int = 24
+    agent_shell_max_turns: int = 36
     agent_shell_max_tool_calls: int = 64
     agent_shell_run_timeout_seconds: float = 900.0
     agent_max_knowledge_calls: int = 6
@@ -133,6 +133,8 @@ class Settings:
     opensandbox_host_id: str = "local"
     opensandbox_image: str = "nexaflow/execution:local"
     opensandbox_egress_domains: tuple[str, ...] = ()
+    opensandbox_command_network: str = "offline"
+    opensandbox_command_domains: tuple[str, ...] = ()
     # Live sandboxes allowed across all workers; 0 leaves creation unbounded.
     opensandbox_max_sandboxes: int = 0
     opensandbox_memory_budget_mib: int = 0
@@ -217,7 +219,7 @@ class Settings:
             ),
             agent_max_turns=int(os.getenv("AGENT_MAX_TURNS", "8")),
             agent_max_tool_calls=int(os.getenv("AGENT_MAX_TOOL_CALLS", "12")),
-            agent_shell_max_turns=int(os.getenv("AGENT_SHELL_MAX_TURNS", "24")),
+            agent_shell_max_turns=int(os.getenv("AGENT_SHELL_MAX_TURNS", "36")),
             agent_shell_max_tool_calls=int(os.getenv("AGENT_SHELL_MAX_TOOL_CALLS", "64")),
             agent_shell_run_timeout_seconds=float(os.getenv("AGENT_SHELL_RUN_TIMEOUT_SECONDS", "900")),
             agent_max_knowledge_calls=int(
@@ -269,6 +271,14 @@ class Settings:
             opensandbox_egress_domains=tuple(
                 value.strip()
                 for value in os.getenv("OPENSANDBOX_EGRESS_DOMAINS", "").split(",")
+                if value.strip()
+            ),
+            opensandbox_command_network=os.getenv(
+                "OPENSANDBOX_COMMAND_NETWORK", "offline"
+            ).strip().lower(),
+            opensandbox_command_domains=tuple(
+                value.strip().lower()
+                for value in os.getenv("OPENSANDBOX_COMMAND_DOMAINS", "").split(",")
                 if value.strip()
             ),
             opensandbox_max_sandboxes=int(
@@ -445,6 +455,11 @@ class Settings:
 
         from app.infra.execution.network import validate_egress_domain
 
+        if self.environment == "production" and not self.execution_enabled:
+            raise RuntimeError(
+                "Production requires OPENSANDBOX_URL and OPENSANDBOX_API_KEY "
+                "or authenticated OPENSANDBOX_HOSTS."
+            )
         if self.opensandbox_url or (
             self.opensandbox_api_key and not self.opensandbox_hosts
         ):
@@ -468,10 +483,13 @@ class Settings:
                 )
         else:
             endpoint = urlparse("")
-        if self.environment == "production" and self.opensandbox_api_key and not re.fullmatch(
-            r"[^\s]+@sha256:[a-f0-9]{64}", self.opensandbox_image
-        ):
-            raise RuntimeError("OPENSANDBOX_IMAGE must use an immutable sha256 digest in production.")
+        if self.opensandbox_api_key or self.opensandbox_hosts:
+            if len(self.opensandbox_image) > 512 or any(c.isspace() for c in self.opensandbox_image):
+                raise RuntimeError("Invalid OPENSANDBOX_IMAGE.")
+            if self.environment == "production" and not re.fullmatch(
+                r"[^\s]+@sha256:[a-f0-9]{64}", self.opensandbox_image
+            ):
+                raise RuntimeError("OPENSANDBOX_IMAGE must use an immutable sha256 digest in production.")
         try:
             for domain in self.opensandbox_egress_domains:
                 if validate_egress_domain(domain) != domain:
@@ -480,6 +498,16 @@ class Settings:
             raise RuntimeError(
                 "OPENSANDBOX_EGRESS_DOMAINS must contain domain names, not URLs or IP ranges."
             ) from exc
+        if self.opensandbox_command_network not in {"offline", "allowlist", "public"}:
+            raise RuntimeError("Invalid OPENSANDBOX_COMMAND_NETWORK.")
+        if self.opensandbox_command_network == "allowlist" and not self.opensandbox_command_domains:
+            raise RuntimeError("An allowlist requires OPENSANDBOX_COMMAND_DOMAINS.")
+        try:
+            for domain in self.opensandbox_command_domains:
+                if domain.startswith("*.") or validate_egress_domain(domain) != domain:
+                    raise ValueError
+        except ValueError as exc:
+            raise RuntimeError("OPENSANDBOX_COMMAND_DOMAINS requires exact public domains.") from exc
         if self.opensandbox_max_sandboxes < 0:
             raise RuntimeError("OPENSANDBOX_MAX_SANDBOXES must not be negative.")
         if self.opensandbox_memory_budget_mib < 0 or self.opensandbox_cpu_budget < 0:

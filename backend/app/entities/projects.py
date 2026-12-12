@@ -13,6 +13,7 @@ class AgentProject:
     created_by_user_id: str = ""
     name: str = ""
     revision: int = 0
+    dependency_locks: dict = field(default_factory=dict)
     created_at: datetime = field(default_factory=utc_now)
     updated_at: datetime = field(default_factory=utc_now)
 

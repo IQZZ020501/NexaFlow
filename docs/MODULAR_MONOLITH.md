@@ -1,6 +1,6 @@
 # 分层模块化单体
 
-NexaFlow 采用分层模块化单体（Layered Modular Monolith）：按业务职责划分模块，在同一个后端产品中通过 Python 接口协作，共用 PostgreSQL、事务和发布版本。前端独立使用 Next.js；根 Compose 分别运行 API、前端、后台 Worker 和 Agent Worker，依赖 PostgreSQL、Redis 和 Qdrant。OpenSandbox 通过可选 `sandbox` profile 或外部执行主机提供代码执行能力，未配置时不阻塞普通对话、知识检索和远程 MCP。部署配置见[部署说明](DEPLOYMENT.md)。
+NexaFlow 采用分层模块化单体（Layered Modular Monolith）：按业务职责划分模块，在同一个后端产品中通过 Python 接口协作，共用 PostgreSQL、事务和发布版本。前端独立使用 Next.js；根 Compose 分别运行 API、前端、后台 Worker 和 Agent Worker，依赖 PostgreSQL、Redis 和 Qdrant。部署须提供 OpenSandbox，单机默认启动本地控制面，也可配置外部主机。纯模型对话、知识检索和远程 MCP 无需创建沙箱。部署配置见[部署说明](DEPLOYMENT.md)。
 
 ## 代码组织与调用方向
 

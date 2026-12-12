@@ -608,6 +608,7 @@ describe("workspace governance settings", () => {
     const auditLink = await screen.findByRole("link", { name: "审计日志" })
     expect(auditLink.getAttribute("href")).toBe("/system/audit")
     expect(screen.queryByRole("link", { name: "系统运行" })).toBeNull()
+    expect(screen.queryByRole("link", { name: "安全中心" })).toBeNull()
     expect(screen.queryByRole("link", { name: "SMTP 邮件" })).toBeNull()
     expect(screen.queryByRole("link", { name: "企业登录" })).toBeNull()
   })
@@ -674,6 +675,113 @@ describe("workspace governance settings", () => {
     expect(screen.queryByRole("link", { name: "审计日志" })).toBeNull()
     expect(screen.queryByRole("link", { name: "用户管理" })).toBeNull()
     expect(screen.queryByRole("link", { name: "工作空间治理" })).toBeNull()
+  })
+})
+
+describe("sandbox security center", () => {
+  const policy = {
+    revision: 2,
+    rules: [{ domain: "api.dida365.com", action: "deny" }],
+    execution_enabled: true,
+    command_network: "allowlist",
+    command_domains: ["docs.example.org"],
+    package_domains: { python: ["pypi.org"], node: ["registry.npmjs.org"] },
+    deployment_egress: ["pypi.org"],
+    integration_domains: {
+      dida: { install: ["registry.npmjs.org"], invoke: ["api.dida365.com"] },
+      feishu: {
+        install: ["github.com"],
+        invoke: ["open.feishu.cn"],
+        invoke_lark: ["open.larksuite.com"],
+      },
+      tencent_meeting: {
+        install: ["registry.npmjs.org"],
+        login: ["work.medialab.qq.com"],
+        invoke: ["api.meeting.qq.com"],
+      },
+    },
+  }
+
+  test("only global admins can read and replace the platform policy", async () => {
+    sessionState.me = {
+      ...adminMe,
+      user: { ...adminMe.user, is_global_admin: false },
+    }
+    let requests = 0
+    withFetch(() => {
+      requests++
+      return jsonResponse(policy)
+    })
+    renderPage(<SystemGovernancePage section="security-center" />)
+    await waitFor(() => expect(replaced).toContain("/system/teams"))
+    expect(requests).toBe(0)
+  })
+
+  test("shows the deployment limit and dedicated domains and saves exact rules", async () => {
+    let submitted: unknown
+    withFetch((url, init) => {
+      expect(url).toBe("/api/v1/admin/governance/network-policy")
+      if (init?.method === "PUT") {
+        const body = JSON.parse(String(init.body))
+        submitted = body
+        return jsonResponse({ ...policy, rules: body.rules, revision: 3 })
+      }
+      return jsonResponse(policy)
+    })
+    renderPage(<SystemGovernancePage section="security-center" />)
+    expect(await screen.findByText("docs.example.org")).toBeTruthy()
+    expect(screen.getByText("部署未放行")).toBeTruthy()
+    expect(screen.getByText("open.larksuite.com")).toBeTruthy()
+    expect(screen.getByText("登录 腾讯会议")).toBeTruthy()
+    expect(screen.getByText("调用 滴答清单").textContent).toContain("拒绝")
+    fireEvent.click(screen.getByRole("button", { name: "添加域名" }))
+    fireEvent.change(screen.getByLabelText("公网域名 2"), {
+      target: { value: " DOCS.example.org " },
+    })
+    fireEvent.pointerDown(screen.getByLabelText("访问规则 2"))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "始终允许" }))
+    fireEvent.click(screen.getByRole("button", { name: "删除规则 1" }))
+    fireEvent.click(screen.getByRole("button", { name: "保存" }))
+    await waitFor(() => expect(notifications).toContainEqual(["success", "网络策略已保存"]))
+    expect(submitted).toEqual({
+      revision: 2,
+      rules: [{ domain: "docs.example.org", action: "allow" }],
+    })
+    expect(screen.getByText("调用 滴答清单").textContent).not.toContain("拒绝")
+  })
+
+  test("preserves drafts on errors and reloads after a revision conflict", async () => {
+    const responses = [500, 200, 422, 409, 500, 200, 200]
+    withFetch(() => {
+      const status = responses.shift()
+      if (status !== 200) return jsonResponse({ detail: "Failed" }, status)
+      return jsonResponse({
+        ...policy,
+        execution_enabled: responses.length > 0,
+        command_network: responses.length > 1 ? "offline" : "public",
+      })
+    })
+    renderPage(<SystemGovernancePage section="security-center" />)
+    expect(await screen.findByRole("alert")).toBeTruthy()
+    const refresh = screen.getByRole("button", { name: "刷新" })
+    fireEvent.click(refresh)
+    expect(await screen.findByText("部署已关闭联网命令")).toBeTruthy()
+    const input = screen.getByLabelText("公网域名 1")
+    fireEvent.change(input, { target: { value: "*.example.org" } })
+    const save = screen.getByRole("button", { name: "保存" })
+    fireEvent.click(save)
+    expect(await screen.findByText(/请填写不重复的公网域名/)).toBeTruthy()
+    fireEvent.change(input, { target: { value: "example.org" } })
+    fireEvent.click(save)
+    expect(await screen.findByText(/其他管理员已修改策略/)).toBeTruthy()
+    expect(screen.getByDisplayValue("example.org")).toBeTruthy()
+    fireEvent.click(save)
+    await waitFor(() => expect(screen.queryByText(/其他管理员已修改策略/)).toBeNull())
+    await waitFor(() => expect(refresh.hasAttribute("disabled")).toBe(false))
+    fireEvent.click(refresh)
+    expect(await screen.findByText("联网命令可申请访问公网域名")).toBeTruthy()
+    fireEvent.click(refresh)
+    expect(await screen.findByText("沙箱未启用")).toBeTruthy()
   })
 })
 

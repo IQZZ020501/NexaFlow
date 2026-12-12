@@ -177,7 +177,7 @@ def _project_process_events(stored_events: list[dict[str, Any]]) -> list[dict[st
         event = stored["event"]
         call_id = event.get("call_id")
         key = (
-            (True, call_id)
+            (True, event.get("turn"), call_id)
             if call_id
             else (
                 False,

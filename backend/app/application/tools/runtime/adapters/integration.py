@@ -1,11 +1,21 @@
 import asyncio
 
 from app.domain.tools.integrations.feishu_catalog import FEISHU_CATALOG_REVISION
-from app.domain.tools.integrations.service import credentials, require_reauthorization
+from app.domain.tools.integrations.service import (
+    credentials,
+    release_profile,
+    require_reauthorization,
+)
 from app.domain.tools.results import prepare_mcp_result
 from app.entities.defaults import utc_now
+from app.infra.db.repositories.tools.integrations import connection_by_id
 from app.infra.db.session import get_session_factory
-from app.ports.integrations import IntegrationProviderError, call_integration
+from app.ports.integrations import (
+    CLI_REQUIRED,
+    CLI_VERSIONS,
+    IntegrationProviderError,
+    call_integration,
+)
 from app.ports.tools import ToolRuntimeResult
 
 
@@ -18,8 +28,11 @@ class IntegrationToolAdapter:
     async def invoke(self, snapshot, arguments, context):
         spec = snapshot.execution_spec
         dispatched = False
+        grant = None
         try:
-            if (
+            if not self.settings.execution_enabled:
+                raise IntegrationProviderError(CLI_REQUIRED)
+            if spec.get("cli_version") != CLI_VERSIONS.get(spec["provider"]) or (
                 spec["provider"] == "feishu"
                 and spec.get("catalog_revision") != FEISHU_CATALOG_REVISION
             ):
@@ -42,28 +55,74 @@ class IntegrationToolAdapter:
                 raise IntegrationProviderError("Integration operation timed out.")
             async with asyncio.timeout(remaining):
                 dispatched = True
+
                 async def call(credential):
+                    async def check_connection():
+                        # Staging the CLI may take seconds. Recheck ownership and the
+                        # login generation immediately before releasing any material.
+                        if (
+                            context.deadline_at <= utc_now()
+                            or context.ownership_lost
+                            and context.ownership_lost.is_set()
+                        ):
+                            raise IntegrationProviderError(
+                                "Tool execution ownership was lost."
+                            )
+                        async with get_session_factory()() as db:
+                            current = await connection_by_id(db, spec["connection_id"])
+                        if (
+                            not current
+                            or current.workspace_id != context.workspace_id
+                            or current.user_id != context.execution_user_id
+                            or current.provider != spec["provider"]
+                            or current.generation != spec["generation"]
+                            or current.status != "connected"
+                            or (
+                                spec["provider"] == "tencent_meeting"
+                                and current.refresh_owner
+                                != credential.get("profile_owner")
+                            )
+                        ):
+                            raise IntegrationProviderError(
+                                "Integration authorization changed. Please install again."
+                            )
+
                     return await call_integration(
-                        spec["provider"], spec["operation"], arguments, credential,
+                        spec["provider"],
+                        spec["operation"],
+                        arguments,
+                        credential,
                         context.idempotency_key,
+                        settings=self.settings,
+                        check_connection=check_connection,
+                        timeout=(context.deadline_at - utc_now()).total_seconds(),
+                        write=snapshot.effect == "external_write",
                     )
 
                 try:
                     payload = await call(grant)
                 except IntegrationProviderError as exc:
                     if not (
-                        spec["provider"] == "dida" and exc.unauthorized
-                        and not exc.uncertain and grant.get("refresh_token")
+                        spec["provider"] == "dida"
+                        and exc.unauthorized
+                        and not exc.uncertain
+                        and grant.get("refresh_token")
                     ):
                         raise
                     async with get_session_factory()() as db:
                         refreshed = await credentials(
-                            db, spec["connection_id"], context.workspace_id,
-                            context.execution_user_id, spec["generation"], self.settings,
+                            db,
+                            spec["connection_id"],
+                            context.workspace_id,
+                            context.execution_user_id,
+                            spec["generation"],
+                            self.settings,
                             rejected_token=grant["access_token"],
                         )
                     if context.ownership_lost and context.ownership_lost.is_set():
-                        raise IntegrationProviderError("Tool execution ownership was lost.") from exc
+                        raise IntegrationProviderError(
+                            "Tool execution ownership was lost."
+                        ) from exc
                     payload = await call(refreshed)
             data, full_result = prepare_mcp_result(
                 {"structuredContent": payload}, context.idempotency_key
@@ -98,8 +157,22 @@ class IntegrationToolAdapter:
                 ok=False,
                 data=None,
                 summary=message,
-                error_code="integration_failed",
+                error_code=(
+                    "integration_unavailable"
+                    if isinstance(exc, IntegrationProviderError) and exc.unauthorized
+                    else "integration_failed"
+                ),
                 error_message=message,
                 outcome="uncertain" if uncertain else "confirmed",
                 usage={},
             )
+        finally:
+            if grant and grant.get("profile_owner"):
+                async with get_session_factory()() as db:
+                    await release_profile(
+                        db,
+                        spec["connection_id"],
+                        spec["generation"],
+                        grant,
+                        self.settings,
+                    )

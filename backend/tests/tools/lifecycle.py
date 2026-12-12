@@ -369,7 +369,7 @@ async def check_shell_log_paging(workspace_id):
             "build_execution_platform",
             return_value=SimpleNamespace(execute=AsyncMock(return_value=response)),
         ),
-        patch.object(shell, "restore_conversation_files", AsyncMock()),
+        patch.object(shell, "conversation_imports", AsyncMock(return_value=[])),
     ):
         result = await service.execute_tool_invocation(
             invocation.id,

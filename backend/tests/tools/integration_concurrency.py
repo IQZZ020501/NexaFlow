@@ -224,9 +224,12 @@ async def check_catalog_updates(configuration):
                 workspace_id=workspace_id,
                 user_id=user_id,
                 provider="tencent_meeting",
+                application_revision=service.tencent_login.PROFILE_REVISION,
                 status="connected",
                 generation=1,
-                secrets_ciphertext="unchanged-test-ciphertext",
+                secrets_ciphertext=service.seal(
+                    {"profile": {"state": "before"}}, configuration
+                ),
             )
             await repository.save_connection(db, connection)
             await db.commit()
@@ -245,12 +248,48 @@ async def check_catalog_updates(configuration):
                 db, workspace_id, current.source_id
             )
             assert len(installed) == 35
-            assert current.secrets_ciphertext == "unchanged-test-ciphertext"
+            assert current.secrets_ciphertext == connection.secrets_ciphertext
             assert current.generation == 1
             for tool in installed:
                 versions = await tools.list_tool_versions(db, workspace_id, tool.id)
                 policy = await tools.get_tool_policy(db, workspace_id, tool.id)
                 assert len(versions) == 1 and policy.revision == 1
+
+        async def acquire_profile():
+            async with get_session_factory()() as db:
+                return await service.credentials(
+                    db,
+                    connection.id,
+                    workspace_id,
+                    user_id,
+                    connection.generation,
+                    configuration,
+                )
+
+        async def release_profile(grant):
+            async with get_session_factory()() as db:
+                await service.release_profile(
+                    db, connection.id, connection.generation, grant, configuration
+                )
+
+        holders = await asyncio.gather(
+            *(acquire_profile() for _ in range(4)), return_exceptions=True
+        )
+        assert sum(isinstance(item, ToolAdapterBusy) for item in holders) == 3
+        (grant,) = [item for item in holders if isinstance(item, dict)]
+        grant["profile"] = {"state": "rotated"}
+        await release_profile(grant)
+        newer = await acquire_profile()
+        assert newer["profile"] == {"state": "rotated"}
+        grant["profile"] = {"state": "stale"}
+        await release_profile(grant)
+        async with get_session_factory()() as db:
+            saved = await repository.connection_by_id(db, connection.id)
+            assert saved.refresh_owner == newer["profile_owner"]
+            assert (
+                service.unseal(saved.secrets_ciphertext, configuration)["profile"]
+                == newer["profile"]
+            )
 
         # Whichever operation acquires the connection lock first, uninstall wins
         # permanently: a later sync cannot reactivate the disconnected account.
@@ -261,6 +300,7 @@ async def check_catalog_updates(configuration):
                 )
 
         await asyncio.gather(sync(), uninstall(), return_exceptions=True)
+        await release_profile(newer)
         async with get_session_factory()() as db:
             current = await repository.connection_by_id(db, connection.id)
             source = await tools.get_tool_source(db, workspace_id, current.source_id)

@@ -1,9 +1,43 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.entities.defaults import APP_TIMEZONE_NAME
+from app.infra.execution.network import exact_domain
 from app.schemas.time import AppDateTime
+
+
+class NetworkRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    domain: str
+    action: Literal["deny", "ask", "allow"]
+
+    @field_validator("domain")
+    @classmethod
+    def public_domain(cls, value: str) -> str:
+        return exact_domain(value)
+
+
+class NetworkPolicyUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=0, strict=True)
+    rules: list[NetworkRule] = Field(max_length=256)
+
+    @field_validator("rules")
+    @classmethod
+    def unique_domains(cls, value: list[NetworkRule]) -> list[NetworkRule]:
+        if len({rule.domain for rule in value}) != len(value):
+            raise ValueError("Duplicate network domain.")
+        return value
+
+
+class NetworkPolicyResponse(NetworkPolicyUpdate):
+    execution_enabled: bool
+    command_network: Literal["offline", "allowlist", "public"]
+    command_domains: list[str]
+    package_domains: dict[str, list[str]]
+    deployment_egress: list[str]
+    integration_domains: dict[str, dict[str, list[str]]]
 
 
 class WorkspaceGovernanceResponse(BaseModel):

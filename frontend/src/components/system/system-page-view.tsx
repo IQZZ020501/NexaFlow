@@ -7,6 +7,7 @@ import {
   LogInIcon,
   MailIcon,
   ShieldCheckIcon,
+  ShieldIcon,
 } from "lucide-react"
 import { useLanguage } from "@/contexts/language-provider"
 import type {
@@ -419,6 +420,15 @@ export function SystemPageView({
             >
               <ActivityIcon className="size-4 shrink-0" />
               <span>{t("系统运行")}</span>
+            </Link>
+          ) : null}
+          {me.user.is_global_admin ? (
+            <Link
+              href="/system/security-center"
+              className="flex min-w-32 items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground max-sm:min-h-11 max-sm:snap-start lg:min-w-0"
+            >
+              <ShieldIcon className="size-4 shrink-0" />
+              <span>{t("安全中心")}</span>
             </Link>
           ) : null}
           {me.user.is_global_admin ? (

@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import hashlib
+import threading
 from copy import deepcopy
 from dataclasses import replace
 from datetime import timedelta
@@ -108,12 +109,25 @@ def main():
             "expires_in": 3600,
         }
     )
-    device_api = AsyncMock(return_value={"auth_code": "device-user-code"})
+    installer = AsyncMock()
+
+    approved = threading.Event()
+
+    async def device_login(workspace, settings, on_login):
+        on_login(
+            "https://meeting.tencent.com/marketplace/tencentmeeting-cli-auth.html?code=test"
+        )
+        while not approved.is_set():
+            await asyncio.sleep(0.01)
+        return {"config/config.json": "private-tmeet-profile"}
+
+    device_api = AsyncMock(side_effect=device_login)
     registration = AsyncMock(return_value="registered-public-client")
     with (
         patch.object(support, "settings", return_value=settings),
         patch.object(provider_api, "exchange_tokens", exchange),
-        patch.object(provider_api, "device_authorization", device_api),
+        patch.object(provider_api, "install_cli", installer),
+        patch.object(provider_api, "login_tencent", device_api),
         patch.object(provider_api, "register_public_client", registration),
         test_client() as client,
     ):
@@ -142,6 +156,46 @@ def main():
         assert catalog.json()[0]["configured"] is True
         assert exchange.await_count == 0
         assert registration.await_count == 0
+        installer.assert_not_awaited()
+        client.app.state.settings = replace(
+            settings, opensandbox_api_key="", opensandbox_hosts=()
+        )
+        try:
+            assert all(
+                not item["configured"]
+                for item in client.get(root, headers=owner).json()
+            )
+            assert (
+                client.post(root + "/dida/authorize", headers=owner).status_code == 503
+            )
+            assert client.post(root + "/dida/sync", headers=owner).status_code == 503
+            assert (
+                client.delete(root + "/dida", headers=owner).json()["configured"]
+                is False
+            )
+            installer.assert_not_awaited()
+        finally:
+            client.app.state.settings = settings
+        with patch.object(
+            provider_api,
+            "install_cli",
+            AsyncMock(
+                side_effect=provider_api.IntegrationProviderError(
+                    provider_api.CLI_INSTALL_FAILED
+                )
+            ),
+        ):
+            assert (
+                client.post(root + "/dida/authorize", headers=owner).status_code == 503
+            )
+            registration.assert_not_awaited()
+
+            async def failed_installation():
+                async with get_session_factory()() as db:
+                    attempt = (await db.scalars(select(IntegrationAuthorization))).one()
+                    assert attempt.status == "failed" and not attempt.secrets_ciphertext
+
+            asyncio.run(failed_installation())
         # Dida opens browser OAuth with no SMTP site URL or application setup.
         browser_login = client.post(root + "/dida/authorize", headers=owner)
         assert browser_login.status_code == 200, browser_login.text
@@ -556,33 +610,52 @@ def main():
             assert complete(authorization).status_code == 409
         assert client.get(root, headers=owner).json()[0]["status"] == "disconnected"
 
+        cancelled = threading.Event()
+
+        async def pending_login(workspace, settings, on_login):
+            on_login(
+                "https://meeting.tencent.com/marketplace/tencentmeeting-cli-auth.html?code=cancel"
+            )
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        with (
+            patch.object(service.tencent_login, "_CHECK_SECONDS", 0.05),
+            patch.object(provider_api, "login_tencent", pending_login),
+        ):
+            abandoned = begin("tencent_meeting")
+            assert (
+                client.delete(root + "/tencent_meeting", headers=owner).status_code
+                == 200
+            )
+            assert cancelled.wait(3), "a cancelled login must release its guest"
+            assert complete(abandoned, "tencent_meeting").status_code == 400
+
         # Tencent's official device authorization opens the platform login page;
         # an empty polling result is pending, never a successful installation.
         device = begin("tencent_meeting")
         assert device["mode"] == "device"
         assert urlparse(device["authorization_url"]).hostname == "meeting.tencent.com"
-        device_api.return_value = {}
+        assert device_api.await_count == 1
         assert complete(device, "tencent_meeting").json()["status"] == "disconnected"
 
-        async def allow_poll():
-            async with get_session_factory()() as db:
-                attempt = await connections.authorization(
-                    db, hashlib.sha256(device["state"].encode()).hexdigest()
-                )
-                attempt.next_poll_at = utc_now() - timedelta(seconds=1)
-                await connections.save_authorization(db, attempt)
-                await db.commit()
+        approved.set()
 
-        asyncio.run(allow_poll())
-        device_api.return_value = {
-            "access_token": "meeting-access",
-            "refresh_token": "meeting-refresh",
-            "access_token_expire_time": str(
-                int((utc_now() + timedelta(hours=1)).timestamp())
-            ),
-            "open_id": "meeting-user",
-            "sdk_id": "meeting-sdk",
-        }
+        async def await_profile():
+            for _ in range(100):
+                async with get_session_factory()() as db:
+                    attempt = await connections.authorization(
+                        db, hashlib.sha256(device["state"].encode()).hexdigest()
+                    )
+                    if attempt.status == "ready":
+                        assert "private-tmeet-profile" not in attempt.secrets_ciphertext
+                        return
+                await asyncio.sleep(0.02)
+            raise AssertionError("Missing native login result")
+
+        asyncio.run(await_profile())
         # Simulate an account installed before the expanded catalog was released.
         legacy_operations = deepcopy(OPERATIONS["tencent_meeting"][:2])
         legacy_operations[0]["description"] = "Legacy meeting list contract."
@@ -622,6 +695,9 @@ def main():
 
         old_connection, old_versions, _ = asyncio.run(installation_state())
         auth_calls = device_api.await_count
+        assert service.unseal(old_connection.secrets_ciphertext, settings)[
+            "profile"
+        ] == {"config/config.json": "private-tmeet-profile"}
         assert len(old_versions) == 2
         assert client.post(sync_url, headers=owner).status_code == 200
         new_connection, new_versions, policies = asyncio.run(installation_state())

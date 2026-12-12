@@ -10,7 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.tools.runtime.adapters import build_tool_adapter
 from app.application.tools.runtime.ownership import invoke_owned
+from app.domain.agents.approval import can_use_allowed_network
 from app.domain.tools.access.permissions import evaluate_tool_authorization
+from app.domain.tools.catalog.visibility import INTERACTIVE_SANDBOX_TOOLS
 from app.domain.tools.runtime import (
     TOOL_APPROVAL_AUTO,
     TOOL_APPROVAL_DISABLED,
@@ -38,6 +40,8 @@ from app.domain.tools.runtime import (
 from app.entities.defaults import utc_now
 from app.entities.tools import ToolInvocation, ToolSnapshot
 from app.infra.config.settings import Settings
+from app.infra.db.repositories.agents import repository as run_repository
+from app.infra.db.repositories.governance import network as network_repository
 from app.infra.db.repositories.identity import users as user_repository
 from app.infra.db.repositories.tools import mcp as mcp_repository
 from app.infra.db.repositories.tools import remote_tasks as remote_task_repository
@@ -47,6 +51,7 @@ from app.infra.db.repositories.workspaces import (
     resource_permissions as permission_repository,
 )
 from app.infra.db.session import get_session_factory
+from app.infra.execution.network import egress_decision, requested_domains
 from app.infra.observability.telemetry import execution_span, record_execution_outcome
 from app.ports.tools import (
     ToolAdapter,
@@ -65,6 +70,25 @@ class ToolInvocationBusy(RuntimeError):
 
 class ToolInvocationConflict(ValueError):
     pass
+
+
+async def _network_approval_required(db, context, arguments):
+    domains = requested_domains(arguments.get("domains"))
+    policy = await network_repository.get(db)
+    decision = egress_decision(policy.rules, domains)
+    if decision == "deny":
+        raise ValueError("Domain denied by the sandbox network policy.")
+    if decision != "allow":
+        return True
+    # Derive consent from the frozen Run, never a tool argument or caller hint.
+    run = await run_repository.get_agent_run_by_id(db, context.run_id)
+    return not (
+        run
+        and run.workspace_id == context.workspace_id
+        and run.execution_user_id == context.execution_user_id
+        and run.access_source == context.access_source
+        and can_use_allowed_network(run)
+    )
 
 
 async def queue_tool_invocation(
@@ -110,6 +134,17 @@ async def queue_tool_invocation(
             else snapshot.approval == TOOL_APPROVAL_EACH_CALL
         ),
     }
+    builtin = snapshot.execution_spec.get("builtin")
+    if builtin in INTERACTIVE_SANDBOX_TOOLS:
+        if context.origin != "agent" or not context.run_id or context.access_source not in {"console", "public"}:
+            raise ValueError("This operation requires an interactive Agent Run.")
+        payload["approval_required"] = (
+            await _network_approval_required(db, context, arguments)
+            if builtin == "network_bash"
+            else True
+        )
+    if builtin == "skill_dependency_install" and context.origin == "agent":
+        payload["approval_required"] = True
     if snapshot.execution_spec.get("builtin") == "image_generation":
         payload["dispatch_state"] = "not_started"
     approval_required = bool(payload["approval_required"])
@@ -159,6 +194,7 @@ async def execute_tool_invocation(
     run_worker_task_id: str | None = None,
     lease_lost: asyncio.Event | None = None,
     on_started: Callable[[], Awaitable[None]] | None = None,
+    on_log: Callable[[str], Awaitable[None]] | None = None,
 ) -> ToolRuntimeResult:
     async with get_session_factory()() as db:
         invocation = await tool_repository.get_tool_invocation_by_id(db, invocation_id)
@@ -311,6 +347,22 @@ async def execute_tool_invocation(
             run_worker_task_id=run_worker_task_id,
             ownership_lost=asyncio.Event(),
         )
+        installing = snapshot.kind == "builtin" and snapshot.execution_spec.get(
+            "builtin"
+        ) in {"install_dependencies", "skill_dependency_install"}
+        if installing:
+            from app.application.projects.service import project_dependency_hash
+
+            expected_hash = await project_dependency_hash(
+                db, context, invocation.arguments
+            )
+            context = replace(
+                context,
+                resource_snapshot={
+                    **context.resource_snapshot,
+                    "project_environment_hash": expected_hash,
+                },
+            )
 
     result = _failure("tool_adapter_mismatch", "Tool provider is unavailable.")
     if selected_adapter.kind == snapshot.kind:
@@ -322,6 +374,7 @@ async def execute_tool_invocation(
             context.invocation_id,
             context.run_id,
             run_worker_task_id,
+            on_log=on_log if context.access_source == "console" else None,
         )
         try:
             async with asyncio.timeout(remaining):
@@ -491,6 +544,10 @@ async def execute_tool_invocation(
             worker_task_id,
             stored,
         )
+        if saved and installing:
+            from app.application.projects.service import checkpoint_dependencies
+
+            await checkpoint_dependencies(db, context, stored)
         await db.commit()
         if not saved:
             return _failure(

@@ -48,7 +48,7 @@ class AgentRuntimePolicy:
     @classmethod
     def from_settings(cls, settings: Settings | None, *, shell: bool = False) -> AgentRuntimePolicy:
         if settings is None:
-            return cls(900.0, 24, 64, 6, 3, 100_000) if shell else cls(300.0, 8, 12, 6, 3, 100_000)
+            return cls(900.0, 36, 64, 6, 3, 100_000) if shell else cls(300.0, 8, 12, 6, 3, 100_000)
         return cls(
             float(settings.agent_shell_run_timeout_seconds if shell else settings.agent_run_timeout_seconds),
             settings.agent_shell_max_turns if shell else settings.agent_max_turns,

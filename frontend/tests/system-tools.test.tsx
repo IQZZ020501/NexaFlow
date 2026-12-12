@@ -647,5 +647,10 @@ describe("system-utils", () => {
       "其他字段: a、b；其他字段: 是、否"
     )
     expect(formatAuditDetails({ slug_x: "v" }, t)).toBe("其他字段: v")
+    expect(formatAuditDetails({
+      revision: 1,
+      previous_network_rules: {},
+      network_rules: { "docs.example.org": "allow", "other.example.org": "deny" },
+    }, t)).toBe("规则版本: 1；修改前: 未配置；修改后: docs.example.org (始终允许)、other.example.org (拒绝)")
   })
 })

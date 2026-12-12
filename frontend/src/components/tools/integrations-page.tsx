@@ -28,22 +28,19 @@ import {
 import { useLanguage } from "@/contexts/language-provider"
 import { useSession } from "@/contexts/session-context"
 import {
-  authorizeIntegration,
-  completeIntegrationAuthorization,
   listIntegrations,
   syncIntegrationTools,
   uninstallIntegration,
   type Integration,
-  type IntegrationAuthorization,
   type IntegrationProvider,
 } from "@/lib/api/integrations"
 import { getErrorMessage } from "@/lib/errors"
-import { isSafeHttpUrl } from "@/lib/safe-url"
 import { integrationCatalog, integrationName } from "@/lib/integrations"
 
-type DeviceAuthorization = IntegrationAuthorization & {
-  provider: IntegrationProvider
-}
+import {
+  authorizationInstructions,
+  useIntegrationAuthorization,
+} from "./use-integration-authorization"
 
 export function IntegrationsPage() {
   const { getToken, isAuthenticated, me, selectedWorkspaceId } = useSession()
@@ -72,9 +69,10 @@ export function IntegrationsCatalog({
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [query, setQuery] = React.useState("")
-  const [busy, setBusy] = React.useState<IntegrationProvider | null>(null)
-  const [device, setDevice] = React.useState<DeviceAuthorization | null>(null)
-  const popup = React.useRef<Window | null>(null)
+  const [busy, setBusy] = React.useState<{
+    provider: IntegrationProvider
+    action: "install" | "update" | "remove"
+  } | null>(null)
   const active = React.useRef(true)
   const requestId = React.useRef(0)
   const actionPending = React.useRef(false)
@@ -102,7 +100,6 @@ export function IntegrationsCatalog({
     return () => {
       active.current = false
       requestId.current += 1
-      popup.current?.close()
     }
   }, [load])
 
@@ -114,122 +111,39 @@ export function IntegrationsCatalog({
     )
   }
 
-  const navigatePopup = React.useCallback((url: string, focus = false) => {
-    if (!isSafeHttpUrl(url)) {
-      popup.current?.close()
-      popup.current = null
-      return
-    }
-    try {
-      if (popup.current && !popup.current.closed) {
-        popup.current.location.href = url
-        if (focus) popup.current.focus()
-      }
-    } catch {
-      // Provider isolation can block window navigation. Keep the dialog's
-      // authorization link available so the next step can still complete.
-      popup.current = null
-    }
-  }, [])
+  const { start, cancel, authorization: device } = useIntegrationAuthorization({
+    token,
+    workspaceId,
+    t,
+    onConnected(result) {
+      replaceIntegration(result)
+      setBusy(null)
+      actionPending.current = false
+      notify("success", t("集成已安装"))
+    },
+    onError(error) {
+      setBusy(null)
+      actionPending.current = false
+      notify("error", getErrorMessage(error, t))
+    },
+  })
 
-  React.useEffect(() => {
-    if (!device) return
-    let cancelled = false
-    let timer: ReturnType<typeof setTimeout>
-    const deadline = Date.now() + (device.expires_in ?? 300) * 1000
-    async function poll() {
-      try {
-        if (Date.now() >= deadline)
-          throw new Error(t("授权已超时，请重新安装。"))
-        const result = await completeIntegrationAuthorization(
-          token,
-          workspaceId,
-          device!.provider,
-          { state: device!.state }
-        )
-        if (cancelled || !active.current) return
-        if (result.authorization) {
-          setDevice({ ...result.authorization, provider: device!.provider })
-          navigatePopup(result.authorization.authorization_url, true)
-        } else if (result.status === "connected") {
-          replaceIntegration(result)
-          setDevice(null)
-          setBusy(null)
-          actionPending.current = false
-          popup.current?.close()
-          popup.current = null
-          notify("success", t("集成已安装"))
-        } else {
-          timer = setTimeout(
-            () => void poll(),
-            Math.max(5, device!.poll_seconds) * 1000
-          )
-        }
-      } catch (nextError) {
-        if (cancelled || !active.current) return
-        setDevice(null)
-        setBusy(null)
-        actionPending.current = false
-        popup.current?.close()
-        popup.current = null
-        notify("error", getErrorMessage(nextError, t))
-      }
-    }
-    timer = setTimeout(
-      () => void poll(),
-      Math.max(5, device.poll_seconds) * 1000
-    )
-    return () => {
-      cancelled = true
-      clearTimeout(timer)
-    }
-  }, [device, token, workspaceId, notify, t, navigatePopup])
-
-  async function install(integration: Integration) {
-    if (actionPending.current) return
+  function install(integration: Integration) {
+    if (!integration.configured || actionPending.current) return
     actionPending.current = true
-    setBusy(integration.provider)
-    if (integration.provider !== "dida") {
-      popup.current = window.open("about:blank", "_blank")
-      // Feishu advances this same window from app setup to account consent.
-      // Disowning it here makes browsers reject the second cross-site navigation.
-      if (popup.current && integration.provider !== "feishu")
-        popup.current.opener = null
-    }
-    try {
-      const authorization = await authorizeIntegration(
-        token,
-        workspaceId,
-        integration.provider
-      )
-      if (!active.current) {
-        popup.current?.close()
-        return
-      }
-      if (!isSafeHttpUrl(authorization.authorization_url)) {
-        throw new Error(t("请求失败"))
-      }
-      if (authorization.mode === "device") {
-        setDevice({ ...authorization, provider: integration.provider })
-        navigatePopup(authorization.authorization_url)
-      } else {
-        window.location.assign(authorization.authorization_url)
-      }
-    } catch (nextError) {
-      popup.current?.close()
-      popup.current = null
-      if (active.current) {
-        setBusy(null)
-        actionPending.current = false
-        notify("error", getErrorMessage(nextError, t))
-      }
-    }
+    setBusy({ provider: integration.provider, action: "install" })
+    void start(integration.provider)
   }
 
-  async function remove(provider: IntegrationProvider, cancel = false) {
-    if (!cancel && actionPending.current) return
+  function cancelInstall(provider: IntegrationProvider) {
+    cancel(provider)
+    setBusy(null)
+    actionPending.current = false
+  }
+
+  async function remove(provider: IntegrationProvider) {
+    if (actionPending.current) return
     if (
-      !cancel &&
       !(await confirmAction({
         title: t("卸载 {name}？", { name: t(integrationName(provider)) }),
         description: t(
@@ -241,16 +155,12 @@ export function IntegrationsCatalog({
     )
       return
     actionPending.current = true
-    setBusy(provider)
-    // Stop polling before invalidating the attempt on the server.
-    setDevice(null)
-    popup.current?.close()
-    popup.current = null
+    setBusy({ provider, action: "remove" })
     try {
       const result = await uninstallIntegration(token, workspaceId, provider)
       if (!active.current) return
       replaceIntegration(result)
-      if (!cancel) notify("success", t("集成已卸载"))
+      notify("success", t("集成已卸载"))
     } catch (nextError) {
       if (active.current) notify("error", getErrorMessage(nextError, t))
     } finally {
@@ -264,7 +174,7 @@ export function IntegrationsCatalog({
   async function updateTools(provider: IntegrationProvider) {
     if (actionPending.current) return
     actionPending.current = true
-    setBusy(provider)
+    setBusy({ provider, action: "update" })
     try {
       const result = await syncIntegrationTools(token, workspaceId, provider)
       if (!active.current) return
@@ -293,7 +203,11 @@ export function IntegrationsCatalog({
       <div>
         <h1 className="text-2xl font-semibold">{t("工具")}</h1>
         <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-          {t("连接你的第三方账号，为 Agent 安装所需的集成。")}
+          {t(
+            integrations.some((entry) => !entry.configured)
+              ? "安装、更新和运行集成需要 OpenSandbox，请联系管理员启用。"
+              : "连接你的第三方账号，为 Agent 安装所需的集成。"
+          )}
         </p>
       </div>
       <div
@@ -333,6 +247,8 @@ export function IntegrationsCatalog({
             const installed = integration?.status === "connected"
             const needsAuthorization =
               integration?.status === "reauthorization_required"
+            const action =
+              busy?.provider === entry.provider ? busy.action : null
             return (
               <ResourceCard
                 key={entry.provider}
@@ -357,6 +273,14 @@ export function IntegrationsCatalog({
                 <p className="mt-3 min-h-10 text-sm leading-5 text-muted-foreground">
                   {t(entry.description)}
                 </p>
+                {action === "install" && !device ? (
+                  <p
+                    role="status"
+                    className="mt-2 text-sm text-muted-foreground"
+                  >
+                    {t("正在安装并验证 CLI…")}
+                  </p>
+                ) : null}
                 <ResourceCardFooter className="flex-wrap items-center">
                   <Badge variant={installed ? "secondary" : "outline"}>
                     {installed ? <CheckIcon className="size-3" /> : null}
@@ -373,44 +297,40 @@ export function IntegrationsCatalog({
                       <Button
                         variant="ghost"
                         size="sm"
-                        disabled={Boolean(busy)}
+                        disabled={!integration.configured || Boolean(busy)}
                         onClick={() => void updateTools(entry.provider)}
                       >
+                        {action === "update" ? (
+                          <LoaderCircleIcon className="animate-spin" />
+                        ) : null}
                         {t("更新工具")}
                       </Button>
                     ) : null}
-                    {needsAuthorization ? (
+                    {installed || needsAuthorization ? (
                       <Button
-                        variant="ghost"
+                        variant={installed ? "outline" : "ghost"}
                         size="sm"
                         disabled={Boolean(busy)}
                         onClick={() => void remove(entry.provider)}
                       >
+                        {action === "remove" ? (
+                          <LoaderCircleIcon className="animate-spin" />
+                        ) : null}
                         {t("卸载")}
                       </Button>
                     ) : null}
-                    <Button
-                      size="sm"
-                      variant={installed ? "outline" : "default"}
-                      disabled={!integration || Boolean(busy)}
-                      onClick={() =>
-                        integration &&
-                        void (installed
-                          ? remove(entry.provider)
-                          : install(integration))
-                      }
-                    >
-                      {busy === entry.provider ? (
-                        <LoaderCircleIcon className="animate-spin" />
-                      ) : null}
-                      {t(
-                        installed
-                          ? "卸载"
-                          : needsAuthorization
-                            ? "重新认证"
-                            : "安装"
-                      )}
-                    </Button>
+                    {!installed ? (
+                      <Button
+                        size="sm"
+                        disabled={!integration?.configured || Boolean(busy)}
+                        onClick={() => integration && void install(integration)}
+                      >
+                        {action === "install" ? (
+                          <LoaderCircleIcon className="animate-spin" />
+                        ) : null}
+                        {t(needsAuthorization ? "重新认证" : "安装")}
+                      </Button>
+                    ) : null}
                   </div>
                 </ResourceCardFooter>
               </ResourceCard>
@@ -427,7 +347,7 @@ export function IntegrationsCatalog({
         <Dialog
           open
           onOpenChange={(open) => {
-            if (!open) void remove(device.provider, true)
+            if (!open) cancelInstall(device.provider)
           }}
         >
           <DialogContent className="sm:max-w-md">
@@ -438,13 +358,7 @@ export function IntegrationsCatalog({
                 })}
               </DialogTitle>
               <DialogDescription>
-                {t(
-                  device.phase === "application"
-                    ? "请在飞书或 Lark 页面创建个人应用，完成后继续授权你的账号。无需填写应用凭据。"
-                    : device.phase === "login"
-                      ? "个人应用已创建，请继续登录飞书或 Lark 并授权个人数据访问。不支持豆包账号。"
-                      : "请在平台页面登录并确认授权，完成后会自动更新安装状态。"
-                )}
+                {authorizationInstructions(device.phase, t)}
               </DialogDescription>
             </DialogHeader>
             <p
@@ -457,7 +371,7 @@ export function IntegrationsCatalog({
             <DialogFooter>
               <Button
                 variant="outline"
-                onClick={() => void remove(device.provider, true)}
+                onClick={() => cancelInstall(device.provider)}
               >
                 {t("取消")}
               </Button>

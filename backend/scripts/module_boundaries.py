@@ -102,6 +102,7 @@ MODULE_DEPENDENCIES = {
     "agent_skills": {"artifacts"},
     "agents": {
         "agent_skills",
+        "artifacts",
         "governance",
         "knowledge",
         "memories",

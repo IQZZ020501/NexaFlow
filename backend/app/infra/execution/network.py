@@ -1,6 +1,9 @@
 import ipaddress
 import re
 
+PYTHON_PACKAGE_DOMAINS = ("pypi.org", "files.pythonhosted.org")
+NODE_PACKAGE_DOMAINS = ("registry.npmjs.org",)
+
 # Static deny sets take precedence over DNS-derived allow sets in dns+nft.
 # Loopback within an execution can host MCP helper processes; it is not the
 # business host's loopback. The host/control-plane networks remain unreachable.
@@ -46,3 +49,36 @@ def validate_egress_domain(value: str) -> str:
     ):
         raise ValueError("Egress requires a public domain name, not a local address.")
     return ("*." if value.startswith("*.") else "") + domain
+
+
+def exact_domain(value: str) -> str:
+    domain = validate_egress_domain(value)
+    if domain.startswith("*.") or domain != value:
+        raise ValueError("Use exact lowercase public domains.")
+    return domain
+
+
+def requested_domains(requested: object) -> list[str]:
+    if not isinstance(requested, list) or not 1 <= len(requested) <= 8:
+        raise ValueError("A network command requires 1 to 8 public domains.")
+    return list(dict.fromkeys(exact_domain(value) for value in requested))
+
+
+def command_domains(settings, requested: object) -> list[str]:
+    """The interactive grant covers one command and at most eight exact DNS names."""
+    mode = settings.opensandbox_command_network
+    if mode not in {"allowlist", "public"}:
+        raise ValueError("Network commands are disabled.")
+    domains = requested_domains(requested)
+    for domain in domains:
+        if mode == "allowlist" and domain not in settings.opensandbox_command_domains:
+            raise ValueError("Command domain is outside the deployment allowlist.")
+    return domains
+
+
+def egress_decision(rules: dict[str, str], domains: list[str]) -> str:
+    """One denial blocks a whole command. A partial allow still requires consent."""
+    actions = {rules.get(domain, "ask") for domain in domains}
+    if "deny" in actions:
+        return "deny"
+    return "allow" if actions == {"allow"} else "ask"

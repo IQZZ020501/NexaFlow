@@ -255,6 +255,7 @@ async def list_tool_catalog_rows(
     limit: int | None = None,
     offset: int = 0,
     excluded_builtin_function_names: tuple[str, ...] = (),
+    source_id: str | None = None,
 ) -> list[ToolCatalogRow]:
     grant = ResourcePermissionOrm
     statement = (
@@ -303,6 +304,8 @@ async def list_tool_catalog_rows(
                 grant.id.is_not(None),
             )
         )
+    if source_id is not None:
+        statement = statement.where(ToolOrm.source_id == source_id)
     if excluded_builtin_function_names:
         statement = statement.where(
             or_(

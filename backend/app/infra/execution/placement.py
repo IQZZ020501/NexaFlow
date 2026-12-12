@@ -62,11 +62,15 @@ class PlacementStore:
                     ),
                     None,
                 )
-                if not selected or placement.released:
+                if not selected:
                     raise ExecutionNotStarted(
                         "The Run's execution host is unavailable."
                     )
                 require_host(selected, placement)
+                if placement.released:
+                    # Resume on the original host only, with fresh quota admission.
+                    await reserve(selected, placement, await sessions.capacity_records(db, utc_now()))
+                    await placements.reactivate(db, identity)
                 await db.commit()
                 return selected
             profiles = list(run.reservation_profiles or (run.resource_profile,))

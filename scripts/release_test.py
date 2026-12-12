@@ -58,50 +58,50 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(
             render_compose(content, "v1.2.3-alpha.1", self.digests), content
         )
-        for profile in ([], ["--profile", "sandbox"]):
-            configs = []
-            for template in (self.template, content):
-                result = subprocess.run(
-                    [
-                        "docker",
-                        "compose",
-                        "--project-directory",
-                        str(ROOT),
-                        *profile,
-                        "-f",
-                        "-",
-                        "config",
-                        "--format",
-                        "json",
-                    ],
-                    input=template,
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-                config = json.loads(result.stdout)
-                images = config["x-images"]
-                if template == content:
-                    for component in self.digests:
-                        self.assertIn(
-                            f"/nexaflow-{component}:v1.2.3-alpha.1@", images[component]
-                        )
-                        self.assertTrue(
-                            images[component].endswith(self.digests[component])
-                        )
-                for service in config["services"].values():
-                    for component in self.digests:
-                        if service["image"] == images[component]:
-                            service["image"] = component
-                    env = service.get("environment", {})
-                    if "OPENSANDBOX_IMAGE" in env:
-                        self.assertEqual(env["OPENSANDBOX_IMAGE"], images["sandbox"])
-                        env["OPENSANDBOX_IMAGE"] = "sandbox"
-                del config["x-images"]
-                del config["x-app-image"]
-                del config["x-backend-environment"]["OPENSANDBOX_IMAGE"]
-                configs.append(config)
-            self.assertEqual(*configs)
+        configs = []
+        for template in (self.template, content):
+            result = subprocess.run(
+                [
+                    "docker",
+                    "compose",
+                    "--project-directory",
+                    str(ROOT),
+                    "-f",
+                    "-",
+                    "config",
+                    "--format",
+                    "json",
+                ],
+                input=template,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            config = json.loads(result.stdout)
+            self.assertIn("opensandbox", config["services"])
+            self.assertEqual(config["x-settings"]["sandbox-api-key"], "")
+            images = config["x-images"]
+            if template == content:
+                for component in self.digests:
+                    self.assertIn(
+                        f"/nexaflow-{component}:v1.2.3-alpha.1@", images[component]
+                    )
+                    self.assertTrue(
+                        images[component].endswith(self.digests[component])
+                    )
+            for service in config["services"].values():
+                for component in self.digests:
+                    if service["image"] == images[component]:
+                        service["image"] = component
+                env = service.get("environment", {})
+                if "OPENSANDBOX_IMAGE" in env:
+                    self.assertEqual(env["OPENSANDBOX_IMAGE"], images["sandbox"])
+                    env["OPENSANDBOX_IMAGE"] = "sandbox"
+            del config["x-images"]
+            del config["x-app-image"]
+            del config["x-backend-environment"]["OPENSANDBOX_IMAGE"]
+            configs.append(config)
+        self.assertEqual(*configs)
 
     def test_missing_duplicate_anchors_and_invalid_digests_are_rejected(self) -> None:
         for template in (

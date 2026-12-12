@@ -67,7 +67,35 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
     "集成参数无效，请检查资源标识、时间和操作参数。",
   "Integration tool definition changed. Update tools and select this integration again.":
     "工具已更新，请在 Agent 中取消并重新勾选此集成，然后保存。",
-
+  "OpenSandbox is required to install and run integration CLIs.":
+    "安装、更新和运行集成需要 OpenSandbox，请联系管理员启用。",
+  "Integration CLI installation failed. Check the sandbox image and network configuration.":
+    "集成 CLI 安装失败，请检查沙箱镜像和网络配置。",
+  "Could not start the integration installer. Check OpenSandbox and the execution image.":
+    "集成安装程序启动失败，请检查 OpenSandbox 和执行镜像。",
+  "The sandbox network policy blocks the integration download.":
+    "沙箱网络策略已阻止下载集成 CLI，请联系管理员。",
+  "Could not download the integration CLI. Check sandbox connectivity and retry.":
+    "集成 CLI 下载失败，请检查沙箱网络连接后重试。",
+  "Integration CLI verification failed. Check the package and execution image.":
+    "集成 CLI 校验失败，请检查安装包和执行镜像。",
+  "Could not read or save the integration CLI cache. Check shared storage.":
+    "无法读写集成 CLI 缓存，请检查共享存储。",
+  "Integration CLI is unavailable. Check the sandbox configuration and update tools.":
+    "集成 CLI 不可用，请检查沙箱配置并更新工具。",
+  "Integration CLI execution failed.": "集成 CLI 执行失败。",
+  "Integration CLI is busy. Please try again later.":
+    "集成 CLI 正忙，请稍后重试。",
+  "Finish connecting this account before continuing.":
+    "请先完成账号授权再继续。",
+  "Sync the integration tools before continuing.":
+    "请先在集成页面更新工具，再继续任务。",
+  "No authorized integration tools are available.":
+    "此集成没有已授权的可用工具。",
+  "The integration runtime changed. Start a new task.":
+    "集成运行环境已变更，请重新发起任务。",
+  "Choose connect or cancel.":
+    "请选择允许或跳过本次集成授权。",
   "Integration authorization origin is not allowed.":
     "当前访问地址不可用于授权，请从 NexaFlow 网站重新登录。",
   "Invalid integration operation arguments.":
@@ -204,6 +232,8 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "String should have at least 20 characters": "输入内容过短，请检查后重试",
   "New password must be different.": "新密码不能与原密码相同",
   "Agent name already exists.": "应用名称已存在",
+  "Agent file delivery incomplete.": "部分文件未交付，已生成的文件仍可下载。",
+  "Agent file delivery failed.": "文件未生成，请重试。",
   "Agent response was truncated.": "模型回答被截断，请重试。",
   "Agent Skill name already exists.": "技能名称已存在",
   "Folder name already exists.": "文件夹名称已存在",
@@ -274,6 +304,7 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Cannot delete a conversation while it is running.":
     "请先停止正在执行的任务，再进行删除",
   "Agent has an active run or Tool call.": "请先停止正在执行的任务，再进行删除",
+  "This question is no longer awaiting an answer.": "该问题已结束，请查看最新消息",
   "Agent run is already finished.": "任务已结束，请发送新消息",
   "Agent run is already finished. Send a new session prompt.":
     "任务已结束，请发送新消息",

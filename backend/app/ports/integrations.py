@@ -1,4 +1,35 @@
-"""Third-party authorization and bounded application API requests."""
+"""Personal account authorization and versioned, isolated CLI operations."""
+
+CLI_VERSIONS = {"dida": "0.1.16", "feishu": "1.0.100", "tencent_meeting": "1.1.4"}
+CLI_DOMAINS: dict[str, dict[str, tuple[str, ...]]] = {
+    "dida": {
+        "install": ("registry.npmjs.org",),
+        "invoke": ("api.dida365.com",),
+    },
+    "feishu": {
+        "install": ("github.com", "release-assets.githubusercontent.com"),
+        "invoke": ("open.feishu.cn",),
+        "invoke_lark": ("open.larksuite.com",),
+    },
+    "tencent_meeting": {
+        "install": ("registry.npmjs.org",),
+        "login": ("work.medialab.qq.com",),
+        "invoke": ("work.medialab.qq.com", "api.meeting.qq.com"),
+    },
+}
+CLI_REQUIRED = "OpenSandbox is required to install and run integration CLIs."
+CLI_UNAVAILABLE = (
+    "Integration CLI is unavailable. Check the sandbox configuration and update tools."
+)
+CLI_INSTALL_FAILED = "Integration CLI installation failed. Check the sandbox image and network configuration."
+CLI_INSTALL_ERRORS = {
+    "startup": "Could not start the integration installer. Check OpenSandbox and the execution image.",
+    "policy": "The sandbox network policy blocks the integration download.",
+    "download": "Could not download the integration CLI. Check sandbox connectivity and retry.",
+    "verification": "Integration CLI verification failed. Check the package and execution image.",
+    "cache": "Could not read or save the integration CLI cache. Check shared storage.",
+}
+CLI_BUSY = "Integration CLI is busy. Please try again later."
 
 
 class IntegrationProviderError(RuntimeError):
@@ -27,10 +58,16 @@ async def exchange_tokens(provider, client_id, client_secret, **values):
     return await exchange(provider, client_id, client_secret, **values)
 
 
-async def device_authorization(action, credentials):
-    from app.adapters.integrations.client import device_authorization as request
+async def install_cli(provider, workspace_id, settings):
+    from app.adapters.integrations.cli import install
 
-    return await request(action, credentials)
+    await install(provider, workspace_id, settings)
+
+
+async def login_tencent(workspace_id, settings, on_login):
+    from app.adapters.integrations.cli import login
+
+    return await login(workspace_id, settings, on_login)
 
 
 async def feishu_authorization(action, credentials):
@@ -39,7 +76,28 @@ async def feishu_authorization(action, credentials):
     return await request(action, credentials)
 
 
-async def call_integration(provider, operation, arguments, credentials, request_id):
-    from app.adapters.integrations.client import call_integration as request
+async def call_integration(
+    provider,
+    operation,
+    arguments,
+    credentials,
+    request_id,
+    *,
+    settings,
+    timeout,
+    write,
+    check_connection,
+):
+    from app.adapters.integrations.cli import invoke
 
-    return await request(provider, operation, arguments, credentials, request_id)
+    return await invoke(
+        provider,
+        operation,
+        arguments,
+        credentials,
+        request_id,
+        settings,
+        timeout,
+        write,
+        check_connection=check_connection,
+    )

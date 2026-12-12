@@ -45,6 +45,43 @@ class ArtifactQualityTests(unittest.TestCase):
             pdf.new_page().insert_text((40, 40), "Delivery 12")
             self.assert_passed("report.pdf", pdf.tobytes(), "pdf_parse")
 
+    def test_pdf_requires_visible_chinese_even_when_text_extracts(self):
+        import pymupdf
+
+        with pymupdf.open() as document:
+            page = document.new_page()
+            page.insert_font(fontname="CN", fontbuffer=pymupdf.Font("cjk").buffer)
+            page.insert_text((36, 65), "年度电商销售分析报告", fontname="CN", fontsize=16)
+            page.insert_text((36, 120), "Sales 2024")
+            document.subset_fonts()
+            visible = document.tobytes(garbage=4, deflate=True)
+            # Reproduce a readable text layer with no painted Chinese glyphs.
+            page.draw_rect((30, 35, 270, 80), color=None, fill=(1, 1, 1))
+            invisible = document.tobytes(garbage=4, deflate=True)
+        with pymupdf.open(stream=invisible, filetype="pdf") as saved:
+            self.assertIn("年度电商", saved[0].get_text())
+        failed = inspect_artifact("blank.pdf", invisible)
+        self.assertEqual(failed["status"], "failed", failed)
+        self.assertIn("CJK", failed["error"])
+        passed = self.assert_passed("report.pdf", visible, "pdf_cjk_render")
+        self.assertEqual(passed["details"]["cjk_pages_checked"], 1)
+
+    def test_pdf_rejects_simulated_bold_that_obscures_the_title(self):
+        import pymupdf
+
+        for width, expected in ((0.01, "passed"), (0.38, "failed"), (1.088, "failed")):
+            with self.subTest(width=width), pymupdf.open() as pdf:
+                page = pdf.new_page()
+                page.insert_font(fontname="CN", fontbuffer=pymupdf.Font("cjk").buffer)
+                page.insert_text((32, 120), "商品库存分析报告", fontname="CN", fontsize=32,
+                                 render_mode=2, border_width=width)
+                page.insert_text((32, 180), "各仓库库存数据如下" * 3, fontname="CN")
+                pdf.subset_fonts()
+                result = inspect_artifact("report.pdf", pdf.tobytes(garbage=4, deflate=True))
+                self.assertEqual(result["status"], expected, result)
+                if expected == "failed":
+                    self.assertIn("render_mode=0", result["error"])
+
     def test_xlsx_distinguishes_stored_values_and_uncached_formulas(self):
         from openpyxl import Workbook, load_workbook
 

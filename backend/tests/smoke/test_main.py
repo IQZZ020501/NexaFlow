@@ -1,14 +1,65 @@
 import asyncio
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi import Request
 from fastapi.testclient import TestClient
 from tests.support import settings as testing_settings
+from uvicorn import Config, Server
 
+from app.api import deps
+from app.application.notifications import live
 from app.infra.db.base import Base
 from app.infra.db.session import get_engine
 from app.infra.runtime.request_body_limit import RequestBodyLimitMiddleware
 from app.main import create_app
+from scripts import dev
+
+
+async def check_reload_drains_message_stream() -> None:
+    app = create_app(testing_settings())
+    app.dependency_overrides[deps.require_password_changed] = lambda: SimpleNamespace(id="user")
+    app.dependency_overrides[deps.get_db] = lambda: AsyncMock()
+    config = Config(app, http=dev.HTTP_PROTOCOL, log_config=None, timeout_graceful_shutdown=1)
+    config.load()
+    server = Server(config)
+    server.servers = []
+    server.lifespan = AsyncMock()
+    protocol = config.http_protocol_class(
+        config=config, server_state=server.server_state, app_state={}
+    )
+    transport = Mock()
+    transport.get_extra_info.return_value = None
+    transport.is_closing.return_value = False
+
+    def close():
+        if transport.close.call_count == 1:
+            asyncio.get_running_loop().call_soon(protocol.connection_lost, None)
+
+    transport.close.side_effect = close
+    started = asyncio.Event()
+
+    async def read(**kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    readers = [
+        SimpleNamespace(available=True, read=AsyncMock(side_effect=read), close=AsyncMock())
+        for _ in range(2)
+    ]
+    with (
+        patch.object(live, "build_announcement_live_stream_reader", return_value=readers[0]),
+        patch.object(live, "build_notification_live_stream_reader", return_value=readers[1]),
+        patch("uvicorn.server.logger.error") as error,
+    ):
+        protocol.connection_made(transport)
+        protocol.data_received(b"GET /api/v1/messages/stream HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        await asyncio.wait_for(started.wait(), 2)
+        await server.shutdown()
+        error.assert_not_called()
+        assert not server.server_state.tasks
+        for reader in readers:
+            reader.close.assert_awaited_once()
 
 
 async def check_streaming_request_body_limit() -> None:
@@ -113,6 +164,7 @@ def check_api_security_headers_preserve_streaming_cache_control() -> None:
 
 
 def main() -> None:
+    asyncio.run(check_reload_drains_message_stream())
     asyncio.run(check_streaming_request_body_limit())
     check_unhandled_500_includes_cors_headers()
     check_api_security_headers_preserve_streaming_cache_control()
@@ -206,11 +258,18 @@ def main() -> None:
             testing_settings(),
             environment="production",
             public_app_url="https://nexaflow.example",
-            opensandbox_api_key="",
+            opensandbox_api_key="single-host-fixture",
+            opensandbox_url="https://execution.example",
+            opensandbox_image="example.com/image@sha256:" + "a" * 64,
+            opensandbox_max_sandboxes=4,
         )
     )
     asyncio.run(create_schema())
-    with TestClient(prod_app) as prod_client:
+    with (
+        patch("app.adapters.execution.availability.verify_execution_hosts") as probe,
+        TestClient(prod_app) as prod_client,
+    ):
+        probe.assert_not_awaited()
         assert prod_client.get("/docs").status_code == 404
         assert prod_client.get("/redoc").status_code == 404
         assert prod_client.get("/openapi.json").status_code == 404

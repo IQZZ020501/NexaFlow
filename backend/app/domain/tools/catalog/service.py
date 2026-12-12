@@ -1050,6 +1050,10 @@ async def ensure_workspace_system_catalog(
     db: AsyncSession,
     workspace_id: str,
 ) -> None:
+    from app.domain.tools.catalog.sandbox import (
+        build_dependency_installer_tool,
+        build_network_shell_tool,
+    )
     from app.infra.db.repositories.tools import repository
 
     source = ToolSource(
@@ -1084,6 +1088,8 @@ async def ensure_workspace_system_catalog(
     await ensure_tool(*build_skill_script_tool(workspace_id))
     await ensure_tool(*build_shell_tool(workspace_id))
     await ensure_tool(*build_skill_dependency_installer_tool(workspace_id))
+    await ensure_tool(*build_dependency_installer_tool(workspace_id))
+    await ensure_tool(*build_network_shell_tool(workspace_id))
     await ensure_tool(*build_image_generation_tool(workspace_id))
     for skill_name, *_ in BUILTIN_SKILL_DEFINITIONS:
         await ensure_tool(*build_skill_artifact_tool(workspace_id, skill_name))

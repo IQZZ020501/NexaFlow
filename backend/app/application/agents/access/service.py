@@ -413,6 +413,8 @@ def external_run_to_response(run: AgentRun | dict[str, Any]) -> ExternalAgentRun
             else None
         ),
         question=str(value.get("goal") or value.get("question") or ""),
+        questions=value.get("questions")
+        or (value.get("checkpoint") or {}).get("harness", {}).get("questions", []),
         session_inputs=session_inputs_to_response(value),
         attachments=attachments or [],
         approval_mode=normalize_agent_approval_mode(
@@ -553,6 +555,15 @@ async def sanitize_external_agent_stream(
                 "type": "waiting", "sequence": event.get("sequence"),
                 "status": "queued" if event.get("status") == "queued" else "running",
                 "waiting": RunWaitingResponse.model_validate(waiting).model_dump(mode="json") if waiting else None,
+            }
+        elif event_type == "question":
+            from app.schemas.agents.contracts import AgentQuestion
+
+            question = AgentQuestion.model_validate(event["question"])
+            yield {
+                "type": "question",
+                "sequence": event.get("sequence"),
+                "question": question.model_dump(),
             }
         elif event_type == "approval_required":
             sanitized = {

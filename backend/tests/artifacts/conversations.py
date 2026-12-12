@@ -149,41 +149,35 @@ async def check():
                     row.expires_at = now - timedelta(days=1)
                 await db.commit()
             await service.cleanup_expired_generated_artifacts()
-            platform = SimpleNamespace(execute=AsyncMock(side_effect=[
-                {"ok": True, "workspace_reset": True}, {"ok": True, "workspace_reset": False},
-            ]))
-            reset = await workspace.restore_conversation_files(
-                current, platform, timeout_seconds=10
-            )
-            assert reset is True
-            failing_platform = SimpleNamespace(
-                execute=AsyncMock(
-                    return_value={
-                        "ok": False,
-                        "error": "ValueError: Conversation files exceed the workspace size limit.",
-                    }
-                )
-            )
+            from app.adapters.execution.staging import import_workspace
             from app.ports.execution import ExecutionNotStarted
 
-            try:
-                await workspace.restore_conversation_files(
-                    current, failing_platform, timeout_seconds=10
+            send = AsyncMock(return_value={"ok": True})
+            plans = await workspace.conversation_imports(current)
+            fresh = SimpleNamespace(staged_packages=[])
+            await import_workspace(plans, fresh, send)
+            send.assert_awaited_once()
+            restored = {
+                path: base64.b64decode(content)
+                for path, content in send.await_args.args[0]["restore_files"].items()
+            }
+            assert restored == {"page.html": b"<h1>latest</h1>", "nested/page.html": b"nested"}
+            with patch.object(repository, "conversation_file_contents", AsyncMock()) as load:
+                await import_workspace(
+                    plans, SimpleNamespace(staged_packages=[f"workspace:{p}" for p in restored]), send
                 )
+                load.assert_not_awaited()
+            send.assert_awaited_once()
+            failing = AsyncMock(return_value={
+                "ok": False,
+                "error": "ValueError: Conversation files exceed the workspace size limit.",
+            })
+            try:
+                await import_workspace(plans, fresh, failing)
             except ExecutionNotStarted as exc:
                 assert "exceed the workspace size limit" in str(exc), str(exc)
             else:
-                raise AssertionError(
-                    "Failed file restoration did not raise ExecutionNotStarted with detail"
-                )
-            restored = {}
-            for call in platform.execute.await_args_list:
-                for path, content in call.args[0]["restore_files"].items():
-                    restored[path] = base64.b64decode(content)
-            assert restored == {
-                "page.html": b"<h1>latest</h1>",
-                "nested/page.html": b"nested",
-            }
+                raise AssertionError("Failed file restoration did not preserve detail")
             async with factory() as db:
                 assert await db.get(ArtifactRow, old.artifact_id) is not None
                 assert await db.get(ArtifactRow, temporary.artifact_id) is None

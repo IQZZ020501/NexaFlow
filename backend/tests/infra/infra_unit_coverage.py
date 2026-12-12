@@ -2189,7 +2189,7 @@ def test_production_requires_a_bounded_secure_execution_plane() -> None:
     else:
         raise AssertionError("a warm pool without a host limit was accepted")
 
-    # Execution plane is optional in both development and production.
+    # Only local development and tests may opt out of execution.
     assert production.execution_enabled is True
     disabled_dev = replace(base, opensandbox_url="", opensandbox_api_key="")
     assert disabled_dev.execution_enabled is False
@@ -2201,7 +2201,7 @@ def test_production_requires_a_bounded_secure_execution_plane() -> None:
         opensandbox_max_sandboxes=0,
     )
     assert disabled_prod.execution_enabled is False
-    disabled_prod.validate()
+    assert "OPENSANDBOX" in str(expect_error(disabled_prod.validate, RuntimeError))
     error = expect_error(
         lambda: replace(base, opensandbox_url="", opensandbox_api_key="key").validate(),
         RuntimeError,

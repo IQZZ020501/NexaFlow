@@ -1,6 +1,7 @@
 """Exercise real Redis Lua arbitration against an explicit isolated Redis."""
 
 import asyncio
+import json
 import os
 from dataclasses import replace
 from datetime import timedelta
@@ -130,6 +131,44 @@ async def check(url):
         assert await capacity.acquire(60, scope("small", "other", profiles=("small",)))
         await close_bundle(scope("small", "other", profiles=("small",)))
 
+        # A large request can wait for CPU/memory while other work makes
+        # progress. It keeps its place once it fits.
+        for memory, cpu, reason in (
+            (2048, 0, "memory_budget"),
+            (0, 2, "cpu_budget"),
+        ):
+            capacity.memory_limit, capacity.cpu_limit = memory, cpu
+            active = scope("active", "active")
+            waiting = scope("waiting", "large", profiles=("heavy",))
+            backfill = scope("backfill", "light")
+            await capacity.acquire(60, active)
+            await busy(waiting, reason)
+            await asyncio.sleep(0.005)
+            await capacity.acquire(60, backfill)
+            await busy(waiting, reason)
+            await close_bundle(active)
+            await close_bundle(backfill)
+            await busy(scope("newcomer", "large"), "fair_queue")
+            await capacity.acquire(60, waiting)
+            await close_bundle(waiting)
+            await capacity.discard_waiter("newcomer")
+
+        # A long-waiting workspace with a previous grant precedes a new
+        # workspace once both fit. Advance the waiter's age without sleeping.
+        capacity.limit = 1
+        await capacity.acquire(60, a)
+        await busy(a2, "host_capacity")
+        async with capacity._redis() as redis:
+            key = f"{capacity.key}:waiting"
+            entry = json.loads(await redis.hget(key, "run-a-2"))
+            entry["arrived"] -= 61_000
+            await redis.hset(key, "run-a-2", json.dumps(entry))
+        await close_bundle(a)
+        await busy(scope("fresh", "fresh"), "fair_queue")
+        await capacity.acquire(60, a2)
+        await close_bundle(a2)
+        await capacity.discard_waiter("fresh")
+        capacity.limit = 4
         capacity.memory_limit = 0
         capacity.cpu_limit = 1
         await busy(scope("cpu", profiles=("heavy",)), "cpu_budget")

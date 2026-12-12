@@ -11,6 +11,112 @@ function tFor(language: Language): TFunction {
 
 describe("API error localization", () => {
   test.each([
+    [
+      "OpenSandbox is required to install and run integration CLIs.",
+      "安装、更新和运行集成需要 OpenSandbox，请联系管理员启用。",
+      "安裝、更新和執行整合需要 OpenSandbox，請聯絡管理員啟用。",
+      "Ask your administrator to enable OpenSandbox to install, update, and run integrations.",
+    ],
+    [
+      "Integration CLI installation failed. Check the sandbox image and network configuration.",
+      "集成 CLI 安装失败，请检查沙箱镜像和网络配置。",
+      "整合 CLI 安裝失敗，請檢查沙箱映像檔和網路設定。",
+      "Integration CLI installation failed. Check the sandbox image and network configuration.",
+    ],
+    [
+      "Could not start the integration installer. Check OpenSandbox and the execution image.",
+      "集成安装程序启动失败，请检查 OpenSandbox 和执行镜像。",
+      "整合安裝程式啟動失敗，請檢查 OpenSandbox 和執行映像檔。",
+      "Could not start the integration installer. Check OpenSandbox and the execution image.",
+    ],
+    [
+      "The sandbox network policy blocks the integration download.",
+      "沙箱网络策略已阻止下载集成 CLI，请联系管理员。",
+      "沙箱網路原則已阻擋下載整合 CLI，請聯絡管理員。",
+      "The sandbox network policy blocks the integration download. Contact your administrator.",
+    ],
+    [
+      "Could not download the integration CLI. Check sandbox connectivity and retry.",
+      "集成 CLI 下载失败，请检查沙箱网络连接后重试。",
+      "整合 CLI 下載失敗，請檢查沙箱網路連線後再試。",
+      "Could not download the integration CLI. Check sandbox connectivity and retry.",
+    ],
+    [
+      "Integration CLI verification failed. Check the package and execution image.",
+      "集成 CLI 校验失败，请检查安装包和执行镜像。",
+      "整合 CLI 驗證失敗，請檢查安裝套件和執行映像檔。",
+      "Integration CLI verification failed. Check the package and execution image.",
+    ],
+    [
+      "Could not read or save the integration CLI cache. Check shared storage.",
+      "无法读写集成 CLI 缓存，请检查共享存储。",
+      "無法讀寫整合 CLI 快取，請檢查共用儲存空間。",
+      "Could not read or save the integration CLI cache. Check shared storage.",
+    ],
+    [
+      "Integration CLI is unavailable. Check the sandbox configuration and update tools.",
+      "集成 CLI 不可用，请检查沙箱配置并更新工具。",
+      "整合 CLI 無法使用，請檢查沙箱設定並更新工具。",
+      "Integration CLI is unavailable. Check the sandbox configuration and update tools.",
+    ],
+    [
+      "Integration CLI execution failed.",
+      "集成 CLI 执行失败。",
+      "整合 CLI 執行失敗。",
+      "Integration CLI execution failed.",
+    ],
+    [
+      "Integration CLI is busy. Please try again later.",
+      "集成 CLI 正忙，请稍后重试。",
+      "整合 CLI 忙碌中，請稍後再試。",
+      "Integration CLI is busy. Please try again later.",
+    ],
+  ])("localizes integration CLI errors: %s", (message, zhHans, zhHant, en) => {
+    const error = new ApiError(503, message)
+    expect(getErrorMessage(error, tFor("zh-Hans"))).toBe(zhHans)
+    expect(getErrorMessage(error, tFor("zh-Hant"))).toBe(zhHant)
+    expect(getErrorMessage(error, tFor("en"))).toBe(en)
+  })
+
+  test.each([
+    [
+      "Finish connecting this account before continuing.",
+      "请先完成账号授权再继续。",
+      "請先完成帳號授權再繼續。",
+      "Finish connecting this account before continuing.",
+    ],
+    [
+      "Sync the integration tools before continuing.",
+      "请先在集成页面更新工具，再继续任务。",
+      "請先在整合頁面更新工具，再繼續任務。",
+      "Update the tools on the Integrations page before continuing.",
+    ],
+    [
+      "No authorized integration tools are available.",
+      "此集成没有已授权的可用工具。",
+      "此整合沒有已授權的可用工具。",
+      "No authorized tools are available for this integration.",
+    ],
+    [
+      "The integration runtime changed. Start a new task.",
+      "集成运行环境已变更，请重新发起任务。",
+      "整合執行環境已變更，請重新發起任務。",
+      "The integration runtime has changed. Start a new task.",
+    ],
+    [
+      "Choose connect or cancel.",
+      "请选择允许或跳过本次集成授权。",
+      "請選擇允許或略過本次整合授權。",
+      "Choose whether to allow or skip this integration.",
+    ],
+  ])("localizes integration consent errors: %s", (message, zhHans, zhHant, en) => {
+    const error = new ApiError(message === "Choose connect or cancel." ? 422 : 409, message)
+    expect(getErrorMessage(error, tFor("zh-Hans"))).toBe(zhHans)
+    expect(getErrorMessage(error, tFor("zh-Hant"))).toBe(zhHant)
+    expect(getErrorMessage(error, tFor("en"))).toBe(en)
+  })
+
+  test.each([
     ["zh-Hans", "当前访问地址不可用于授权，请从 NexaFlow 网站重新登录。"],
     ["zh-Hant", "目前的存取網址無法用於授權，請從 NexaFlow 網站重新登入。"],
     [

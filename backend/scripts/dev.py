@@ -6,11 +6,9 @@ import socket
 import subprocess
 import sys
 
-# Long-lived SSE connections (the message center stream) never finish on their
-# own, so an unbounded graceful shutdown blocks the reloader forever and leaves
-# the API port bound without a serving worker. Bound the wait so reloads and
-# shutdowns always complete; browsers reconnect their event streams.
+# Keep a hard bound even if a request cannot finish during reload.
 GRACEFUL_SHUTDOWN_SECONDS = 5
+HTTP_PROTOCOL = "scripts.dev_http:DevelopmentHTTPProtocol"
 
 
 def _stop(process: subprocess.Popen[bytes] | None) -> None:
@@ -55,6 +53,10 @@ def main() -> int:
                 "uvicorn",
                 "app.main:app",
                 "--reload",
+                "--reload-dir",
+                "app",
+                "--http",
+                HTTP_PROTOCOL,
                 "--host",
                 args.host,
                 "--port",

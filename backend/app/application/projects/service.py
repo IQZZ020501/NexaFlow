@@ -4,6 +4,11 @@ import hashlib
 
 from fastapi import HTTPException
 
+from app.application.projects.dependencies import (
+    checkpoint_dependencies,
+    freeze_dependencies,
+    project_dependency_hash,
+)
 from app.domain.projects.services import (
     MAX_PROJECT_HISTORY_BYTES,
     ProjectFileConflict,
@@ -214,11 +219,16 @@ async def conversation_run_snapshot(db, run, files=()):
         db, run.workspace_id, project.id, run.consumer_id
     )
     snapshot["conversation_scope"] = scope
+    locks = await freeze_dependencies(db, run, project)
+    if locks:
+        snapshot["dependency_locks"] = locks
     return snapshot
 
 
 __all__ = [
+    "checkpoint_dependencies",
     "conversation_run_snapshot",
     "initialize_project_run",
+    "project_dependency_hash",
     "project_run_snapshot",
 ]

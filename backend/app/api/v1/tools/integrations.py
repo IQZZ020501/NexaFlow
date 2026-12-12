@@ -12,6 +12,7 @@ from app.application.tools import integrations
 from app.schemas.tools.integrations import (
     IntegrationAuthorizeResponse,
     IntegrationCallbackRequest,
+    IntegrationCancelRequest,
     IntegrationProvider,
     IntegrationResponse,
 )
@@ -23,8 +24,12 @@ Context = Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)]
 
 
 @router.get("", response_model=list[IntegrationResponse])
-async def list_integrations(context: Context, db: DbSessionDep):
-    return await integrations.list_integrations(db, context.workspace.id, context.user)
+async def list_integrations(
+    context: Context, db: DbSessionDep, settings: AppSettingsDep
+):
+    return await integrations.list_integrations(
+        db, context.workspace.id, context.user, settings
+    )
 
 
 @router.post("/{provider}/authorize", response_model=IntegrationAuthorizeResponse)
@@ -58,19 +63,35 @@ async def complete_integration(
     )
 
 
+@router.post("/{provider}/cancel", status_code=204)
+async def cancel_integration(
+    provider: IntegrationProvider,
+    payload: IntegrationCancelRequest,
+    context: Context,
+    db: DbSessionDep,
+):
+    await integrations.cancel(db, context.workspace.id, context.user, provider, payload.state)
+
+
 @router.delete("/{provider}", response_model=IntegrationResponse)
 async def uninstall_integration(
-    provider: IntegrationProvider, context: Context, db: DbSessionDep
+    provider: IntegrationProvider,
+    context: Context,
+    db: DbSessionDep,
+    settings: AppSettingsDep,
 ):
     return await integrations.uninstall(
-        db, context.workspace.id, context.user, provider
+        db, context.workspace.id, context.user, provider, settings
     )
 
 
 @router.post("/{provider}/sync", response_model=IntegrationResponse)
 async def sync_integration_tools(
-    provider: IntegrationProvider, context: Context, db: DbSessionDep
+    provider: IntegrationProvider,
+    context: Context,
+    db: DbSessionDep,
+    settings: AppSettingsDep,
 ):
     return await integrations.sync_tools(
-        db, context.workspace.id, context.user, provider
+        db, context.workspace.id, context.user, provider, settings
     )

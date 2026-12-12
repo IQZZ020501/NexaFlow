@@ -23,7 +23,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import type { TFunction } from "@/i18n"
@@ -78,7 +77,8 @@ export function AgentApprovalModeMenu({
   t,
 }: AgentApprovalModeMenuProps) {
   const label = modeLabel(value, t)
-  const [isConfirmingFullAccess, setIsConfirmingFullAccess] = React.useState(false)
+  const [isConfirmingFullAccess, setIsConfirmingFullAccess] =
+    React.useState(false)
 
   /** Full access stops the per-call prompts, so it only applies once confirmed. */
   const selectMode = (mode: AgentApprovalMode) => {
@@ -113,36 +113,45 @@ export function AgentApprovalModeMenu({
           align="start"
           side="top"
           sideOffset={6}
-          className="w-[min(21rem,calc(100vw-1rem))] p-1.5"
+          className="w-[min(19rem,calc(100vw-1rem))] min-w-0 rounded-xl p-1.5"
         >
-          <DropdownMenuLabel className="px-2.5 py-2 text-xs text-muted-foreground">
+          <DropdownMenuLabel className="px-2.5 py-1.5 text-[11px] leading-4 font-normal text-muted-foreground">
             {t("应如何批准工具调用？")}
           </DropdownMenuLabel>
-          <DropdownMenuSeparator />
           {MODES.map((mode) => (
             <DropdownMenuItem
               key={mode}
-              variant={mode === "full_access" ? "destructive" : "default"}
               className={cn(
-                "my-0.5 items-start gap-3 rounded-lg px-2.5 py-2.5 first:mt-0 last:mb-0",
+                "my-0.5 items-start gap-2.5 rounded-lg px-2.5 py-2 text-xs font-normal first:mt-0 last:mb-0",
                 mode === value &&
                   (mode === "full_access" ? "bg-destructive/10" : "bg-muted/70")
               )}
               onSelect={() => selectMode(mode)}
             >
-              <ModeIcon mode={mode} className="mt-0.5 size-4 text-current" />
+              <ModeIcon
+                mode={mode}
+                className={cn(
+                  "mt-0.5 size-3.5 stroke-[1.75]",
+                  mode === "full_access"
+                    ? "text-destructive"
+                    : "text-muted-foreground"
+                )}
+              />
               <span className="min-w-0 flex-1">
-                <span className="block font-medium">{modeLabel(mode, t)}</span>
-                <span className="mt-0.5 block truncate text-xs leading-5 text-muted-foreground">
+                <span className="block leading-5 font-normal">
+                  {modeLabel(mode, t)}
+                </span>
+                <span className="mt-0.5 block text-[11px] leading-4 whitespace-normal text-muted-foreground">
                   {modeDescription(mode, t)}
                 </span>
               </span>
-              {mode === value ? (
-                <CheckIcon
-                  aria-hidden="true"
-                  className="mt-0.5 size-4 shrink-0 text-current"
-                />
-              ) : null}
+              <CheckIcon
+                aria-hidden="true"
+                className={cn(
+                  "mt-0.5 size-3.5 shrink-0 stroke-[1.75] text-current",
+                  mode !== value && "invisible"
+                )}
+              />
             </DropdownMenuItem>
           ))}
         </DropdownMenuContent>
@@ -162,7 +171,7 @@ export function AgentApprovalModeMenu({
             </DialogTitle>
             <DialogDescription>
               {t(
-                "完全访问会自动运行已授权的工具，不再逐步询问。请确认你了解该模式的安全影响。"
+                "完全访问会自动运行已授权的工具。沙箱联网命令和命令依赖安装仍需逐次确认。请确认你了解该模式的安全影响。"
               )}
             </DialogDescription>
           </DialogHeader>

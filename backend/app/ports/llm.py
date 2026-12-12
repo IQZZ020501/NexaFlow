@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from app.ports.errors import ExternalServiceError
 
 if TYPE_CHECKING:
-    from app.domain.models.registered import RegisteredModel
+    from app.entities.models import RegisteredModel
     from app.infra.config.settings import Settings
 
 VISION_MODEL_REQUIRED_MESSAGE = "Vision model is not configured for this workspace."
@@ -163,6 +163,17 @@ def build_chat_model(
     return build_registered_chat_model(model, settings, timeout=timeout)
 
 
+def accepts_image_inputs(model: ChatProvider) -> bool:
+    profile = getattr(model, "profile", None)
+    return isinstance(profile, dict) and profile.get("image_inputs") is True
+
+
+def build_vision_model(settings: Settings, model: RegisteredModel) -> ChatProvider:
+    from app.adapters.llm.runtime import build_registered_vision_model
+
+    return build_registered_vision_model(model, settings)
+
+
 def extract_image_text(
     settings: Settings,
     model: RegisteredModel,
@@ -244,6 +255,7 @@ __all__ = [
     "ModelToolCall",
     "RerankProvider",
     "build_chat_model",
+    "build_vision_model",
     "build_embeddings",
     "build_reranker",
     "extract_image_text",
