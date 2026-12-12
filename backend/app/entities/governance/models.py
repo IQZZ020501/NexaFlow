@@ -34,6 +34,8 @@ class ModelUsageReservation:
     state: str = "dispatched"
     reserved_tokens: int = 0
     charged_tokens: int = 0
+    request_expires_at: datetime | None = None
+    run_id: str | None = None
     created_at: datetime = field(default_factory=utc_now)
 
 

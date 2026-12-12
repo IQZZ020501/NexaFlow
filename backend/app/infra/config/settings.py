@@ -111,6 +111,14 @@ class Settings:
     agent_executor_lease_seconds: int = 90
     agent_executor_heartbeat_seconds: int = 30
     agent_event_poll_seconds: float = 0.5
+    run_concurrency: int = 12
+    run_workspace_concurrency: int = 4
+    run_consumer_concurrency: int = 2
+    run_queue_size: int = 1000
+    run_workspace_queue_size: int = 100
+    run_queue_wait_seconds: float = 300
+    model_concurrency: int = 8
+    model_global_concurrency: int = 12
     agent_external_agent_runs_per_minute: int = 60
     agent_external_consumer_runs_per_minute: int = 10
     object_storage_backend: str = "local"
@@ -230,6 +238,14 @@ class Settings:
             agent_event_poll_seconds=float(
                 os.getenv("AGENT_EVENT_POLL_SECONDS", "0.5")
             ),
+            run_concurrency=int(os.getenv("RUN_CONCURRENCY", "12")),
+            run_workspace_concurrency=int(os.getenv("RUN_WORKSPACE_CONCURRENCY", "4")),
+            run_consumer_concurrency=int(os.getenv("RUN_CONSUMER_CONCURRENCY", "2")),
+            run_queue_size=int(os.getenv("RUN_QUEUE_SIZE", "1000")),
+            run_workspace_queue_size=int(os.getenv("RUN_WORKSPACE_QUEUE_SIZE", "100")),
+            run_queue_wait_seconds=float(os.getenv("RUN_QUEUE_WAIT_SECONDS", "300")),
+            model_concurrency=int(os.getenv("MODEL_CONCURRENCY", "8")),
+            model_global_concurrency=int(os.getenv("MODEL_GLOBAL_CONCURRENCY", "12")),
             agent_external_agent_runs_per_minute=int(
                 os.getenv("AGENT_EXTERNAL_AGENT_RUNS_PER_MINUTE", "60")
             ),
@@ -288,6 +304,14 @@ class Settings:
         return settings
 
     def validate(self, require_bootstrap: bool = True) -> None:
+        for name in (
+            "run_concurrency", "run_workspace_concurrency", "run_consumer_concurrency",
+            "run_queue_size", "run_workspace_queue_size", "model_concurrency", "model_global_concurrency",
+        ):
+            if getattr(self, name) <= 0:
+                raise ValueError(f"{name} must be positive.")
+        if not 1 <= self.run_queue_wait_seconds <= 86400:
+            raise ValueError("Run queue wait must be between 1 and 86400 seconds.")
         if self.object_storage_backend not in {"local", "s3"}:
             raise RuntimeError("OBJECT_STORAGE_BACKEND must be local or s3.")
         if self.object_storage_backend == "s3":

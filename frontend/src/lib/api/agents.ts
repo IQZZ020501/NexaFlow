@@ -1,6 +1,12 @@
 import { agentUploadForm } from "@/lib/agent-upload"
 import { requestRun } from "@/lib/api/run-request"
-import { MAX_LIST_PAGES, fetchApi, listQuery, request, type AccessToken } from "@/lib/api-client"
+import {
+  MAX_LIST_PAGES,
+  fetchApi,
+  listQuery,
+  request,
+  type AccessToken,
+} from "@/lib/api-client"
 import { observeNdjsonStream } from "@/lib/api/run-stream"
 import type { User } from "@/lib/api/auth"
 import type { ToolRef } from "@/lib/api/tools"
@@ -138,6 +144,19 @@ export type AgentRunStatus =
 
 export type AgentApprovalMode = "always_ask" | "ask_risky" | "full_access"
 
+export type RunWaiting = {
+  reason: "worker" | "run_capacity" | "model_capacity" | "model_rate_limit"
+  since?: string | null
+  deadline_at?: string | null
+}
+
+export type RunWaitingEvent = {
+  type: "waiting"
+  sequence?: number
+  status: "queued" | "running"
+  waiting: RunWaiting | null
+}
+
 export type AgentRun = {
   id: string
   workspace_id: string
@@ -151,6 +170,8 @@ export type AgentRun = {
   approval_mode?: AgentApprovalMode
   model_id: string
   model_name: string
+  waiting?: RunWaiting | null
+  waiting_sequence?: number
   status: AgentRunStatus
   plan: AgentPlanStep[]
   events: AgentRunEvent[]
@@ -208,6 +229,7 @@ export type AgentToolCall = {
 }
 
 export type AgentRunStreamEvent =
+  | RunWaitingEvent
   | { type: "run" | "recovering"; sequence: number; run: AgentRun }
   | { type: "process"; sequence: number; event: AgentRunEvent }
   | {
@@ -378,7 +400,11 @@ export async function listAllAgents(token: AccessToken, workspaceId: string) {
   throw new Error("The list exceeds the supported page limit.")
 }
 
-export function getAgent(token: AccessToken, workspaceId: string, agentId: string) {
+export function getAgent(
+  token: AccessToken,
+  workspaceId: string,
+  agentId: string
+) {
   return request<Agent>(agentsPath(workspaceId, `/${agentId}`), { token })
 }
 

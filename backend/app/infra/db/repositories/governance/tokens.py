@@ -16,8 +16,21 @@ from app.infra.db.repositories.governance.model_limits import reserve_model_minu
 from app.ports.llm import ModelQuotaExceeded
 
 
-async def reserve(db, workspace_id, model_id, identity, tokens):
-    capped = await reserve_model_minute(db, workspace_id, model_id, tokens)
+async def reserve(db, workspace_id, model_id, identity, tokens, *, admission=None):
+    deadline, run_id = None, None
+    if admission is not None:
+        from app.infra.db.repositories.governance.admission import reserve_request_slot
+
+        deadline, run_id = await reserve_request_slot(db, model_id, admission)
+    try:
+        capped = await reserve_model_minute(db, workspace_id, model_id, tokens)
+    except Exception as exc:
+        from app.infra.models.admission import model_run_scope
+        from app.ports.llm import ModelAdmissionBusy, ModelProviderStatusError
+
+        if admission is not None and model_run_scope.get() and isinstance(exc, ModelProviderStatusError) and exc.status_code == 429:
+            raise ModelAdmissionBusy("model_rate_limit", exc.retry_after or 2) from exc
+        raise
     governance = await db.get(WorkspaceGovernance, workspace_id)
     limit = governance.monthly_token_limit if governance else None
     period = (
@@ -67,6 +80,8 @@ async def reserve(db, workspace_id, model_id, identity, tokens):
                 period=period,
                 model_id=model_id,
                 reserved_tokens=tokens,
+                request_expires_at=deadline,
+                run_id=run_id,
             ),
         )
     )
@@ -93,7 +108,7 @@ async def settle(db, identity, actual):
             ModelUsageReservation.id == identity,
             ModelUsageReservation.state.in_(("dispatched", "uncertain")),
         )
-        .values(state="settled", charged_tokens=actual)
+        .values(state="settled", charged_tokens=actual, request_expires_at=None)
     )
     if changed.rowcount != 1:
         return
@@ -114,3 +129,10 @@ async def settle(db, identity, actual):
 async def get_reservation(db, identity):
     record = await db.get(ModelUsageReservation, identity)
     return to_entity(ReservationEntity, record) if record else None
+
+
+async def release_request_slot(db, identity):
+    """Release only confirmed responses/rejections; billing may stay uncertain."""
+    await db.execute(update(ModelUsageReservation).where(
+        ModelUsageReservation.id == identity,
+    ).values(request_expires_at=None))

@@ -438,6 +438,8 @@ def run_to_response(run: AgentRun, *, trace_id: str = "") -> AgentRunResponse:
     Returns:
     	AgentRunResponse: The response containing the run's identifiers, status, execution data, feedback, timestamps, and trace ID.
     """
+    from app.domain.applications.admission import waiting_state
+
     return AgentRunResponse(
         id=run.id,
         workspace_id=run.workspace_id,
@@ -452,6 +454,7 @@ def run_to_response(run: AgentRun, *, trace_id: str = "") -> AgentRunResponse:
         model_id=run.model_id,
         model_name=run.model_name,
         status=agent_run_display_status(run.status),
+        waiting=waiting_state(run),
         plan=run.plan,
         events=run.events,
         result=normalize_agent_source_links(

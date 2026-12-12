@@ -17,6 +17,13 @@ async def enqueue_agent_run(
     return await dispatch(run_id, settings, generation=generation)
 
 
+async def wake_agent_runs(settings: "Settings") -> bool:
+    from app.bootstrap.runs import wake_agent_runs as wake
+
+    return await wake(settings)
+
+
 __all__ = [
     "enqueue_agent_run",
+    "wake_agent_runs",
 ]

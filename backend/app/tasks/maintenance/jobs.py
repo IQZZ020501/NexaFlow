@@ -3,10 +3,6 @@
 from collections.abc import Callable
 
 from app.application.agents.runs.children import reconcile_workflow_agent_children
-from app.application.agents.runs.executor import (
-    list_recoverable_legacy_agent_run_ids,
-    list_recoverable_unified_agent_run_ids,
-)
 from app.application.artifacts.service import cleanup_expired_generated_artifacts
 from app.application.audit import cleanup_expired_audit_logs
 from app.application.audit.system_logs import cleanup_expired_system_logs
@@ -15,6 +11,7 @@ from app.application.memories.extraction import list_due_memory_jobs
 from app.application.tools.runtime.service import (
     list_recoverable_tool_test_invocation_ids,
 )
+from app.bootstrap.runs import dispatch_waiting_runs
 from app.domain.knowledge.storage.cleanup import (
     list_due_knowledge_storage_cleanup_ids,
 )
@@ -32,7 +29,6 @@ from app.infra.db.session import get_session_factory
 from app.infra.observability.errors import log_error
 from app.infra.observability.logger import get_logger
 from app.infra.queue.celery import celery_app
-from app.tasks.agents.jobs import run_agent_job
 from app.tasks.email.jobs import run_email_delivery_job
 from app.tasks.knowledge.jobs import run_knowledge_task_job
 from app.tasks.mcp.jobs import recover_mcp_revocations_job, recover_mcp_tasks_job
@@ -54,21 +50,13 @@ def _recover_knowledge_tasks(settings: Settings) -> None:
 
 def _recover_unified_agent_runs(settings: Settings) -> None:
     run_task_async(reconcile_workflow_agent_children(settings))
-    run_ids = run_task_async(list_recoverable_unified_agent_run_ids(settings))
-    for run_id in run_ids:
-        run_agent_job.apply_async(
-            args=(run_id, "unified"),
-            queue="agents-v2",
-        )
+    run_task_async(dispatch_waiting_runs(settings))
 
 
 def _recover_legacy_agent_runs(settings: Settings) -> None:
-    run_ids = run_task_async(list_recoverable_legacy_agent_run_ids(settings))
-    for run_id in run_ids:
-        run_agent_job.apply_async(
-            args=(run_id, "legacy"),
-            queue="agents-legacy",
-        )
+    # One admission authority selects both worker generations; recent delivery
+    # markers coalesce this second recovery pass without bypassing fairness.
+    run_task_async(dispatch_waiting_runs(settings))
 
 
 def _recover_tool_invocations(_settings: Settings) -> None:

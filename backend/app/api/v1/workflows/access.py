@@ -23,6 +23,7 @@ from app.application.publications.service import (
     get_workspace_published_workflow_context,
 )
 from app.application.workflows.definitions.service import (
+    cancel_external_workflow_run,
     create_external_workflow_run,
     delete_public_workflow_conversation,
     get_external_workflow_run,
@@ -57,6 +58,28 @@ public_router = APIRouter(
     prefix="/public/workflows/{workflow_id}", tags=["public-workflows"]
 )
 api_router = APIRouter(prefix="/workflow-api/{workflow_id}", tags=["workflow-api"])
+
+
+@public_router.post("/runs/{run_id}/cancel", response_model=ExternalWorkflowRunResponse)
+async def cancel_public_workflow_run(
+    workflow_id: str,
+    run_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[User, Depends(require_password_changed)],
+) -> ExternalWorkflowRunResponse:
+    await get_workspace_published_workflow_context(db, workflow_id, user)
+    return await cancel_external_workflow_run(db, workflow_id, run_id, "public", user.id)
+
+
+@api_router.post("/runs/{run_id}/cancel", response_model=ExternalWorkflowRunResponse)
+async def cancel_api_workflow_run(
+    workflow_id: str,
+    run_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_api_key_scheme)],
+) -> ExternalWorkflowRunResponse:
+    _, credential = await _api_context(db, workflow_id, credentials)
+    return await cancel_external_workflow_run(db, workflow_id, run_id, "api", credential.id)
 
 
 @public_router.post("/runs/{run_id}/tool-calls/{call_id}/approval")

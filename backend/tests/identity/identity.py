@@ -451,11 +451,35 @@ def main() -> None:
         admin_token = second_login["access_token"]
         assert second_login["must_change_password"] is False
 
-        failed_login = client.post(
-            "/api/v1/auth/login",
-            json={"username": "admin", "password": "Wrong@12345."},
-        )
-        assert failed_login.status_code == 401, failed_login.text
+        admin_email = test_settings().bootstrap_admin_email
+        identifiers = (" admin ", admin_email, f" {admin_email.upper()} ")
+        with patch(
+            "app.application.identity.service.enforce_login_rate_limit",
+            new_callable=AsyncMock,
+        ) as login_limit:
+            for identifier in identifiers:
+                signed_in = client.post(
+                    "/api/v1/auth/login",
+                    json={"username": identifier, "password": rotated_password},
+                )
+                assert signed_in.status_code == 200, signed_in.text
+                assert signed_in.json()["must_change_password"] is False
+                session_token = client.cookies.get(REFRESH_TOKEN_COOKIE)
+                assert session_token
+                session = asyncio.run(get_refresh_session(session_token))
+                assert session is not None
+                assert session.user_id == stored_refresh_session.user_id
+        assert [call.args[1] for call in login_limit.await_args_list] == [
+            "admin"
+        ] * len(identifiers)
+
+        for identifier in ("admin", admin_email, "unknown", "unknown@example.com"):
+            failed_login = client.post(
+                "/api/v1/auth/login",
+                json={"username": identifier, "password": "Wrong@12345."},
+            )
+            assert failed_login.status_code == 401, failed_login.text
+            assert failed_login.json()["detail"] == "Invalid credentials."
 
         with patch(
             "app.application.identity.service.enforce_login_rate_limit",
@@ -463,7 +487,7 @@ def main() -> None:
         ):
             limited_login = client.post(
                 "/api/v1/auth/login",
-                json={"username": "admin", "password": rotated_password},
+                json={"username": admin_email.upper(), "password": rotated_password},
             )
         assert limited_login.status_code == 429, limited_login.text
         assert limited_login.headers["retry-after"] == "42"
@@ -475,6 +499,29 @@ def main() -> None:
         assert admin_user["is_active"] is True
         assert admin_user["created_at"]
         admin_user_id = admin_user["id"]
+
+        # An existing email-shaped username keeps precedence over another account's email.
+        collision = client.post(
+            "/api/v1/admin/users",
+            headers=auth_headers(admin_token),
+            json={
+                "username": admin_email,
+                "email": "username-owner@example.com",
+                "name": "Email-shaped Username",
+            },
+        )
+        assert collision.status_code == 201, collision.text
+        login(client, admin_email, collision.json()["initial_password"])
+        collision_token = client.cookies.get(REFRESH_TOKEN_COOKIE)
+        assert collision_token
+        collision_session = asyncio.run(get_refresh_session(collision_token))
+        assert collision_session is not None
+        assert collision_session.user_id == collision.json()["user"]["id"]
+        assert client.post(
+            "/api/v1/auth/login",
+            json={"username": admin_email, "password": rotated_password},
+        ).status_code == 401
+
         identity_workspace = client.post(
             "/api/v1/workspaces",
             headers=auth_headers(admin_token),
@@ -497,10 +544,11 @@ def main() -> None:
         )
         assert created_user.status_code == 201, created_user.text
         payload = created_user.json()
+        long_email = f"{'a' * 64}@{'b' * 63}.{'c' * 63}.{'d' * 61}"
         second = client.post(
             "/api/v1/admin/users",
             headers=auth_headers(admin_token),
-            json={"username": "second", "email": "second@example.com", "name": "Second"},
+            json={"username": "second", "email": long_email, "name": "Second"},
         )
         assert second.status_code == 201, second.text
         second_password = second.json()["initial_password"]
@@ -509,14 +557,29 @@ def main() -> None:
         second_credentials = {"username": "second", "password": second_password}
         second_login = client.post("/api/v1/auth/login", json=second_credentials)
         assert second_login.status_code == 200, second_login.text
+        second_email_credentials = {"username": long_email, "password": second_password}
+        second_email_login = client.post("/api/v1/auth/login", json=second_email_credentials)
+        assert second_email_login.status_code == 200, second_email_login.text
+        assert second_email_login.json()["must_change_password"] is True
         second_token = second_login.json()["access_token"]
         with patch("app.application.identity.service.utc_now", return_value=utc_now() + timedelta(days=2)):
             assert client.post("/api/v1/auth/login", json=second_credentials).status_code == 401
+            assert client.post("/api/v1/auth/login", json=second_email_credentials).status_code == 401
             assert client.post(
                 "/api/v1/auth/change-password",
                 headers=auth_headers(second_token),
                 json={"current_password": second_password, "new_password": "NewSecond@123"},
             ).status_code == 400
+        disabled_second = client.patch(
+            f"/api/v1/admin/users/{second.json()['user']['id']}",
+            headers=auth_headers(admin_token),
+            json={"is_active": False},
+        )
+        assert disabled_second.status_code == 200, disabled_second.text
+        for credentials in (second_credentials, second_email_credentials):
+            rejected = client.post("/api/v1/auth/login", json=credentials)
+            assert rejected.status_code == 401, rejected.text
+            assert rejected.json()["detail"] == "Invalid credentials."
         assert payload["user"]["username"] == "analyst"
         assert payload["user"]["workspaces"] == []
         analyst_id = payload["user"]["id"]

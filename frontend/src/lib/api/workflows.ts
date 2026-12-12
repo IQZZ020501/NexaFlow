@@ -1,4 +1,10 @@
-import { fetchApi, listQuery, request, type AccessToken } from "@/lib/api-client"
+import type { RunWaiting, RunWaitingEvent } from "@/lib/api/agents"
+import {
+  fetchApi,
+  listQuery,
+  request,
+  type AccessToken,
+} from "@/lib/api-client"
 import { observeNdjsonStream } from "@/lib/api/run-stream"
 import type { Agent, AgentToolCall } from "@/lib/api/agents"
 import type { AgentSkill } from "@/lib/api/agent-skills"
@@ -133,6 +139,8 @@ export type WorkflowRun = {
   workspace_id: string
   agent_id: string
   requested_by_user_id: string | null
+  waiting?: RunWaiting | null
+  waiting_sequence?: number
   status: WorkflowRunStatus
   source: "draft" | "published"
   definition_revision: number
@@ -182,6 +190,7 @@ export type WorkflowNodeExecution = {
 }
 
 export type WorkflowRunStreamEvent =
+  | RunWaitingEvent
   | { type: "run"; sequence: number; run: WorkflowRun }
   | {
       type: "answer_delta"

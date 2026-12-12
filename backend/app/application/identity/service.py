@@ -489,9 +489,10 @@ async def authenticate_user(
     user_agent: str | None = None,
 ) -> tuple[TokenResponse, str]:
     """
-    Authenticate an active user and issue access and refresh tokens.
+    Authenticate an active user by username or email and issue access and refresh tokens.
     
     Parameters:
+        username (str): The account's username or email address.
     	ip_address (str | None): Client IP address used for rate limiting and session metadata.
     	user_agent (str | None): Client user-agent string stored with the refresh session.
     
@@ -502,8 +503,13 @@ async def authenticate_user(
     	HTTPException: If login attempts are rate-limited, the rate limiter is unavailable, or the credentials are invalid.
     """
     username = normalize_username(username)
+    user = await user_repository.get_active_user_by_username(db, username)
+    if user is None and "@" in username:
+        user = await user_repository.get_active_user_by_email(db, username.lower())
+    # Both login identifiers share the account's existing rate-limit bucket.
+    rate_limit_username = user.username if user is not None else username.lower()
     try:
-        await enforce_login_rate_limit(settings, username, ip_address)
+        await enforce_login_rate_limit(settings, rate_limit_username, ip_address)
     except LoginRateLimitExceeded as exc:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
@@ -515,7 +521,6 @@ async def authenticate_user(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             "Login rate limiter is unavailable.",
         ) from exc
-    user = await user_repository.get_active_user_by_username(db, username)
     if user is None:
         await verify_password_async(password, _DUMMY_PASSWORD_HASH)
     if (

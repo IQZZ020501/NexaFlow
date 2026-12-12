@@ -13,6 +13,7 @@ from app.infra.runtime.workflow_templates import (
     REFERENCE_PATTERN,
     workflow_template_variables,
 )
+from app.ports.llm import ModelAdmissionBusy
 from app.schemas.workflows.contracts import (
     ClassifierNodeConfig,
     ConditionNodeConfig,
@@ -468,8 +469,16 @@ class WorkflowEngine:
             pending_form: dict[str, Any] | None = None
             pending_child: dict[str, Any] | None = None
             pending_approval = False
+            model_wait = None
             for node, result in zip(ready, results, strict=True):
                 sequence = current.step_count + 1
+                if isinstance(result, ModelAdmissionBusy):
+                    model_wait = result
+                    current.node_states[node.id] = NodeState.PENDING
+                    await on_node_finished(
+                        NodeTransition(node=node, status=NodeState.PENDING, sequence=sequence), current,
+                    )
+                    continue
                 if isinstance(result, BaseException):
                     current.node_states[node.id] = NodeState.FAILED
                     message = (
@@ -591,6 +600,8 @@ class WorkflowEngine:
                 )
             if first_error:
                 raise first_error
+            if model_wait is not None:
+                raise model_wait
             if pending_approval:
                 raise WorkflowApprovalRequired("Workflow Tool approval is required.")
             if pending_form is not None:

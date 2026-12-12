@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test"
 
 test("signs in, changes the bootstrap password, and restores the session", async ({ page }) => {
   await page.goto("/login")
-  await page.getByLabel("用户名").fill("browser-admin")
+  await page.getByLabel("用户名或邮箱").fill("browser-admin")
   await page.getByLabel("密码", { exact: true }).fill("Browser-Initial-Test-1234!")
   const signedIn = page.waitForResponse(
     (response) => new URL(response.url()).pathname === "/api/v1/auth/login",

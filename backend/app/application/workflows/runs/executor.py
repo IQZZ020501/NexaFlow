@@ -76,17 +76,20 @@ from app.entities.runs import AgentRun
 from app.entities.tools import ToolSnapshot
 from app.entities.workflows import WorkflowNodeExecution, WorkflowRunDetail
 from app.infra.agents.live_stream import AgentLiveStreamPublisher
+from app.infra.config.admission import admission_limits
 from app.infra.config.settings import Settings
 from app.infra.db.repositories.agents import repository as agent_repository
 from app.infra.db.repositories.identity import users as user_repository
 from app.infra.db.repositories.models.registry import get_registered_model_by_id
 from app.infra.db.repositories.workflows import repository as workflow_repository
 from app.infra.db.session import database_now, get_session_factory
+from app.infra.models.admission import ModelRunScope, model_run_scope
 from app.infra.observability.errors import classify_error
 from app.infra.observability.system_log import record_system_log
 from app.infra.observability.telemetry import execution_span, record_execution_outcome
 from app.ports.execution import ExecutionScope, close_execution_session, execution_scope
 from app.ports.llm import (
+    ModelAdmissionBusy,
     ModelProviderError,
     ModelProviderTimeoutError,
     ModelQuotaExceeded,
@@ -456,6 +459,8 @@ async def _execute_claimed_workflow_run(
             return result
         except WorkflowToolApprovalRequired as exc:
             return NodeResult(approval_request={"call_id": exc.call_id})
+        except ModelAdmissionBusy:
+            raise
         except Exception as exc:
             node_errors[node.id] = exc
             raise RuntimeError(_safe_node_error(exc)) from exc
@@ -518,14 +523,14 @@ async def _execute_claimed_workflow_run(
                     lease_lost.set()
                     raise WorkflowEngineError("Workflow run lease was lost.")
                 start = started_at.get(transition.node.id) or item.started_at or now
-                item.status = transition.status.value
+                item.status = "running" if transition.status.value == "pending" else transition.status.value
                 item.sequence = transition.sequence
                 item.inputs = transition.result.inputs
                 item.outputs = transition.result.outputs
                 item.model_usage = transition.result.model_usage
                 item.error = transition.error
                 item.started_at = start
-                item.finished_at = now
+                item.finished_at = None if transition.status.value == "pending" else now
                 item.duration_ms = max(0, round((now - start).total_seconds() * 1000))
                 item.updated_at = now
                 usage_total = merge_usage(usage_total, transition.result.model_usage)
@@ -848,6 +853,7 @@ async def run_durable_workflow_run(
             now,
             now + timedelta(seconds=settings.agent_executor_lease_seconds),
             generation=generation,
+            admission_limits=admission_limits(settings),
         )
         if claimed:
             await workflow_repository.set_first_run_deadline(
@@ -878,6 +884,7 @@ async def run_durable_workflow_run(
         current = await agent_repository.get_agent_run_by_id(db, run_id)
     if current is None:
         return RUN_FINISHED
+    model_scope_token = model_run_scope.set(ModelRunScope(run_id, worker_task_id))
     lease_lost = asyncio.Event()
     heartbeat = asyncio.create_task(
         maintain_agent_run_lease(run_id, worker_task_id, settings, lease_lost)
@@ -901,11 +908,19 @@ async def run_durable_workflow_run(
                 )
                 span.set_attribute("run.delivery_outcome", outcome)
                 return outcome
+        except ModelAdmissionBusy as exc:
+            from app.infra.db.repositories.runs.admission import wait_for_model
+
+            async with get_session_factory()() as db:
+                await wait_for_model(db, run_id, worker_task_id, exc.reason, exc.retry_after, admission_limits(settings))
+                await db.commit()
+            return "waiting"
         except RunLeaseLost:
             return RUN_LEASED
         except Exception as exc:
             return await _fail_claimed_workflow_run(run_id, worker_task_id, exc)
     finally:
+        model_run_scope.reset(model_scope_token)
         execution_scope.reset(token)
         heartbeat.cancel()
         with suppress(asyncio.CancelledError):

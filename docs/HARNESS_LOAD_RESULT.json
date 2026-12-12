@@ -1,0 +1,50 @@
+{
+  "submitted": 100,
+  "succeeded": 98,
+  "cancelled": 1,
+  "queue_expired": 1,
+  "queue_overflow_http": 429,
+  "duplicate_deliveries": 8,
+  "workers": 2,
+  "streams": [
+    {
+      "application": "agent",
+      "events": 19,
+      "waiting": 10
+    },
+    {
+      "application": "workflow",
+      "events": 10,
+      "waiting": 1
+    }
+  ],
+  "fair_first_round_workspaces": 4,
+  "max_active": {
+    "runs": 4,
+    "workspace": 2,
+    "consumer": 2,
+    "model": 2,
+    "provider": 2
+  },
+  "model_requests": 146,
+  "wait_events": {
+    "model_capacity": 134,
+    "run_capacity": 2,
+    "cleared": 147
+  },
+  "duration_seconds": 91.864,
+  "latency_seconds": {
+    "p50": 42.898,
+    "p95": 87.339,
+    "p99": 89.134
+  },
+  "applications": "Agent and Workflow across four workspaces",
+  "scope": "Isolated local fake-model load; not a production capacity benchmark or sandbox test.",
+  "test_date": "2026-12-12",
+  "last_admission_seconds": {
+    "p50": 42.693,
+    "p95": 86.943,
+    "p99": 88.793
+  },
+  "timing_note": "Last admission is measured from Run creation to its most recent claim, including earlier model waits and completed work; it is not a sum of queue waits."
+}

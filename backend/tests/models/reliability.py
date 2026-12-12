@@ -200,7 +200,7 @@ async def assert_concurrent_model_requests():
             finally:
                 active -= 1
 
-    async def reserve(_db, workspace, model, identity, _amount):
+    async def reserve(_db, workspace, model, identity, _amount, **_kwargs):
         assert identity not in reservations
         reservations[identity] = (workspace, model)
 

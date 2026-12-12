@@ -391,6 +391,7 @@ def external_run_to_response(run: AgentRun | dict[str, Any]) -> ExternalAgentRun
     	ExternalAgentRunResponse: The external run response, including status, result, progress, timestamps, feedback, and regeneration information.
     """
     value = run if isinstance(run, dict) else vars(run)
+    from app.domain.applications.admission import waiting_state
     snapshot = value.get("application_snapshot")
     attachments = value.get("attachments")
     if attachments is None and isinstance(snapshot, dict):
@@ -423,6 +424,7 @@ def external_run_to_response(run: AgentRun | dict[str, Any]) -> ExternalAgentRun
             )
         ),
         status=run_status,
+        waiting=value.get("waiting") or waiting_state(value),
         result=normalize_agent_source_links(
             clean_model_text(str(value.get("result") or "")),
             value.get("events") or [],
@@ -543,6 +545,15 @@ async def sanitize_external_agent_stream(
                 }
                 _copy_external_stream_metadata(event, sanitized)
                 yield sanitized
+        elif event_type == "waiting":
+            from app.schemas.agents.contracts import RunWaitingResponse
+
+            waiting = event.get("waiting")
+            yield {
+                "type": "waiting", "sequence": event.get("sequence"),
+                "status": "queued" if event.get("status") == "queued" else "running",
+                "waiting": RunWaitingResponse.model_validate(waiting).model_dump(mode="json") if waiting else None,
+            }
         elif event_type == "approval_required":
             sanitized = {
                 "type": "approval_required",

@@ -62,6 +62,15 @@ class ModelProviderStatusError(ModelProviderError):
         super().__init__(detail)
 
 
+class ModelAdmissionBusy(ModelProviderError):
+    """No provider request was dispatched; the durable caller may wait safely."""
+
+    def __init__(self, reason="model_capacity", retry_after=2):
+        self.reason = reason
+        self.retry_after = retry_after
+        super().__init__("Waiting for model capacity.")
+
+
 class ModelProviderTimeoutError(ModelProviderError):
     pass
 
@@ -228,6 +237,7 @@ __all__ = [
     "ExternalServiceError",
     "ModelCompletion",
     "ModelProviderError",
+    "ModelAdmissionBusy",
     "ModelQuotaExceeded",
     "ModelProviderStatusError",
     "ModelProviderTimeoutError",

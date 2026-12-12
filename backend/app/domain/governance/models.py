@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, String
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.entities.defaults import utc_now
@@ -37,6 +37,7 @@ class ModelUsageReservation(Base):
             "state IN ('dispatched', 'settled', 'uncertain')",
             name="ck_model_usage_reservation_state",
         ),
+        Index("ix_model_request_occupancy", "request_expires_at", "model_id"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -48,6 +49,8 @@ class ModelUsageReservation(Base):
     state: Mapped[str] = mapped_column(String(16), default="dispatched")
     reserved_tokens: Mapped[int] = mapped_column(BigInteger)
     charged_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    request_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    run_id: Mapped[str | None] = mapped_column(String(36))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now
     )

@@ -24,6 +24,11 @@ os.environ.update(
         "BOOTSTRAP_ADMIN_PASSWORD": BOOTSTRAP_ADMIN_PASSWORD,
         "ENVIRONMENT": "test",
         "CELERY_TASK_ALWAYS_EAGER": "true",
+        # Broad eager suites leave inert queued fixtures between scenarios.
+        # Tight shared limits are exercised by agents.admission and harness_load.
+        "RUN_CONCURRENCY": "1000",
+        "RUN_WORKSPACE_CONCURRENCY": "1000",
+        "RUN_CONSUMER_CONCURRENCY": "1000",
         "QDRANT_URL": ":memory:",
         "CELERY_BROKER_URL": os.environ.get(
             "CELERY_BROKER_URL", "redis://localhost:6379/0"
@@ -59,6 +64,9 @@ def settings() -> Settings:
         qdrant_url=":memory:",
         celery_broker_url=os.environ["CELERY_BROKER_URL"],
         celery_task_always_eager=True,
+        run_concurrency=1000,
+        run_workspace_concurrency=1000,
+        run_consumer_concurrency=1000,
         bootstrap_admin_username="admin",
         bootstrap_admin_email="admin@app.local",
         bootstrap_admin_name="NexaFlow Admin",

@@ -26,6 +26,7 @@ from app.application.workflows.runs.service import (
 )
 from app.domain.agents.models import agent_run_display_status
 from app.domain.agents.runtime import safe_event_value
+from app.domain.applications.admission import waiting_state
 from app.entities.identity.user import User
 from app.entities.runs import AgentRun
 from app.infra.config.settings import Settings
@@ -51,7 +52,9 @@ from app.schemas.workflows.contracts import (
 )
 
 
-def _external_error(status_value: str) -> str | None:
+def _external_error(status_value: str, error: str | None = None) -> str | None:
+    if status_value == "failed" and error == "Run queue wait deadline exceeded.":
+        return error
     if status_value == "failed":
         return "Workflow run failed."
     if status_value == "cancelled":
@@ -131,7 +134,8 @@ def _external_run_response(
         inputs=detail.inputs,
         outputs=detail.outputs if display_status == "succeeded" else {},
         status=display_status,
-        error=_external_error(display_status),
+        waiting=waiting_state(run),
+        error=_external_error(display_status, run.last_error),
         progress=progress or [],
         created_at=run.created_at,
         started_at=run.started_at,
@@ -160,7 +164,8 @@ def _external_run_from_payload(payload: dict[str, Any]) -> ExternalWorkflowRunRe
         inputs=payload.get("inputs") or {},
         outputs=payload.get("outputs") or {},
         status=str(payload.get("status") or ""),
-        error=_external_error(str(payload.get("status") or "")),
+        waiting=payload.get("waiting"),
+        error=_external_error(str(payload.get("status") or ""), payload.get("error")),
         progress=[],
         created_at=payload["created_at"],
         started_at=payload.get("started_at"),
@@ -298,6 +303,7 @@ async def create_external_workflow_run(
         inputs=run.inputs,
         outputs=run.outputs,
         status=run.status,
+        waiting=run.waiting,
         error=_external_error(run.status),
         progress=[],
         created_at=run.created_at,
@@ -345,6 +351,19 @@ async def resolve_external_workflow_tool_approval(
         db, run, detail, actor, settings, call_id=call_id, approve=approve
     )
     return _external_run_from_payload(response.model_dump(mode="json"))
+
+
+async def cancel_external_workflow_run(db, workflow_id, run_id, source, consumer_id):
+    from app.application.runs.lifecycle import (
+        cancel_run_tree,
+        close_cancelled_execution_sessions,
+    )
+
+    await _external_run(db, workflow_id, run_id, source, consumer_id)
+    await cancel_run_tree(db, run_id)
+    await db.commit()
+    await close_cancelled_execution_sessions(db)
+    return await get_external_workflow_run(db, workflow_id, run_id, source, consumer_id)
 
 
 async def regenerate_external_workflow_run(
@@ -579,7 +598,16 @@ async def stream_external_workflow_run(
         live_after=live_after,
     ):
         event_type = event.get("type")
-        if event_type == "answer_delta":
+        if event_type == "waiting":
+            from app.schemas.agents.contracts import RunWaitingResponse
+
+            waiting = event.get("waiting")
+            yield {
+                "type": "waiting", "sequence": event.get("sequence"),
+                "status": "queued" if event.get("status") == "queued" else "running",
+                "waiting": RunWaitingResponse.model_validate(waiting).model_dump(mode="json") if waiting else None,
+            }
+        elif event_type == "answer_delta":
             yield {
                 **{
                     key: event[key]

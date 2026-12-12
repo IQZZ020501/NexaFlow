@@ -142,7 +142,7 @@ export function LoginScreen({
           <form onSubmit={handleSubmit} className="grid gap-6">
             <FieldGroup className="gap-5">
               <Field>
-                <FieldLabel htmlFor="username">{t("用户名")}</FieldLabel>
+                <FieldLabel htmlFor="username">{t("用户名或邮箱")}</FieldLabel>
                 <Input
                   id="username"
                   autoComplete="username"

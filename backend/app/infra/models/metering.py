@@ -13,6 +13,7 @@ from opentelemetry import trace
 from pydantic import Field
 
 from app.domain.agents.runtime.usage import usage_from_message
+from app.domain.applications.admission import AdmissionLimits
 from app.infra.db.repositories.governance import tokens
 from app.infra.db.session import get_session_factory
 from app.infra.models.output import (
@@ -32,13 +33,15 @@ class MeteredChatModel(BaseChatModel):
     registered: Any = Field(exclude=True)
     parameters: dict = Field(default_factory=dict)
     tools: list = Field(default_factory=list)
+    admission: Any = Field(exclude=True)
 
-    def __init__(self, model, registered, *, parameters=None, tools=None):
+    def __init__(self, model, registered, *, parameters=None, tools=None, admission=None):
         super().__init__(
             wrapped=model,
             registered=registered,
             parameters=parameters or {},
             tools=tools or [],
+            admission=admission or AdmissionLimits(),
             profile=getattr(model, "profile", None),
         )
 
@@ -65,6 +68,7 @@ class MeteredChatModel(BaseChatModel):
         return MeteredChatModel(
             self.model.bind_tools(tools, **kwargs),
             self.registered,
+            admission=self.admission,
             parameters={
                 **self.parameters,
                 **{key: value for key, value in kwargs.items() if key in OUTPUT_KEYS},
@@ -76,6 +80,7 @@ class MeteredChatModel(BaseChatModel):
         return MeteredChatModel(
             self.model,
             self.registered,
+            admission=self.admission,
             parameters={**self.parameters, **kwargs},
             tools=self.tools,
         )
@@ -138,11 +143,12 @@ class MeteredChatModel(BaseChatModel):
                 self.registered.id,
                 identity,
                 input_bound + output,
+                admission=self.admission,
             )
             await db.commit()
         return identity, params
 
-    async def _settle(self, identity, message):
+    async def _settle(self, identity, message, *, rejected=False):
         usage = usage_from_message(message) if message is not None else None
         response = getattr(message, "response_metadata", None) or {}
         response = response if isinstance(response, Mapping) else {}
@@ -171,6 +177,10 @@ class MeteredChatModel(BaseChatModel):
         actual = usage["total_tokens"] if usage and complete else None
         async with get_session_factory()() as db:
             await tokens.settle(db, identity, actual)
+            # A confirmed response or rejection ends occupancy. Timeouts and
+            # cancelled streams retain a bounded slot until provider reconciliation.
+            if message is not None or rejected:
+                await tokens.release_request_slot(db, identity)
             await db.commit()
         return usage if complete else None
 
@@ -205,13 +215,17 @@ class MeteredChatModel(BaseChatModel):
             # Admission failures are local, so only provider calls are retried.
             identity, params = await self._reserve(messages, kwargs)
             response = None
+            rejected = False
             try:
                 with self._request_span(identity, attempt, streaming=False) as span:
                     try:
                         response = await self.model.ainvoke(messages, **params)
                         return response
+                    except ModelProviderStatusError as exc:
+                        rejected = 400 <= exc.status_code < 500
+                        raise
                     finally:
-                        usage = await asyncio.shield(self._settle(identity, response))
+                        usage = await asyncio.shield(self._settle(identity, response, rejected=rejected))
                         if usage:
                             span.set_attributes({
                                 "model.input_tokens": usage["input_tokens"],
@@ -231,6 +245,7 @@ class MeteredChatModel(BaseChatModel):
             aggregate = None
             complete = False
             emitted = False
+            rejected = False
             started = perf_counter()
             try:
                 with self._request_span(identity, attempt, streaming=True) as span:
@@ -254,9 +269,12 @@ class MeteredChatModel(BaseChatModel):
                                 aggregate = chunk if aggregate is None else aggregate + chunk
                                 yield chunk
                             complete = True
+                    except ModelProviderStatusError as exc:
+                        rejected = not emitted and 400 <= exc.status_code < 500
+                        raise
                     finally:
                         usage = await asyncio.shield(
-                            self._settle(identity, aggregate if complete else None)
+                            self._settle(identity, aggregate if complete else None, rejected=rejected)
                         )
                         if usage:
                             span.set_attributes({

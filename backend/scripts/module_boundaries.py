@@ -72,6 +72,7 @@ PUBLIC_INTERFACES = {
         "app.application.resource_folders.service",
     },
     "runs": {
+        "app.application.runs.admission",
         "app.application.runs.feedback",
         "app.application.runs.leases",
         "app.application.runs.lifecycle",
@@ -119,6 +120,7 @@ MODULE_DEPENDENCIES = {
         "agents",
         "artifacts",
         "notifications",
+        "runs",
         "workflows",
         "workspaces",
     },

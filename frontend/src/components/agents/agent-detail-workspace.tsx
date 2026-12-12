@@ -1,4 +1,5 @@
 "use client"
+import { RunWaitingNotice } from "./run-waiting-notice"
 
 import { ConversationTurnWindow } from "./conversation-turn-window"
 
@@ -793,6 +794,7 @@ const RunExchange = React.memo(function RunExchange({
               <div className="mb-3 space-y-1.5">{inlineToolSteps}</div>
             ) : null}
 
+            <RunWaitingNotice waiting={run.waiting} />
             {run.result ? (
               <AgentAnswer
                 content={answer}
@@ -916,8 +918,7 @@ const AgentWorkspaceComposer = React.memo(function AgentWorkspaceComposer({
 }) {
   const [localQuestion, setLocalQuestion] = React.useState("")
   const isControlled =
-    controlledQuestion !== undefined &&
-    onControlledQuestionChange !== undefined
+    controlledQuestion !== undefined && onControlledQuestionChange !== undefined
   const value = isControlled ? controlledQuestion : localQuestion
 
   React.useImperativeHandle(
@@ -1594,39 +1595,43 @@ export function AgentDetailWorkspace({
                             {visibleRuns.map((run, index) => (
                               <ConversationTurnWindow
                                 key={run.id}
-                                enabled={visibleRuns.length > 40 && index < visibleRuns.length - 2 && run.status === "succeeded"}
-                              >
-                              <RunExchange
-                                run={run}
-                                toolCalls={
-                                  toolCallsByRun[run.id] ?? EMPTY_TOOL_CALLS
-                                }
-                                resolvingCallId={resolvingCallId}
-                                onToolCallDecision={onToolCallDecision}
-                                onRegenerateRun={onRegenerateRun}
-                                onRunFeedback={onRunFeedback}
-                                onSuggestedQuestion={
-                                  index === visibleRuns.length - 1
-                                    ? onAskSuggestedQuestion
-                                    : undefined
-                                }
-                                suggestionsDisabled={
-                                  isAsking ||
-                                  isRunsLoading ||
-                                  isDirty ||
-                                  Boolean(regeneratingRunId) ||
-                                  fileDrop.isReadingFiles ||
-                                  agent.status !== "active"
-                                }
-                                regenerateDisabled={isAsking || isRunsLoading}
-                                editable={
-                                  index === visibleRuns.length - 1 &&
+                                enabled={
+                                  visibleRuns.length > 40 &&
+                                  index < visibleRuns.length - 2 &&
                                   run.status === "succeeded"
                                 }
-                                regeneratingRunId={regeneratingRunId}
-                                feedbackPendingRunId={feedbackPendingRunId}
-                                t={t}
-                              />
+                              >
+                                <RunExchange
+                                  run={run}
+                                  toolCalls={
+                                    toolCallsByRun[run.id] ?? EMPTY_TOOL_CALLS
+                                  }
+                                  resolvingCallId={resolvingCallId}
+                                  onToolCallDecision={onToolCallDecision}
+                                  onRegenerateRun={onRegenerateRun}
+                                  onRunFeedback={onRunFeedback}
+                                  onSuggestedQuestion={
+                                    index === visibleRuns.length - 1
+                                      ? onAskSuggestedQuestion
+                                      : undefined
+                                  }
+                                  suggestionsDisabled={
+                                    isAsking ||
+                                    isRunsLoading ||
+                                    isDirty ||
+                                    Boolean(regeneratingRunId) ||
+                                    fileDrop.isReadingFiles ||
+                                    agent.status !== "active"
+                                  }
+                                  regenerateDisabled={isAsking || isRunsLoading}
+                                  editable={
+                                    index === visibleRuns.length - 1 &&
+                                    run.status === "succeeded"
+                                  }
+                                  regeneratingRunId={regeneratingRunId}
+                                  feedbackPendingRunId={feedbackPendingRunId}
+                                  t={t}
+                                />
                               </ConversationTurnWindow>
                             ))}
                           </div>

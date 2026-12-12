@@ -1,4 +1,5 @@
 "use client"
+import { mergeRunWaiting, runWaitingLabel } from "@/lib/run-waiting"
 
 import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
@@ -164,6 +165,7 @@ type WorkflowDetailWorkspaceProps = {
 const TERMINAL_STATUSES = new Set(["succeeded", "failed", "cancelled"])
 
 function runStatusLabel(run: WorkflowRun, t: TFunction) {
+  if (run.waiting) return runWaitingLabel(run.waiting, t)
   if (run.status === "queued") return t("等待执行")
   if (run.status === "running") return t("运行中")
   if (run.status === "awaiting_input") return t("等待填写表单")
@@ -435,6 +437,12 @@ export function WorkflowDetailWorkspace({
 
   const applyRunEvent = React.useCallback(
     (event: WorkflowRunStreamEvent) => {
+      if (event.type === "waiting") {
+        setCurrentRun((current) =>
+          current ? mergeRunWaiting(current, event) : current
+        )
+        return
+      }
       if (event.type === "answer_delta") {
         setCurrentRun((current) => {
           if (!current) return current

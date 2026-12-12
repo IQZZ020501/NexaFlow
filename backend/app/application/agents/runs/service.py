@@ -96,6 +96,7 @@ def _require_agent_run_application(agent: Agent) -> None:
         )
 
 
+from app.application.runs.admission import persist_queued_run
 from app.application.runs.feedback import update_run_feedback
 from app.application.runs.lifecycle import (
     cancel_run_tree,
@@ -671,7 +672,7 @@ async def regenerate_agent_run_from_source(
             db, regenerated
         )
     try:
-        regenerated = await agent_repository.create_agent_run(db, regenerated)
+        regenerated = await persist_queued_run(db, regenerated, settings)
         if regenerated.application_snapshot.get("project"):
             from app.application.projects.service import initialize_project_run
 
@@ -1502,7 +1503,7 @@ async def prepare_agent_run(
         )
     if persist:
         try:
-            run = await agent_repository.create_agent_run(db, run)
+            run = await persist_queued_run(db, run, runtime_settings)
             if run.application_snapshot.get("project"):
                 from app.application.projects.service import initialize_project_run
 

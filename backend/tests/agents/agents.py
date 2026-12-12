@@ -3711,6 +3711,7 @@ def assert_external_agent_access() -> None:
             for line in stream.text.splitlines():
                 event = json.loads(line)
                 assert event["type"] in {
+                    "waiting",
                     "run",
                     "progress",
                     "reasoning_delta",

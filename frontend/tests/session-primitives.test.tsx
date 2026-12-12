@@ -7,7 +7,7 @@
  * The SessionProvider is exercised with the real provider (no module mock):
  * refresh / me / workspaces / teams all go through the stubbed fetch.
  */
-import { beforeEach, describe, expect, mock, test } from "bun:test"
+import { beforeEach, describe, expect, jest, mock, spyOn, test } from "bun:test"
 import { act } from "@testing-library/react"
 import { useLayoutEffect, type WheelEventHandler as ReactWheelEventHandler } from "react"
 
@@ -1223,18 +1223,53 @@ describe("TopLoadingBar / TopProgress", () => {
     expect((container.querySelector("div[style]") as HTMLElement).style.width).toBe("100%")
   })
 
-  test("TopProgress animates on navigation and completes", async () => {
-    navPathname = "/app/dashboard"
-    const { container, rerender } = render(<TopProgress />)
-    expect(container.firstChild).toBeNull()
+  test("TopProgress animates on navigation and completes", () => {
+    // Drive frames and timers explicitly so parallel CI load cannot delay completion.
+    const frames: FrameRequestCallback[] = []
+    jest.useFakeTimers()
+    const clock = spyOn(performance, "now").mockReturnValue(0)
+    const requestFrame = spyOn(globalThis, "requestAnimationFrame").mockImplementation(
+      (callback) => {
+        frames.push(callback)
+        return frames.length
+      }
+    )
+    const cancelFrame = spyOn(globalThis, "cancelAnimationFrame").mockImplementation(() => {})
+    let unmount: (() => void) | undefined
 
-    navPathname = "/app/agents"
-    rerender(<TopProgress />)
-    await waitFor(() => {
-      const bar = container.querySelector("div[style]") as HTMLElement | null
-      expect(bar).toBeTruthy()
-    })
-    await waitFor(() => expect(container.firstChild).toBeNull(), { timeout: 4000 })
+    try {
+      navPathname = "/app/dashboard"
+      const view = render(<TopProgress />)
+      unmount = view.unmount
+      const { container, rerender } = view
+      expect(container.firstChild).toBeNull()
+
+      navPathname = "/app/agents"
+      rerender(<TopProgress />)
+      const bar = container.querySelector("div[style]") as HTMLElement
+      expect(bar.style.width).toBe("0%")
+
+      act(() => frames.shift()?.(125))
+      expect(Number.parseFloat(bar.style.width)).toBeGreaterThan(0)
+      expect(Number.parseFloat(bar.style.width)).toBeLessThan(90)
+      act(() => frames.shift()?.(250))
+      expect(bar.style.width).toBe("90%")
+
+      act(() => jest.advanceTimersByTime(119))
+      expect(bar.style.width).toBe("90%")
+      act(() => jest.advanceTimersByTime(1))
+      expect(bar.style.width).toBe("100%")
+      act(() => jest.advanceTimersByTime(179))
+      expect(container.firstChild).not.toBeNull()
+      act(() => jest.advanceTimersByTime(1))
+      expect(container.firstChild).toBeNull()
+    } finally {
+      unmount?.()
+      cancelFrame.mockRestore()
+      requestFrame.mockRestore()
+      clock.mockRestore()
+      jest.useRealTimers()
+    }
   })
 })
 

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domain.agents.access.permissions import require_agent_view
 from app.domain.agents.service import get_agent
 from app.domain.artifacts.services import MAX_ARTIFACT_BYTES
+from app.domain.knowledge.documents.encoding import read_import_text
 from app.domain.knowledge.service import (
     MAX_DOCUMENT_UPLOAD_BYTES,
     get_default_knowledge_model,
@@ -99,7 +100,7 @@ async def _vision_text_extractor(
     )
     if model is None:
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
             VISION_MODEL_REQUIRED_MESSAGE,
         )
     return partial(extract_image_text, settings, model)
@@ -241,7 +242,7 @@ async def _upload_files(
     if not config.file_upload:
         raise HTTPException(status.HTTP_409_CONFLICT, "File upload is disabled.")
     if not uploads:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Upload files.")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Upload files.")
     file_limit = (
         MAX_PROJECT_FILES if application_type == "agent" else MAX_WORKFLOW_UPLOAD_FILES
     )
@@ -268,7 +269,7 @@ async def _upload_files(
             or category not in SUPPORTED_ATTACHMENT_TYPES
         ):
             raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
                 f"Unsupported {application_type} upload type.",
             )
         prepared_uploads.append((upload, filename, category))
@@ -353,7 +354,7 @@ async def _upload_files(
         for object_key in stored_keys:
             await asyncio.to_thread(storage.delete, object_key)
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"{application_type.title()} upload is empty.",
         ) from exc
     except Exception:
@@ -451,9 +452,9 @@ async def _resolve_workflow_files(
     if not file_ids:
         return []
     if not config.file_upload:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Invalid workflow files.")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid workflow files.")
     if len(file_ids) != len(set(file_ids)):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Duplicate workflow files.")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Duplicate workflow files.")
     uploads = await workflow_repository.list_uploads(
         db,
         agent.workspace_id,
@@ -492,7 +493,7 @@ async def _resolve_workflow_files(
                     break
         except KnowledgePipelineError as exc:
             raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
                 "Workflow document content could not be extracted.",
             ) from exc
         for item in ordered:
@@ -565,7 +566,7 @@ async def _resolve_agent_file_text(
         raise HTTPException(413, "Upload at most 64 files per request.")
     config = AGENT_ATTACHMENT_CONFIG
     if len(file_ids) != len(set(file_ids)):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Invalid agent files.")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid agent files.")
     uploads = await workflow_repository.list_uploads(
         db,
         agent.workspace_id,
@@ -633,21 +634,27 @@ async def _resolve_agent_file_text(
                 not in EXTRACTABLE_DOCUMENT_EXTENSIONS
             ):
                 continue
-            extracted, _assets = await asyncio.to_thread(
-                with_local_file, storage, item.object_key, extract_document,
-                item.filename,
-                item.content_type,
-                image_text_extractor=image_text_extractor,
-                supported_extensions=EXTRACTABLE_DOCUMENT_EXTENSIONS,
-            )
+            if Path(item.filename).suffix.lower() == ".html":
+                # HTML attachments are editable source, including scripts and styles.
+                extracted = await asyncio.to_thread(
+                    with_local_file, storage, item.object_key, read_import_text,
+                )
+            else:
+                extracted, _assets = await asyncio.to_thread(
+                    with_local_file, storage, item.object_key, extract_document,
+                    item.filename,
+                    item.content_type,
+                    image_text_extractor=image_text_extractor,
+                    supported_extensions=EXTRACTABLE_DOCUMENT_EXTENSIONS,
+                )
             text = extracted[: min(AGENT_FILE_TEXT_LIMIT, remaining)]
             sections.append(f"--- {item.filename} ---\n{text}")
             remaining -= len(text)
             if remaining <= 0:
                 break
-    except KnowledgePipelineError as exc:
+    except (KnowledgePipelineError, OSError, UnicodeError) as exc:
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
             "Agent attachment text could not be extracted.",
         ) from exc
     if input_files:

@@ -12,6 +12,7 @@ SUITES = (
     "knowledge.unit",
     "agents.unit",
     "agents.harness",
+    "agents.admission",
     "agents.extensions",
     "agents.reliability",
     "agent_skills.unit",

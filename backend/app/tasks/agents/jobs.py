@@ -1,5 +1,5 @@
 from app.application.agents.runs.executor import RUN_BUSY
-from app.bootstrap.runs import run_durable_application_run
+from app.bootstrap.runs import dispatch_waiting_runs, run_durable_application_run
 from app.infra.config.settings import Settings
 from app.infra.observability.errors import log_error
 from app.infra.observability.logger import get_logger
@@ -7,6 +7,13 @@ from app.infra.queue.celery import celery_app
 from app.tasks.runtime import configure_task_worker, run_task_async
 
 logger = get_logger(__name__)
+
+
+@celery_app.task(name="app.runs.wake", ignore_result=True)
+def wake_agent_runs_job():
+    settings = Settings.from_env(require_bootstrap=False)
+    configure_task_worker(settings)
+    run_task_async(dispatch_waiting_runs(settings))
 
 
 @celery_app.task(

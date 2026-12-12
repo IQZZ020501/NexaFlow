@@ -16,6 +16,7 @@ from app.application.agents.integration import (
     tool_invocation_to_response,
 )
 from app.application.governance.service import enforce_workspace_run_quota
+from app.application.runs.admission import persist_queued_run
 from app.application.runs.feedback import update_run_feedback
 from app.application.runs.lifecycle import cancel_run_tree
 from app.application.tools.runtime.service import preflight_tool_snapshot
@@ -86,6 +87,8 @@ def workflow_run_to_response(
     """
     Convert workflow run and detail records into an API response.
     """
+    from app.domain.applications.admission import waiting_state
+
     return WorkflowRunResponse(
         id=run.id,
         conversation_id=run.conversation_id,
@@ -94,6 +97,7 @@ def workflow_run_to_response(
         agent_id=run.agent_id,
         requested_by_user_id=run.requested_by_user_id,
         status=agent_run_display_status(run.status),
+        waiting=waiting_state(run),
         source=detail.source,
         definition_revision=detail.definition_revision,
         version_number=detail.version_number,
@@ -333,7 +337,7 @@ async def regenerate_workflow_run_from_source(
         deadline_at=utc_now(),
     )
     try:
-        run = await agent_repository.create_agent_run(db, run)
+        run = await persist_queued_run(db, run, settings)
         await workflow_repository.create_run_detail(db, new_detail)
         await db.commit()
     except IntegrityError as exc:
@@ -733,7 +737,7 @@ async def prepare_workflow_run(
     )
     if persist:
         try:
-            run = await agent_repository.create_agent_run(db, run)
+            run = await persist_queued_run(db, run, settings)
             detail.run_id = run.id
             detail = await workflow_repository.create_run_detail(db, detail)
             await db.commit()

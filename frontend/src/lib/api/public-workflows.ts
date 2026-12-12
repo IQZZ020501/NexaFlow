@@ -1,4 +1,10 @@
-import { fetchApi, listQuery, request, type AccessToken } from "@/lib/api-client"
+import type { RunWaiting, RunWaitingEvent } from "@/lib/api/agents"
+import {
+  fetchApi,
+  listQuery,
+  request,
+  type AccessToken,
+} from "@/lib/api-client"
 import { observeNdjsonStream } from "@/lib/api/run-stream"
 import type { AgentInteractionConfig, AgentToolCall } from "@/lib/api/agents"
 import type { WorkflowNodeType, WorkflowPendingForm } from "@/lib/api/workflows"
@@ -53,6 +59,8 @@ export type ExternalWorkflowRun = {
   regenerated_from_run_id?: string | null
   inputs: Record<string, unknown>
   outputs: Record<string, unknown>
+  waiting?: RunWaiting | null
+  waiting_sequence?: number
   status: string
   error: string | null
   progress: ExternalWorkflowProgress[]
@@ -69,6 +77,7 @@ export type ExternalWorkflowRun = {
 }
 
 export type PublicWorkflowRunStreamEvent =
+  | RunWaitingEvent
   | {
       type: "answer_delta"
       live_sequence?: string
@@ -125,7 +134,10 @@ export function resolvePublicWorkflowToolApproval(
  * @param token - The access token for the workflow
  * @returns The workflow's public profile
  */
-export function getPublicWorkflowProfile(workflowId: string, token: AccessToken) {
+export function getPublicWorkflowProfile(
+  workflowId: string,
+  token: AccessToken
+) {
   return request<PublicWorkflowProfile>(path(workflowId, "/profile"), { token })
 }
 
@@ -155,6 +167,20 @@ export function listPublicWorkflowConversations(
   return request<{ items: PublicWorkflowConversation[] }>(
     path(workflowId, "/conversations"),
     { token }
+  )
+}
+
+export function cancelPublicWorkflowRun(
+  workflowId: string,
+  token: AccessToken,
+  runId: string
+) {
+  return request<ExternalWorkflowRun>(
+    path(workflowId, `/runs/${runId}/cancel`),
+    {
+      method: "POST",
+      token,
+    }
   )
 }
 

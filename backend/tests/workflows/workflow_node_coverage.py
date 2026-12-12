@@ -4164,6 +4164,7 @@ def test_workflow_access_application_functions_direct() -> None:
         }
         version = SimpleNamespace(graph=graph, version_number=1)
         run = SimpleNamespace(
+            waiting=None,
             id="run-1",
             conversation_id="conv-1",
             inputs={"question": "q"},

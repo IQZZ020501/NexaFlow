@@ -1,4 +1,6 @@
 "use client"
+import { RunWaitingNotice } from "@/components/agents/run-waiting-notice"
+import { mergeRunWaiting } from "@/lib/run-waiting"
 
 import * as React from "react"
 import { useAutoFollowScroll } from "@/lib/use-auto-follow-scroll"
@@ -16,6 +18,7 @@ import {
   MessageSquarePlusIcon,
   PlusIcon,
   SearchIcon,
+  SquareIcon,
   UserIcon,
   WorkflowIcon,
   XIcon,
@@ -57,6 +60,7 @@ import { InlineToolApproval } from "@/components/agents/inline-tool-approval"
 import { useLanguage } from "@/contexts/language-provider"
 import { useSession } from "@/contexts/session-context"
 import {
+  cancelPublicWorkflowRun,
   createPublicWorkflowRun,
   deletePublicWorkflowConversation,
   initializePublicWorkflow,
@@ -269,6 +273,7 @@ function updateRun(
 ) {
   return runs.map((run) => {
     if (run.id !== runId) return run
+    if (event.type === "waiting") return mergeRunWaiting(run, event)
     if (event.type === "answer_delta") {
       const sameStream =
         !event.stream_epoch || event.stream_epoch === run.live_stream_epoch
@@ -511,6 +516,7 @@ export function PublicWorkflowChat({
   const [loading, setLoading] = React.useState(true)
   const [runsLoading, setRunsLoading] = React.useState(false)
   const [running, setRunning] = React.useState(false)
+  const [cancelling, setCancelling] = React.useState(false)
   const [regeneratingRunId, setRegeneratingRunId] = React.useState<
     string | null
   >(null)
@@ -533,10 +539,11 @@ export function PublicWorkflowChat({
   const [error, setError] = React.useState<string | null>(null)
   const streamRef = React.useRef<AbortController | null>(null)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
-  const { scrollRef: conversationScrollRef, followOutput } = useAutoFollowScroll({
-    content: runs,
-    resetKey: `${workflowId}:${conversationId ?? ""}`,
-  })
+  const { scrollRef: conversationScrollRef, followOutput } =
+    useAutoFollowScroll({
+      content: runs,
+      resetKey: `${workflowId}:${conversationId ?? ""}`,
+    })
 
   React.useEffect(() => () => streamRef.current?.abort(), [])
 
@@ -562,18 +569,59 @@ export function PublicWorkflowChat({
   React.useEffect(() => {
     if (!token || !conversationId) return
     let active = true
+    let controller: AbortController | null = null
     listPublicWorkflowRuns(workflowId, conversationId, token)
-      .then((response) => active && setRuns(latestRunVersions(response.items)))
+      .then((response) => {
+        if (!active) return
+        if (streamRef.current) return
+        const items = latestRunVersions(response.items)
+        setRuns(items)
+        setRunsLoading(false)
+        const pending = items.find((run) =>
+          ["queued", "running"].includes(run.status)
+        )
+        if (!pending) return
+        controller = new AbortController()
+        streamRef.current = controller
+        setRunning(true)
+        void observePublicWorkflowRun(
+          workflowId,
+          token,
+          pending.id,
+          (event) => {
+            if (active && streamRef.current === controller)
+              setRuns((current) => updateRun(current, pending.id, event))
+          },
+          controller.signal
+        )
+          .catch((reason) => {
+            if (
+              active &&
+              !(reason instanceof DOMException && reason.name === "AbortError")
+            )
+              setError(getErrorMessage(reason, t))
+          })
+          .finally(() => {
+            if (active && streamRef.current === controller) {
+              streamRef.current = null
+              setRunning(false)
+            }
+          })
+      })
       .catch((reason) => active && setError(getErrorMessage(reason, t)))
       .finally(() => active && setRunsLoading(false))
     return () => {
       active = false
+      controller?.abort()
+      if (controller && streamRef.current === controller)
+        streamRef.current = null
     }
   }, [conversationId, t, token, workflowId])
 
   function selectConversation(nextId: string | null) {
     setComposerGeneration((current) => current + 1)
     streamRef.current?.abort()
+    streamRef.current = null
     setRunning(false)
     setRuns([])
     setFiles([])
@@ -1000,6 +1048,38 @@ export function PublicWorkflowChat({
     ["awaiting_input", "awaiting_approval"].includes(run.status)
   )
   const composerDisabled = running || runsLoading || hasPendingInput
+  const cancelTarget = runs.find(
+    (run) => !["succeeded", "failed", "cancelled"].includes(run.status)
+  )
+
+  async function handleCancel() {
+    if (!token || !cancelTarget || cancelling) return
+    const controller = streamRef.current
+    setCancelling(true)
+    try {
+      const cancelled = await cancelPublicWorkflowRun(
+        workflowId,
+        token,
+        cancelTarget.id
+      )
+      setRuns((current) =>
+        updateRun(current, cancelTarget.id, {
+          type: "complete",
+          sequence: 0,
+          run: cancelled,
+        })
+      )
+      if (streamRef.current === controller) {
+        streamRef.current = null
+        controller?.abort()
+        setRunning(false)
+      }
+    } catch (reason) {
+      setError(getErrorMessage(reason, t))
+    } finally {
+      setCancelling(false)
+    }
+  }
 
   return (
     <main
@@ -1136,6 +1216,7 @@ export function PublicWorkflowChat({
                                 onSubmit={(data) => handleFormSubmit(run, data)}
                               />
                             ) : null}
+                            <RunWaitingNotice waiting={run.waiting} />
                             {hasResult ? (
                               <MarkdownContent
                                 content={result}
@@ -1306,20 +1387,38 @@ export function PublicWorkflowChat({
                   />
                 ) : null}
               </div>
-              <Button
-                type="submit"
-                size="icon"
-                className="rounded-full"
-                aria-label={t("发送问题")}
-                title={t("发送问题")}
-                disabled={composerDisabled || !question.trim()}
-              >
-                {running ? (
-                  <LoaderCircleIcon className="animate-spin" />
-                ) : (
-                  <ArrowUpIcon />
-                )}
-              </Button>
+              {cancelTarget ? (
+                <Button
+                  type="button"
+                  size="icon"
+                  className="rounded-full"
+                  aria-label={t("停止生成")}
+                  title={t("停止生成")}
+                  disabled={cancelling}
+                  onClick={handleCancel}
+                >
+                  {cancelling ? (
+                    <LoaderCircleIcon className="animate-spin" />
+                  ) : (
+                    <SquareIcon className="size-4" />
+                  )}
+                </Button>
+              ) : (
+                <Button
+                  type="submit"
+                  size="icon"
+                  className="rounded-full"
+                  aria-label={t("发送问题")}
+                  title={t("发送问题")}
+                  disabled={composerDisabled || !question.trim()}
+                >
+                  {running ? (
+                    <LoaderCircleIcon className="animate-spin" />
+                  ) : (
+                    <ArrowUpIcon />
+                  )}
+                </Button>
+              )}
             </div>
           </form>
         </div>

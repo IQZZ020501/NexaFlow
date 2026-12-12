@@ -21,6 +21,13 @@ async def run_durable_application_run(
     *,
     generation: str = "legacy",
 ) -> str:
+    try:
+        return await _run_application(run_id, settings, worker_task_id, generation=generation)
+    finally:
+        await wake_agent_runs(settings)
+
+
+async def _run_application(run_id, settings, worker_task_id=None, *, generation="legacy"):
     async with get_session_factory()() as db:
         workflow = await workflow_repository.get_run_detail(db, run_id)
     if workflow is not None:
@@ -43,6 +50,58 @@ async def run_durable_application_run(
     return outcome
 
 
+async def wake_agent_runs(settings: Settings, delay: float = 1) -> bool:
+    """Coalesce release notifications; database admission remains authoritative."""
+    if settings.celery_task_always_eager:
+        return False
+    import hashlib
+
+    from redis.asyncio import Redis
+
+    key = "nexaflow:runs:wake:" + hashlib.sha256(settings.database_url.encode()).hexdigest()[:20]
+    client = Redis.from_url(settings.celery_broker_url, socket_connect_timeout=1, socket_timeout=1)
+    try:
+        if not await client.set(key, "1", nx=True, ex=max(1, int(delay))):
+            return True
+        await publish_task("app.runs.wake", settings=settings, countdown=delay)
+        return True
+    except Exception:
+        logger.warning("Run admission wake deferred to periodic recovery.")
+        return False
+    finally:
+        await client.aclose()
+
+
+async def dispatch_waiting_runs(settings: Settings):
+    from sqlalchemy import select
+
+    from app.domain.agents.models import AgentRunState
+    from app.infra.config.admission import admission_limits
+    from app.infra.db.repositories.runs import leases
+    from app.infra.db.repositories.runs.admission import (
+        DELIVERY_RETRY_SECONDS,
+        QUEUED,
+        lock_admission,
+        ready_deliveries,
+    )
+
+    async with get_session_factory()() as db:
+        from app.infra.db.session import database_now
+
+        await lock_admission(db)
+        now = await database_now(db)
+        for generation in ("legacy", "unified"):
+            await leases.fail_exhausted_agent_run_ids(db, now, generation=generation)
+        deliveries = await ready_deliveries(db, admission_limits(settings), redispatch_after=settings.agent_executor_lease_seconds)
+        remaining = await db.scalar(select(AgentRunState.run_id).where(AgentRunState.status.in_(QUEUED)).limit(1))
+        await db.commit()
+    for run_id, generation in deliveries:
+        await publish_task("app.agents.run", (run_id, generation), settings=settings,
+                           queue="agents-v2" if generation == "unified" else "agents-legacy")
+    if remaining:
+        await wake_agent_runs(settings, delay=DELIVERY_RETRY_SECONDS)
+
+
 async def enqueue_agent_run(
     run_id: str,
     settings: Settings,
@@ -53,7 +112,6 @@ async def enqueue_agent_run(
     import logging
     import os
 
-    queue = "agents-v2" if generation == "unified" else "agents-legacy"
     if settings.celery_task_always_eager:
         await run_durable_application_run(
             run_id,
@@ -63,12 +121,8 @@ async def enqueue_agent_run(
         return True
 
     try:
-        await publish_task(
-            "app.agents.run",
-            (run_id, generation),
-            settings=settings,
-            queue=queue,
-        )
+        if not await wake_agent_runs(settings):
+            return False
     except Exception as exc:
         log_error(
             logger,

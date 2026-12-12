@@ -224,6 +224,7 @@ def test_celery_registers_one_task_per_job_type() -> None:
     celery_app.loader.import_default_modules()
     registered = {name for name in celery_app.tasks if name.startswith("app.")}
     assert registered == {
+        "app.runs.wake",
         "app.agents.run",
         "app.automations.dispatch",
         "app.memories.extract",
@@ -330,7 +331,7 @@ def test_recover_unified_agent_runs_passes_settings() -> None:
         patch.object(jobs, "reconcile_workflow_agent_children", fake_reconcile),
         patch.object(
             jobs,
-            "list_recoverable_unified_agent_run_ids",
+            "dispatch_waiting_runs",
             fake_list_recoverable,
         ),
     ):

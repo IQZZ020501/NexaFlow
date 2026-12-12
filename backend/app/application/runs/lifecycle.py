@@ -80,6 +80,10 @@ async def close_cancelled_execution_sessions(db: AsyncSession) -> None:
             except Exception:
                 # Beat retries the cleanup intent committed with cancellation.
                 logger.warning("Run sandbox cleanup will be retried", exc_info=True)
+    if run_ids:
+        from app.ports.runs import wake_agent_runs
+
+        await wake_agent_runs(Settings.from_env(require_bootstrap=False))
 
 
 __all__ = [

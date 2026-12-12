@@ -70,7 +70,13 @@ async def claim_agent_run(
     *,
     generation: str = "legacy",
     execution_deadline_at: datetime | None = None,
+    admission_limits=None,
 ) -> bool:
+    if admission_limits is not None:
+        from app.infra.db.repositories.runs.admission import allow_claim
+
+        if not await allow_claim(db, run_id, started_at, admission_limits):
+            return False
     claimable_statuses = (
         AGENT_RUN_UNIFIED_CLAIMABLE_STATUSES
         if generation == "unified"
@@ -90,6 +96,16 @@ async def claim_agent_run(
         "started_at": func.coalesce(AgentRunState.started_at, started_at),
         "finished_at": None,
         "updated_at": started_at,
+        "admitted_at": started_at,
+        "queue_deadline_at": case(
+            (AgentRunState.wait_reason.in_(("model_capacity", "model_rate_limit")), AgentRunState.queue_deadline_at),
+            else_=None,
+        ),
+        "next_attempt_at": None,
+        "wait_reason": case(
+            (AgentRunState.wait_reason.in_(("model_capacity", "model_rate_limit")), AgentRunState.wait_reason),
+            else_=None,
+        ),
     }
     if execution_deadline_at is not None:
         values["execution_deadline_at"] = func.coalesce(
@@ -115,6 +131,11 @@ async def claim_agent_run(
         )
         .values(**values)
     )
+    if admission_limits is not None and result.rowcount:
+        from app.infra.db.repositories.runs.admission import record_waiting
+
+        row = await db.get(AgentRunState, run_id, populate_existing=True)
+        record_waiting(db, row)
     return bool(result.rowcount)
 
 async def renew_agent_run_lease(
@@ -379,6 +400,9 @@ async def cancel_agent_run_tree(
             status=AGENT_RUN_CANCELLED_STATUS,
             state_version=AgentRunState.state_version + 1,
             last_error="Cancelled by user.",
+            wait_reason=None,
+            queue_deadline_at=None,
+            next_attempt_at=None,
             worker_task_id=None,
             lease_expires_at=None,
             finished_at=finished_at,

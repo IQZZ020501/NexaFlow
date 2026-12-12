@@ -6,6 +6,7 @@ from app.application.uploads.service import (
     upload_workspace_workflow_files,
 )
 from app.application.workflows.access.service import (
+    cancel_external_workflow_run,
     create_external_workflow_run,
     delete_public_workflow_conversation,
     get_external_workflow_run,
@@ -56,6 +57,7 @@ from app.schemas.workflows.contracts import (
 )
 
 __all__ = [
+    "cancel_external_workflow_run",
     "cancel_workflow_run",
     "create_external_workflow_run",
     "create_workflow_run",
