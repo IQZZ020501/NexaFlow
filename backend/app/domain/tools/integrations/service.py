@@ -102,6 +102,73 @@ async def _archive_source(db, connection):
                 await tools.save_tool(db, tool)
 
 
+async def reauthorize_feishu(db, workspace_id, actor, settings):
+    """Request fresh consent without disconnecting the existing personal app."""
+    connection = await repository.connection(
+        db, workspace_id, actor.id, "feishu", lock=True
+    )
+    if (
+        not connection
+        or connection.status != "connected"
+        or not _application_matches("feishu", connection)
+    ):
+        raise HTTPException(
+            409, "Integration is not installed for this user. Please install again."
+        )
+    # Only the latest attempt may replace this grant. Keep the generation,
+    # source and tool versions unchanged for existing Agent bindings.
+    await repository.clear_authorizations(db, connection.id)
+    state = f"{workspace_id}.feishu.{secrets.token_urlsafe(32)}"
+    attempt = IntegrationAuthorization(
+        connection_id=connection.id,
+        state_hash=hashlib.sha256(state.encode()).hexdigest(),
+        generation=connection.generation,
+        status="registering",
+        expires_at=utc_now() + timedelta(minutes=5),
+    )
+    await repository.save_authorization(db, attempt)
+    await db.commit()
+    try:
+        grant = await credentials(
+            db, connection.id, workspace_id, actor.id, connection.generation, settings
+        )
+    except ToolAdapterBusy as exc:
+        raise HTTPException(409, provider_api.CLI_BUSY) from exc
+    except provider_api.IntegrationProviderError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return await _start_feishu(db, attempt, state, settings, grant=grant)
+
+
+async def _start_feishu(db, attempt, state, settings, *, grant=None):
+    try:
+        response = await provider_api.feishu_authorization(
+            "reauthorize" if grant is not None else "start", grant or {}
+        )
+    except provider_api.IntegrationProviderError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    current = await repository.connection_by_id(db, attempt.connection_id, lock=True)
+    pending = await repository.authorization(db, attempt.state_hash, lock=True)
+    if (
+        not current
+        or current.generation != attempt.generation
+        or (grant is not None and current.status != "connected")
+        or not pending
+        or pending.status != "registering"
+        or utc(pending.expires_at) <= utc_now()
+    ):
+        raise HTTPException(
+            409, "Integration authorization was cancelled. Please install again."
+        )
+    authorization = response["authorization"]
+    pending.status = "reauthorizing" if grant is not None else "pending"
+    pending.secrets_ciphertext = seal(response["credentials"], settings)
+    pending.expires_at = utc_now() + timedelta(seconds=authorization["expires_in"])
+    pending.next_poll_at = utc_now() + timedelta(seconds=authorization["poll_seconds"])
+    await repository.save_authorization(db, pending)
+    await db.commit()
+    return {**authorization, "state": state}
+
+
 async def begin(db, workspace_id, actor, provider, settings, *, browser_origin=None):
     provider_definition(provider)
     if not settings.execution_enabled:
@@ -172,36 +239,7 @@ async def begin(db, workspace_id, actor, provider, settings, *, browser_origin=N
             await db.commit()
         raise HTTPException(503, str(exc)) from exc
     if provider == "feishu":
-        try:
-            response = await provider_api.feishu_authorization("start", {})
-        except provider_api.IntegrationProviderError as exc:
-            raise HTTPException(502, str(exc)) from exc
-        current = await repository.connection_by_id(db, connection.id, lock=True)
-        current_attempt = await repository.authorization(
-            db, attempt.state_hash, lock=True
-        )
-        if (
-            not current
-            or current.generation != attempt.generation
-            or not current_attempt
-            or current_attempt.status != "registering"
-            or utc(current_attempt.expires_at) <= utc_now()
-        ):
-            raise HTTPException(
-                409, "Integration authorization was cancelled. Please install again."
-            )
-        authorization = response["authorization"]
-        current_attempt.status = "pending"
-        current_attempt.secrets_ciphertext = seal(response["credentials"], settings)
-        current_attempt.expires_at = utc_now() + timedelta(
-            seconds=authorization["expires_in"]
-        )
-        current_attempt.next_poll_at = utc_now() + timedelta(
-            seconds=authorization["poll_seconds"]
-        )
-        await repository.save_authorization(db, current_attempt)
-        await db.commit()
-        return {**authorization, "state": state}
+        return await _start_feishu(db, attempt, state, settings)
     if provider == "tencent_meeting":
         current = await repository.connection_by_id(db, connection.id, lock=True)
         pending = await repository.authorization(db, attempt.state_hash, lock=True)
@@ -485,13 +523,21 @@ async def complete(db, workspace_id, actor, provider, payload, settings):
         await repository.save_authorization(db, attempt)
         await db.commit()
         return await status(db, workspace_id, actor.id, provider)
-    if attempt.status != "pending":
+    renewal = provider == "feishu" and attempt.status == "reauthorizing"
+    if attempt.status != "pending" and not renewal:
         raise HTTPException(
             409, "Integration authorization was already used. Please install again."
         )
     if provider == "feishu" and utc(attempt.next_poll_at) > utc_now():
-        return await status(db, workspace_id, actor.id, provider)
+        result = await status(db, workspace_id, actor.id, provider)
+        return {**result, "authorization_pending": True}
     values = unseal(attempt.secrets_ciphertext, settings)
+    if renewal and (
+        connection.status != "connected" or not values.get("expected_open_id")
+    ):
+        raise HTTPException(
+            409, "Integration authorization changed. Please install again."
+        )
     attempt.status, attempt.secrets_ciphertext = "processing", ""
     await repository.save_authorization(db, attempt)
     await db.commit()
@@ -514,17 +560,25 @@ async def complete(db, workspace_id, actor, provider, payload, settings):
                 ),
             )
         current = await repository.connection_by_id(db, connection.id, lock=True)
+        # A consent renewal can be cancelled or superseded without changing
+        # the connection generation. Re-lock this exact attempt after polling.
+        active = await repository.authorization(db, attempt.state_hash, lock=True)
         if (
             not current
             or current.generation != attempt.generation
             or not _application_matches(provider, current)
+            or (renewal and current.status != "connected")
+            or not active
+            or active.status != "processing"
+            or utc(active.expires_at) <= utc_now()
         ):
             raise HTTPException(
                 409, "Integration authorization was cancelled. Please install again."
             )
+        attempt = active
         if provider == "feishu" and response.get("pending"):
             next_values = response["credentials"]
-            attempt.status = "pending"
+            attempt.status = "reauthorizing" if renewal else "pending"
             attempt.secrets_ciphertext = seal(next_values, settings)
             attempt.next_poll_at = utc_now() + timedelta(
                 seconds=next_values["poll_seconds"]
@@ -539,9 +593,12 @@ async def complete(db, workspace_id, actor, provider, payload, settings):
             result = await status(db, workspace_id, actor.id, provider)
             if authorization:
                 result["authorization"] = {**authorization, "state": payload.state}
-            return result
+            return {**result, "authorization_pending": True}
         accept_tokens(current, response, settings, values)
-        await install_tools(db, current)
+        if renewal:
+            await repository.save_connection(db, current)
+        else:
+            await install_tools(db, current)
         attempt.status = "completed"
         await repository.save_authorization(db, attempt)
         await db.commit()
@@ -576,7 +633,7 @@ async def cancel(db, workspace_id, actor, provider, state):
     connection = await repository.connection(
         db, workspace_id, actor.id, provider, lock=True
     )
-    if not connection or connection.status == "connected":
+    if not connection:
         return
     attempt = await repository.authorization(
         db, hashlib.sha256(state.encode()).hexdigest(), lock=True
@@ -587,6 +644,11 @@ async def cancel(db, workspace_id, actor, provider, state):
         and attempt.generation == connection.generation
         and attempt.status != "completed"
     ):
+        if connection.status == "connected":
+            if provider == "feishu":
+                await repository.clear_authorizations(db, connection.id)
+                await db.commit()
+            return
         connection.generation += 1
         connection.updated_at = utc_now()
         await repository.save_connection(db, connection)
@@ -743,12 +805,24 @@ async def release_profile(db, connection_id, generation, grant, settings):
     await db.commit()
 
 
-async def require_reauthorization(db, connection_id, generation):
+def grant_is_current(connection, grant, settings):
+    # Feishu consent can change without a generation change. A rejection from
+    # an older request only applies to the grant actually used by that request.
+    if connection.provider != "feishu":
+        return True
+    if not grant or not grant.get("access_token"):
+        return False
+    current = unseal(connection.secrets_ciphertext, settings)
+    return grant["access_token"] == current.get("access_token")
+
+
+async def require_reauthorization(db, connection_id, generation, grant, settings):
     connection = await repository.connection_by_id(db, connection_id, lock=True)
     if (
         connection
         and connection.generation == generation
         and connection.status == "connected"
+        and grant_is_current(connection, grant, settings)
     ):
         connection.status = "reauthorization_required"
         connection.updated_at = utc_now()

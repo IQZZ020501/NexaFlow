@@ -10,13 +10,17 @@ from app.schemas.agents.contracts import (
     AgentToolCallResponse,
 )
 from app.schemas.time import AppDateTime
-from app.schemas.workflows.contracts import WorkflowRunResponse
+from app.schemas.workflows.contracts import (
+    WorkflowNodeProgressResponse,
+    WorkflowRunResponse,
+)
 
 AutomationTargetAppType = Literal["agent", "workflow"]
 AutomationTriggerType = Literal["once", "daily", "weekly", "webhook"]
 AutomationStatus = Literal["active", "paused", "completed"]
 AutomationInputMode = Literal["text", "json"]
 AutomationTriggerSource = Literal["schedule", "webhook", "manual"]
+AutomationExecutionFilter = Literal["all", "needs_action", "failed"]
 AutomationDispatchStatus = Literal[
     "queued",
     "pending_dispatch",
@@ -140,13 +144,21 @@ class AutomationExecutionDetailResponse(AutomationExecutionSummaryResponse):
     frozen_config: dict[str, Any] = Field(default_factory=dict)
     agent_run: AgentRunResponse | None = None
     workflow_run: WorkflowRunResponse | None = None
+    workflow_nodes: list[WorkflowNodeProgressResponse] = Field(default_factory=list)
     tool_calls: list[AgentToolCallResponse] = Field(default_factory=list)
     artifacts: list[AutomationArtifactLinkResponse] = Field(default_factory=list)
+
+
+class AutomationExecutionCounts(BaseModel):
+    all: int
+    needs_action: int
+    failed: int
 
 
 class AutomationExecutionListResponse(BaseModel):
     items: list[AutomationExecutionSummaryResponse]
     total: int
+    counts: AutomationExecutionCounts
     limit: int
     offset: int
 
@@ -177,6 +189,7 @@ class AutomationResponse(BaseModel):
     next_run_at: AppDateTime | None
     last_triggered_at: AppDateTime | None
     missed_run_count: int
+    has_active_execution: bool
     latest_execution: AutomationExecutionSummaryResponse | None = None
     created_at: AppDateTime
     updated_at: AppDateTime

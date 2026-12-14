@@ -1,13 +1,65 @@
 import { ApiError } from "@/lib/api-client"
 import { zhHans, type TFunction, type TranslationKey } from "@/i18n"
 
+const INTEGRATION_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
+  "Feishu user permission is missing. Ask the integration owner to reauthorize Feishu under Tools > Integrations.":
+    "飞书用户授权不足，请联系集成所有者在「工具 → 集成」中重新授权飞书。",
+  "The Feishu app lacks the required permission. Contact the app administrator.":
+    "飞书应用权限不足，请联系应用管理员。",
+  "Integration CLI execution failed.": "集成 CLI 执行失败。",
+  "Integration service could not be reached.":
+    "暂时无法连接集成服务，请稍后重试。",
+  "Integration authorization expired. Please install again.":
+    "集成授权已过期，请重新认证。",
+  "Integration operation timed out.": "集成操作超时，请核对平台结果后再重试。",
+  "Feishu storage quota requires params.quota_detail_id (current user ID).":
+    "查询飞书存储配额时，请将 params.quota_detail_id 设为当前用户 ID。",
+  "Integration permission denied. Check application permissions and resource access.":
+    "集成访问被拒绝，请检查应用权限和资源访问权限。",
+  "The integration rejected the request parameters. Check the operation schema.":
+    "集成服务拒绝了请求参数，请核对操作的参数要求。",
+  "Integration rate limit reached. Try again later.":
+    "集成调用过于频繁，请稍后重试。",
+  "The integration returned an invalid response.": "集成服务返回的响应无效。",
+  "Integration output exceeds 2 MiB. Narrow the search or select a subfolder.":
+    "集成结果超过 2 MiB，请缩小搜索范围或选择子文件夹。",
+  "The integration platform rejected the request.": "集成平台拒绝了请求。",
+  "The integration CLI could not start. Update tools and check the sandbox.":
+    "集成 CLI 启动失败，请更新工具并检查沙箱。",
+  "The integration sandbox did not return a result.": "集成沙箱未返回结果。",
+}
+
 const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
+  ...INTEGRATION_ERROR_LABEL_KEYS,
+  "No external task was created. For scheduled work use create_automation. If unavailable or declined, explain that scheduling did not succeed. Ask before creating a separate reminder.":
+    "未写入第三方应用。定时执行请使用平台自动化，创建待办或日程需要明确指定。",
+  "Use the originally connected Feishu account. The existing connection was kept.":
+    "请使用原先连接的飞书账号。已保留原连接。",
+  "Feishu did not grant the requested permissions. The existing connection was kept.":
+    "飞书未授予所需权限。已保留原连接。",
   "Run queue is full. Please try again later.": "任务排队已满，请稍后重试",
   "Workspace run queue is full. Please try again later.":
     "工作空间任务排队已满，请稍后重试",
   "Run queue wait deadline exceeded.": "任务排队等待已超时",
   "Automation is paused; resume it before manual execution.":
     "自动化已暂停，请恢复后再执行",
+  "Automation not found.": "资源不存在或无权访问",
+  "Agent access denied.": "你没有此 Agent 的查看权限",
+  "The user declined this operation. Do not retry.": "已拒绝",
+  "This automation changed after review. Refresh the list and request new approval.":
+    "自动化已变更，请重新确认",
+  "The scheduled time has passed. Request a new future time.":
+    "自动化执行时间已过，请重新设置",
+  "Invalid automation arguments. Check required fields and types.":
+    "输入参数无效，请检查后重试",
+  "Invalid automation request.": "输入参数无效，请检查后重试",
+  "Invalid automation schedule.": "请设置正确的执行时间",
+  "Supply one complete schedule or change the name or prompt.":
+    "请设置正确的执行时间",
+  "Edit webhook configuration on the automation details page.":
+    "请在自动化详情页修改配置",
+  "Edit structured input on the automation details page.":
+    "请在自动化详情页修改配置",
   "An active execution is already running for this automation.":
     "该自动化已有未完成的任务",
   "Skipped because a previous run is still active.":
@@ -83,7 +135,6 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
     "无法读写集成 CLI 缓存，请检查共享存储。",
   "Integration CLI is unavailable. Check the sandbox configuration and update tools.":
     "集成 CLI 不可用，请检查沙箱配置并更新工具。",
-  "Integration CLI execution failed.": "集成 CLI 执行失败。",
   "Integration CLI is busy. Please try again later.":
     "集成 CLI 正忙，请稍后重试。",
   "Finish connecting this account before continuing.":
@@ -113,8 +164,6 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
     "平台返回的授权信息无效，请重新安装。",
   "Integration request failed. Check the account authorization and application permissions.":
     "平台请求失败，请检查账号授权和应用权限。",
-  "Integration service could not be reached.":
-    "暂时无法连接集成服务，请稍后重试。",
   "Integration change could not be confirmed. Check the platform result before retrying.":
     "无法确认集成更改是否生效，请核对平台结果后再重试。",
   "Integration response was unavailable.": "暂时无法连接集成服务，请稍后重试。",
@@ -126,13 +175,10 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
     "个人集成账号不能共享，请分别登录自己的账号。",
   "Integration is not installed for this user. Please install again.":
     "当前用户尚未安装此集成，请重新安装。",
-  "Integration authorization expired. Please install again.":
-    "集成授权已过期，请重新认证。",
   "Integration application changed. Please install again.":
     "集成应用配置已变更，请重新认证。",
   "Integration authorization changed. Please install again.":
     "集成授权无效或已过期，请重新安装。",
-  "Integration operation timed out.": "集成操作超时，请核对平台结果后再重试。",
   "Memory not found.": "记忆不存在或不可访问",
   "Memory key already exists.": "已有相同主题的记忆，请编辑现有条目",
   "Memory limit reached.": "最多保存 100 条记忆，请先删除不再需要的条目",
@@ -525,6 +571,12 @@ function localizedMessage(
       : undefined) ??
     (Object.hasOwn(zhHans, message) ? (message as TranslationKey) : undefined)
   if (key) return t(key)
+  const diagnostic = /^(.+) \(code ([1-9]\d{0,8})\)$/.exec(message)
+  if (diagnostic && Object.hasOwn(INTEGRATION_ERROR_LABEL_KEYS, diagnostic[1]))
+    return t("{message}（错误码 {code}）", {
+      message: t(INTEGRATION_ERROR_LABEL_KEYS[diagnostic[1]]),
+      code: diagnostic[2],
+    })
   const providerStatus =
     /^Knowledge model test failed with provider status (\d+)\.$/.exec(message)
   if (providerStatus)

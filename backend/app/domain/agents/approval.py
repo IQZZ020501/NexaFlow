@@ -15,6 +15,7 @@ AgentApprovalMode: TypeAlias = Literal[
 
 DEFAULT_AGENT_APPROVAL_MODE: AgentApprovalMode = "always_ask"
 AGENT_APPROVAL_MODES = frozenset({"always_ask", "ask_risky", "full_access"})
+AUTOMATION_TOOLS_VERSION = 2
 
 
 def normalize_agent_approval_mode(value: object) -> AgentApprovalMode:
@@ -29,6 +30,50 @@ def run_agent_approval_mode(run: AgentRun) -> AgentApprovalMode:
         # policy and API preflight still reject non-auto or unsafe tools.
         return "ask_risky"
     return normalize_agent_approval_mode(run.application_snapshot.get("approval_mode"))
+
+
+def can_manage_automations(run: AgentRun) -> bool:
+    """For both chat surfaces the authenticated consumer owns the schedules."""
+    if (
+        run.depth != 0
+        or run.parent_run_id
+        or not run.consumer_id
+        or run.application_snapshot.get("interactive_tools", {}).get("automations")
+        not in (1, AUTOMATION_TOOLS_VERSION)
+    ):
+        return False
+    if run.access_source == "public":
+        # The published Agent executes as its publisher. The requester's
+        # account is the consumer, never the publication's execution identity.
+        return (
+            run.configuration_source == "published"
+            and bool(run.agent_publication_version_id)
+            and run.requested_by_user_id is None
+        )
+    return (
+        run.access_source == "console"
+        and run.configuration_source in {"draft", "published"}
+        and run.requested_by_user_id == run.execution_user_id == run.consumer_id
+    )
+
+
+def automation_approval_mode(run: AgentRun) -> AgentApprovalMode:
+    """Version 1 runs promised confirmation and have no model decision field."""
+    version = run.application_snapshot.get("interactive_tools", {}).get("automations")
+    if version != AUTOMATION_TOOLS_VERSION:
+        return "always_ask"
+    return run_agent_approval_mode(run)
+
+
+def automation_change_requires_approval(
+    run: AgentRun, *, model_requires_approval: bool | None = None
+) -> bool:
+    mode = automation_approval_mode(run)
+    if mode == "full_access":
+        return False
+    if mode == "ask_risky":
+        return model_requires_approval is not False
+    return True
 
 
 def can_use_allowed_network(run: AgentRun) -> bool:
@@ -87,10 +132,14 @@ def agent_mcp_requires_approval(
 
 __all__ = [
     "AGENT_APPROVAL_MODES",
+    "AUTOMATION_TOOLS_VERSION",
     "DEFAULT_AGENT_APPROVAL_MODE",
     "AgentApprovalMode",
     "agent_mcp_requires_approval",
     "agent_tool_requires_approval",
+    "automation_approval_mode",
+    "automation_change_requires_approval",
+    "can_manage_automations",
     "can_use_allowed_network",
     "model_decides_mcp_approval",
     "normalize_agent_approval_mode",

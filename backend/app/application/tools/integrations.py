@@ -25,6 +25,12 @@ async def authorize(
     )
 
 
+async def reauthorize_feishu(db, workspace_id, actor, settings):
+    if not settings.execution_enabled:
+        raise HTTPException(503, provider_api.CLI_REQUIRED)
+    return await service.reauthorize_feishu(db, workspace_id, actor, settings)
+
+
 async def callback(db, workspace_id, actor, provider, payload, settings):
     service.provider_definition(provider)
     if not settings.execution_enabled:
@@ -62,6 +68,7 @@ __all__ = [
     "callback",
     "cancel",
     "list_integrations",
+    "reauthorize_feishu",
     "sync_tools",
     "uninstall",
 ]

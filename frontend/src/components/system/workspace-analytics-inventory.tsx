@@ -4,12 +4,12 @@ import * as React from "react"
 import {
   ActivityIcon,
   BoxesIcon,
-  DatabaseIcon,
   PuzzleIcon,
   ShieldAlertIcon,
   WrenchIcon,
 } from "lucide-react"
 
+import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 import {
   Card,
   CardContent,
@@ -126,7 +126,7 @@ export function AnalyticsInventoryPanel({
           )}
         />
         <StatTile
-          icon={DatabaseIcon}
+          icon={KnowledgeIcon}
           tone="emerald"
           label={t("知识库")}
           value={count(inventory.knowledge.bases)}

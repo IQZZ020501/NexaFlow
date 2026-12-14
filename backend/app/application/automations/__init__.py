@@ -1,5 +1,6 @@
 """Public interface for workspace automations, webhooks, scheduling, and recovery."""
 
+from app.application.automations.agent_tools import dispatch_automation_tool
 from app.application.automations.scheduler import (
     process_due_automations,
     reconcile_automation_notifications,
@@ -9,6 +10,7 @@ from app.application.automations.scheduler import (
 from app.application.automations.service import (
     cancel_automation_execution,
     create_automation,
+    delete_automation,
     dispatch_execution_by_id,
     execute_automation_manually,
     get_automation_detail,
@@ -27,6 +29,8 @@ from app.application.automations.service import (
 __all__ = [
     "cancel_automation_execution",
     "create_automation",
+    "delete_automation",
+    "dispatch_automation_tool",
     "dispatch_execution_by_id",
     "execute_automation_manually",
     "get_automation_detail",

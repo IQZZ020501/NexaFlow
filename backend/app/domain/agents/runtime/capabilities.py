@@ -30,6 +30,7 @@ GUIDE_TOOL_NAMES = frozenset(
 )
 CORE_TOOL_KINDS = {
     "ask_user": "builtin",
+    "create_automation": "builtin",
     "connect_integration": "builtin",
     "view_image": "builtin",
     "bash": "builtin",
@@ -67,6 +68,14 @@ class CapabilityRegistry:
         self.initial_names: list[str] = []
         schema_bytes = 0
         initial_candidates = [(name, self.catalog[name]) for name in self.core_names]
+        # Keep scheduling active when loading the tools used by the future
+        # task. Lookup can be unloaded like any other optional capability.
+        initial_candidates.extend(
+            (name, tool)
+            for name, tool in self.catalog.items()
+            if name == "list_automations"
+            and (tool.metadata or {}).get("policy_mode") == "automation"
+        )
         initial_candidates.extend(
             (name, tool)
             for name, tool in self.catalog.items()
@@ -81,6 +90,8 @@ class CapabilityRegistry:
             (name, tool)
             for name, tool in self.catalog.items()
             if name not in selected
+            # Management schemas load via activate_tools only when needed.
+            and (tool.metadata or {}).get("policy_mode") != "automation"
         ]
         if len(optional_candidates) <= 8:
             initial_candidates.extend(optional_candidates)
@@ -164,6 +175,10 @@ class CapabilityRegistry:
         # for currently usable tools so unrelated MCP entries cannot hide them.
         description_bytes = 4096
         for item in sorted(entries, key=lambda entry: entry["name"] not in active):
+            if (self.catalog[item["name"]].metadata or {}).get("policy_mode") == "automation":
+                # The names describe management actions. Active schemas already
+                # include the full instructions and search_tools exposes the rest.
+                continue
             description = self.catalog[item["name"]].description[:160]
             size = len(json.dumps(
                 {"description": description},

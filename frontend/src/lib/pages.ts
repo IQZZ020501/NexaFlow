@@ -1,10 +1,6 @@
-import {
-  BoxesIcon,
-  BrainCircuitIcon,
-  OrbitIcon,
-  DatabaseIcon,
-  WrenchIcon,
-} from "lucide-react"
+import { BoxesIcon, BrainCircuitIcon, WrenchIcon } from "lucide-react"
+import { AutomationIcon } from "@/components/automations/automation-icon"
+import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 
 import { type TFunction } from "@/i18n"
 
@@ -17,12 +13,12 @@ const pageDefinitions = [
   {
     key: "automations",
     label: "自动化",
-    icon: OrbitIcon,
+    icon: AutomationIcon,
   },
   {
     key: "knowledge",
     label: "知识库",
-    icon: DatabaseIcon,
+    icon: KnowledgeIcon,
   },
   {
     key: "models",

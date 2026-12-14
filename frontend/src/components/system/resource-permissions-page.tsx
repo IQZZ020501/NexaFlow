@@ -3,7 +3,6 @@
 import * as React from "react"
 import { useRouter } from "next/navigation"
 import {
-  BookOpenIcon,
   BoxesIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -13,6 +12,7 @@ import {
   WrenchIcon,
 } from "lucide-react"
 
+import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 import { StatusBadge } from "@/components/knowledge/status-badges"
 import { Badge } from "@/components/ui/badge"
 import {
@@ -68,7 +68,7 @@ type ResourceRow = {
 
 const PAGE_CONFIG = {
   apps: { label: "应用", icon: SparklesIcon, color: "text-violet-600" },
-  knowledge: { label: "知识库", icon: BookOpenIcon, color: "text-blue-600" },
+  knowledge: { label: "知识库", icon: KnowledgeIcon, color: "text-blue-600" },
   tools: { label: "工具", icon: WrenchIcon, color: "text-emerald-600" },
 } as const
 

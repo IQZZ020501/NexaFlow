@@ -35,6 +35,8 @@ import {
 
 const workspace = "11111111-1111-4111-8111-111111111111"
 const state = `${workspace}.dida.${"s".repeat(43)}`
+const feishuState = state.replace("dida", "feishu")
+const feishuPath = `/api/v1/workspaces/${workspace}/integrations/feishu`
 const navigation = { search: "", pathname: "/app/tools/integrations" }
 const notifications: Array<[string, string]> = []
 const session = makeSession({
@@ -81,6 +83,15 @@ beforeEach(() => {
         mode: "redirect",
         poll_seconds: 5,
       })
+    if (url === `${feishuPath}/reauthorize`)
+      return jsonResponse({
+        authorization_url: "https://accounts.feishu.cn/device",
+        state: feishuState,
+        mode: "device",
+        phase: "login",
+        poll_seconds: 5,
+      })
+    if (url === `${feishuPath}/callback`) return jsonResponse(installations[1])
     if (url.endsWith("/callback"))
       return jsonResponse({
         ...installations[0],
@@ -152,6 +163,7 @@ test("places a stable integration link to the right of MCP without authorizing a
   catalog()
   await card()
   expect(screen.getAllByText("未安装")).toHaveLength(3)
+  expect(screen.queryByRole("button", { name: "重新授权" })).toBeNull()
   expect(requests[0]?.url).toBe(`/api/v1/workspaces/${workspace}/integrations`)
   expect(requests.every((request) => request.method === "GET")).toBe(true)
 })
@@ -170,6 +182,7 @@ test("missing OpenSandbox blocks CLI installation and updates but allows uninsta
   for (const button of [
     dida.getByRole("button", { name: "安装" }),
     feishu.getByRole("button", { name: "更新工具" }),
+    feishu.getByRole("button", { name: "重新授权" }),
     meeting.getByRole("button", { name: "重新认证" }),
   ]) {
     expect(button.hasAttribute("disabled")).toBe(true)
@@ -210,7 +223,14 @@ test("CLI installation progress appears before OAuth and clears on failure", asy
   fireEvent.click(feishu.getByRole("button", { name: "安装" }))
   const message = "正在安装并验证 CLI…"
   expect(feishu.getByRole("status").textContent).toBe(message)
-  expect(popup.document.body.textContent).toBe(message)
+  const loading = within(popup.document.body)
+  expect(popup.document.querySelector("h1")?.textContent).toBe("正在准备飞书")
+  expect(popup.document.querySelector('[role="status"]')).toBeTruthy()
+  expect(
+    loading.getByText("准备完成后将自动跳转至登录授权页面，请保持此窗口打开。")
+  ).toBeTruthy()
+  expect(popup.document.title).toBe("安装 飞书")
+  expect(popup.document.querySelector("img")?.src).toEndWith("/feishu.svg")
   expect(screen.queryByRole("dialog")).toBeNull()
   finish(
     jsonResponse(
@@ -345,6 +365,117 @@ test("Dida installs without application credentials for both members and adminis
   )
 })
 
+test("cancelling Feishu reauthorization keeps the current connection", async () => {
+  for (const entry of installations) entry.status = "connected"
+  catalog()
+  const feishu = within(await card("飞书"))
+  expect(screen.getAllByRole("button", { name: "重新授权" })).toHaveLength(1)
+  fireEvent.click(feishu.getByRole("button", { name: "重新授权" }))
+  const dialog = await screen.findByRole("dialog", { name: "重新授权飞书" })
+  expect(requests.at(-1)).toEqual({
+    url: `${feishuPath}/reauthorize`,
+    method: "POST",
+    body: null,
+  })
+  expect(
+    within(dialog).getByText(/原先连接.*云空间文件清单.*搜索文档.*保留原连接/)
+  ).toBeTruthy()
+  expect(
+    within(dialog).getByRole("link", { name: "前往授权" }).getAttribute("href")
+  ).toBe("https://accounts.feishu.cn/device")
+  fireEvent.click(within(dialog).getByRole("button", { name: "取消" }))
+  await waitFor(() =>
+    expect(requests.at(-1)).toEqual({
+      url: `${feishuPath}/cancel`,
+      method: "POST",
+      body: { state: feishuState },
+    })
+  )
+  expect(requests.some((request) => request.method === "DELETE")).toBe(false)
+  expect(feishu.getByText("已安装")).toBeTruthy()
+  expect(notifications).toEqual([])
+})
+
+test.each([
+  [null, "success", "飞书已重新授权"],
+  [
+    "Use the originally connected Feishu account. The existing connection was kept.",
+    "error",
+    "请使用原先连接的飞书账号。已保留原连接。",
+  ],
+  [
+    "Feishu did not grant the requested permissions. The existing connection was kept.",
+    "error",
+    "飞书未授予所需权限。已保留原连接。",
+  ],
+])(
+  "Feishu reauthorization waits for the new grant despite connected status: %s",
+  async (detail, kind, message) => {
+    installations[1]!.status = "connected"
+    installations[1]!.authorization_pending = true
+    const fetch = globalThis.fetch
+    globalThis.fetch = (async (input, init) =>
+      detail &&
+      !installations[1]!.authorization_pending &&
+      String(input).endsWith("/feishu/callback")
+        ? jsonResponse({ detail }, 502)
+        : fetch(input, init)) as typeof fetch
+    const popup = {
+      document: document.implementation.createHTMLDocument(),
+      location: { href: "about:blank" },
+      closed: false,
+      close: mock(() => {}),
+    }
+    window.open = mock(() => popup as unknown as Window)
+    const realSetTimeout = globalThis.setTimeout
+    globalThis.setTimeout = ((
+      callback: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) =>
+      realSetTimeout(
+        callback,
+        delay === 5000 && String(callback).includes("poll") ? 15 : delay,
+        ...args
+      )) as typeof setTimeout
+    try {
+      catalog()
+      const feishu = within(await card("飞书"))
+      fireEvent.click(feishu.getByRole("button", { name: "重新授权" }))
+      await screen.findByRole("dialog", { name: "重新授权飞书" })
+      expect(popup.document.title).toBe("重新授权飞书")
+      expect(popup.location.href).toBe("https://accounts.feishu.cn/device")
+      await waitFor(() =>
+        expect(
+          requests.filter((item) => item.url.endsWith("/callback")).length
+        ).toBeGreaterThanOrEqual(2)
+      )
+      expect(requests.at(-1)).toEqual({
+        url: `${feishuPath}/callback`,
+        method: "POST",
+        body: { state: feishuState },
+      })
+      expect(notifications).toEqual([])
+      expect(popup.close).not.toHaveBeenCalled()
+      installations[1]!.authorization_pending = false
+      await waitFor(() => expect(notifications).toEqual([[kind, message]]))
+      expect(popup.close).toHaveBeenCalledTimes(1)
+      expect(screen.queryByRole("dialog")).toBeNull()
+      expect(feishu.getByText("已安装")).toBeTruthy()
+      expect(
+        feishu
+          .getByRole("button", { name: "重新授权" })
+          .hasAttribute("disabled")
+      ).toBe(false)
+      expect(requests.some((request) => request.method === "DELETE")).toBe(
+        false
+      )
+    } finally {
+      globalThis.setTimeout = realSetTimeout
+    }
+  }
+)
+
 test("Feishu opens the official personal-app flow without application configuration", async () => {
   const fetch = globalThis.fetch
   globalThis.fetch = (async (input, init) =>
@@ -383,6 +514,7 @@ test("Feishu advances from personal-app setup to user login before installing", 
   const fetch = globalThis.fetch
   const realSetTimeout = globalThis.setTimeout
   const popup = {
+    document: document.implementation.createHTMLDocument(),
     location: { href: "about:blank" },
     closed: false,
     close: mock(() => {}),
@@ -467,6 +599,7 @@ test("Feishu keeps the second authorization link when the platform isolates its 
   const fetch = globalThis.fetch
   const realSetTimeout = globalThis.setTimeout
   const popup = {
+    document: document.implementation.createHTMLDocument(),
     location: {
       get href() {
         return "https://open.feishu.cn/page/cli?user_code=visible"

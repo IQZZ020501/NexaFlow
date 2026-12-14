@@ -1,6 +1,5 @@
 "use client"
 
-import * as React from "react"
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -14,8 +13,6 @@ import {
 import {
   dispatchStatusLabelKey,
   executionStatusDotClass,
-  isExecutionFailed,
-  isExecutionNeedsAction,
   runStatusMeta,
   triggerSourceLabelKey,
 } from "@/components/automations/automation-badges"
@@ -31,12 +28,14 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import type { TFunction } from "@/i18n"
-import type { AutomationExecutionSummary } from "@/lib/api/automations"
+import type {
+  AutomationExecutionFilter,
+  AutomationExecutionPage,
+  AutomationExecutionSummary,
+} from "@/lib/api/automations"
 import { formatDateTime } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
 import { cn } from "@/lib/utils"
-
-export type ExecutionListFilter = "all" | "needs_action" | "failed"
 
 function TriggerSourceIcon({
   source,
@@ -63,6 +62,10 @@ function executionRowStatusLabel(
 
 export function AutomationExecutionList({
   executions,
+  loading,
+  filter,
+  counts,
+  onFilterChange,
   selectedExecutionId,
   page,
   pageSize,
@@ -74,6 +77,10 @@ export function AutomationExecutionList({
   t,
 }: {
   executions: AutomationExecutionSummary[]
+  loading: boolean
+  filter: AutomationExecutionFilter
+  counts: AutomationExecutionPage["counts"] | undefined
+  onFilterChange: (filter: AutomationExecutionFilter) => void
   selectedExecutionId: string | null
   page: number
   pageSize: SystemPageSize
@@ -84,37 +91,6 @@ export function AutomationExecutionList({
   onPageSizeChange: (pageSize: SystemPageSize) => void
   t: TFunction
 }) {
-  const [filter, setFilter] = React.useState<ExecutionListFilter>("all")
-
-  const needsActionCount = React.useMemo(
-    () =>
-      executions.filter((item) =>
-        isExecutionNeedsAction(item.dispatch_status, item.run_status)
-      ).length,
-    [executions]
-  )
-  const failedCount = React.useMemo(
-    () =>
-      executions.filter((item) =>
-        isExecutionFailed(item.dispatch_status, item.run_status)
-      ).length,
-    [executions]
-  )
-
-  const filteredExecutions = React.useMemo(() => {
-    if (filter === "needs_action") {
-      return executions.filter((item) =>
-        isExecutionNeedsAction(item.dispatch_status, item.run_status)
-      )
-    }
-    if (filter === "failed") {
-      return executions.filter((item) =>
-        isExecutionFailed(item.dispatch_status, item.run_status)
-      )
-    }
-    return executions
-  }, [executions, filter])
-
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
   const hasPrevious = page > 1
   const hasNext = page * pageSize < total
@@ -134,7 +110,7 @@ export function AutomationExecutionList({
         <div
           role="group"
           aria-label={t("执行历史")}
-          className="flex items-center gap-1"
+          className="flex flex-wrap items-center gap-1"
         >
           {(
             [
@@ -142,9 +118,9 @@ export function AutomationExecutionList({
               {
                 id: "needs_action",
                 label: t("待处理"),
-                count: needsActionCount,
+                count: counts?.needs_action,
               },
-              { id: "failed", label: t("失败"), count: failedCount },
+              { id: "failed", label: t("失败"), count: counts?.failed },
             ] as const
           ).map((option) => {
             const active = filter === option.id
@@ -153,7 +129,7 @@ export function AutomationExecutionList({
                 key={option.id}
                 type="button"
                 aria-pressed={active}
-                onClick={() => setFilter(option.id)}
+                onClick={() => onFilterChange(option.id)}
                 className={cn(
                   "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
                   active
@@ -173,17 +149,23 @@ export function AutomationExecutionList({
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 divide-y divide-border/50 overflow-y-auto overscroll-contain">
+      <div
+        key={`${filter}:${page}:${pageSize}`}
+        aria-busy={loading}
+        className="min-h-0 flex-1 divide-y divide-border/50 overflow-y-auto overscroll-contain max-lg:max-h-[min(40svh,18rem)]"
+      >
         {executions.length === 0 ? (
           <p className="px-4 py-10 text-center text-sm text-muted-foreground">
-            {t("暂无执行记录")}
-          </p>
-        ) : filteredExecutions.length === 0 ? (
-          <p className="px-4 py-10 text-center text-sm text-muted-foreground">
-            {t("无匹配的执行记录")}
+            {t(
+              loading
+                ? "正在加载"
+                : filter === "all"
+                  ? "暂无执行记录"
+                  : "无匹配的执行记录"
+            )}
           </p>
         ) : (
-          filteredExecutions.map((item) => {
+          executions.map((item) => {
             const selected = item.id === selectedExecutionId
             return (
               <button

@@ -12,6 +12,104 @@ function tFor(language: Language): TFunction {
 describe("API error localization", () => {
   test.each([
     [
+      "Feishu user permission is missing. Ask the integration owner to reauthorize Feishu under Tools > Integrations. (code 99991676)",
+      "飞书用户授权不足，请联系集成所有者在「工具 → 集成」中重新授权飞书。（错误码 99991676）",
+      "飛書使用者授權不足，請聯絡整合擁有者在「工具 → 整合」中重新授權飛書。（錯誤碼 99991676）",
+    ],
+    [
+      "The Feishu app lacks the required permission. Contact the app administrator. (code 99991672)",
+      "飞书应用权限不足，请联系应用管理员。（错误码 99991672）",
+      "飛書應用程式權限不足，請聯絡應用程式管理員。（錯誤碼 99991672）",
+    ],
+    [
+      "Use the originally connected Feishu account. The existing connection was kept.",
+      "请使用原先连接的飞书账号。已保留原连接。",
+      "請使用原先連線的飛書帳號。已保留原連線。",
+    ],
+    [
+      "Feishu did not grant the requested permissions. The existing connection was kept.",
+      "飞书未授予所需权限。已保留原连接。",
+      "飛書未授予所需權限。已保留原連線。",
+    ],
+    [
+      "Feishu storage quota requires params.quota_detail_id (current user ID).",
+      "查询飞书存储配额时，请将 params.quota_detail_id 设为当前用户 ID。",
+      "查詢飛書儲存配額時，請將 params.quota_detail_id 設為目前的使用者 ID。",
+    ],
+    [
+      "Integration permission denied. Check application permissions and resource access.",
+      "集成访问被拒绝，请检查应用权限和资源访问权限。",
+      "整合存取遭拒，請檢查應用程式權限和資源存取權限。",
+    ],
+    [
+      "The integration rejected the request parameters. Check the operation schema.",
+      "集成服务拒绝了请求参数，请核对操作的参数要求。",
+      "整合服務拒絕了請求參數，請核對操作的參數要求。",
+    ],
+    [
+      "Integration rate limit reached. Try again later.",
+      "集成调用过于频繁，请稍后重试。",
+      "整合呼叫過於頻繁，請稍後再試。",
+    ],
+    [
+      "The integration returned an invalid response.",
+      "集成服务返回的响应无效。",
+      "整合服務傳回的回應無效。",
+    ],
+    [
+      "Integration output exceeds 2 MiB. Narrow the search or select a subfolder.",
+      "集成结果超过 2 MiB，请缩小搜索范围或选择子文件夹。",
+      "整合結果超過 2 MiB，請縮小搜尋範圍或選擇子資料夾。",
+    ],
+    [
+      "The integration platform rejected the request.",
+      "集成平台拒绝了请求。",
+      "整合平台拒絕了請求。",
+    ],
+    [
+      "The integration CLI could not start. Update tools and check the sandbox.",
+      "集成 CLI 启动失败，请更新工具并检查沙箱。",
+      "整合 CLI 啟動失敗，請更新工具並檢查沙箱。",
+    ],
+    [
+      "The integration sandbox did not return a result.",
+      "集成沙箱未返回结果。",
+      "整合沙箱未傳回結果。",
+    ],
+  ])("localizes integration diagnostics: %s", (message, zhHans, zhHant) => {
+    const error = new Error(message)
+    expect(getErrorMessage(error, tFor("zh-Hans"))).toBe(zhHans)
+    expect(getErrorMessage(error, tFor("zh-Hant"))).toBe(zhHant)
+    expect(getErrorMessage(error, tFor("en"))).toBe(message)
+  })
+
+  test("keeps the integration error code when localizing a known failure", () => {
+    const error = new Error(
+      "The integration platform rejected the request. (code 99991672)"
+    )
+    expect(getErrorMessage(error, tFor("zh-Hans"))).toBe(
+      "集成平台拒绝了请求。（错误码 99991672）"
+    )
+    expect(getErrorMessage(error, tFor("zh-Hant"))).toBe(
+      "整合平台拒絕了請求。（錯誤碼 99991672）"
+    )
+    expect(getErrorMessage(error, tFor("en"))).toBe(error.message)
+  })
+
+  test.each([
+    "Integration CLI execution failed. (code 0)",
+    "Integration CLI execution failed. (code 012)",
+    "Integration CLI execution failed. (code 1234567890)",
+    "Integration CLI execution failed. (code hidden)",
+    "Integration CLI execution failed. (code 403) extra",
+    "Unknown error. (code 403)",
+    "Model not found. (code 403)",
+  ])("does not localize a malformed integration diagnostic: %s", (message) => {
+    expect(getErrorMessage(new Error(message), tFor("zh-Hans"))).toBe("请求失败")
+  })
+
+  test.each([
+    [
       "OpenSandbox is required to install and run integration CLIs.",
       "安装、更新和运行集成需要 OpenSandbox，请联系管理员启用。",
       "安裝、更新和執行整合需要 OpenSandbox，請聯絡管理員啟用。",

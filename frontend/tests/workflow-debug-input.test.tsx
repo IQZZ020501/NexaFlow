@@ -6,8 +6,15 @@ import {  type TFunction } from "@/i18n"
 import type { Agent } from "@/lib/api/agents"
 import type { AgentFormState } from "@/components/agents/agents-page"
 import { defaultInteractionConfig } from "@/lib/interaction-config"
-import { jsonResponse, renderPage, resetFetch, withFetch } from "./helpers/dom"
+import {
+  jsonResponse,
+  mockNextLink,
+  renderPage,
+  resetFetch,
+  withFetch,
+} from "./helpers/dom"
 
+mockNextLink()
 mock.module("next/dynamic", () => ({ default: () => () => null }))
 const { WorkflowDetailWorkspace } =
   await import("@/components/workflows/workflow-detail-workspace")
@@ -49,6 +56,7 @@ test("workflow debugging sends on Enter while Shift and IME composition keep edi
           id: "workflow",
           name: "Workflow",
           status: "active",
+          published: true,
           can_edit: true,
         } as Agent
       }
@@ -71,6 +79,11 @@ test("workflow debugging sends on Enter while Shift and IME composition keep edi
       notify={() => {}}
       t={t}
     />
+  )
+  const create = await screen.findByRole("link", { name: "创建自动化" })
+  expect(create.getAttribute("aria-label")).toBe("创建自动化")
+  expect(create.getAttribute("href")).toBe(
+    "/app/automations?create=1&app_id=workflow"
   )
   fireEvent.click(await screen.findByRole("button", { name: "调试运行" }))
   const input = within(

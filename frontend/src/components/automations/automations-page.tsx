@@ -4,21 +4,26 @@ import * as React from "react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import {
-  OrbitIcon,
   PauseIcon,
   PencilIcon,
   PlayIcon,
   PlusIcon,
   RefreshCwIcon,
 } from "lucide-react"
+import { AutomationIcon } from "@/components/automations/automation-icon"
 
 import {
   AutomationStatusBadge,
   ExecutionRunStatusBadge,
+  manualExecutionDisabledReason,
   triggerTypeLabelKey,
   WebhookSecretDialog,
   type WebhookSecretDisclosure,
 } from "@/components/automations/automation-badges"
+import {
+  AutomationDeleteButton,
+  useAutomationDelete,
+} from "@/components/automations/automation-delete"
 import { AutomationFormDialog } from "@/components/automations/automation-form-dialog"
 import {
   SystemPagination,
@@ -73,6 +78,15 @@ function AutomationsWorkspace() {
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [busyId, setBusyId] = React.useState<string | null>(null)
+  const listRequest = React.useRef(0)
+  const [listVersion, refreshList] = React.useReducer(
+    (version: number) => version + 1,
+    0
+  )
+  const { confirmDelete, deleteDialog } = useAutomationDelete(
+    setBusyId,
+    refreshList
+  )
 
   const createParam = searchParams.get("create")
   const appIdParam = searchParams.get("app_id")
@@ -99,6 +113,7 @@ function AutomationsWorkspace() {
       setIsLoading(false)
       return
     }
+    const request = ++listRequest.current
     setIsLoading(true)
     setError(null)
     try {
@@ -106,12 +121,17 @@ function AutomationsWorkspace() {
         limit: pageSize,
         offset: (page - 1) * pageSize,
       })
+      if (request !== listRequest.current) return
       setItems(response.items)
       setTotal(response.total)
+      if (page > 1 && response.total <= (page - 1) * pageSize) {
+        setPage(Math.max(1, Math.ceil(response.total / pageSize)))
+      }
     } catch (nextError) {
-      setError(getErrorMessage(nextError, t))
+      if (request === listRequest.current)
+        setError(getErrorMessage(nextError, t))
     } finally {
-      setIsLoading(false)
+      if (request === listRequest.current) setIsLoading(false)
     }
   }, [selectedWorkspaceId, t, token, page, pageSize])
 
@@ -120,7 +140,15 @@ function AutomationsWorkspace() {
       void loadAutomations()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [loadAutomations, messageCenter?.refreshVersion])
+  }, [loadAutomations, messageCenter?.refreshVersion, listVersion])
+
+  async function handleDelete(item: Automation) {
+    if (busyId || !(await confirmDelete(item))) return
+    listRequest.current++
+    setItems((current) => current.filter((entry) => entry.id !== item.id))
+    setTotal((current) => Math.max(0, current - 1))
+    refreshList()
+  }
 
   function handleDialogOpenChange(nextOpen: boolean) {
     setManualDialogOpen(nextOpen)
@@ -168,7 +196,13 @@ function AutomationsWorkspace() {
   }
 
   async function handleExecuteNow(item: Automation) {
-    if (!token || !selectedWorkspaceId || busyId) return
+    if (
+      !token ||
+      !selectedWorkspaceId ||
+      busyId ||
+      manualExecutionDisabledReason(item, t)
+    )
+      return
     setBusyId(item.id)
     try {
       const execution = await executeAutomationNow(
@@ -204,6 +238,7 @@ function AutomationsWorkspace() {
             <Button
               type="button"
               variant="outline"
+              aria-label={t("刷新")}
               onClick={() => void loadAutomations()}
               disabled={isLoading}
             >
@@ -236,7 +271,7 @@ function AutomationsWorkspace() {
 
         {!isLoading && items.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed bg-muted/20 px-6 py-16 text-center">
-            <OrbitIcon className="mb-3 size-10 text-muted-foreground" />
+            <AutomationIcon className="mb-3 size-10 text-muted-foreground" />
             <h2 className="text-base font-medium">{t("暂无自动化")}</h2>
             <p className="mt-1 max-w-md text-sm text-muted-foreground">
               {t(
@@ -262,6 +297,7 @@ function AutomationsWorkspace() {
             {items.map((item) => {
               const isBusy = busyId === item.id
               const latest = item.latest_execution
+              const disabledReason = manualExecutionDisabledReason(item, t)
               return (
                 <Card key={item.id} className="flex flex-col justify-between">
                   <CardHeader className="gap-2">
@@ -339,16 +375,19 @@ function AutomationsWorkspace() {
 
                   <CardFooter className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        disabled={isBusy}
-                        onClick={() => void handleExecuteNow(item)}
-                      >
-                        <PlayIcon />
-                        <span>{t("立即执行")}</span>
-                      </Button>
+                      <span title={disabledReason}>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={isBusy || Boolean(disabledReason)}
+                          aria-description={disabledReason}
+                          onClick={() => void handleExecuteNow(item)}
+                        >
+                          <PlayIcon />
+                          <span>{t("立即执行")}</span>
+                        </Button>
+                      </span>
                       {item.status !== "completed" ? (
                         <Button
                           type="button"
@@ -381,6 +420,11 @@ function AutomationsWorkspace() {
                         <PencilIcon />
                         <span>{t("编辑")}</span>
                       </Button>
+                      <AutomationDeleteButton
+                        busy={Boolean(busyId)}
+                        hasActiveExecution={item.has_active_execution}
+                        onDelete={() => void handleDelete(item)}
+                      />
                     </div>
                     <Button size="xs" variant="ghost" asChild>
                       <Link href={`/app/automations/${item.id}`}>
@@ -407,6 +451,7 @@ function AutomationsWorkspace() {
         />
       </div>
 
+      {deleteDialog}
       <AutomationFormDialog
         open={dialogOpen}
         onOpenChange={handleDialogOpenChange}

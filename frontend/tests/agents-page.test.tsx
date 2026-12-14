@@ -3776,6 +3776,8 @@ describe("AgentsPage run flows", () => {
         notifyCalls.some((call) => call.message === "工具调用已拒绝")
       ).toBe(true)
     )
+    // The list request still contains the pre-decision snapshot.
+    expect(Boolean(screen.queryByText("工具调用需要确认"))).toBe(false)
   })
 
   test("starts a new conversation and resets the preview without native randomUUID", async () => {

@@ -71,7 +71,7 @@ export function IntegrationsCatalog({
   const [query, setQuery] = React.useState("")
   const [busy, setBusy] = React.useState<{
     provider: IntegrationProvider
-    action: "install" | "update" | "remove"
+    action: "install" | "reauthorize" | "update" | "remove"
   } | null>(null)
   const active = React.useRef(true)
   const requestId = React.useRef(0)
@@ -119,7 +119,10 @@ export function IntegrationsCatalog({
       replaceIntegration(result)
       setBusy(null)
       actionPending.current = false
-      notify("success", t("集成已安装"))
+      notify(
+        "success",
+        t(busy?.action === "reauthorize" ? "飞书已重新授权" : "集成已安装")
+      )
     },
     onError(error) {
       setBusy(null)
@@ -128,14 +131,18 @@ export function IntegrationsCatalog({
     },
   })
 
-  function install(integration: Integration) {
+  function authorize(integration: Integration) {
     if (!integration.configured || actionPending.current) return
+    const action =
+      integration.provider === "feishu" && integration.status === "connected"
+        ? "reauthorize"
+        : "install"
     actionPending.current = true
-    setBusy({ provider: integration.provider, action: "install" })
-    void start(integration.provider)
+    setBusy({ provider: integration.provider, action })
+    void start(integration.provider, action)
   }
 
-  function cancelInstall(provider: IntegrationProvider) {
+  function cancelAuthorization(provider: IntegrationProvider) {
     cancel(provider)
     setBusy(null)
     actionPending.current = false
@@ -292,7 +299,20 @@ export function IntegrationsCatalog({
                           : "未安装"
                     )}
                   </Badge>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {installed && entry.provider === "feishu" ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={!integration.configured || Boolean(busy)}
+                        onClick={() => authorize(integration)}
+                      >
+                        {action === "reauthorize" ? (
+                          <LoaderCircleIcon className="animate-spin" />
+                        ) : null}
+                        {t("重新授权")}
+                      </Button>
+                    ) : null}
                     {installed ? (
                       <Button
                         variant="ghost"
@@ -323,7 +343,7 @@ export function IntegrationsCatalog({
                       <Button
                         size="sm"
                         disabled={!integration?.configured || Boolean(busy)}
-                        onClick={() => integration && void install(integration)}
+                        onClick={() => integration && authorize(integration)}
                       >
                         {action === "install" ? (
                           <LoaderCircleIcon className="animate-spin" />
@@ -347,18 +367,24 @@ export function IntegrationsCatalog({
         <Dialog
           open
           onOpenChange={(open) => {
-            if (!open) cancelInstall(device.provider)
+            if (!open) cancelAuthorization(device.provider)
           }}
         >
           <DialogContent className="sm:max-w-md">
             <DialogHeader>
               <DialogTitle>
-                {t("安装 {name}", {
-                  name: t(integrationName(device.provider)),
-                })}
+                {busy?.action === "reauthorize"
+                  ? t("重新授权飞书")
+                  : t("安装 {name}", {
+                      name: t(integrationName(device.provider)),
+                    })}
               </DialogTitle>
               <DialogDescription>
-                {authorizationInstructions(device.phase, t)}
+                {busy?.action === "reauthorize"
+                  ? t(
+                      "请用原先连接的飞书或 Lark 账号登录。请核对完整权限列表，特别是读取云空间文件清单和搜索文档的权限。取消后会保留原连接。"
+                    )
+                  : authorizationInstructions(device.phase, t)}
               </DialogDescription>
             </DialogHeader>
             <p
@@ -371,7 +397,7 @@ export function IntegrationsCatalog({
             <DialogFooter>
               <Button
                 variant="outline"
-                onClick={() => cancelInstall(device.provider)}
+                onClick={() => cancelAuthorization(device.provider)}
               >
                 {t("取消")}
               </Button>

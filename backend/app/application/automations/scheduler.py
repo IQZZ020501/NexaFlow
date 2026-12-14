@@ -212,6 +212,12 @@ async def reconcile_automation_notifications(settings: Settings) -> int:
     for execution_row, _automation in unclosed:
         created_notification = None
         async with get_session_factory()() as db:
+            # Keep the same parent-before-receipt lock order as deletion and dispatch.
+            automation = await automation_repository.get_automation(
+                db, execution_row.automation_id, lock=True
+            )
+            if automation is None:
+                continue
             execution = await automation_repository.get_execution(
                 db, execution_row.id, lock=True
             )
@@ -282,31 +288,12 @@ async def reconcile_automation_notifications(settings: Settings) -> int:
                 await db.commit()
                 continue
 
-            automation = await automation_repository.get_automation(
-                db, execution.automation_id
-            )
-            automation_name = (
-                automation.name
-                if automation is not None
-                else str(
-                    (execution.frozen_config or {}).get("target_app_id", "Automation")
+            automation_name = automation.name
+            prefs = dict(
+                (execution.frozen_config or {}).get(
+                    "notification_config", automation.notification_config
                 )
-            )
-            prefs = (
-                dict(
-                    (execution.frozen_config or {}).get(
-                        "notification_config", automation.notification_config
-                    )
-                    or {}
-                )
-                if automation is not None
-                else {
-                    "on_succeeded": True,
-                    "on_failed": True,
-                    "on_cancelled": True,
-                    "on_awaiting_approval": True,
-                    "on_awaiting_input": True,
-                }
+                or {}
             )
             display = agent_run_display_status(run.status)
             state_marker = await _wait_token_for_run(db, run)

@@ -3,6 +3,7 @@ import asyncio
 from app.domain.tools.integrations.feishu_catalog import FEISHU_CATALOG_REVISION
 from app.domain.tools.integrations.service import (
     credentials,
+    grant_is_current,
     release_profile,
     require_reauthorization,
 )
@@ -77,6 +78,7 @@ class IntegrationToolAdapter:
                             or current.provider != spec["provider"]
                             or current.generation != spec["generation"]
                             or current.status != "connected"
+                            or not grant_is_current(current, credential, self.settings)
                             or (
                                 spec["provider"] == "tencent_meeting"
                                 and current.refresh_owner
@@ -141,7 +143,11 @@ class IntegrationToolAdapter:
             if isinstance(exc, IntegrationProviderError) and exc.unauthorized:
                 async with get_session_factory()() as db:
                     await require_reauthorization(
-                        db, spec["connection_id"], spec["generation"]
+                        db,
+                        spec["connection_id"],
+                        spec["generation"],
+                        grant,
+                        self.settings,
                     )
             message = (
                 str(exc)

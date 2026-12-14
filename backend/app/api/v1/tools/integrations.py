@@ -50,6 +50,15 @@ async def authorize_integration(
     )
 
 
+@router.post("/feishu/reauthorize", response_model=IntegrationAuthorizeResponse)
+async def reauthorize_feishu(
+    context: Context, db: DbSessionDep, settings: AppSettingsDep
+):
+    return await integrations.reauthorize_feishu(
+        db, context.workspace.id, context.user, settings
+    )
+
+
 @router.post("/{provider}/callback", response_model=IntegrationResponse)
 async def complete_integration(
     provider: IntegrationProvider,

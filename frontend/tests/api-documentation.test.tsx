@@ -118,11 +118,25 @@ describe("API documentation browser session", () => {
     expect(screen.queryByText("使用 API Key 查看文档")).toBeNull()
   })
 
-  test("keeps API-key unlock available without a browser session", () => {
+  test("keeps the API key change button named after unlocking without a session", async () => {
     Object.assign(session, { token: null, isSessionRestored: true })
+    withFetch(() =>
+      jsonResponse({
+        agent_id: "agent-1",
+        agent_name: "Support Agent",
+        base_path: "/api/v1/agent-api/agent-1",
+      })
+    )
 
     renderPage(<AgentApiDocumentation agentId="agent-1" />)
 
+    fireEvent.change(screen.getByPlaceholderText("nxf_..."), {
+      target: { value: "test-key" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "验证并查看" }))
+    const change = await screen.findByRole("button", { name: "更换 API Key" })
+    expect(change.getAttribute("aria-label")).toBe("更换 API Key")
+    fireEvent.click(change)
     expect(screen.getByText("使用 API Key 查看文档")).toBeTruthy()
   })
 

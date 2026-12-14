@@ -34,6 +34,7 @@ const base = "/api/v1/workspaces/ws-1/integrations"
 const calls: string[] = []
 const answers = mock<AnswerQuestion>(async () => {})
 const popup = {
+  document: document.implementation.createHTMLDocument(),
   closed: false,
   opener: null,
   location: { href: "about:blank" },

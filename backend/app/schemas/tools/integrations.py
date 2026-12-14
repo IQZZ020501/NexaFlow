@@ -23,6 +23,7 @@ class IntegrationResponse(BaseModel):
     expires_at: AppDateTime | None
     source_id: str | None
     authorization: IntegrationAuthorizeResponse | None = None
+    authorization_pending: bool = False
 
 
 class IntegrationCancelRequest(BaseModel):

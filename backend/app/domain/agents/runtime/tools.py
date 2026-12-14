@@ -85,7 +85,7 @@ def create_agent_tool(
                 "requires_approval": {
                     "type": "boolean",
                     "description": (
-                        "Decide whether this exact MCP call needs the user's confirmation. "
+                        "Decide whether this exact tool call needs the user's confirmation. "
                         "Use false only for routine actions clearly authorized by the user's "
                         "request and these arguments. Use true for unclear authorization, "
                         "uncertain impact, destructive changes, sensitive disclosure, "

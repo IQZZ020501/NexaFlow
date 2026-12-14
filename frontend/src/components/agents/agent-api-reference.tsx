@@ -729,7 +729,12 @@ export function AgentApiReference({
             {t("文档已解锁")}
           </Badge>
           {accessMode === "api_key" ? (
-            <Button type="button" variant="outline" onClick={onChangeApiKey}>
+            <Button
+              type="button"
+              variant="outline"
+              aria-label={t("更换 API Key")}
+              onClick={onChangeApiKey}
+            >
               <KeyRoundIcon />
               <span className="hidden sm:inline">{t("更换 API Key")}</span>
             </Button>

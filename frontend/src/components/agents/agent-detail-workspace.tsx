@@ -21,7 +21,6 @@ import { LazyModelIcon as ModelIcon } from "@/components/llm/lazy-model-icon"
 import {
   ArrowLeftIcon,
   BotIcon,
-  OrbitIcon,
   CircleCheckIcon,
   ChevronDownIcon,
   CircleXIcon,
@@ -44,6 +43,8 @@ import {
   UsersIcon,
   WrenchIcon,
 } from "lucide-react"
+import { AutomationIcon } from "@/components/automations/automation-icon"
+import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 
 import { RunActionBar } from "@/components/app/run-action-bar"
 import { AgentSuggestedQuestions } from "@/components/agents/agent-suggested-questions"
@@ -85,7 +86,8 @@ import type { ToolSummary } from "@/lib/api/tools"
 import { splitAgentSessionEvents } from "@/lib/agent-session-handoff"
 import {
   toolActivityName,
-  withArtifactDownloadLinks,
+  toolOutputText,
+  withAgentAnswerLinks,
   executionWaitSummary,
   commandFailure,
 } from "@/lib/tool-display"
@@ -260,6 +262,8 @@ function processSummary(
     event.tool_name === "view_image"
   )
     return t(event.status === "failed" ? "调用失败" : "完成")
+  if (event.summary === "Automation request completed.") return t("操作已完成")
+  if (event.summary === "Automation change rejected.") return t("已拒绝")
   if (event.summary === "Integration operation completed.")
     return t("操作已完成")
   if (event.summary === "Stored Tool result read.") return t("已读取工具结果")
@@ -389,9 +393,7 @@ function ToolEventDetails({
                 </div>
               ) : (
                 <pre className="max-h-64 overflow-auto rounded-md bg-background p-3 font-mono leading-5 break-words whitespace-pre-wrap">
-                  {typeof event.output === "string"
-                    ? event.output
-                    : JSON.stringify(event.output, null, 2)}
+                  {toolOutputText(event, t)}
                 </pre>
               )}
             </div>
@@ -647,7 +649,7 @@ const RunExchange = React.memo(function RunExchange({
     isProcessOpen
   )
   const currentEvents = timeline.map(({ event }) => event)
-  const answer = withArtifactDownloadLinks(run.result, currentEvents)
+  const answer = withAgentAnswerLinks(run.result, currentEvents, t)
   const currentSources = sourcesForTimeline(timeline)
   const answerStartedAt = run.events.findLast(
     (event) => event.summary === "agent.answer_ready"
@@ -655,7 +657,7 @@ const RunExchange = React.memo(function RunExchange({
   const inlineToolSteps = inlineToolCalls.map((call) =>
     ["awaiting_approval", "uncertain"].includes(call.status) ? (
       <InlineToolApproval
-        key={call.call_id}
+        key={agentCallKey(call)}
         runId={run.id}
         call={call}
         resolvingCallId={resolvingCallId}
@@ -665,7 +667,7 @@ const RunExchange = React.memo(function RunExchange({
         t={t}
       />
     ) : (
-      <PendingToolEvent key={call.call_id} call={call} run={run} t={t} />
+      <PendingToolEvent key={agentCallKey(call)} call={call} run={run} t={t} />
     )
   )
   return (
@@ -776,9 +778,10 @@ const RunExchange = React.memo(function RunExchange({
                   ) : null}
                   <AgentAnswer
                     events={completedTimeline.map(({ event }) => event)}
-                    content={withArtifactDownloadLinks(
+                    content={withAgentAnswerLinks(
                       input.previous_answer,
-                      completedTimeline.map(({ event }) => event)
+                      completedTimeline.map(({ event }) => event),
+                      t
                     )}
                     sources={sources}
                     t={t}
@@ -1375,7 +1378,7 @@ export function AgentDetailWorkspace({
               aria-label={t("创建自动化")}
               onClick={() => setIsAutomationDialogOpen(true)}
             >
-              <OrbitIcon />
+              <AutomationIcon />
               <span className="hidden sm:inline">{t("创建自动化")}</span>
             </Button>
           ) : null}
@@ -1549,7 +1552,7 @@ export function AgentDetailWorkspace({
                       </div>
                       <div className="hidden items-center gap-3 text-xs text-muted-foreground sm:flex">
                         <span className="flex items-center gap-1.5">
-                          <DatabaseIcon className="size-3.5" />
+                          <KnowledgeIcon className="size-3.5" />
                           {form.knowledgeBaseIds.length}
                         </span>
                         <span className="flex items-center gap-1.5">

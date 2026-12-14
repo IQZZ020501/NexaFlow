@@ -234,6 +234,16 @@ def assert_workflow_form_resume(
         detail_url = f"{worker_url}/executions/{execution['id']}"
         waiting = client.get(detail_url, headers=headers).json()
         assert waiting["run_status"] == "awaiting_input", waiting
+        assert [(node["node_title"], node["status"]) for node in waiting["workflow_nodes"]] == [
+            ("Start", "succeeded"),
+            ("Confirm Env", "awaiting_input"),
+        ]
+        pending = client.get(
+            f"{worker_url}/executions?filter=needs_action", headers=headers
+        ).json()
+        assert pending["total"] == 1
+        assert client.get(worker_url, headers=headers).json()["has_active_execution"]
+        assert client.delete(worker_url, headers=headers).status_code == 409
 
         async def deadline():
             async with get_session_factory()() as db:
@@ -258,6 +268,12 @@ def assert_workflow_form_resume(
         completed = client.get(detail_url, headers=headers).json()
         assert completed["run_status"] == "succeeded", completed
         assert completed["workflow_run"]["outputs"]["result"] == "production"
+        nodes = completed["workflow_nodes"]
+        assert [node["node_type"] for node in nodes] == (
+            ["start", "form-node", "tool", "end"] if tool_ref else ["start", "form-node", "end"]
+        )
+        assert all(node["status"] == "succeeded" for node in nodes)
+        assert all("inputs" not in node and "outputs" not in node for node in nodes)
         assert asyncio.run(deadline()) == original_deadline
         assert invoke.await_count == int(tool_ref is not None)
         if tool_ref:
@@ -335,8 +351,20 @@ def test_frozen_config_and_recovery() -> None:
             "trigger_config": {"hour": 9, "minute": 0},
             "input_config": {"mode": "text", "text": "Original input"},
         }
+        # A new schedule can be removed before its first trigger without pausing it.
+        unused = client.post(
+            f"{base}/automations", headers=headers, json=payload
+        ).json()
+        unused_url = f"{base}/automations/{unused['id']}"
+        assert client.delete(unused_url, headers=headers).status_code == 204
+        assert not client.get(f"{base}/automations", headers=headers).json()["items"]
+        assert not asyncio.run(
+            process_due_automations(runtime_settings, now=utc_now() + timedelta(days=1))
+        )
+
         created = client.post(f"{base}/automations", headers=headers, json=payload)
         assert created.status_code == 201, created.text
+        assert created.json()["has_active_execution"] is False
         auto_url = f"{base}/automations/{created.json()['id']}"
         with patch(
             "app.application.automations.service.dispatch_execution_by_id",
@@ -359,6 +387,8 @@ def test_frozen_config_and_recovery() -> None:
             },
         )
         assert updated.status_code == 200, updated.text
+        assert updated.json()["has_active_execution"] is True
+        assert client.delete(auto_url, headers=headers).status_code == 409
         enqueued = []
 
         async def enqueue(run_id, *_args, **_kwargs):
@@ -405,7 +435,10 @@ def test_frozen_config_and_recovery() -> None:
         ):
             pending = client.post(f"{pending_url}/execute", headers=headers).json()
         assert pending["dispatch_status"] == "pending_dispatch"
-        client.post(f"{pending_url}/pause", headers=headers).raise_for_status()
+        paused = client.post(f"{pending_url}/pause", headers=headers)
+        paused.raise_for_status()
+        assert paused.json()["has_active_execution"] is True
+        assert client.delete(pending_url, headers=headers).status_code == 409
         with patch(
             "app.application.automations.service.enqueue_prepared_agent_run",
             side_effect=enqueue,
@@ -420,6 +453,27 @@ def test_frozen_config_and_recovery() -> None:
         ).json()
         assert recovered["run_id"] == pending["run_id"]
         assert recovered["dispatch_status"] == "dispatched"
+
+        # A paused receipt cannot rely on Beat to clear a pending dispatch after cancellation.
+        stalled = client.post(
+            f"{base}/automations", headers=headers, json={**payload, "name": "Stalled"}
+        ).json()
+        stalled_url = f"{base}/automations/{stalled['id']}"
+        with patch(
+            "app.application.automations.service.enqueue_prepared_agent_run",
+            return_value=False,
+        ):
+            receipt = client.post(f"{stalled_url}/execute", headers=headers).json()
+        assert receipt["dispatch_status"] == "pending_dispatch"
+        client.post(f"{stalled_url}/pause", headers=headers).raise_for_status()
+        client.post(
+            f"{stalled_url}/executions/{receipt['id']}/cancel", headers=headers
+        ).raise_for_status()
+        assert (
+            client.get(stalled_url, headers=headers).json()["has_active_execution"]
+            is False
+        )
+        assert client.delete(stalled_url, headers=headers).status_code == 204
 
         # A one-time trigger paused over its due time must still run once on resume.
         one_time = client.post(
@@ -470,6 +524,7 @@ def test_frozen_config_and_recovery() -> None:
         )
         assert cancelled.status_code == 200, cancelled.text
         assert cancelled.json()["run_status"] == "cancelled"
+        assert client.get(queued_url, headers=headers).json()["has_active_execution"] is False
 
         # Rejection before a Run exists still produces one failure notification.
         client.patch(

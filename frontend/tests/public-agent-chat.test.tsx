@@ -22,6 +22,10 @@ import {
 import { AgentAnswer } from "@/components/agents/agent-source-references"
 import { PublicWorkflowChat } from "@/components/workflows/public-workflow-chat"
 import { ApiError } from "@/lib/api-client"
+import {
+  applyToolDecision,
+  mergeToolCallApprovals,
+} from "@/lib/agent-tool-approval"
 import { copyText } from "@/lib/clipboard"
 import {
   displayTeamName,
@@ -1174,6 +1178,30 @@ describe("public-agent-chat helpers", () => {
     expect(merged[1]?.status).toBe("awaiting_approval")
   })
 
+  test("keeps approvals distinct across turns and ignores late approval snapshots", () => {
+    const call = {
+      ...TOOL_CALL,
+      tool_name: "update_automation",
+      tool_kind: "builtin",
+    } satisfies AgentToolCall
+    const next = { ...call, turn: 2 }
+    const approved = applyToolDecision([call, next], "1:call-1", "approve")
+    expect(approved.map((item) => item.status)).toEqual([
+      "approved",
+      "awaiting_approval",
+    ])
+    expect(mergeToolCallApprovals(approved, [call, next])).toEqual(approved)
+    const uncertain = { ...call, status: "uncertain" as const }
+    expect(mergeToolCallApprovals(approved, [uncertain])).toEqual([uncertain])
+    expect(applyToolDecision([uncertain], "1:call-1", "approve")).toEqual([
+      uncertain,
+    ])
+    const rejected = applyToolDecision([uncertain], "1:call-1", "reject")
+    expect(mergeToolCallApprovals(rejected, [uncertain])[0]?.status).toBe(
+      "rejected"
+    )
+  })
+
   test("keeps an approval visible beside its streamed preparing row", () => {
     const preparing = toolEvent("preparing-call-1", "running", {
       stage: "preparing",
@@ -1197,6 +1225,13 @@ describe("public-agent-chat helpers", () => {
       id: "running-call-1",
       stage: "running" as const,
     }
+    const approved = { ...TOOL_CALL, status: "approved" as const }
+    expect(unrenderedPublicToolCalls([preparing], [approved])).toEqual([
+      approved,
+    ])
+    expect(
+      unrenderedPublicToolCalls([preparing, executing], [approved])
+    ).toEqual([])
     expect(
       visiblePublicToolProgress([preparing, executing], [TOOL_CALL])
     ).toEqual([executing])
@@ -1667,6 +1702,27 @@ describe("PublicWorkflowChat", () => {
 })
 
 describe("PublicAgentChat", () => {
+  test("localizes integration errors in both the tool row and expanded output", async () => {
+    const output =
+      "The integration platform rejected the request. (code 99991672)"
+    const event = toolEvent("feishu", "failed", {
+      tool_kind: "integration",
+      tool_name: "feishu_read_api",
+      output,
+    })
+    fetchHandler = agentFetchHandler({
+      history: { items: [run({ progress: [event] })] },
+    })
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    fireEvent.click(await screen.findByText("执行过程"))
+    const message = "集成平台拒绝了请求。（错误码 99991672）"
+    fireEvent.click(screen.getByText(message))
+    expect(screen.getByText(message, { selector: "pre" })).toBeTruthy()
+    expect(screen.queryByText(output)).toBeNull()
+  })
+
   test.each([
     ["worker", "等待执行"],
     ["model_capacity", "等待模型调用名额"],
@@ -2098,6 +2154,166 @@ describe("PublicAgentChat", () => {
     } finally {
       configure({ reactStrictMode: false })
     }
+  })
+
+  test("reviews the published Agent schedule and approves the exact turn", async () => {
+    const requests: string[] = []
+    fetchHandler = agentFetchHandler(
+      {
+        conversations: { items: [conversation("conv-1", "会议周报")] },
+        history: {
+          items: [run({ status: "awaiting_approval", result: "" })],
+          total: 1,
+          offset: 0,
+          limit: 200,
+        },
+        toolCalls: () =>
+          jsonResponse([
+            {
+              ...TOOL_CALL,
+              turn: 4,
+              tool_kind: "builtin",
+              tool_name: "create_automation",
+              server_name: "",
+              arguments: {
+                name: "会议周报",
+                prompt: "获取并整理本周腾讯会议纪要",
+                target_app_name: "会议助手",
+                target_version_number: 2,
+                trigger_type: "weekly",
+                trigger_config: { weekdays: [5], hour: 18, minute: 0 },
+                approval_mode: "ask_risky",
+              },
+            },
+          ]),
+      },
+      requests
+    )
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    expect(await screen.findByText("会议助手 v2")).toBeTruthy()
+    expect(screen.getByText(/周五 · 18:00/)).toBeTruthy()
+    expect(screen.getByText("获取并整理本周腾讯会议纪要")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "批准并执行" }))
+    await waitFor(() =>
+      expect(
+        requests.some((request) =>
+          request.endsWith("/tool-calls/4:call-1/approve")
+        )
+      ).toBe(true)
+    )
+  })
+
+  test.each(["approve", "reject"] as const)(
+    "removes the automation approval card on %s while the run is still streaming",
+    async (decision) => {
+      const requests: string[] = []
+      let controller!: ReadableStreamDefaultController<Uint8Array>
+      const emit = (event: unknown) =>
+        controller.enqueue(
+          new TextEncoder().encode(`${JSON.stringify(event)}\n`)
+        )
+      const call = {
+        ...TOOL_CALL,
+        turn: 4,
+        tool_name: "update_automation",
+        tool_kind: "builtin",
+        server_name: "",
+        arguments: {
+          current_name: "会议周报",
+          target_app_name: "会议助手",
+          target_version_number: 2,
+          trigger_type: "weekly",
+          trigger_config: { weekdays: [5], hour: 17, minute: 0 },
+        },
+      } satisfies AgentToolCall
+      fetchHandler = agentFetchHandler(
+        {
+          conversations: { items: [] },
+          streamResponses: [
+            () =>
+              new Response(
+                new ReadableStream<Uint8Array>({
+                  start(value) {
+                    controller = value
+                    emit({
+                      type: "approval_required",
+                      call_id: "4:call-1",
+                      reason: "需要确认",
+                    })
+                  },
+                })
+              ),
+          ],
+          toolCalls: () =>
+            jsonResponse([{ ...call, turn: 2, status: "succeeded" }, call]),
+        },
+        requests
+      )
+      renderPage(<PublicAgentChat agentId="agent-1" />)
+      await screen.findByText("开始新对话")
+      sendMessage("将会议周报改到每周五 17 点")
+      const label = decision === "approve" ? "批准并执行" : "拒绝"
+      fireEvent.click(await screen.findByRole("button", { name: label }))
+      await waitFor(() =>
+        expect(Boolean(screen.queryByText("工具调用需要确认"))).toBe(false)
+      )
+      expect(screen.queryByRole("button", { name: "批准并执行" })).toBeNull()
+      expect(screen.queryByRole("button", { name: "拒绝" })).toBeNull()
+      expect(
+        requests.filter((path) =>
+          path.endsWith(`/tool-calls/4:call-1/${decision}`)
+        )
+      ).toHaveLength(1)
+      if (decision === "approve") {
+        expect(screen.getByText("等待执行")).toBeTruthy()
+        emit({
+          type: "progress",
+          event: toolEvent("4:call-1", "succeeded", {
+            turn: call.turn,
+            tool_kind: call.tool_kind,
+            tool_name: call.tool_name,
+          }),
+        })
+        await waitFor(() =>
+          expect(Boolean(screen.queryByText("等待执行"))).toBe(false)
+        )
+      } else {
+        expect(screen.queryByText("等待执行")).toBeNull()
+      }
+      controller.close()
+    }
+  )
+
+  test("links a scheduled automation from the signed-in chat history", async () => {
+    const id = "ac3e3661-e5e2-4529-a84f-6c18da57acee"
+    fetchHandler = agentFetchHandler({
+      conversations: { items: [conversation("conv-1", "会议周报")] },
+      history: {
+        items: [
+          run({
+            result: "已安排每周五整理。",
+            progress: [
+              toolEvent("create", "succeeded", {
+                tool_name: "create_automation",
+                tool_kind: "builtin",
+                output: { id },
+              }),
+            ],
+          }),
+        ],
+        total: 1,
+        offset: 0,
+        limit: 200,
+      },
+    })
+
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    const link = await screen.findByRole("link", { name: "自动化详情" })
+    expect(link.getAttribute("href")).toBe(`/app/automations/${id}`)
   })
 
   test("uses a single file card for generated document downloads", async () => {
@@ -2882,7 +3098,7 @@ describe("PublicAgentChat", () => {
     expect(
       screen
         .getByRole("button", { name: /已检索 2 个知识片段/ })
-        .querySelector(".lucide-book-open")
+        .querySelector('[data-slot="knowledge-icon"]')
     ).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: /已检索 2 个知识片段/ }))
     expect(screen.getByText("doc-1")).toBeTruthy()

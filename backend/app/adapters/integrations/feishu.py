@@ -22,6 +22,10 @@ _ENDPOINTS = {
     "lark": ("https://accounts.larksuite.com", "https://open.larksuite.com"),
 }
 _AUTH_ERROR = "Integration authorization failed. Please authorize again."
+_DOCUMENT_SCOPES = {"space:document:retrieve", "search:docs:read"}
+_INVALID_ARGUMENTS = (
+    "Invalid integration arguments. Inspect the operation schema before calling it."
+)
 
 
 def _auth_error(reason):
@@ -147,6 +151,47 @@ async def _oauth(request, endpoint, *, data=None, body=None, headers=None):
     return result
 
 
+async def _open_id(request, brand, token):
+    result = await request(
+        "GET",
+        _ENDPOINTS[brand][1] + "/open-apis/authen/v1/user_info",
+        headers={"Authorization": "Bearer " + _secret(token, 64 * 1024)},
+    )
+    if (
+        not isinstance(result, dict)
+        or result.get("error")
+        or result.get("code", 0) != 0
+        or not isinstance(result.get("data"), dict)
+    ):
+        raise _auth_error("invalid_user_info")
+    return _secret(result["data"].get("open_id"), 256)
+
+
+async def _begin_login(request, brand, application, *, reauthorize=False):
+    values = {
+        "stage": "login",
+        "brand": brand,
+        "client_id": _secret(application.get("client_id"), 256),
+        "client_secret": _secret(application.get("client_secret")),
+    }
+    if reauthorize:
+        # Only the encrypted attempt needs the original account identifier.
+        values["expected_open_id"] = await _open_id(
+            request, brand, application.get("access_token")
+        )
+    scopes = await asyncio.to_thread(user_scopes, brand)
+    basic = base64.b64encode(
+        (values["client_id"] + ":" + values["client_secret"]).encode()
+    ).decode()
+    response = await _oauth(
+        request,
+        _ENDPOINTS[brand][0] + "/oauth/v1/device_authorization",
+        headers={"Authorization": "Basic " + basic},
+        data={"client_id": values["client_id"], "scope": " ".join(scopes)},
+    )
+    return _authorization(response, values, "login")
+
+
 async def authorize(action, credentials, request):
     if action == "start":
         response = await _oauth(
@@ -165,6 +210,8 @@ async def authorize(action, credentials, request):
     values = dict(credentials)
     brand = _brand(values.get("brand"))
     accounts = _ENDPOINTS[brand][0]
+    if action == "reauthorize":
+        return await _begin_login(request, brand, values, reauthorize=True)
     if action == "refresh":
         return await _oauth(
             request,
@@ -202,23 +249,7 @@ async def authorize(action, credentials, request):
             raise IntegrationProviderError(_AUTH_ERROR)
         if not response.get("client_id") or not response.get("client_secret"):
             return _pending(values, response)
-        values = {
-            "stage": "login",
-            "brand": brand,
-            "client_id": _secret(response["client_id"], 256),
-            "client_secret": _secret(response["client_secret"]),
-        }
-        scopes = await asyncio.to_thread(user_scopes, brand)
-        basic = base64.b64encode(
-            (values["client_id"] + ":" + values["client_secret"]).encode()
-        ).decode()
-        response = await _oauth(
-            request,
-            _ENDPOINTS[brand][0] + "/oauth/v1/device_authorization",
-            headers={"Authorization": "Basic " + basic},
-            data={"client_id": values["client_id"], "scope": " ".join(scopes)},
-        )
-        return _authorization(response, values, "login")
+        return await _begin_login(request, brand, response)
     if values.get("stage") != "login":
         raise IntegrationProviderError(_AUTH_ERROR)
     response = await _oauth(
@@ -231,7 +262,23 @@ async def authorize(action, credentials, request):
             "client_secret": _secret(values.get("client_secret")),
         },
     )
-    return _pending(values, response) if response.get("error") else response
+    if response.get("error"):
+        return _pending(values, response)
+    if "expected_open_id" in values:
+        if "scope" in response:
+            scope = response["scope"]
+            if not isinstance(scope, str) or not _DOCUMENT_SCOPES.issubset(
+                scope.split()
+            ):
+                raise IntegrationProviderError(
+                    "Feishu did not grant the requested permissions. The existing connection was kept."
+                )
+        account = await _open_id(request, brand, response.get("access_token"))
+        if account != values["expected_open_id"]:
+            raise IntegrationProviderError(
+                "Use the originally connected Feishu account. The existing connection was kept."
+            )
+    return response
 
 
 def _pending(values, response):
@@ -244,9 +291,33 @@ def _validate(value, schema):
     try:
         Draft202012Validator(schema).validate(value)
     except ValidationError as exc:
-        raise IntegrationProviderError(
-            "Invalid integration arguments. Inspect the operation schema before calling it."
-        ) from exc
+        raise IntegrationProviderError(_INVALID_ARGUMENTS) from exc
+
+
+def _docs_search_body(body, schema):
+    """Translate the CLI +search filter to the doc_wiki/search API fields."""
+    page = schema["properties"]["page_size"]
+    size = body.get("page_size") if isinstance(body, dict) else None
+    # Older operation descriptions allowed up to 100 results per page.
+    if type(size) is int and page["maximum"] < size <= 100:
+        body = {**body, "page_size": page["maximum"]}
+    _validate(body, schema)
+    filters = body.get("filter", {})
+    if filters.get("folder_tokens") and filters.get("space_ids"):
+        raise IntegrationProviderError(_INVALID_ARGUMENTS)
+    request = {
+        "query": body["query"],
+        "page_size": body.get("page_size", page["default"]),
+    }
+    if body.get("page_token"):
+        request["page_token"] = body["page_token"]
+    if not filters.get("space_ids"):
+        request["doc_filter"] = {k: v for k, v in filters.items() if k != "space_ids"}
+    if not filters.get("folder_tokens"):
+        request["wiki_filter"] = {
+            k: v for k, v in filters.items() if k != "folder_tokens"
+        }
+    return request
 
 
 def _path_value(value):
@@ -305,8 +376,19 @@ def prepare_request(
             "Integration operation requires the matching read or write tool."
         )
     params, body = arguments.get("params", {}), arguments.get("body", {})
+    if (
+        name == "drive.quota_details.get"
+        and isinstance(params, dict)
+        and not params.get("quota_detail_id")
+    ):
+        raise IntegrationProviderError(
+            "Feishu storage quota requires params.quota_detail_id (current user ID)."
+        )
     _validate(params, definition["params_schema"])
-    _validate(body, definition["body_schema"])
+    if name == "docs.search":
+        body = _docs_search_body(body, definition["body_schema"])
+    else:
+        _validate(body, definition["body_schema"])
     if len(json.dumps([params, body], ensure_ascii=False).encode()) > 128 * 1024:
         raise IntegrationProviderError("Integration request exceeds its limit.")
     path = definition["path"]

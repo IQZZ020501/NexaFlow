@@ -612,7 +612,7 @@ class WorkflowUploadResponse(BaseModel):
     category: Literal["document", "image", "audio"]
 
 
-class ExternalWorkflowProgressEventResponse(BaseModel):
+class WorkflowNodeProgressResponse(BaseModel):
     id: str
     node_id: str
     node_title: str | None = None
@@ -626,8 +626,11 @@ class ExternalWorkflowProgressEventResponse(BaseModel):
         "failed",
         "skipped",
     ]
-    error: str | None = None
     duration_ms: int | None = None
+
+
+class ExternalWorkflowProgressEventResponse(WorkflowNodeProgressResponse):
+    error: str | None = None
     inputs: dict[str, Any] = Field(default_factory=dict)
     outputs: dict[str, Any] = Field(default_factory=dict)
 

@@ -3,6 +3,9 @@ from app.application.agents.runs.executor import (
     run_durable_legacy_agent_run,
     run_durable_unified_agent_run,
 )
+from app.application.automations import (
+    dispatch_automation_tool as dispatch_automation_tool,
+)
 from app.application.workflows.runs.executor import run_durable_workflow_run
 from app.infra.config.settings import Settings
 from app.infra.db.repositories.workflows import repository as workflow_repository

@@ -32,6 +32,7 @@ from app.domain.agents.runtime.callbacks import (
     safe_event_value,
 )
 from app.domain.agents.runtime.state import PendingToolCall
+from app.domain.agents.scheduling import blocks_reminder_substitution
 from app.domain.tools.runtime import TOOL_INVOCATION_AWAITING_APPROVAL
 from app.entities.defaults import utc_now
 from app.entities.runs import AgentRun
@@ -124,6 +125,18 @@ class UnifiedAgentToolRuntime:
             return None
         if self.lease_lost.is_set():
             raise AgentToolBusy(call["id"], "Agent run lease was lost.")
+        if snapshot.kind == "integration" and blocks_reminder_substitution(
+            self.run, snapshot.execution_spec, arguments
+        ):
+            return AgentToolResult(
+                content=(
+                    "No external task was created. For scheduled work use create_automation. "
+                    "If unavailable or declined, explain that scheduling did not succeed. "
+                    "Ask before creating a separate reminder."
+                ),
+                summary="External scheduling requires an explicit request.",
+                is_error=True,
+            )
 
         invocation_id, idempotency_key = agent_tool_invocation_identity(
             self.run.id,

@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -550,6 +551,27 @@ async def finish_node_execution(
         )
     )
     return bool(result.rowcount)
+
+
+async def list_node_progress(
+    db: AsyncSession, workspace_id: str, run_id: str
+) -> list[dict[str, Any]]:
+    """Read ordered node metadata without loading potentially large inputs and outputs."""
+    rows = await db.execute(
+        select(
+            WorkflowNodeExecution.id,
+            WorkflowNodeExecution.node_id,
+            WorkflowNodeExecution.node_type,
+            WorkflowNodeExecution.status,
+            WorkflowNodeExecution.duration_ms,
+        )
+        .where(
+            WorkflowNodeExecution.workspace_id == workspace_id,
+            WorkflowNodeExecution.run_id == run_id,
+        )
+        .order_by(WorkflowNodeExecution.sequence, WorkflowNodeExecution.node_id)
+    )
+    return [dict(row) for row in rows.mappings()]
 
 
 async def list_node_executions(

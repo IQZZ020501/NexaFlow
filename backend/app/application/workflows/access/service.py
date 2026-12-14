@@ -29,6 +29,7 @@ from app.domain.agents.runtime import safe_event_value
 from app.domain.applications.admission import waiting_state
 from app.entities.identity.user import User
 from app.entities.runs import AgentRun
+from app.entities.workflows import WorkflowRunDetail
 from app.infra.config.settings import Settings
 from app.infra.db.repositories.agents import repository as agent_repository
 from app.infra.db.repositories.workflows import repository as workflow_repository
@@ -48,6 +49,7 @@ from app.schemas.workflows.contracts import (
     WorkflowApiDocumentationResponse,
     WorkflowFormSubmitRequest,
     WorkflowGraph,
+    WorkflowNodeProgressResponse,
     WorkflowRunCreateRequest,
 )
 
@@ -79,6 +81,19 @@ def _node_title(detail: Any, node_id: str) -> str | None:
         if isinstance(title, str) and title.strip():
             return title.strip()
     return None
+
+
+async def list_workflow_node_progress(
+    db: AsyncSession, detail: WorkflowRunDetail
+) -> list[WorkflowNodeProgressResponse]:
+    """Use the authorized run's frozen graph for historical node names."""
+    nodes = await workflow_repository.list_node_progress(
+        db, detail.workspace_id, detail.run_id
+    )
+    return [
+        WorkflowNodeProgressResponse(**node, node_title=_node_title(detail, node["node_id"]))
+        for node in nodes
+    ]
 
 
 def _safe_progress_value(value: Any) -> dict[str, Any]:

@@ -463,26 +463,6 @@ describe("AgentDetailWorkspace header and navigation", () => {
       const created: Array<Record<string, unknown>> = []
       routes = [
         {
-          method: "GET",
-          pathname: `/api/v1/workspaces/${WS}/agents`,
-          exact: true,
-          respond: () => jsonResponse([publishedAgent]),
-        },
-        {
-          method: "GET",
-          pathname: `/api/v1/workspaces/${WS}/agents/${publishedAgent.id}/versions`,
-          respond: () =>
-            jsonResponse({
-              items: [
-                {
-                  id: "published-1",
-                  version_number: 1,
-                  created_at: publishedAgent.created_at,
-                },
-              ],
-            }),
-        },
-        {
           method: "POST",
           pathname: `/api/v1/workspaces/${WS}/automations`,
           respond: (init) => {
@@ -502,16 +482,9 @@ describe("AgentDetailWorkspace header and navigation", () => {
       })
       fireEvent.click(screen.getByRole("button", { name: "创建自动化" }))
       const dialog = await screen.findByRole("dialog", { name: "创建自动化" })
-      await waitFor(() =>
-        expect(within(dialog).getByLabelText("发布版本").textContent).toContain(
-          "v1"
-        )
-      )
-      await waitFor(() =>
-        expect(
-          within(dialog).getByLabelText("选择已发布应用").textContent
-        ).toContain(publishedAgent.name)
-      )
+      expect(
+        within(dialog).queryAllByText(/^(目标应用|发布版本|输入模式)$/).length
+      ).toBe(0)
 
       if (action === "cancel") {
         fireEvent.click(within(dialog).getByRole("button", { name: "取消" }))
@@ -534,9 +507,11 @@ describe("AgentDetailWorkspace header and navigation", () => {
         await waitFor(() => expect(created).toHaveLength(1))
         expect(created[0]).toMatchObject({
           target_app_id: publishedAgent.id,
-          publication_version_id: "published-1",
+          input_config: { mode: "text", text: "Summarize today's updates" },
           trigger_type: action === "webhook" ? "webhook" : "daily",
         })
+        expect(created[0]).not.toHaveProperty("publication_version_id")
+        expect(created[0]).not.toHaveProperty("workflow_version_id")
       }
 
       await waitFor(() =>
@@ -893,7 +868,7 @@ describe("AgentDetailWorkspace preview", () => {
     ).toContain("w-[min(19rem,calc(100vw-1rem))]")
     for (const description of [
       "外部读取或副作用操作前询问",
-      "模型判断 MCP 调用是否需要确认",
+      "模型根据操作风险判断是否需要确认",
       "自动运行已授权工具，仍受安全限制",
     ]) {
       expect(screen.getByText(description).className).toContain("whitespace-normal")
@@ -1881,6 +1856,35 @@ describe("AgentDetailWorkspace preview", () => {
     expect(screen.queryByText("environment:session:guest")).toBeNull()
   })
 
+  test("localizes integration errors in both the tool row and expanded output", async () => {
+    const output =
+      "The integration platform rejected the request. (code 99991672)"
+    const run = makeRun({
+      events: [
+        {
+          type: "tool",
+          turn: 1,
+          tool_name: "feishu_read_api",
+          tool_label: "",
+          tool_kind: "integration",
+          server_name: "",
+          status: "failed",
+          summary: output,
+          call_id: "feishu",
+          input: {},
+          output,
+          duration_ms: 50,
+        },
+      ],
+    })
+    renderPage(<Harness activeView="settings" runs={[run]} />)
+    fireEvent.click(await screen.findByText("执行过程"))
+    const message = "集成平台拒绝了请求。（错误码 99991672）"
+    fireEvent.click(screen.getByText(message))
+    expect(screen.getByText(message, { selector: "pre" })).toBeTruthy()
+    expect(screen.queryByText(output)).toBeNull()
+  })
+
   test("shows bash commands and nonzero exit codes in the console timeline", () => {
     const run = makeRun({
       events: [
@@ -1949,12 +1953,93 @@ describe("AgentDetailWorkspace preview", () => {
     expect(screen.getByText("已检索 2 个知识片段")).toBeTruthy()
     expect(
       screen.getByText("查阅知识库").closest("button")!
-        .querySelector(".lucide-book-open")
+        .querySelector('[data-slot="knowledge-icon"]')
     ).toBeTruthy()
     fireEvent.click(screen.getByText("查阅知识库").closest("button")!)
     expect(screen.getByText("knowledge_retrieval")).toBeTruthy()
     expect(screen.getByText("doc-a")).toBeTruthy()
     expect(screen.getByText("chunk content")).toBeTruthy()
+  })
+
+  test("shows the published version, exact Beijing time and task before scheduling", () => {
+    const call = makeToolCall({
+      tool_kind: "builtin",
+      tool_name: "create_automation",
+      server_name: "",
+      arguments: {
+        name: "Reminder",
+        target_app_name: "Assistant",
+        target_version_number: 3,
+        publication_version_id: "internal-version",
+        approval_mode: "ask_risky",
+        trigger_type: "once",
+        trigger_config: { run_at: "2026-12-15T01:02:03Z" },
+        prompt: "Reply with test passed",
+      },
+    })
+    const decision = mock(() => {})
+    renderPage(
+      <Harness
+        activeView="settings"
+        runs={[makeRun({ status: "awaiting_approval", result: "" })]}
+        toolCallsByRun={{ "run-1": [call] }}
+        onToolCallDecision={decision}
+      />
+    )
+    expect(screen.getByText("Assistant v3")).toBeTruthy()
+    expect(screen.getByText(/单次定时.*09:02:03/)).toBeTruthy()
+    expect(screen.getByText("Reply with test passed")).toBeTruthy()
+    expect(screen.queryByText(/internal-version/)).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "批准并执行" }))
+    expect(decision).toHaveBeenCalledWith("run-1", "1:call-1", "approve")
+  })
+
+  test("shows the irreversible deletion warning and identifies the exact task", () => {
+    const call = makeToolCall({
+      tool_kind: "builtin",
+      tool_name: "delete_automation",
+      server_name: "",
+      arguments: {
+        current_name: "Reminder",
+        automation_id: "task-123",
+        target_app_name: "Assistant",
+        target_version_number: 3,
+      },
+    })
+    renderPage(
+      <Harness
+        activeView="settings"
+        runs={[makeRun({ status: "awaiting_approval", result: "" })]}
+        toolCallsByRun={{ "run-1": [call] }}
+      />
+    )
+    expect(screen.getByText(/Reminder.*无法恢复/)).toBeTruthy()
+    expect(screen.getByText("task-123")).toBeTruthy()
+  })
+
+  test("links the created automation even when the model omits its URL", async () => {
+    const id = "f797bba7-144e-4631-a441-8da9957b450a"
+    const run = makeRun({
+      events: [
+        {
+          type: "tool",
+          turn: 1,
+          tool_name: "create_automation",
+          tool_label: "",
+          tool_kind: "builtin",
+          server_name: "",
+          status: "succeeded",
+          summary: "Automation request completed.",
+          call_id: "call-1",
+          input: {},
+          output: { id },
+          duration_ms: 10,
+        },
+      ],
+    })
+    renderPage(<Harness activeView="settings" runs={[run]} />)
+    const link = await screen.findByRole("link", { name: "自动化详情" })
+    expect(link.getAttribute("href")).toBe(`/app/automations/${id}`)
   })
 
   test("renders inline approval and resolves it", () => {

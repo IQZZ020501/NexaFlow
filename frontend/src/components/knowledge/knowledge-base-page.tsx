@@ -10,7 +10,6 @@ import {
   ArrowLeftIcon,
   ArrowUpDownIcon,
   ArrowUpIcon,
-  BookOpenTextIcon,
   CheckIcon,
   ChevronDownIcon,
   CircleCheckIcon,
@@ -39,6 +38,7 @@ import { useSession } from "@/contexts/session-context"
 import { useLanguage } from "@/contexts/language-provider"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
+import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 import { CARD_BATCH_SIZE, useInfiniteScroll } from "@/lib/use-infinite-scroll"
 import { Button } from "@/components/ui/button"
 import { IconButton } from "@/components/ui/icon-button"
@@ -489,7 +489,6 @@ function KnowledgeBasePageContent({
   const router = useRouter()
   const params = useParams<{ id?: string }>()
   const activeKnowledgeBaseId = params.id ?? null
-  const Icon = DatabaseIcon
   const { language, t } = useLanguage()
   const isPhoneListLayout = useMediaQuery(PHONE_LIST_QUERY)
   const resourceFolders = useResourceFolders("knowledge")
@@ -2024,7 +2023,7 @@ function KnowledgeBasePageContent({
                 <ArrowLeftIcon />
               </Button>
               <span className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-                <FileTextIcon className="size-4" />
+                <KnowledgeIcon className="size-4" />
               </span>
               <span className="min-w-0 truncate text-sm font-semibold">
                 {selectedKnowledgeBase.name}
@@ -3569,7 +3568,7 @@ function KnowledgeBasePageContent({
         <div className="rounded-lg border bg-background p-6 shadow-sm">
           <div className="mx-auto flex min-h-[240px] max-w-xl flex-col items-center justify-center gap-3 text-center">
             <span className="flex size-14 items-center justify-center rounded-lg bg-muted">
-              <Icon className="size-5 text-muted-foreground" />
+              <KnowledgeIcon className="size-5 text-muted-foreground" />
             </span>
             <p className="text-base font-semibold">{t("先选择工作空间")}</p>
           </div>
@@ -3669,7 +3668,7 @@ function KnowledgeBasePageContent({
                         <ResourceCardHeader>
                           <div className="flex min-w-0 gap-3 max-sm:flex-1">
                             <ResourceCardIcon tone="blue">
-                              <BookOpenTextIcon className="size-5" />
+                              <KnowledgeIcon className="size-5" />
                             </ResourceCardIcon>
                             <div className="min-w-0 max-sm:flex-1">
                               <div className="flex flex-wrap items-center gap-2">
@@ -3857,7 +3856,7 @@ function KnowledgeBasePageContent({
           ) : (
             <div className="mx-auto flex min-h-[320px] max-w-xl flex-col items-center justify-center gap-4 p-6 text-center">
               <span className="flex size-14 items-center justify-center rounded-lg bg-muted">
-                <Icon className="size-5 text-muted-foreground" />
+                <KnowledgeIcon className="size-5 text-muted-foreground" />
               </span>
               <div className="flex flex-col gap-2">
                 <p className="text-base font-semibold">{t("还没有知识库")}</p>

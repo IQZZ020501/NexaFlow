@@ -258,6 +258,10 @@ def _check_storage(home):
             raise ValueError
 
 
+class _OutputLimit(ValueError):
+    pass
+
+
 def _collect(process, deadline, login, home, tasks):
     stdout, stderr = bytearray(), bytearray()
     sent = False
@@ -277,10 +281,10 @@ def _collect(process, deadline, login, home, tasks):
                 if not data:
                     selector.unregister(key.fileobj)
                 key.data.extend(data)
-                if len(stderr) > _MAX_DIAGNOSTIC or len(stdout) > (
-                    _MAX_DIAGNOSTIC if login else _MAX_OUTPUT
-                ):
+                if len(stderr) > _MAX_DIAGNOSTIC:
                     raise ValueError
+                if len(stdout) > (_MAX_DIAGNOSTIC if login else _MAX_OUTPUT):
+                    raise _OutputLimit
                 if login and not sent:
                     match = _LOGIN.search(key.data if data else key.data + b"\n")
                     if match:
@@ -312,6 +316,72 @@ def _unauthorized(provider, diagnostic):
     )
 
 
+def _invocation_error(provider, stdout, stderr):
+    # lark-cli 1.0.100 writes a typed error envelope to stderr. Raw API
+    # errors can instead arrive on stdout, even with a zero exit status.
+    # Never propagate free text, troubleshooting URLs or arbitrary fields.
+    for stream in (stderr, stdout):
+        if not stream:
+            continue
+        try:
+            value = json.loads(stream)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(value, dict):
+            continue
+        detail = value.get("error") or value.get("error_info")
+        if not detail and not value.get("code") and value.get("ok") is not False:
+            continue
+        if not isinstance(detail, dict):
+            detail = {}
+        code = detail.get("code") or value.get("code")
+        kind, subtype = detail.get("type"), detail.get("subtype")
+        result = {}
+        if type(code) is int and 0 < code < 1_000_000_000:
+            result["provider_code"] = code
+        else:
+            code = None
+        if provider == "feishu":
+            if code in (99991663, 99991668, 99991677):
+                return {**result, "unauthorized": True}
+            if kind == "authorization" or code in (
+                1061004,
+                99991672,
+                99991676,
+                99991679,
+            ):
+                return {**result, "failure": "permission"}
+            if (
+                kind == "validation"
+                or subtype == "invalid_parameters"
+                or code in (1061002, 1064001, 99992402)
+            ):
+                return {**result, "failure": "parameters"}
+            if subtype == "rate_limit" or code == 99991400:
+                return {**result, "failure": "rate_limit"}
+            if kind == "network":
+                return {
+                    **result,
+                    "failure": "timeout" if subtype == "timeout" else "network",
+                }
+        elif _unauthorized(provider, stream):
+            return {**result, "unauthorized": True}
+        return {**result, "failure": "provider"}
+    diagnostic = stderr + b"\n" + stdout
+    if _unauthorized(provider, diagnostic):
+        return {"unauthorized": True}
+    if re.search(
+        rb"\b(?:ETIMEDOUT|context deadline exceeded|i/o timeout)\b", diagnostic
+    ):
+        return {"failure": "timeout"}
+    if re.search(
+        rb"\b(?:ENOTFOUND|ECONNREFUSED|ECONNRESET|no such host|connection refused)\b",
+        diagnostic,
+    ):
+        return {"failure": "network"}
+    return {}
+
+
 def _payload(stdout, mode, credentials):
     if mode == "empty":
         return {}
@@ -329,14 +399,12 @@ def _payload(stdout, mode, credentials):
         raise ValueError
     text = json.dumps(payload, ensure_ascii=False, allow_nan=False)
     token = credentials.get("access_token")
-    if (
-        len(text.encode()) > _MAX_OUTPUT
-        or (token and token in text)
-        or re.search(
-            r'"(?:access_?token|refresh_?token|client_?secret|authorization)"\s*:',
-            text,
-            re.IGNORECASE,
-        )
+    if len(text.encode()) > _MAX_OUTPUT:
+        raise _OutputLimit
+    if (token and token in text) or re.search(
+        r'"(?:access_?token|refresh_?token|client_?secret|authorization)"\s*:',
+        text,
+        re.IGNORECASE,
     ):
         raise ValueError
     return payload
@@ -420,10 +488,8 @@ def execute(request, seconds):
                     with suppress(ProcessLookupError):
                         os.killpg(process.pid, signal.SIGKILL)
                     process.wait(timeout=2)
-            if process.returncode:
-                failed["unauthorized"] = _unauthorized(
-                    provider, stderr + b"\n" + stdout
-                )
+            if process.returncode and not login:
+                failed.update(_invocation_error(provider, stdout, stderr))
             response = {"ok": True}
             if provider == "tencent_meeting" and not login:
                 profile = _read_profile(home)
@@ -433,7 +499,13 @@ def execute(request, seconds):
                 return failed
             if login:
                 return {"ok": True, "profile": _read_profile(home)}
-            payload = _payload(stdout, mode, credentials)
+            try:
+                payload = _payload(stdout, mode, credentials)
+            except _OutputLimit:
+                raise
+            except (ValueError, TypeError, RecursionError):
+                failed.setdefault("failure", "invalid_response")
+                return failed
             if (
                 isinstance(payload, dict)
                 and provider != "dida"
@@ -444,10 +516,14 @@ def execute(request, seconds):
                     or payload.get("ok") is False
                 )
             ):
-                failed["unauthorized"] = _unauthorized(provider, stdout)
+                failed.update(_invocation_error(provider, stdout, b""))
                 return failed
             response["payload"] = payload
             return response
+    except _OutputLimit:
+        return {**failed, "failure": "output_limit"}
+    except TimeoutError:
+        return {**failed, "failure": "timeout"}
     except Exception:  # noqa: BLE001 - never pass CLI errors across the guest boundary
         # Raw provider errors and exceptions can contain private authorization data.
         return failed

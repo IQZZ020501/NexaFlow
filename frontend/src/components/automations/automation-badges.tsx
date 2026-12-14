@@ -53,18 +53,24 @@ const TONE_DOT_CLASS: Record<SemanticTone, string> = {
 
 const ACTIVE_RUN_STATUSES = new Set([
   "queued",
+  "planning",
+  "planned",
   "running",
   "waiting",
   "awaiting_approval",
   "awaiting_input",
+  "awaiting_child",
   "queued_v2",
   "running_v2",
+  "awaiting_approval_v2",
   "awaiting_input_v2",
+  "awaiting_child_v2",
   "paused_v2",
 ])
 
 const NEEDS_ACTION_STATUSES = new Set([
   "awaiting_approval",
+  "awaiting_approval_v2",
   "awaiting_input",
   "awaiting_input_v2",
   "waiting",
@@ -85,29 +91,21 @@ export function isAutomationExecutionActive(
   dispatchStatus: AutomationDispatchStatus,
   runStatus: string | null
 ) {
-  if (dispatchStatus === "queued" || dispatchStatus === "pending_dispatch") {
-    return true
-  }
-  return Boolean(runStatus && ACTIVE_RUN_STATUSES.has(runStatus))
+  if (runStatus) return ACTIVE_RUN_STATUSES.has(runStatus)
+  return dispatchStatus === "queued" || dispatchStatus === "pending_dispatch"
 }
 
-export function isExecutionNeedsAction(
-  dispatchStatus: AutomationDispatchStatus,
-  runStatus: string | null
-) {
-  void dispatchStatus
+export function isExecutionNeedsAction(runStatus: string | null) {
   return Boolean(runStatus && NEEDS_ACTION_STATUSES.has(runStatus))
 }
 
-export function isExecutionFailed(
-  dispatchStatus: AutomationDispatchStatus,
-  runStatus: string | null
+export function manualExecutionDisabledReason(
+  automation: Automation | null,
+  t: TFunction,
+  hasActiveExecution = automation?.has_active_execution
 ) {
-  return (
-    dispatchStatus === "rejected" ||
-    runStatus === "failed" ||
-    runStatus === "failed_v2"
-  )
+  if (automation?.status === "paused") return t("自动化已暂停，请恢复后再执行")
+  if (hasActiveExecution) return t("该自动化已有未完成的任务")
 }
 
 export function triggerTypeLabelKey(
@@ -171,15 +169,16 @@ export function runStatusMeta(status: string | null): {
   if (status === "cancelled" || status === "cancelled_v2") {
     return { key: "已取消", variant: "outline", tone: "neutral" }
   }
-  if (status === "awaiting_approval") {
+  if (status === "skipped") {
+    return { key: "已跳过", variant: "outline", tone: "neutral" }
+  }
+  if (status === "awaiting_child" || status === "awaiting_child_v2") {
+    return { key: "等待子运行", variant: "secondary", tone: "info" }
+  }
+  if (status === "awaiting_approval" || status === "awaiting_approval_v2") {
     return { key: "待审批", variant: "secondary", tone: "warning" }
   }
-  if (
-    status === "awaiting_input" ||
-    status === "awaiting_input_v2" ||
-    status === "waiting" ||
-    status === "paused_v2"
-  ) {
+  if (isExecutionNeedsAction(status)) {
     return { key: "等待填写表单", variant: "secondary", tone: "warning" }
   }
   if (status === "queued" || status === "queued_v2") {

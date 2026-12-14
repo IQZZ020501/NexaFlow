@@ -21,6 +21,10 @@ from app.application.agents.runs.snapshots import (
     require_model_runtime_snapshot,
 )
 from app.application.agents.runs.suggestions import generate_suggested_questions
+from app.application.agents.tools.automations import (
+    automation_tools,
+    run_automation_tool,
+)
 from app.application.agents.tools.builder import (
     build_knowledge_search_tool,
     build_mcp_agent_tool,
@@ -46,6 +50,7 @@ from app.application.workspaces.service import build_workspace_context
 from app.domain.agent_skills.catalog import skill_execution_context
 from app.domain.agent_skills.contracts import agent_skill_snapshot_from_payload
 from app.domain.agents.approval import (
+    can_manage_automations,
     model_decides_mcp_approval,
 )
 from app.domain.agents.models import (
@@ -585,6 +590,8 @@ async def _execute_claimed_agent_run(
             tools.append(connection_tool())
         if interactive.get("ask_user"):
             tools.append(question_tool())
+        if can_manage_automations(run):
+            tools.extend(automation_tools(run))
         if interactive.get("view_image") and settings.execution_enabled and any(
             item.execution_spec.get("builtin") == "shell" for item in scope.tool_snapshots
         ):
@@ -791,6 +798,18 @@ async def _execute_claimed_agent_run(
     async def before_tool_call(turn, call, metadata, arguments):
         if metadata.get("policy_mode") == "harness_internal":
             return None
+        if metadata.get("policy_mode") == "automation":
+            return await run_automation_tool(
+                run.id,
+                worker_task_id,
+                turn,
+                call["id"],
+                call["name"],
+                arguments,
+                settings,
+                model_requires_approval=metadata.get("model_requires_approval")
+                != "false",
+            )
         if metadata.get("policy_mode") == "question" and call["name"] in {
             "ask_user", "connect_integration",
         }:
@@ -844,6 +863,8 @@ async def _execute_claimed_agent_run(
         if not saved:
             lease_lost.set()
             raise AgentToolBusy("", "Agent run checkpoint lease was lost.")
+        # Tool routing must see follow-ups consumed during this worker claim.
+        run.checkpoint = checkpoint
 
     terminal = False
     try:

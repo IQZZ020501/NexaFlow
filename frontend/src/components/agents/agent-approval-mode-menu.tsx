@@ -67,7 +67,7 @@ function modeDescription(mode: AgentApprovalMode, t: TFunction) {
   if (mode === "full_access") {
     return t("自动运行已授权工具，仍受安全限制")
   }
-  return t("模型判断 MCP 调用是否需要确认")
+  return t("模型根据操作风险判断是否需要确认")
 }
 
 export function AgentApprovalModeMenu({
