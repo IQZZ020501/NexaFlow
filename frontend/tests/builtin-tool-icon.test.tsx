@@ -2,21 +2,32 @@
 import { expect, test } from "bun:test"
 import {
   CalendarDaysIcon,
+  CalendarPlusIcon,
   Code2Icon,
   DatabaseIcon,
   FileCodeIcon,
   FilePlus2Icon,
   FileTextIcon,
   GlobeIcon,
+  HistoryIcon,
   ImageIcon,
+  ListIcon,
   ListTodoIcon,
   MailIcon,
+  MessageCircleIcon,
   MessageSquareIcon,
   NetworkIcon,
   PackagePlusIcon,
+  PauseIcon,
+  PencilIcon,
+  PlayIcon,
+  PlugIcon,
   PuzzleIcon,
   SearchIcon,
+  SquareTerminalIcon,
   TerminalIcon,
+  ToggleRightIcon,
+  Trash2Icon,
   VideoIcon,
   WrenchIcon,
 } from "lucide-react"
@@ -42,6 +53,44 @@ test("uses the matching file icon for each built-in file Skill", () => {
 test("uses an image icon for the image generation Tool", () => {
   const icon = BuiltinToolIcon({ functionName: "generate_image" })
   expect(icon.type).toBe(ImageIcon)
+})
+
+test("uses the integration logo before generic operation icons in tool events", () => {
+  const examples = {
+    github_list_repos: "/integration-icons/github.svg",
+    feishu_read_api: "/feishu.svg",
+    dida_list_tasks: "/integration-icons/dida.png",
+    tencent_meeting_create_meeting: "/integration-icons/tencent-meeting.png",
+    notion_search: "/integration-icons/notion.svg",
+  }
+  for (const [functionName, src] of Object.entries(examples)) {
+    const icon = BuiltinToolIcon({ functionName, toolKind: "integration" })
+    expect(icon.type).toBe("img")
+    expect(icon.props.src).toBe(src)
+  }
+})
+
+test("recognizes a preparing integration call without rebranding MCP tools", () => {
+  const functionName = `feishu_send_message_${"a".repeat(32)}`
+  expect(BuiltinToolIcon({ functionName, toolKind: "unknown" }).props.src).toBe(
+    "/feishu.svg"
+  )
+  expect(BuiltinToolIcon({ functionName, toolKind: "mcp" }).type).toBe(
+    MessageSquareIcon
+  )
+})
+
+test("uses only known provider logos for connection requests", () => {
+  const functionName = "connect_integration"
+  expect(BuiltinToolIcon({ functionName, provider: "github" }).props.src).toBe(
+    "/integration-icons/github.svg"
+  )
+  expect(BuiltinToolIcon({ functionName, provider: "other" }).type).toBe(
+    PlugIcon
+  )
+  expect(
+    BuiltinToolIcon({ functionName: "ask_user", provider: "github" }).type
+  ).toBe(MessageCircleIcon)
 })
 
 test("recognizes search operations across MCP namespaces and naming styles", () => {
@@ -72,7 +121,20 @@ test("uses a book for knowledge retrieval even with a custom search name", () =>
 
 test("distinguishes other existing execution, file, Skill and integration operations", () => {
   const examples = [
+    ["activate_tools", ToggleRightIcon],
+    ["read_conversation_history", HistoryIcon],
+    ["ask_user", MessageCircleIcon],
+    ["connect_integration", PlugIcon],
+    ["view_image", ImageIcon],
     ["bash", TerminalIcon],
+    ["network_bash", SquareTerminalIcon],
+    ["install_dependencies", PackagePlusIcon],
+    ["create_automation", CalendarPlusIcon],
+    ["list_automations", ListIcon],
+    ["update_automation", PencilIcon],
+    ["pause_automation", PauseIcon],
+    ["resume_automation", PlayIcon],
+    ["delete_automation", Trash2Icon],
     ["tavily_extract", GlobeIcon],
     ["mcp_fetch_page_a1b2c3d4", GlobeIcon],
     ["create_artifact", FilePlus2Icon],

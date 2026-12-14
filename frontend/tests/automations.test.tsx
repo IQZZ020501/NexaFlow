@@ -858,6 +858,24 @@ describe("Automations UI", () => {
     currentSearch = "?execution=exec-1"
     const detail = sampleExecutionDetail({
       run_status: "failed",
+      agent_run: {
+        ...sampleExecutionDetail().agent_run!,
+        status: "failed",
+        events: [1, 2].map((turn) => ({
+          type: "tool",
+          turn,
+          call_id: `read-${turn}`,
+          tool_name: "read_tool_result",
+          tool_kind: "builtin",
+          tool_label: "",
+          server_name: "",
+          status: "succeeded",
+          summary: "Stored Tool result read.",
+          input: { result_id: "result-1" },
+          output: `page-${turn}`,
+          duration_ms: 20,
+        })),
+      },
       tool_calls: [
         {
           call_id: "call-fail-1",
@@ -893,6 +911,9 @@ describe("Automations UI", () => {
     const toolRowTrigger = await screen.findByRole("button", {
       name: /运行命令/,
     })
+    fireEvent.click(screen.getByText("读取工具结果 × 2"))
+    expect(screen.getByText("page-1")).toBeTruthy()
+    expect(screen.getByText("page-2")).toBeTruthy()
     fireEvent.click(toolRowTrigger)
     expect(await screen.findByText(/工具执行已超时/)).toBeTruthy()
     expect(screen.getByText(/cat report\.txt/)).toBeTruthy()

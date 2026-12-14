@@ -228,6 +228,11 @@ const FULL_PROGRESS: ExternalAgentProgressEvent[] = [
     input: { query: "NexaFlow" },
     output: { results: ["r1"] },
   }),
+  toolEvent("github", "succeeded", {
+    tool_name: `github_list_repos_${"a".repeat(32)}`,
+    tool_kind: "integration",
+    output: { repositories: [] },
+  }),
   toolEvent("f1", "failed", {
     tool_name: "db_query",
     tool_label: "DB Query",
@@ -1702,6 +1707,36 @@ describe("PublicWorkflowChat", () => {
 })
 
 describe("PublicAgentChat", () => {
+  test("keeps read groups separate across analysis steps in saved history", async () => {
+    const read = (id: string) =>
+      toolEvent(id, "succeeded", {
+        tool_kind: "builtin",
+        tool_name: "read_tool_result",
+        output: `page-${id}`,
+      })
+    const progress = [
+      read("1"),
+      read("2"),
+      toolEvent("analysis", "succeeded", { type: "analysis", stage: "completed" }),
+      read("3"),
+      read("4"),
+      read("5"),
+    ]
+    fetchHandler = agentFetchHandler({
+      history: { items: [run({ progress })] },
+    })
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    fireEvent.click(await screen.findByText("执行过程"))
+    expect(screen.getByText("读取工具结果 × 2")).toBeTruthy()
+    expect(screen.getByText("已完成分析")).toBeTruthy()
+    fireEvent.click(screen.getByText("读取工具结果 × 3"))
+    expect(screen.queryByText("page-2")).toBeNull()
+    expect(screen.getByText("page-3")).toBeTruthy()
+    expect(screen.getByText("page-5")).toBeTruthy()
+  })
+
   test("localizes integration errors in both the tool row and expanded output", async () => {
     const output =
       "The integration platform rejected the request. (code 99991672)"
@@ -3082,6 +3117,11 @@ describe("PublicAgentChat", () => {
     expect(screen.getByText("已检索 0 个知识片段")).toBeTruthy()
     expect(screen.getByText("Search")).toBeTruthy()
     expect(screen.getByText("搜索网页")).toBeTruthy()
+    expect(
+      screen
+        .getByRole("button", { name: /查看 GitHub 仓库列表/ })
+        .querySelector('img[src="/integration-icons/github.svg"]')
+    ).toBeTruthy()
     expect(screen.getAllByText("完成").length).toBeGreaterThanOrEqual(2)
     expect(screen.getByText("调用失败")).toBeTruthy()
     expect(screen.getByText("DB Query")).toBeTruthy()

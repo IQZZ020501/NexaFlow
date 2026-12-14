@@ -13,7 +13,10 @@ import {
 } from "lucide-react"
 
 import { AgentReasoningStep } from "@/components/agents/agent-reasoning-step"
-import { AgentToolCallRow } from "@/components/agents/agent-tool-call-row"
+import {
+  AgentToolCallRow,
+  renderProcessSteps,
+} from "@/components/agents/agent-tool-call-row"
 import {
   AgentArtifactPreviewContext,
   useAgentArtifactPreview,
@@ -231,6 +234,7 @@ function ToolCallRowItem({
         <BuiltinToolIcon
           functionName={call.tool_name}
           toolKind={call.tool_kind}
+          provider={call.arguments?.provider}
           className="size-3.5"
         />
       }
@@ -607,7 +611,7 @@ export function AutomationExecutionInspector({
                     {workflowNodes.length > 0 ? (
                       <WorkflowNodeList nodes={workflowNodes} t={t} />
                     ) : null}
-                    {agentEvents.map((event, index) => {
+                    {renderProcessSteps(agentEvents, t, (event, index, defaultOpen) => {
                       const key =
                         event.call_id ||
                         `${event.type}-${event.turn}-${index}`
@@ -635,6 +639,7 @@ export function AutomationExecutionInspector({
                         return (
                           <AgentToolCallRow
                             key={key}
+                            defaultOpen={defaultOpen}
                             title={toolActivityName(event, t)}
                             functionName={event.tool_name}
                             sourceName={
@@ -652,6 +657,7 @@ export function AutomationExecutionInspector({
                               <BuiltinToolIcon
                                 functionName={event.tool_name}
                                 toolKind={event.tool_kind}
+                                provider={event.input?.provider}
                                 className="size-3.5"
                               />
                             }

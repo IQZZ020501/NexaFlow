@@ -523,7 +523,11 @@ test("one localized history entry replaces each connection event without hiding 
   ])
   expect(builtinToolDisplayName("connect_integration", t)).toBe("连接集成")
   const page = render(<AnsweredQuestionStep question={decision} t={t} />)
-  fireEvent.click(screen.getByRole("button", { name: "已允许使用腾讯会议" }))
+  const allowed = screen.getByRole("button", { name: "已允许使用腾讯会议" })
+  expect(
+    allowed.querySelector('img[src="/integration-icons/tencent-meeting.png"]')
+  ).toBeTruthy()
+  fireEvent.click(allowed)
   expect(screen.getByText("允许本次任务使用腾讯会议吗？")).toBeTruthy()
   page.rerender(
     <AnsweredQuestionStep question={{ ...decision, answer: "cancel" }} t={t} />

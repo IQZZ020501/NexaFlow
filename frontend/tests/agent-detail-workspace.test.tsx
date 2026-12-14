@@ -1856,6 +1856,55 @@ describe("AgentDetailWorkspace preview", () => {
     expect(screen.queryByText("environment:session:guest")).toBeNull()
   })
 
+  test("groups consecutive completed reads while keeping other steps visible", () => {
+    const read = (id: string): AgentRunEvent => ({
+      type: "tool",
+      turn: 1,
+      tool_name: "read_tool_result",
+      tool_label: "read_tool_result",
+      tool_kind: "builtin",
+      server_name: "",
+      status: "succeeded",
+      summary: "Stored Tool result read.",
+      call_id: id,
+      input: { result_id: "result-1" },
+      output: `page-${id}`,
+      duration_ms: 10,
+    })
+    const run = makeRun({
+      status: "running",
+      result: "",
+      events: [
+        {
+          ...read("activate"),
+          tool_name: "activate_tools",
+          tool_label: "activate_tools",
+          summary: "Active capabilities updated.",
+        },
+        read("1"),
+        read("2"),
+        { ...read("failed"), status: "failed", summary: "Tool result unavailable." },
+        read("3"),
+        { ...read("pending"), status: "running", summary: "agent.tool_running" },
+      ],
+    })
+    renderPage(<Harness activeView="settings" runs={[run]} />)
+    expect(screen.getByText("启用工具")).toBeTruthy()
+    expect(screen.queryByText("Active capabilities updated.")).toBeNull()
+    expect(screen.getAllByText("读取工具结果")).toHaveLength(3)
+    expect(screen.getByText("运行中")).toBeTruthy()
+    const group = screen.getByRole("button", { name: /读取工具结果 × 2/ })
+    expect(group.getAttribute("aria-expanded")).toBe("false")
+    expect(screen.queryByText("page-1")).toBeNull()
+    fireEvent.click(group)
+    expect(screen.getAllByText("read_tool_result")).toHaveLength(2)
+    expect(screen.getByText("page-1")).toBeTruthy()
+    expect(screen.getByText("page-2")).toBeTruthy()
+    expect(screen.queryByText("page-3")).toBeNull()
+    fireEvent.click(group)
+    expect(screen.queryByText("page-1")).toBeNull()
+  })
+
   test("localizes integration errors in both the tool row and expanded output", async () => {
     const output =
       "The integration platform rejected the request. (code 99991672)"

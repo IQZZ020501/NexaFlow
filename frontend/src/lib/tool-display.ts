@@ -204,6 +204,14 @@ export function toolActivityName(
   )
     return t("查阅知识库")
   if (name === "bash") return t("运行命令")
+  if (name === "activate_tools") return t("启用工具")
+  if (name === "search_tools") return t("搜索工具")
+  if (name === "read_tool_result") return t("读取工具结果")
+  if (name === "read_conversation_history") return t("读取历史对话")
+  if (name === "load_skill") return t("加载技能")
+  if (name === "read_skill_file") return t("读取技能文件")
+  if (name === "run_skill_script") return t("运行技能脚本")
+  if (name === "install_skill_dependencies") return t("安装技能依赖")
 
   const normalized = name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()
   if (
