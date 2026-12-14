@@ -939,6 +939,11 @@ describe("WorkflowNodeCard", () => {
         config: { reranker_reference_list: ["{{start.question}}"] },
       })
     )
+    expect(
+      screen
+        .getAllByText(/^(最大引用字符数|重排结果列表|重排结果)$/)
+        .map((element) => element.textContent)
+    ).toEqual(["最大引用字符数", "重排结果列表", "重排结果"])
     // Reranker model select (the wrapping label names the trigger 重排模型).
     fireEvent.pointerDown(screen.getByRole("button", { name: "重排模型" }))
     fireEvent.click(screen.getByRole("button", { name: "重排模型" }))

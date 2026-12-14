@@ -3418,6 +3418,7 @@ export function WorkflowNodeCard({ data, selected, id }: NodeProps) {
         "reply-node",
         "document-extract-node",
         "form-node",
+        "reranker-node",
       ].includes(node.type) ? (
         <div className="mt-2 space-y-1.5 border-t border-border/70 pt-2">
           {node.type === "start" ? (
@@ -3483,7 +3484,9 @@ export function WorkflowNodeCard({ data, selected, id }: NodeProps) {
         </div>
       ) : null}
       {expanded &&
-      (node.type === "document-extract-node" || node.type === "form-node") ? (
+      (node.type === "document-extract-node" ||
+        node.type === "form-node" ||
+        node.type === "reranker-node") ? (
         <div className="mt-2 space-y-1.5 border-t border-border/70 pt-2">
           {outputFields.map((field) => (
             <OutputFieldRow

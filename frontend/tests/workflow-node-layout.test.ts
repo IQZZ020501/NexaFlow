@@ -166,7 +166,7 @@ test("output fields use translated labels and confirm successful copies", () => 
   expect(source).toContain('notify("success", t("已复制"))')
 })
 
-test("document and form nodes place outputs after their settings", () => {
+test("document, form and reranker nodes place outputs after their settings", () => {
   const card = source.slice(
     source.indexOf("export function WorkflowNodeCard"),
     source.indexOf("function OutputFieldRow")
@@ -179,12 +179,16 @@ test("document and form nodes place outputs after their settings", () => {
     "reply-node",
     "document-extract-node",
     "form-node",
+    "reranker-node",
   ])
   expect(card.indexOf("<NodeConfigFields")).toBeLessThan(
     card.lastIndexOf('node.type === "document-extract-node"')
   )
   expect(card.indexOf("<NodeConfigFields")).toBeLessThan(
     card.lastIndexOf('node.type === "form-node"')
+  )
+  expect(card.indexOf("<NodeConfigFields")).toBeLessThan(
+    card.lastIndexOf('node.type === "reranker-node"')
   )
 })
 
@@ -493,6 +497,7 @@ test("LLM outputs use translated labels at the bottom of its settings", () => {
     "reply-node",
     "document-extract-node",
     "form-node",
+    "reranker-node",
   ])
 })
 
