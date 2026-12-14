@@ -34,6 +34,7 @@ import {
   jsonResponse,
   makeSession,
   mockNextImage,
+  mockNextNavigation,
   mockUseSession,
   renderPage,
 } from "./helpers/dom"
@@ -219,20 +220,7 @@ const session = makeSession({
 })
 mockUseSession(session)
 
-const stableRouter = {
-  push: mock(() => undefined),
-  replace: mock(() => undefined),
-  back: () => undefined,
-  forward: () => undefined,
-  prefetch: () => undefined,
-  refresh: () => undefined,
-}
-mock.module("next/navigation", () => ({
-  useParams: () => ({}),
-  useRouter: () => stableRouter,
-  useSearchParams: () => new URLSearchParams(""),
-  usePathname: () => "/",
-}))
+mockNextNavigation()
 mockNextImage()
 
 type Respond = (
@@ -272,8 +260,6 @@ const fetchStub = ((url: string, init?: RequestInit) =>
 const originalFetch = globalThis.fetch
 beforeEach(() => {
   globalThis.fetch = fetchStub
-  stableRouter.push.mockClear()
-  stableRouter.replace.mockClear()
 })
 afterEach(() => {
   cleanup()
@@ -453,91 +439,16 @@ test("disables related questions while the Agent configuration has unsaved chang
 })
 
 describe("AgentDetailWorkspace header and navigation", () => {
-  test.each(["create", "webhook", "cancel", "escape"] as const)(
-    "keeps the Agent page and unsaved edits after automation %s",
-    async (action) => {
-      const publishedAgent = makeAgent({
-        published: true,
-        current_published_version_id: "published-1",
-      })
-      const created: Array<Record<string, unknown>> = []
-      routes = [
-        {
-          method: "POST",
-          pathname: `/api/v1/workspaces/${WS}/automations`,
-          respond: (init) => {
-            created.push(JSON.parse(String(init?.body)))
-            return jsonResponse({
-              id: "automation-1",
-              name: "Morning report",
-              webhook_url: "/api/v1/hooks/automations/hook-1",
-              webhook_secret: action === "webhook" ? "test-once-secret" : null,
-            })
-          },
-        },
-      ]
-      renderPage(<Harness agent={publishedAgent} activeView="settings" />)
-      fireEvent.change(screen.getByLabelText("Agent 名称"), {
-        target: { value: "Unsaved Agent name" },
-      })
-      fireEvent.click(screen.getByRole("button", { name: "创建自动化" }))
-      const dialog = await screen.findByRole("dialog", { name: "创建自动化" })
-      expect(
-        within(dialog).queryAllByText(/^(目标应用|发布版本|输入模式)$/).length
-      ).toBe(0)
-
-      if (action === "cancel") {
-        fireEvent.click(within(dialog).getByRole("button", { name: "取消" }))
-      } else if (action === "escape") {
-        fireEvent.keyDown(dialog, { key: "Escape" })
-      } else {
-        fireEvent.change(within(dialog).getByLabelText("名称"), {
-          target: { value: "Morning report" },
-        })
-        fireEvent.change(within(dialog).getByLabelText("任务提示词"), {
-          target: { value: "Summarize today's updates" },
-        })
-        if (action === "webhook") {
-          fireEvent.pointerDown(within(dialog).getByLabelText("触发方式"))
-          fireEvent.click(
-            await screen.findByRole("menuitem", { name: "Webhook 事件" })
-          )
-        }
-        fireEvent.click(within(dialog).getByRole("button", { name: "创建" }))
-        await waitFor(() => expect(created).toHaveLength(1))
-        expect(created[0]).toMatchObject({
-          target_app_id: publishedAgent.id,
-          input_config: { mode: "text", text: "Summarize today's updates" },
-          trigger_type: action === "webhook" ? "webhook" : "daily",
-        })
-        expect(created[0]).not.toHaveProperty("publication_version_id")
-        expect(created[0]).not.toHaveProperty("workflow_version_id")
-      }
-
-      await waitFor(() =>
-        expect(screen.queryByRole("dialog", { name: "创建自动化" })).toBeNull()
-      )
-      if (action === "webhook") {
-        const disclosure = await screen.findByRole("dialog", {
-          name: "Webhook 地址与签名密钥",
-        })
-        expect(within(disclosure).getByText("test-once-secret")).toBeTruthy()
-        fireEvent.click(
-          within(disclosure).getByRole("button", { name: "关闭" })
-        )
-      }
-      expect(
-        (screen.getByLabelText("Agent 名称") as HTMLInputElement).value
-      ).toBe("Unsaved Agent name")
-      expect(
-        screen.getByRole("heading", { level: 2, name: "基本信息" })
-      ).toBeTruthy()
-      expect(stableRouter.push).not.toHaveBeenCalled()
-      expect(stableRouter.replace).not.toHaveBeenCalled()
-      if (action === "cancel" || action === "escape")
-        expect(created).toHaveLength(0)
-    }
-  )
+  test("omits the automation shortcut for an active published Agent", () => {
+    const publishedAgent = makeAgent({
+      published: true,
+      current_published_version_id: "published-1",
+    })
+    renderPage(<Harness agent={publishedAgent} activeView="settings" />)
+    const shortcut = { name: "创建自动化" }
+    expect(screen.queryAllByRole("button", shortcut).length).toBe(0)
+    expect(screen.queryAllByRole("link", shortcut).length).toBe(0)
+  })
 
   test("renders the header with model line and view label", () => {
     renderPage(<Harness />)
