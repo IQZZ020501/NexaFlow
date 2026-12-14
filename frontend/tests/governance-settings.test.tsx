@@ -727,6 +727,32 @@ describe("sandbox security center", () => {
     expect(requests).toBe(0)
   })
 
+  test("keeps reference links separate and focuses a new rule in an empty policy", async () => {
+    withFetch(() => jsonResponse({ ...policy, rules: [] }))
+    renderPage(<SystemGovernancePage section="security-center" />)
+    expect(await screen.findByText("尚未添加域名规则")).toBeTruthy()
+    const links = screen.getByRole("navigation", { name: "相关设置" })
+    expect(
+      within(links)
+        .getAllByRole("link")
+        .map((link) => link.getAttribute("href"))
+    ).toEqual([
+      "/system/permissions?type=tools",
+      "/app/tools/integrations",
+      "/system/security",
+      "/system/audit",
+    ])
+    const save = screen.getByRole("button", { name: "保存" })
+    expect(save.hasAttribute("disabled")).toBe(true)
+    fireEvent.click(screen.getByRole("button", { name: "添加域名" }))
+    expect(document.activeElement).toBe(screen.getByLabelText("公网域名 1"))
+    expect(screen.getByLabelText("访问规则 1").textContent).toBe("每次询问")
+    expect(screen.getByText("未保存")).toBeTruthy()
+    fireEvent.click(screen.getByLabelText("删除规则 1"))
+    expect(screen.queryByText("未保存")).toBeNull()
+    expect(save.hasAttribute("disabled")).toBe(true)
+  })
+
   test("shows the deployment limit and dedicated domains and saves exact rules", async () => {
     let submitted: unknown
     withFetch((url, init) => {
@@ -741,6 +767,16 @@ describe("sandbox security center", () => {
     renderPage(<SystemGovernancePage section="security-center" />)
     expect(await screen.findByText("docs.example.org")).toBeTruthy()
     expect(screen.getByText("部署未放行")).toBeTruthy()
+    const dida = screen.getByText("滴答清单").closest("summary")!
+    expect(within(dida).getByText("含被拒绝的域名")).toBeTruthy()
+    const github = screen.getByText("GitHub").closest("summary")!
+    expect(within(github).getByText("域名数 3")).toBeTruthy()
+    for (const name of ["滴答清单", "飞书", "腾讯会议", "GitHub", "Notion"]) {
+      const summary = screen.getByText(name).closest("summary")!
+      expect(summary.closest("details")!.open).toBe(false)
+      fireEvent.click(summary)
+      expect(summary.closest("details")!.open).toBe(true)
+    }
     expect(screen.getByText("open.larksuite.com")).toBeTruthy()
     expect(screen.getByText("登录 腾讯会议")).toBeTruthy()
     expect(screen.getByText("登录 GitHub")).toBeTruthy()
@@ -755,6 +791,7 @@ describe("sandbox security center", () => {
     fireEvent.pointerDown(screen.getByLabelText("访问规则 2"))
     fireEvent.click(await screen.findByRole("menuitem", { name: "始终允许" }))
     fireEvent.click(screen.getByRole("button", { name: "删除规则 1" }))
+    expect(within(dida).getByText("含被拒绝的域名")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "保存" }))
     await waitFor(() => expect(notifications).toContainEqual(["success", "网络策略已保存"]))
     expect(submitted).toEqual({
@@ -762,6 +799,8 @@ describe("sandbox security center", () => {
       rules: [{ domain: "docs.example.org", action: "allow" }],
     })
     expect(screen.getByText("调用 滴答清单").textContent).not.toContain("拒绝")
+    expect(within(dida).queryByText("含被拒绝的域名")).toBeNull()
+    expect(screen.queryByText("未保存")).toBeNull()
   })
 
   test("preserves drafts on errors and reloads after a revision conflict", async () => {
