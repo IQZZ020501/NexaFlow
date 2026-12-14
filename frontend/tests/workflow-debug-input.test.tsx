@@ -2,19 +2,12 @@
 import { afterEach, expect, mock, test } from "bun:test"
 import { cleanup, fireEvent, screen, within } from "@testing-library/react"
 import { translate } from "./helpers/translations"
-import {  type TFunction } from "@/i18n"
+import { type TFunction } from "@/i18n"
 import type { Agent } from "@/lib/api/agents"
 import type { AgentFormState } from "@/components/agents/agents-page"
 import { defaultInteractionConfig } from "@/lib/interaction-config"
-import {
-  jsonResponse,
-  mockNextLink,
-  renderPage,
-  resetFetch,
-  withFetch,
-} from "./helpers/dom"
+import { jsonResponse, renderPage, resetFetch, withFetch } from "./helpers/dom"
 
-mockNextLink()
 mock.module("next/dynamic", () => ({ default: () => () => null }))
 const { WorkflowDetailWorkspace } =
   await import("@/components/workflows/workflow-detail-workspace")
@@ -67,7 +60,7 @@ test("workflow debugging sends on Enter while Shift and IME composition keep edi
       mcpServers={[]}
       token="token"
       workspaceId="ws"
-      canManagePublishing={false}
+      canManagePublishing={true}
       isAppDirty={false}
       isSavingApp={false}
       onDiscardAppChanges={() => {}}
@@ -80,12 +73,12 @@ test("workflow debugging sends on Enter while Shift and IME composition keep edi
       t={t}
     />
   )
-  const create = await screen.findByRole("link", { name: "创建自动化" })
-  expect(create.getAttribute("aria-label")).toBe("创建自动化")
-  expect(create.getAttribute("href")).toBe(
-    "/app/automations?create=1&app_id=workflow"
-  )
-  fireEvent.click(await screen.findByRole("button", { name: "调试运行" }))
+  const debug = await screen.findByRole("button", { name: "调试运行" })
+  expect(screen.getByRole("button", { name: "发布版本" })).toBeTruthy()
+  const shortcut = { name: "创建自动化" }
+  expect(screen.queryAllByRole("link", shortcut).length).toBe(0)
+  expect(screen.queryAllByRole("button", shortcut).length).toBe(0)
+  fireEvent.click(debug)
   const input = within(
     screen.getByRole("dialog", { name: "运行工作流" })
   ).getByRole("textbox", { name: "请输入问题" }) as HTMLTextAreaElement

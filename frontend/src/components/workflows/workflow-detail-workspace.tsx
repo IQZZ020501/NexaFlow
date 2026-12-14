@@ -3,7 +3,6 @@ import { mergeRunWaiting, runWaitingLabel } from "@/lib/run-waiting"
 
 import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
-import Link from "next/link"
 import { useAutoFollowScroll } from "@/lib/use-auto-follow-scroll"
 import dynamic from "next/dynamic"
 import {
@@ -29,7 +28,6 @@ import {
   WorkflowIcon,
   XIcon,
 } from "lucide-react"
-import { AutomationIcon } from "@/components/automations/automation-icon"
 
 import { AgentConfigFields } from "@/components/agents/agent-config-fields"
 import {
@@ -1032,17 +1030,6 @@ export function WorkflowDetailWorkspace({
             <span className="hidden sm:inline">
               {agent.can_edit ? t("调试运行") : t("运行已发布版本")}
             </span>
-          </Button>
-        ) : null}
-        {agent.published && agent.status === "active" ? (
-          <Button variant="outline" asChild>
-            <Link
-              href={`/app/automations?create=1&app_id=${agent.id}`}
-              aria-label={t("创建自动化")}
-            >
-              <AutomationIcon />
-              <span className="hidden sm:inline">{t("创建自动化")}</span>
-            </Link>
           </Button>
         ) : null}
         {canManagePublishing ? (
