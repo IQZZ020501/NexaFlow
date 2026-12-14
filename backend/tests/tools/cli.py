@@ -249,6 +249,74 @@ class CliAdapterTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertIs(execution_scope.get(), self.parent_scope)
 
+    async def test_missing_feishu_scope_does_not_expire_other_grants(self):
+        for code, hint in (
+            (99991679, "reauthorize Feishu"),
+            (99991676, "reauthorize Feishu"),
+            (99991672, "app administrator"),
+            (1061004, "resource access"),
+        ):
+            with self.subTest(code=code):
+                self.reply = {
+                    "ok": False,
+                    "started": True,
+                    "failure": "permission",
+                    "provider_code": code,
+                }
+                with self.assertRaisesRegex(IntegrationProviderError, hint) as caught:
+                    await self.invoke(
+                        "feishu", "read_api", {"operation": "drive.files.list"}
+                    )
+                self.assertFalse(caught.exception.unauthorized)
+                self.assertIn(f"(code {code})", str(caught.exception))
+
+    async def test_invocation_errors_are_actionable_without_forwarding_guest_text(self):
+        for category, message in (
+            ("permission", "permission denied"),
+            ("parameters", "request parameters"),
+            ("network", "could not be reached"),
+            ("timeout", "timed out"),
+            ("rate_limit", "rate limit"),
+            ("invalid_response", "invalid response"),
+            ("output_limit", "2 MiB"),
+            ("provider", "platform rejected"),
+            (["private"], "execution failed"),
+            (None, "execution failed"),
+        ):
+            with self.subTest(category=category):
+                self.reply = {
+                    "ok": False,
+                    "started": True,
+                    "failure": category,
+                    "provider_code": "private",
+                    "detail": "private",
+                }
+                with self.assertRaisesRegex(
+                    IntegrationProviderError, message
+                ) as caught:
+                    await self.invoke()
+                self.assertNotIn("private", str(caught.exception))
+                self.assertFalse(caught.exception.unauthorized)
+
+        self.reply = {"ok": False, "started": True, "failure": "permission"}
+        for value in (99991672, True, -1, 0, 1234567890, "99991672", ["private"]):
+            self.reply["provider_code"] = value
+            with self.assertRaises(IntegrationProviderError) as caught:
+                await self.invoke(
+                    operation="create_project", arguments={"name": "p"}, write=True
+                )
+            self.assertTrue(caught.exception.uncertain)
+            expected = "Integration permission denied. Check application permissions and resource access."
+            if value == 99991672:
+                expected += " (code 99991672)"
+            self.assertEqual(str(caught.exception), expected)
+        self.reply = {"ok": False, "started": False}
+        with self.assertRaisesRegex(IntegrationProviderError, "could not start"):
+            await self.invoke()
+        self.reply = ExecutionOutcomeUnknown("private")
+        with self.assertRaisesRegex(IntegrationProviderError, "sandbox did not return"):
+            await self.invoke()
+
     async def test_login_is_private_and_restricted_to_the_identity_endpoint(self):
         callback = Mock()
         self.reply = {"ok": True, "profile": "profile"}

@@ -24,34 +24,20 @@ import {
 import { Input } from "@/components/ui/input"
 import { useLanguage } from "@/contexts/language-provider"
 import { useSession } from "@/contexts/session-context"
-import { languageLocales, type TranslationKey } from "@/i18n"
+import type { TranslationKey } from "@/i18n"
 import { listAllAgents, type Agent } from "@/lib/api/agents"
 import {
   createAutomation,
-  listAgentPublicationVersions,
   updateAutomation,
-  type AgentPublicationVersionItem,
   type Automation,
   type AutomationApprovalMode,
   type AutomationCreateResponse,
-  type AutomationInputMode,
   type AutomationNotificationPreferences,
   type AutomationTriggerConfig,
   type AutomationTriggerType,
 } from "@/lib/api/automations"
-import { listWorkflowVersions, type WorkflowVersion } from "@/lib/api/workflows"
-import {
-  appDateTimeInputToIso,
-  formatDateTime,
-  toAppDateTimeInput,
-} from "@/lib/display"
+import { appDateTimeInputToIso, toAppDateTimeInput } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
-
-type VersionOption = {
-  id: string
-  versionNumber: number
-  createdAt: string
-}
 
 const WEEKDAY_KEYS: Array<{ value: number; labelKey: TranslationKey }> = [
   { value: 1, labelKey: "周一" },
@@ -114,21 +100,6 @@ function parseHourMinute(value: string) {
   return { hour, minute }
 }
 
-function normalizeVersionOption(
-  item: AgentPublicationVersionItem | WorkflowVersion
-): VersionOption {
-  return {
-    id: item.id,
-    versionNumber: item.version_number,
-    createdAt: item.created_at,
-  }
-}
-
-function appOptionLabel(app: Agent) {
-  const kind = app.app_type === "workflow" ? "Workflow" : "Agent"
-  return `${app.name} (${kind})`
-}
-
 export function AutomationFormDialog({
   open,
   onOpenChange,
@@ -170,13 +141,12 @@ function AutomationFormDialogBody({
 }) {
   const { getToken, isAuthenticated, selectedWorkspaceId, notify } = useSession()
   const token = isAuthenticated ? getToken : null
-  const { language, t } = useLanguage()
+  const { t } = useLanguage()
   const isEditing = Boolean(automation)
+  const showAppPicker = !isEditing && !initialAppId
 
   const [apps, setApps] = React.useState<Agent[]>([])
-  const [versions, setVersions] = React.useState<VersionOption[]>([])
   const [isLoadingApps, setIsLoadingApps] = React.useState(false)
-  const [isLoadingVersions, setIsLoadingVersions] = React.useState(false)
   const [isSubmitting, setIsSubmitting] = React.useState(false)
   const [formError, setFormError] = React.useState<string | null>(null)
 
@@ -184,16 +154,7 @@ function AutomationFormDialogBody({
   const [description, setDescription] = React.useState(
     automation?.description ?? ""
   )
-  const [targetAppId, setTargetAppId] = React.useState(
-    automation?.target_app_id ?? initialAppId ?? ""
-  )
-  const [selectedVersionId, setSelectedVersionId] = React.useState(
-    automation
-      ? automation.target_app_type === "workflow"
-        ? (automation.workflow_version_id ?? "")
-        : (automation.publication_version_id ?? "")
-      : ""
-  )
+  const [targetAppId, setTargetAppId] = React.useState(initialAppId ?? "")
   const [approvalMode, setApprovalMode] =
     React.useState<AutomationApprovalMode>(
       automation?.approval_mode ?? "ask_risky"
@@ -222,16 +183,8 @@ function AutomationFormDialogBody({
   const [maxPending, setMaxPending] = React.useState(
     String(automation?.trigger_config.max_pending ?? 20)
   )
-  const [inputMode, setInputMode] = React.useState<AutomationInputMode>(
-    automation?.input_config.mode ?? "text"
-  )
   const [inputText, setInputText] = React.useState(
     automation?.input_config.text ?? ""
-  )
-  const [jsonText, setJsonText] = React.useState(() =>
-    automation
-      ? JSON.stringify(automation.input_config.json_payload ?? {}, null, 2)
-      : "{}"
   )
   const [webhookInputPath, setWebhookInputPath] = React.useState(
     automation?.input_config.webhook_input_path ?? ""
@@ -246,17 +199,8 @@ function AutomationFormDialogBody({
         : defaultNotifications()
     )
 
-  const selectedApp = React.useMemo(
-    () => apps.find((item) => item.id === targetAppId) ?? null,
-    [apps, targetAppId]
-  )
-
-  const effectiveAppType =
-    automation?.target_app_type ?? selectedApp?.app_type ?? "agent"
-  const effectiveAppId = automation?.target_app_id ?? targetAppId
-
   React.useEffect(() => {
-    if (!token || !selectedWorkspaceId || automation) return
+    if (!token || !selectedWorkspaceId || !showAppPicker) return
     let active = true
     const timer = window.setTimeout(() => {
       setIsLoadingApps(true)
@@ -267,18 +211,11 @@ function AutomationFormDialogBody({
             (item) => item.published && item.status === "active"
           )
           setApps(publishedApps)
-          setTargetAppId((current) => {
-            if (current && publishedApps.some((item) => item.id === current)) {
-              return current
-            }
-            if (
-              initialAppId &&
-              publishedApps.some((item) => item.id === initialAppId)
-            ) {
-              return initialAppId
-            }
-            return publishedApps[0]?.id ?? ""
-          })
+          setTargetAppId((current) =>
+            publishedApps.some((item) => item.id === current)
+              ? current
+              : (publishedApps[0]?.id ?? "")
+          )
         })
         .catch((error) => {
           if (!active) return
@@ -292,64 +229,7 @@ function AutomationFormDialogBody({
       active = false
       window.clearTimeout(timer)
     }
-  }, [automation, initialAppId, selectedWorkspaceId, t, token])
-
-  React.useEffect(() => {
-    if (!token || !selectedWorkspaceId || !effectiveAppId) {
-      return
-    }
-    let active = true
-    const timer = window.setTimeout(() => {
-      setIsLoadingVersions(true)
-      const loader =
-        effectiveAppType === "workflow"
-          ? listWorkflowVersions(
-              token,
-              selectedWorkspaceId,
-              effectiveAppId
-            ).then((res) => res.items.map(normalizeVersionOption))
-          : listAgentPublicationVersions(
-              token,
-              selectedWorkspaceId,
-              effectiveAppId
-            ).then((res) => res.items.map(normalizeVersionOption))
-
-      void loader
-        .then((items) => {
-          if (!active) return
-          setVersions(items)
-          setSelectedVersionId((current) => {
-            if (current && items.some((item) => item.id === current)) {
-              return current
-            }
-            const preferred = selectedApp?.current_published_version_id
-            if (preferred && items.some((item) => item.id === preferred)) {
-              return preferred
-            }
-            return items[0]?.id ?? ""
-          })
-        })
-        .catch((error) => {
-          if (!active) return
-          setVersions([])
-          setFormError(getErrorMessage(error, t))
-        })
-        .finally(() => {
-          if (active) setIsLoadingVersions(false)
-        })
-    }, 0)
-    return () => {
-      active = false
-      window.clearTimeout(timer)
-    }
-  }, [
-    effectiveAppId,
-    effectiveAppType,
-    selectedApp?.current_published_version_id,
-    selectedWorkspaceId,
-    t,
-    token,
-  ])
+  }, [selectedWorkspaceId, showAppPicker, t, token])
 
   function toggleWeekday(day: number) {
     setWeekdays((current) =>
@@ -368,8 +248,8 @@ function AutomationFormDialogBody({
       setFormError(t("自动化名称不能为空"))
       return
     }
-    if (!effectiveAppId || !selectedVersionId) {
-      setFormError(t("请选择目标应用和发布版本"))
+    if (!automation && !targetAppId) {
+      setFormError(t("请选择已发布应用"))
       return
     }
 
@@ -409,36 +289,9 @@ function AutomationFormDialogBody({
       }
     }
 
-    let jsonPayload: Record<string, unknown> = {}
-    if (inputMode === "json") {
-      try {
-        const parsed = JSON.parse(jsonText.trim() || "{}")
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          setFormError(t("结构化JSON格式无效"))
-          return
-        }
-        jsonPayload = parsed as Record<string, unknown>
-      } catch {
-        setFormError(t("结构化JSON格式无效"))
-        return
-      }
-    }
-
-    const versionFields =
-      effectiveAppType === "workflow"
-        ? {
-            workflow_version_id: selectedVersionId,
-            publication_version_id: null,
-          }
-        : {
-            publication_version_id: selectedVersionId,
-            workflow_version_id: null,
-          }
-
     const inputConfig = {
-      mode: inputMode,
-      text: inputMode === "text" ? inputText : "",
-      json_payload: inputMode === "json" ? jsonPayload : {},
+      ...(automation?.input_config ?? { mode: "text" as const }),
+      text: inputText,
       webhook_input_path:
         triggerType === "webhook" && webhookInputPath.trim()
           ? webhookInputPath.trim()
@@ -449,30 +302,29 @@ function AutomationFormDialogBody({
           : null,
     }
 
+    const payload = {
+      name: trimmedName,
+      description: description.trim(),
+      approval_mode: approvalMode,
+      trigger_type: triggerType,
+      trigger_config: triggerConfig,
+      input_config: inputConfig,
+      notification_config: notifications,
+    }
+
     setFormError(null)
     setIsSubmitting(true)
     try {
       const result = automation
-        ? await updateAutomation(token, selectedWorkspaceId, automation.id, {
-            name: trimmedName,
-            description: description.trim(),
-            ...versionFields,
-            approval_mode: approvalMode,
-            trigger_type: triggerType,
-            trigger_config: triggerConfig,
-            input_config: inputConfig,
-            notification_config: notifications,
-          })
+        ? await updateAutomation(
+            token,
+            selectedWorkspaceId,
+            automation.id,
+            payload
+          )
         : await createAutomation(token, selectedWorkspaceId, {
-            name: trimmedName,
-            description: description.trim(),
-            target_app_id: effectiveAppId,
-            ...versionFields,
-            approval_mode: approvalMode,
-            trigger_type: triggerType,
-            trigger_config: triggerConfig,
-            input_config: inputConfig,
-            notification_config: notifications,
+            ...payload,
+            target_app_id: targetAppId,
           })
       notify("success", t(automation ? "自动化已更新" : "自动化已创建"))
       onOpenChange(false)
@@ -531,59 +383,31 @@ function AutomationFormDialogBody({
             />
           </Field>
 
-          <div className="grid gap-4 sm:grid-cols-2">
+          {showAppPicker ? (
             <Field>
-              <FieldLabel>{t("目标应用")}</FieldLabel>
-              {isEditing && automation ? (
-                <Input
-                  readOnly
-                  value={`${automation.target_app_name} (${automation.target_app_type === "workflow" ? "Workflow" : "Agent"})`}
-                />
-              ) : (
-                <FilterDropdown
-                  ariaLabel={t("选择已发布应用")}
-                  value={targetAppId}
-                  disabled={isLoadingApps || !apps.length}
-                  options={
-                    apps.length
-                      ? apps.map((app) => ({
-                          value: app.id,
-                          label: appOptionLabel(app),
-                        }))
-                      : [{ value: "", label: t("选择已发布应用") }]
-                  }
-                  onChange={(nextAppId) => {
-                    setTargetAppId(nextAppId)
-                    setSelectedVersionId("")
-                  }}
-                />
-              )}
+              <FieldLabel htmlFor="automation-target-app">
+                {t("目标应用")}
+              </FieldLabel>
+              <FilterDropdown
+                id="automation-target-app"
+                ariaLabel={t("选择已发布应用")}
+                value={targetAppId}
+                disabled={isLoadingApps || !apps.length}
+                options={
+                  apps.length
+                    ? apps.map((app) => ({
+                        value: app.id,
+                        label: `${app.name} (${t(app.app_type === "workflow" ? "工作流" : "Agent")})`,
+                      }))
+                    : [{ value: "", label: t("选择已发布应用") }]
+                }
+                onChange={setTargetAppId}
+              />
               <FieldDescription>
                 {t("仅可选择已激活且已发布的 Agent 或工作流。")}
               </FieldDescription>
             </Field>
-
-            <Field>
-              <FieldLabel>{t("发布版本")}</FieldLabel>
-              <FilterDropdown
-                ariaLabel={t("发布版本")}
-                value={selectedVersionId}
-                disabled={isLoadingVersions || !versions.length}
-                options={
-                  versions.length
-                    ? versions.map((item) => ({
-                        value: item.id,
-                        label: `v${item.versionNumber} · ${formatDateTime(
-                          item.createdAt,
-                          languageLocales[language]
-                        )}`,
-                      }))
-                    : [{ value: "", label: t("发布版本") }]
-                }
-                onChange={setSelectedVersionId}
-              />
-            </Field>
-          </div>
+          ) : null}
 
           <div className="grid gap-4 sm:grid-cols-2">
             <Field>
@@ -674,45 +498,17 @@ function AutomationFormDialogBody({
 
           <div className="grid gap-3">
             <Field>
-              <FieldLabel>{t("输入模式")}</FieldLabel>
-              <FilterDropdown
-                ariaLabel={t("输入模式")}
-                value={inputMode}
-                options={[
-                  { value: "text", label: t("文本输入") },
-                  { value: "json", label: t("结构化JSON") },
-                ]}
-                onChange={(value) => setInputMode(value as AutomationInputMode)}
+              <FieldLabel htmlFor="automation-input-text">
+                {t("任务提示词")}
+              </FieldLabel>
+              <textarea
+                id="automation-input-text"
+                rows={3}
+                value={inputText}
+                onChange={(event) => setInputText(event.target.value)}
+                className="resize-y rounded-md border bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
             </Field>
-
-            {inputMode === "text" ? (
-              <Field>
-                <FieldLabel htmlFor="automation-input-text">
-                  {t("任务提示词")}
-                </FieldLabel>
-                <textarea
-                  id="automation-input-text"
-                  rows={3}
-                  value={inputText}
-                  onChange={(event) => setInputText(event.target.value)}
-                  className="resize-y rounded-md border bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                />
-              </Field>
-            ) : (
-              <Field>
-                <FieldLabel htmlFor="automation-json-payload">
-                  {t("JSON载荷")}
-                </FieldLabel>
-                <textarea
-                  id="automation-json-payload"
-                  rows={4}
-                  value={jsonText}
-                  onChange={(event) => setJsonText(event.target.value)}
-                  className="resize-y rounded-md border bg-background px-3 py-2 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                />
-              </Field>
-            )}
 
             {triggerType === "webhook" ? (
               <div className="grid gap-3 rounded-lg border bg-muted/20 p-3">

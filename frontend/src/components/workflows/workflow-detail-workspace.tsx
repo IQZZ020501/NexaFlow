@@ -15,7 +15,6 @@ import {
   LoaderCircleIcon,
   Maximize2Icon,
   Minimize2Icon,
-  OrbitIcon,
   PaperclipIcon,
   PlayIcon,
   SaveIcon,
@@ -30,6 +29,7 @@ import {
   WorkflowIcon,
   XIcon,
 } from "lucide-react"
+import { AutomationIcon } from "@/components/automations/automation-icon"
 
 import { AgentConfigFields } from "@/components/agents/agent-config-fields"
 import {
@@ -1036,8 +1036,11 @@ export function WorkflowDetailWorkspace({
         ) : null}
         {agent.published && agent.status === "active" ? (
           <Button variant="outline" asChild>
-            <Link href={`/app/automations?create=1&app_id=${agent.id}`}>
-              <OrbitIcon />
+            <Link
+              href={`/app/automations?create=1&app_id=${agent.id}`}
+              aria-label={t("创建自动化")}
+            >
+              <AutomationIcon />
               <span className="hidden sm:inline">{t("创建自动化")}</span>
             </Link>
           </Button>

@@ -8,6 +8,7 @@ import {
   toolDisplayName,
   toolActivityName,
   toolInputSummary,
+  toolOutputText,
   toolSourceDisplayName,
   withArtifactDownloadLinks,
   withArtifactDownloadLinksInContent,
@@ -18,6 +19,59 @@ const translated = (language: Language) =>
   ((key, values) => translate(language, key, values)) as TFunction
 
 describe("tool display helpers", () => {
+  test("localizes automation operations and stale approvals", () => {
+    for (const language of ["zh-Hans", "zh-Hant", "en"] as const) {
+      const t = translated(language)
+      for (const [name, key] of [
+        ["create_automation", "创建自动化"],
+        ["list_automations", "查询自动化"],
+        ["update_automation", "编辑自动化"],
+        ["pause_automation", "暂停自动化"],
+        ["resume_automation", "恢复自动化"],
+        ["delete_automation", "删除自动化"],
+      ] as const) {
+        expect(
+          toolActivityName({ tool_name: name, tool_kind: "builtin" }, t)
+        ).toBe(t(key))
+      }
+      expect(
+        toolOutputText(
+          {
+            tool_kind: "builtin",
+            tool_name: "update_automation",
+            status: "failed",
+            output:
+              "This automation changed after review. Refresh the list and request new approval.",
+          },
+          t
+        )
+      ).toBe(t("自动化已变更，请重新确认"))
+      expect(
+        toolOutputText(
+          {
+            tool_kind: "integration",
+            status: "failed",
+            output:
+              "No external task was created. For scheduled work use create_automation. If unavailable or declined, explain that scheduling did not succeed. Ask before creating a separate reminder.",
+          },
+          t
+        )
+      ).toBe(
+        t("未写入第三方应用。定时执行请使用平台自动化，创建待办或日程需要明确指定。")
+      )
+    }
+  })
+
+  test("preserves successful integration output and unrelated tool errors", () => {
+    const output = "The integration platform rejected the request."
+    for (const [tool_kind, status] of [
+      ["integration", "succeeded"],
+      ["mcp", "failed"],
+    ]) {
+      expect(toolOutputText({ tool_kind, status, output }, t)).toBe(output)
+    }
+  })
+
   test("uses natural action labels in chat and preserves configured tool names", () => {
     for (const [language, knowledge, command] of [
       ["zh-Hans", "查阅知识库", "运行命令"],

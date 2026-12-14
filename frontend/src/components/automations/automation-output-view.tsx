@@ -523,6 +523,7 @@ export function AutomationOutputView({
   detail,
   resultMarkdown,
   isActive,
+  needsAction,
   previewableEntries,
   preview,
   downloadingArtifactId,
@@ -532,6 +533,7 @@ export function AutomationOutputView({
   detail: AutomationExecutionDetail
   resultMarkdown: string
   isActive: boolean
+  needsAction: boolean
   previewableEntries: PreviewableArtifactEntry[]
   preview: ReturnType<typeof useAgentArtifactPreview>
   downloadingArtifactId: string | null
@@ -567,7 +569,7 @@ export function AutomationOutputView({
               components={editorialMarkdownComponents}
             />
           )
-        ) : isActive ? (
+        ) : needsAction ? null : isActive ? (
           <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed px-4 py-10 text-xs text-muted-foreground">
             <LoaderCircleIcon className="size-4 animate-spin motion-reduce:animate-none" />
             <span>{t("任务正在执行中")}</span>

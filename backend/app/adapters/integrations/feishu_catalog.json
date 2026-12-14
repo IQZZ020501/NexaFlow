@@ -15604,7 +15604,7 @@
       }
     },
     "docs.search": {
-      "description": "Search documents and wiki nodes.",
+      "description": "Search documents and wiki nodes. Use up to 30 characters per query and 20 results per page.",
       "method": "POST",
       "path": "/open-apis/search/v2/doc_wiki/search",
       "write": false,
@@ -15623,19 +15623,35 @@
         "properties": {
           "query": {
             "type": "string",
-            "maxLength": 65536
+            "maxLength": 30
           },
           "page_size": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 100
+            "maximum": 20,
+            "default": 15
           },
           "page_token": {
             "type": "string",
             "maxLength": 65536
           },
           "filter": {
-            "type": "object"
+            "type": "object",
+            "description": "Use folder_tokens for documents or space_ids for wiki spaces. Do not combine them.",
+            "properties": {
+              "folder_tokens": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "space_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "required": [

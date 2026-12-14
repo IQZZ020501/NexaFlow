@@ -8,6 +8,7 @@ export type Integration = {
   expires_at: string | null
   source_id: string | null
   authorization?: IntegrationAuthorization | null
+  authorization_pending?: boolean
 }
 export type IntegrationAuthorization = {
   authorization_url: string
@@ -33,6 +34,13 @@ export function authorizeIntegration(
 ) {
   return request<IntegrationAuthorization>(
     path(workspaceId, `/${provider}/authorize`),
+    { token, method: "POST" }
+  )
+}
+
+export function reauthorizeFeishu(token: AccessToken, workspaceId: string) {
+  return request<IntegrationAuthorization>(
+    path(workspaceId, "/feishu/reauthorize"),
     { token, method: "POST" }
   )
 }

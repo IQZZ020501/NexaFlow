@@ -487,7 +487,7 @@ class ExternalAgentProgressEventResponse(BaseModel):
     reasoning: str = ""
     tool_name: str = ""
     tool_label: str = ""
-    tool_kind: Literal["knowledge", "mcp", "integration", "unknown"] = "unknown"
+    tool_kind: Literal["knowledge", "builtin", "mcp", "integration", "unknown"] = "unknown"
     server_name: str = ""
     input: dict[str, Any] = Field(default_factory=dict)
     output: Any = None

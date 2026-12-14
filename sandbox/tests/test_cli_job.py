@@ -259,21 +259,73 @@ class CliJobTests(unittest.TestCase):
         )
         self.assertEqual(self.output.getvalue(), "")
 
+    def test_invocation_errors_keep_only_category_and_numeric_provider_code(self):
+        for detail, category, code in (
+            ({"type": "authorization", "code": 99991672}, "permission", 99991672),
+            ({"type": "api", "code": 99991679}, "permission", 99991679),
+            ({"type": "api", "message": "99991677"}, "provider", None),
+            (
+                {"type": "api", "subtype": "invalid_parameters", "code": 99992402},
+                "parameters",
+                99992402,
+            ),
+            ({"type": "api", "subtype": "rate_limit"}, "rate_limit", None),
+            ({"type": "network", "subtype": "dns"}, "network", None),
+            ({"type": "network", "subtype": "timeout"}, "timeout", None),
+            ({"type": "api", "code": 1061001}, "provider", 1061001),
+            ({"type": "private", "code": "private"}, "provider", None),
+            ({"type": [], "code": True}, "provider", None),
+            ({"type": "api", "code": 1234567890}, "provider", None),
+        ):
+            with self.subTest(detail=detail):
+                error = {"message": "private-lark", "hint": "private", **detail}
+                script = f"print(json.dumps({{'ok': False, 'error': {error!r}}}), file=sys.stderr); sys.exit(4)"
+                result = self.invoke(script, _FEISHU)
+                expected = {**_FAILED, "started": True, "failure": category}
+                if code:
+                    expected["provider_code"] = code
+                self.assertEqual(result, expected)
+        self.assertEqual(
+            self.invoke("""print('{"code":1061004,"msg":"private"}')""", _FEISHU),
+            {
+                **_FAILED,
+                "started": True,
+                "failure": "permission",
+                "provider_code": 1061004,
+            },
+        )
+        self.assertEqual(
+            self.invoke("""print('{"code":99991677}')""", _FEISHU),
+            {
+                **_FAILED,
+                "started": True,
+                "unauthorized": True,
+                "provider_code": 99991677,
+            },
+        )
+        self.assertEqual(self.output.getvalue(), "")
+
     def test_secrets_invalid_json_output_storage_and_deadline_limits(self):
-        for script in (
-            "print('private-diagnostic')",
-            """print('{"access_token":"hidden"}')""",
-            """print('{"text":"private-dida"}')""",
-            "print('x' * 3000000)",
-            "print('x' * 150000, file=sys.stderr)",
-            "Path('data').write_bytes(b'x' * 65536); print('{}')",
+        for script, failure in (
+            ("print('private-diagnostic')", "invalid_response"),
+            ("""print('{"access_token":"hidden"}')""", "invalid_response"),
+            ("""print('{"text":"private-dida"}')""", "invalid_response"),
+            ("print('x' * 3000000)", "output_limit"),
+            ("print('x' * 150000, file=sys.stderr)", None),
+            ("Path('data').write_bytes(b'x' * 65536); print('{}')", None),
+            ("print('i/o timeout', file=sys.stderr); sys.exit(1)", "timeout"),
+            ("print('ECONNRESET', file=sys.stderr); sys.exit(1)", "network"),
         ):
             with (
                 self.subTest(script=script),
                 patch.object(cli_job, "_MAX_STORAGE", 32768),
             ):
-                self.assertEqual(self.invoke(script), {**_FAILED, "started": True})
+                expected = {**_FAILED, "started": True}
+                if failure:
+                    expected["failure"] = failure
+                self.assertEqual(self.invoke(script), expected)
         self.assertEqual(
-            self.invoke("time.sleep(5)", timeout=250), {**_FAILED, "started": True}
+            self.invoke("time.sleep(5)", timeout=250),
+            {**_FAILED, "started": True, "failure": "timeout"},
         )
         self.assertEqual(self.output.getvalue(), "")

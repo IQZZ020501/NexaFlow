@@ -73,6 +73,7 @@ from app.entities.agents import AgentToolCall as AgentToolCallEntity
 from app.entities.defaults import utc_now
 from app.entities.runs import AgentRun as AgentRunEntity
 from app.entities.runs import AgentRunEvent as AgentRunEventEntity
+from app.entities.tools import ToolEffect
 from app.entities.tools import ToolInvocation as ToolInvocationEntity
 from app.infra.db.mapping import (
     refresh_entity,
@@ -1298,13 +1299,15 @@ async def list_agent_tool_calls(
 async def create_agent_tool_call(
     db: AsyncSession,
     entity: AgentToolCallEntity,
+    *,
+    effect: ToolEffect | None = None,
 ) -> AgentToolCallEntity:
     run = await db.get(AgentRun, entity.run_id)
     if run is None:
         raise RuntimeError("Agent run no longer exists.")
     from app.infra.db.repositories.tools import repository as tool_repository
 
-    effect = (
+    effect = effect or (
         "pure"
         if entity.tool_kind == "knowledge"
         else "external_write"

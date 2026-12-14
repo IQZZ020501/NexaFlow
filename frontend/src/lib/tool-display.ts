@@ -5,6 +5,7 @@ import {
   hasArtifactOutput,
 } from "@/lib/agent-artifacts"
 import { recoverAgentMarkdown } from "@/lib/agent-markdown"
+import { getErrorMessage } from "@/lib/errors"
 import { integrationSourceName, integrationToolName } from "@/lib/integrations"
 
 export function commandFailure(event: ToolOutputEvent, t: TFunction) {
@@ -36,8 +37,45 @@ type DisplayableToolSource = {
 
 type ToolOutputEvent = {
   tool_name?: string
+  tool_kind?: string
   status?: string
   output?: unknown
+}
+
+export function withAgentAnswerLinks(
+  content: string,
+  events: readonly ToolOutputEvent[],
+  t: TFunction
+) {
+  let answer = withArtifactDownloadLinks(content, events)
+  for (const event of events) {
+    const result = event.output
+    if (
+      event.tool_kind !== "builtin" ||
+      event.tool_name !== "create_automation" ||
+      event.status !== "succeeded" ||
+      !result ||
+      typeof result !== "object" ||
+      !("id" in result) ||
+      typeof result.id !== "string" ||
+      !/^[\da-f-]{36}$/i.test(result.id)
+    )
+      continue
+    const href = `/app/automations/${result.id}`
+    if (!answer.includes(`](${href})`))
+      answer += `\n\n[${t("自动化详情")}](${href})`
+  }
+  return answer
+}
+
+export function toolOutputText(event: ToolOutputEvent, t: TFunction) {
+  if (typeof event.output !== "string")
+    return JSON.stringify(event.output, null, 2)
+  return (event.tool_kind === "integration" ||
+    (event.tool_kind === "builtin" && isAutomationTool(event.tool_name))) &&
+    event.status === "failed"
+    ? getErrorMessage(new Error(event.output), t)
+    : event.output
 }
 
 /** Summarizes recognized input fields without surfacing arbitrary credentials. */
@@ -119,10 +157,26 @@ export function withArtifactDownloadLinksInContent(content: string) {
   return value
 }
 
+const automationLabels = {
+  create_automation: "创建自动化",
+  list_automations: "查询自动化",
+  update_automation: "编辑自动化",
+  pause_automation: "暂停自动化",
+  resume_automation: "恢复自动化",
+  delete_automation: "删除自动化",
+} as const
+
+export function isAutomationTool(
+  name?: string
+): name is keyof typeof automationLabels {
+  return !!name && Object.hasOwn(automationLabels, name)
+}
+
 export function builtinToolDisplayName(functionName: string, t: TFunction) {
   if (functionName === "search_knowledge") return t("知识库检索")
   if (functionName === "connect_integration") return t("连接集成")
   if (functionName === "ask_user") return t("询问用户")
+  if (isAutomationTool(functionName)) return t(automationLabels[functionName])
   if (functionName === "view_image") return t("查看图片")
   if (functionName === "bash") return t("命令行")
   if (functionName === "network_bash") return t("联网命令")

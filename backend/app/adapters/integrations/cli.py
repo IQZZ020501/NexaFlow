@@ -29,7 +29,49 @@ from app.ports.integrations import (
 from app.ports.tools import ToolAdapterBusy
 
 _FAILED = "Integration CLI execution failed."
+_INVOCATION_ERRORS = {
+    "permission": "Integration permission denied. Check application permissions and resource access.",
+    "parameters": "The integration rejected the request parameters. Check the operation schema.",
+    "rate_limit": "Integration rate limit reached. Try again later.",
+    "network": "Integration service could not be reached.",
+    "timeout": "Integration operation timed out.",
+    "invalid_response": "The integration returned an invalid response.",
+    "output_limit": "Integration output exceeds 2 MiB. Narrow the search or select a subfolder.",
+    "provider": "The integration platform rejected the request.",
+}
 logger = get_logger(__name__)
+
+
+def _invocation_error(provider, response, write):
+    # Treat guest diagnostics as untrusted, even from a verified CLI bundle.
+    unauthorized = response.get("unauthorized") is True
+    started = response.get("started") is not False
+    failure = response.get("failure")
+    code = response.get("provider_code")
+    if type(code) is not int or not 0 < code < 1_000_000_000:
+        code = None
+    if unauthorized:
+        message = "Integration authorization expired. Please install again."
+    elif provider == "feishu" and code in (99991676, 99991679):
+        message = (
+            "Feishu user permission is missing. Ask the integration owner to "
+            "reauthorize Feishu under Tools > Integrations."
+        )
+    elif provider == "feishu" and code == 99991672:
+        message = "The Feishu app lacks the required permission. Contact the app administrator."
+    elif isinstance(failure, str) and failure in _INVOCATION_ERRORS:
+        message = _INVOCATION_ERRORS[failure]
+    elif not started:
+        message = (
+            "The integration CLI could not start. Update tools and check the sandbox."
+        )
+    else:
+        message = _FAILED
+    if code is not None:
+        message += f" (code {code})"
+    return IntegrationProviderError(
+        message, uncertain=write and started, unauthorized=unauthorized
+    )
 
 
 def _install_error(provider, stage):
@@ -102,7 +144,9 @@ async def _execute(
             raise _install_error(provider, "unknown") from exc
         if isinstance(exc, ExecutionNotStarted):
             raise IntegrationProviderError(CLI_UNAVAILABLE) from exc
-        raise IntegrationProviderError(_FAILED, uncertain=write) from exc
+        raise IntegrationProviderError(
+            "The integration sandbox did not return a result.", uncertain=write
+        ) from exc
     finally:
         execution_scope.reset(token)
 
@@ -214,12 +258,5 @@ async def invoke(
     if provider == "tencent_meeting" and response.get("profile"):
         credentials["profile"] = response["profile"]
     if response.get("ok") is not True or "payload" not in response:
-        unauthorized = response.get("unauthorized") is True
-        raise IntegrationProviderError(
-            "Integration authorization expired. Please install again."
-            if unauthorized
-            else _FAILED,
-            uncertain=write and response.get("started") is not False,
-            unauthorized=unauthorized,
-        )
+        raise _invocation_error(provider, response, write)
     return response["payload"]

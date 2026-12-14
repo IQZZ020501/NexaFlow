@@ -3,6 +3,7 @@
 import * as React from "react"
 import {
   AlertTriangleIcon,
+  ChevronRightIcon,
   CircleCheckIcon,
   CircleXIcon,
   InfoIcon,
@@ -25,6 +26,7 @@ import {
   ExecutionRunStatusBadge,
   formatExecutionDuration,
   isAutomationExecutionActive,
+  isExecutionNeedsAction,
   toolCallStatusMeta,
   triggerSourceLabelKey,
 } from "@/components/automations/automation-badges"
@@ -45,11 +47,13 @@ import type { AgentRunEvent, AgentToolCall } from "@/lib/api/agents"
 import type {
   AutomationArtifactLink,
   AutomationExecutionDetail,
+  AutomationWorkflowNode,
 } from "@/lib/api/automations"
 import { formatDateTime, formatTokenCount } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
 import { toolActivityName, toolSourceDisplayName } from "@/lib/tool-display"
 import { cn } from "@/lib/utils"
+import { workflowNodeLabel } from "@/lib/workflows/graph"
 
 type InspectorSubTab = "output" | "process"
 
@@ -114,6 +118,77 @@ function formatToolOutput(output: unknown) {
   } catch {
     return String(output)
   }
+}
+
+function ExecutionInput({
+  detail,
+  t,
+}: {
+  detail: AutomationExecutionDetail
+  t: TFunction
+}) {
+  const { frozen_input: input, frozen_config: config } = detail
+  const version =
+    config.target_version_number ?? detail.workflow_run?.version_number
+  const goal =
+    typeof input.goal === "string" ? input.goal : detail.agent_run?.goal
+  const payload = input.json_payload
+  const hasPayload =
+    payload && typeof payload === "object" && Object.keys(payload).length > 0
+  if (!goal && !hasPayload) return null
+
+  return (
+    <details className="group text-xs">
+      <summary className="flex w-fit max-w-full cursor-pointer list-none flex-wrap items-center gap-1.5 rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+        <ChevronRightIcon className="size-3.5 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
+        <span>{t("本次执行输入")}</span>
+        {typeof version === "number" ? (
+          <span>{t("已发布版本 v{version}", { version })}</span>
+        ) : null}
+      </summary>
+      <div className="mt-2 max-h-48 space-y-2 overflow-auto rounded-lg bg-muted/40 p-3 leading-5 [overflow-wrap:anywhere]">
+        {goal ? <p className="whitespace-pre-wrap">{goal}</p> : null}
+        {hasPayload ? (
+          <pre className="whitespace-pre-wrap">
+            {JSON.stringify(payload, null, 2)}
+          </pre>
+        ) : null}
+      </div>
+    </details>
+  )
+}
+
+function WorkflowNodeList({
+  nodes,
+  t,
+}: {
+  nodes: AutomationWorkflowNode[]
+  t: TFunction
+}) {
+  return (
+    <ol aria-label={t("节点执行记录")} className="space-y-2">
+      {nodes.map((node, index) => (
+        <li key={node.id} className="flex items-center gap-2 text-xs">
+          <span className="text-muted-foreground tabular-nums">
+            {index + 1}.
+          </span>
+          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+            {node.node_title?.trim() || workflowNodeLabel(node.node_type, t)}
+          </span>
+          {node.duration_ms != null ? (
+            <span className="text-muted-foreground tabular-nums">
+              {t("{duration} 毫秒", { duration: node.duration_ms })}
+            </span>
+          ) : null}
+          <ExecutionRunStatusBadge
+            runStatus={node.status}
+            dispatchStatus="dispatched"
+            t={t}
+          />
+        </li>
+      ))}
+    </ol>
+  )
 }
 
 function EventStatusIcon({ status }: { status: AgentRunEvent["status"] }) {
@@ -195,6 +270,7 @@ function ToolCallRowItem({
 export function AutomationExecutionInspector({
   automationId,
   detail,
+  loading,
   locale,
   isActionBusy,
   resolvingCallId,
@@ -208,6 +284,7 @@ export function AutomationExecutionInspector({
 }: {
   automationId: string
   detail: AutomationExecutionDetail | null
+  loading: boolean
   locale: string
   isActionBusy: boolean
   resolvingCallId: string | null
@@ -256,7 +333,7 @@ export function AutomationExecutionInspector({
     return (
       <div className="flex min-h-72 flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
         <SparklesIcon className="size-8 text-muted-foreground/50" />
-        <p>{t("请选择一条执行记录查看详情")}</p>
+        <p>{t(loading ? "正在加载" : "请选择一条执行记录查看详情")}</p>
       </div>
     )
   }
@@ -291,7 +368,13 @@ export function AutomationExecutionInspector({
   const extraToolCalls = detail.tool_calls.filter(
     (call) => !eventCallIds.has(call.call_id)
   )
-  const processStepCount = agentEvents.length + extraToolCalls.length
+  const workflowNodes = detail.workflow_nodes ?? []
+  const processStepCount =
+    workflowNodes.length || agentEvents.length + extraToolCalls.length
+  const needsAction =
+    isExecutionNeedsAction(detail.run_status) ||
+    pendingToolCalls.length > 0 ||
+    Boolean(detail.workflow_run?.pending_form)
 
   const totalModelTokens =
     typeof detail.agent_run?.model_usage?.total_tokens === "number"
@@ -310,11 +393,10 @@ export function AutomationExecutionInspector({
                   dispatchStatus={detail.dispatch_status}
                   t={t}
                 />
-                {detail.dispatch_status !== "dispatched" ? (
-                  <DispatchStatusBadge
-                    status={detail.dispatch_status}
-                    t={t}
-                  />
+                {isActive &&
+                detail.run_status &&
+                detail.dispatch_status === "pending_dispatch" ? (
+                  <DispatchStatusBadge status={detail.dispatch_status} t={t} />
                 ) : null}
                 <span>
                   {t(triggerSourceLabelKey(detail.trigger_source))}
@@ -338,10 +420,11 @@ export function AutomationExecutionInspector({
 
               <div className="flex flex-wrap items-center gap-2">
                 {detail.run_id ? (
-                  <div className="inline-flex items-center gap-1 rounded-md border bg-muted/30 px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
-                    <span>Run: {detail.run_id.slice(0, 8)}</span>
-                    <CopyButton value={detail.run_id} t={t} />
-                  </div>
+                  <CopyButton
+                    value={detail.run_id}
+                    label={t("复制运行 ID")}
+                    t={t}
+                  />
                 ) : null}
                 {isActive ? (
                   <Button
@@ -475,11 +558,14 @@ export function AutomationExecutionInspector({
               </section>
             ) : null}
 
+            <ExecutionInput detail={detail} t={t} />
+
             {subTab === "output" ? (
               <AutomationOutputView
                 detail={detail}
                 resultMarkdown={resultMarkdown}
                 isActive={isActive}
+                needsAction={needsAction}
                 previewableEntries={previewableEntries}
                 preview={preview}
                 downloadingArtifactId={downloadingArtifactId}
@@ -491,23 +577,20 @@ export function AutomationExecutionInspector({
             {subTab === "process" ? (
               <div className="space-y-4">
                 {detail.agent_run?.model_name ||
-                detail.workflow_run?.step_count !== undefined ||
-                typeof totalModelTokens === "number" ? (
+                (typeof totalModelTokens === "number" &&
+                  totalModelTokens > 0) ? (
                   <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                     {detail.agent_run?.model_name ? (
                       <Badge variant="outline">
                         {detail.agent_run.model_name}
                       </Badge>
                     ) : null}
-                    {typeof detail.workflow_run?.step_count === "number" ? (
-                      <Badge variant="outline">
-                        {detail.workflow_run.step_count} steps
-                      </Badge>
-                    ) : null}
                     {typeof totalModelTokens === "number" &&
                     totalModelTokens > 0 ? (
                       <Badge variant="outline">
-                        {formatTokenCount(totalModelTokens)} tokens
+                        {t("Tokens {tokens}", {
+                          tokens: formatTokenCount(totalModelTokens),
+                        })}
                       </Badge>
                     ) : null}
                   </div>
@@ -515,10 +598,15 @@ export function AutomationExecutionInspector({
 
                 {processStepCount === 0 ? (
                   <p className="rounded-xl border border-dashed px-4 py-8 text-center text-xs text-muted-foreground">
-                    {t("暂无执行步骤")}
+                    {t(
+                      detail.workflow_run ? "暂无节点执行记录" : "暂无执行步骤"
+                    )}
                   </p>
                 ) : (
                   <div className="space-y-2.5">
+                    {workflowNodes.length > 0 ? (
+                      <WorkflowNodeList nodes={workflowNodes} t={t} />
+                    ) : null}
                     {agentEvents.map((event, index) => {
                       const key =
                         event.call_id ||
@@ -619,6 +707,11 @@ export function AutomationExecutionInspector({
                       return null
                     })}
 
+                    {workflowNodes.length > 0 && extraToolCalls.length > 0 ? (
+                      <h3 className="pt-2 text-xs font-medium text-muted-foreground">
+                        {t("工具调用")}
+                      </h3>
+                    ) : null}
                     {extraToolCalls.map((call) => (
                       <ToolCallRowItem key={call.call_id} call={call} t={t} />
                     ))}

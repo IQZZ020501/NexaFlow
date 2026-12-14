@@ -1,6 +1,6 @@
 import { request, requestPage, type AccessToken } from "@/lib/api-client"
 import type { AgentRun, AgentToolCall } from "@/lib/api/agents"
-import type { WorkflowRun } from "@/lib/api/workflows"
+import type { WorkflowNodeExecution, WorkflowRun } from "@/lib/api/workflows"
 
 export type WorkflowFormSubmitInput = {
   runtime_node_id: string
@@ -59,6 +59,21 @@ export type AutomationExecutionSummary = {
   updated_at: string
 }
 
+export type AutomationExecutionFilter = "all" | "needs_action" | "failed"
+
+export type AutomationExecutionPage = {
+  items: AutomationExecutionSummary[]
+  total: number
+  limit: number
+  offset: number
+  counts: Record<AutomationExecutionFilter, number>
+}
+
+export type AutomationWorkflowNode = Pick<
+  WorkflowNodeExecution,
+  "id" | "node_id" | "node_type" | "status" | "duration_ms"
+> & { node_title: string | null }
+
 export type AutomationArtifactLink = {
   artifact_id: string
   format: string
@@ -75,6 +90,7 @@ export type AutomationExecutionDetail = AutomationExecutionSummary & {
   frozen_config: Record<string, unknown>
   agent_run: AgentRun | null
   workflow_run: WorkflowRun | null
+  workflow_nodes: AutomationWorkflowNode[]
   tool_calls: AgentToolCall[]
   artifacts: AutomationArtifactLink[]
 }
@@ -105,6 +121,7 @@ export type Automation = {
   next_run_at: string | null
   last_triggered_at: string | null
   missed_run_count: number
+  has_active_execution: boolean
   latest_execution: AutomationExecutionSummary | null
   created_at: string
   updated_at: string
@@ -144,14 +161,6 @@ export type AutomationWebhookSecretRotateResponse = {
   webhook_secret: string
   webhook_secret_hint: string
   webhook_secret_updated_at: string
-}
-
-export type AgentPublicationVersionItem = {
-  id: string
-  agent_id: string
-  version_number: number
-  published_by_user_id: string
-  created_at: string
 }
 
 export function listAutomations(
@@ -218,6 +227,17 @@ export function updateAutomation(
   )
 }
 
+export function deleteAutomation(
+  token: AccessToken,
+  workspaceId: string,
+  automationId: string
+) {
+  return request<void>(
+    `/api/v1/workspaces/${workspaceId}/automations/${automationId}`,
+    { method: "DELETE", token }
+  )
+}
+
 export function pauseAutomation(
   token: AccessToken,
   workspaceId: string,
@@ -271,18 +291,19 @@ export function listAutomationExecutions(
   token: AccessToken,
   workspaceId: string,
   automationId: string,
-  options: { limit?: number; offset?: number } = {}
+  options: {
+    limit?: number
+    offset?: number
+    filter?: AutomationExecutionFilter
+  } = {}
 ) {
   const params = new URLSearchParams({
     limit: String(options.limit ?? 50),
     offset: String(options.offset ?? 0),
   })
-  return request<{
-    items: AutomationExecutionSummary[]
-    total: number
-    limit: number
-    offset: number
-  }>(
+  if (options.filter && options.filter !== "all")
+    params.set("filter", options.filter)
+  return request<AutomationExecutionPage>(
     `/api/v1/workspaces/${workspaceId}/automations/${automationId}/executions?${params.toString()}`,
     { token }
   )
@@ -347,17 +368,6 @@ export function submitAutomationWorkflowForm(
         form_data: input.data,
       }),
     }
-  )
-}
-
-export function listAgentPublicationVersions(
-  token: AccessToken,
-  workspaceId: string,
-  agentId: string
-) {
-  return request<{ items: AgentPublicationVersionItem[] }>(
-    `/api/v1/workspaces/${workspaceId}/agents/${agentId}/versions`,
-    { token }
   )
 }
 

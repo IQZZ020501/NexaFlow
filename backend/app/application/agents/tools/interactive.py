@@ -3,6 +3,7 @@
 from pydantic import ValidationError
 
 from app.application.agents.tools.integrations import can_connect
+from app.domain.agents.approval import AUTOMATION_TOOLS_VERSION
 from app.domain.agents.models import AGENT_RUN_RUNNING_STATUSES
 from app.domain.agents.runtime import (
     AgentExecutionPaused,
@@ -25,9 +26,11 @@ from app.schemas.agents.contracts import (
 
 
 async def interactive_tools_snapshot(
-    db, workspace_id, user_id, *, shell, restricted_operations=None
+    db, workspace_id, user_id, *, shell, restricted_operations=None, published_chat=False
 ):
     snapshot: dict[str, object] = {"ask_user": True}
+    if user_id or published_chat:
+        snapshot["automations"] = AUTOMATION_TOOLS_VERSION
     if shell:
         if user_id and restricted_operations is not None:
             snapshot["integrations"] = integration_manifest(restricted_operations)

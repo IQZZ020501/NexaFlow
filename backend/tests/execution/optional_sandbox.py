@@ -497,7 +497,10 @@ async def run_checks() -> None:
                     disabled_run.max_turns,
                     disabled_run.max_tool_calls,
                 ) == (300.0, 8, 12)
-                assert disabled_run.application_snapshot["interactive_tools"] == {"ask_user": True}
+                assert disabled_run.application_snapshot["interactive_tools"] == {
+                    "ask_user": True,
+                    "automations": 2,
+                }
                 assert "execution_profile" not in disabled_run.application_snapshot
                 assert "sandbox_requirements" not in disabled_run.application_snapshot
                 messages = agent_runs.execution_messages(disabled_run)

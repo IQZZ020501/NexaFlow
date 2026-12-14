@@ -1,7 +1,6 @@
 /* eslint-disable @next/next/no-img-element -- tiny local Skill icons do not need image optimization */
 import type { ComponentType } from "react"
 import {
-  BookOpenIcon,
   CalendarDaysIcon,
   Code2Icon,
   DatabaseIcon,
@@ -21,6 +20,7 @@ import {
   WrenchIcon,
 } from "lucide-react"
 
+import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 import { cn } from "@/lib/utils"
 
 type IconComponent = ComponentType<{ className?: string }>
@@ -33,8 +33,8 @@ const BUILTIN_TOOL_ICON_PATHS: Record<string, string> = {
 }
 
 const TOOL_ICONS = {
-  search_knowledge: BookOpenIcon,
-  knowledge_retrieval: BookOpenIcon,
+  search_knowledge: KnowledgeIcon,
+  knowledge_retrieval: KnowledgeIcon,
   bash: TerminalIcon,
   generate_image: ImageIcon,
   create_artifact: FilePlus2Icon,

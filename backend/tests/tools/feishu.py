@@ -331,6 +331,93 @@ class FeishuContracts(unittest.IsolatedAsyncioTestCase):
                 "test",
             )
 
+    def test_docs_search_matches_cli_defaults_and_bounds_legacy_pages(self):
+        detail = feishu_cli.prepare(
+            "describe_operation", {"operation": "docs.search"}, "test"
+        )
+        assert isinstance(detail, dict)
+        properties = detail["body_schema"]["properties"]
+        self.assertEqual(properties["page_size"]["maximum"], 20)
+        self.assertEqual(properties["query"]["maxLength"], 30)
+        for body, expected in (
+            ({"query": ""}, {"query": "", "page_size": 15}),
+            (
+                {"query": "文" * 30, "page_size": 100},
+                {"query": "文" * 30, "page_size": 20},
+            ),
+            ({"query": "doc", "page_size": 21}, {"query": "doc", "page_size": 20}),
+        ):
+            with self.subTest(body=body):
+                argv = feishu_cli.prepare(
+                    "read_api", {"operation": "docs.search", "body": body}, "test"
+                )
+                assert isinstance(argv, list)
+                self.assertEqual(
+                    argv[:3], ["api", "POST", "/open-apis/search/v2/doc_wiki/search"]
+                )
+                self.assertEqual(argv[-2], "--data")
+                self.assertEqual(
+                    json.loads(argv[-1]),
+                    {**expected, "doc_filter": {}, "wiki_filter": {}},
+                )
+
+    def test_docs_search_maps_filter_to_the_selected_scope(self):
+        shared = {"creator_ids": ["user"]}
+        folder = {**shared, "folder_tokens": ["folder"]}
+        space = {**shared, "space_ids": ["space"]}
+        for filters, expected in (
+            (shared, {"doc_filter": shared, "wiki_filter": shared}),
+            ({**folder, "space_ids": []}, {"doc_filter": folder}),
+            ({**space, "folder_tokens": []}, {"wiki_filter": space}),
+        ):
+            with self.subTest(filters=filters):
+                base = {"query": "doc", "page_size": 5, "page_token": "next"}
+                body = {**base, "filter": filters}
+                argv = feishu_cli.prepare(
+                    "read_api", {"operation": "docs.search", "body": body}, "test"
+                )
+                assert isinstance(argv, list)
+                self.assertEqual(json.loads(argv[-1]), {**base, **expected})
+                self.assertEqual(body, {**base, "filter": filters})
+
+    def test_docs_search_rejects_invalid_inputs_before_dispatch(self):
+        for changes in (
+            {"query": "文" * 31},
+            {"page_size": 101},
+            {"page_size": 0},
+            {"page_size": "30"},
+            {"filter": {"folder_tokens": ["folder"], "space_ids": ["space"]}},
+            {"filter": {"folder_tokens": "folder"}},
+            {"filter": {"other": "文" * 30000}},
+        ):
+            with (
+                self.subTest(keys=list(changes)),
+                self.assertRaises(provider_api.IntegrationProviderError),
+            ):
+                feishu_cli.prepare(
+                    "read_api",
+                    {"operation": "docs.search", "body": {"query": "doc", **changes}},
+                    "test",
+                )
+
+    def test_storage_quota_requires_the_current_user_id(self):
+        args = {"operation": "drive.quota_details.get"}
+        for params in ({}, {"quota_detail_id": ""}):
+            with (
+                self.subTest(params=params),
+                self.assertRaises(provider_api.IntegrationProviderError) as error,
+            ):
+                feishu_cli.prepare("read_api", {**args, "params": params}, "test")
+            self.assertEqual(
+                str(error.exception),
+                "Feishu storage quota requires params.quota_detail_id (current user ID).",
+            )
+        argv = feishu_cli.prepare(
+            "read_api", {**args, "params": {"quota_detail_id": "user"}}, "test"
+        )
+        assert isinstance(argv, list)
+        self.assertEqual(argv[2], "/open-apis/drive/v2/quota_details/user")
+
 
 def load_tests(loader, tests, pattern):
     tests.addTests(loader.loadTestsFromName("tests.tools.feishu_cli"))
@@ -515,6 +602,131 @@ def installation():
             snapshot.execution_spec["cli_version"]
             == provider_api.CLI_VERSIONS["feishu"]
         )
+
+        # A scope renewal uses the installed app and leaves its active grant
+        # and published tool snapshots usable until the new grant is confirmed.
+        def renew():
+            api.return_value = {
+                "pending": True,
+                "credentials": {**login_values, "expected_open_id": "original"},
+                "authorization": login,
+            }
+            response = client_http.post(root + "/reauthorize", headers=owner)
+            assert response.status_code == 200, response.text
+            assert response.json()["phase"] == "login"
+            assert api.call_args.args[0] == "reauthorize"
+            assert "private" not in response.text and "original" not in response.text
+            return response.json()["state"]
+
+        def cancel_renewal():
+            assert (
+                client_http.post(
+                    root + "/cancel", headers=owner, json={"state": state}
+                ).status_code
+                == 204
+            )
+
+        assert client_http.post(root + "/reauthorize", headers=other).status_code == 409
+        state = renew()
+        assert poll(other).status_code == 400
+        waiting = client_http.post(
+            root + "/callback", headers=owner, json={"state": state}
+        )
+        assert waiting.json()["authorization_pending"] is True
+        assert waiting.json()["status"] == "connected"
+        api.return_value = {
+            "pending": True,
+            "credentials": {**login_values, "expected_open_id": "original"},
+        }
+        assert poll().json()["authorization_pending"] is True
+        cancel_renewal()
+        assert (
+            client_http.post(
+                root + "/callback", headers=owner, json={"state": state}
+            ).status_code
+            == 400
+        )
+        assert asyncio.run(refresh())["access_token"] == "refreshed"
+
+        state = renew()
+        api.side_effect = provider_api.IntegrationProviderError("denied")
+        assert poll().status_code == 502
+        api.side_effect = None
+        assert asyncio.run(refresh())["access_token"] == "refreshed"
+
+        state = renew()
+        with patch.object(
+            service, "utc_now", return_value=utc_now() + timedelta(minutes=11)
+        ):
+            assert poll().status_code == 400
+        assert asyncio.run(refresh())["access_token"] == "refreshed"
+
+        state = renew()
+        replacement = {
+            "access_token": "replacement",
+            "refresh_token": "new",
+            "expires_in": 7200,
+        }
+
+        async def cancelled_during_exchange(*_args):
+            async with get_session_factory()() as db:
+                await service.cancel(
+                    db,
+                    workspace_id,
+                    type("Actor", (), {"id": owner_id})(),
+                    "feishu",
+                    state,
+                )
+            return replacement
+
+        api.side_effect = cancelled_during_exchange
+        assert poll().status_code == 409
+        api.side_effect = None
+        assert asyncio.run(refresh())["access_token"] == "refreshed"
+        old_state = renew()
+        state = renew()
+        assert (
+            client_http.post(
+                root + "/callback", headers=owner, json={"state": old_state}
+            ).status_code
+            == 400
+        )
+        original = asyncio.run(refresh())
+        api.return_value = replacement
+        completed = poll()
+        assert completed.status_code == 200, completed.text
+        assert completed.json()["source_id"] == source_id
+        assert not completed.json().get("authorization_pending")
+        assert asyncio.run(refresh())["access_token"] == "replacement"
+        assert (
+            asyncio.run(
+                saved_snapshot(workspace_id, owner_id, source_id, "list_operations")
+            )
+            == snapshot
+        )
+        assert installer.await_count == 1
+
+        # A job staged before renewal must neither deliver the old grant nor
+        # invalidate its replacement if the old request was already in flight.
+        async def staged(*_args, check_connection, **_kwargs):
+            await check_connection()
+            return {"operations": []}
+
+        adapter = "app.application.tools.runtime.adapters.integration"
+        with (
+            patch(adapter + ".credentials", AsyncMock(return_value=original)),
+            patch(adapter + ".call_integration", side_effect=staged) as business,
+        ):
+            assert not asyncio.run(
+                invoke(snapshot, workspace_id, owner_id, settings)
+            ).ok
+            business.side_effect = provider_api.IntegrationProviderError(
+                "expired", unauthorized=True
+            )
+            assert not asyncio.run(
+                invoke(snapshot, workspace_id, owner_id, settings)
+            ).ok
+            assert asyncio.run(refresh())["access_token"] == "replacement"
         with patch(
             "app.application.tools.runtime.adapters.integration.call_integration",
             AsyncMock(return_value={"operations": []}),

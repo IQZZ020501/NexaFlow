@@ -31,6 +31,11 @@ import {
 } from "@/lib/agent-questions"
 import { isStaleRunSnapshot } from "@/lib/run-state"
 import {
+  applyToolDecision,
+  mergeToolCallApprovals,
+} from "@/lib/agent-tool-approval"
+import {
+  agentCallKey,
   includesAgentProcessDelta,
   mergeAgentProcessEvent,
   mergeAgentProcessSnapshot,
@@ -140,7 +145,8 @@ import { createStreamEventBatcher } from "@/lib/stream-batcher"
 import { useVisualViewportShellStyle } from "@/lib/visual-viewport"
 import {
   toolActivityName,
-  withArtifactDownloadLinks,
+  toolOutputText,
+  withAgentAnswerLinks,
   executionWaitSummary,
   commandFailure,
 } from "@/lib/tool-display"
@@ -262,9 +268,7 @@ function PublicToolEventRow({
                 {t("调用结果")}
               </p>
               <pre className="rounded-md bg-background p-3 font-mono leading-5 [overflow-wrap:anywhere] whitespace-pre-wrap">
-                {typeof event.output === "string"
-                  ? event.output
-                  : JSON.stringify(event.output, null, 2)}
+                {toolOutputText(event, t)}
               </pre>
             </div>
           ) : null}
@@ -294,6 +298,7 @@ export function unrenderedPublicToolCalls(
     return !progress.some(
       (event) =>
         event.type === "tool" &&
+        !(call.status === "approved" && event.stage === "preparing") &&
         event.turn === call.turn &&
         event.tool_name === call.tool_name &&
         event.server_name === call.server_name
@@ -345,6 +350,7 @@ function PublicPendingToolCall({
     tool_name: call.tool_name,
     tool_kind:
       call.tool_kind === "knowledge" ||
+      call.tool_kind === "builtin" ||
       call.tool_kind === "mcp" ||
       call.tool_kind === "integration"
         ? call.tool_kind
@@ -1274,9 +1280,10 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
                   />
                   <AgentAnswer
                     events={progress}
-                    content={withArtifactDownloadLinks(
+                    content={withAgentAnswerLinks(
                       input.previous_answer,
-                      progress
+                      progress,
+                      t
                     )}
                     sources={sources}
                     t={t}
@@ -1306,7 +1313,7 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
               {unrenderedPublicToolCalls(run.progress, toolCalls).map((call) =>
                 ["awaiting_approval", "uncertain"].includes(call.status) ? (
                   <InlineToolApproval
-                    key={call.call_id}
+                    key={agentCallKey(call)}
                     runId={run.id}
                     call={call}
                     resolvingCallId={resolvingCallId}
@@ -1316,7 +1323,11 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
                     t={t}
                   />
                 ) : (
-                  <PublicPendingToolCall key={call.call_id} call={call} t={t} />
+                  <PublicPendingToolCall
+                    key={agentCallKey(call)}
+                    call={call}
+                    t={t}
+                  />
                 )
               )}
             </PublicExecutionProcess>
@@ -1331,7 +1342,7 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
             {run.result ? (
               <AgentAnswer
                 events={currentProgress}
-                content={withArtifactDownloadLinks(run.result, currentProgress)}
+                content={withAgentAnswerLinks(run.result, currentProgress, t)}
                 sources={currentSources}
                 t={t}
                 className="text-sm leading-6"
@@ -1665,7 +1676,10 @@ export function PublicAgentChat({
           runId
         )
         if (controller && streamControllerRef.current !== controller) return
-        setToolCallsByRun((current) => ({ ...current, [runId]: calls }))
+        setToolCallsByRun((current) => ({
+          ...current,
+          [runId]: mergeToolCallApprovals(current[runId], calls),
+        }))
       } catch {
         // A failed fetch is not fatal; the next stream event retries it.
       }
@@ -2155,14 +2169,7 @@ export function PublicAgentChat({
       )
       setToolCallsByRun((current) => ({
         ...current,
-        [runId]: (current[runId] ?? []).map((call) =>
-          call.call_id === callId
-            ? {
-                ...call,
-                status: decision === "approve" ? "approved" : "rejected",
-              }
-            : call
-        ),
+        [runId]: applyToolDecision(current[runId] ?? [], callId, decision),
       }))
       if (!streamControllerRef.current) {
         // This run was resumed from a paused conversation, not an active

@@ -3,18 +3,21 @@
 import Link from "next/link"
 import {
   ArrowLeftIcon,
-  KeyRoundIcon,
   PauseIcon,
   PencilIcon,
   PlayIcon,
   RefreshCwIcon,
 } from "lucide-react"
 
-import { AutomationStatusBadge } from "@/components/automations/automation-badges"
+import {
+  AutomationStatusBadge,
+  formatScheduleSummary,
+} from "@/components/automations/automation-badges"
+import { AutomationDeleteButton } from "@/components/automations/automation-delete"
 import { Button } from "@/components/ui/button"
-import { CopyButton } from "@/components/ui/copy-button"
 import type { TFunction } from "@/i18n"
-import { automationWebhookUrl, type Automation } from "@/lib/api/automations"
+import type { Automation } from "@/lib/api/automations"
+import { formatDateTime } from "@/lib/display"
 import { cn } from "@/lib/utils"
 
 export type AutomationDetailTab = "executions" | "config"
@@ -24,30 +27,36 @@ export function AutomationDetailHeader({
   activeTab,
   totalExecutions,
   needsActionCount,
+  disabledReason,
+  hasActiveExecution,
+  locale,
   isBusy,
   onTabChange,
   onRefresh,
   onEdit,
+  onDelete,
   onTogglePause,
   onExecuteNow,
-  onRotateSecret,
   t,
 }: {
   automation: Automation | null
   activeTab: AutomationDetailTab
   totalExecutions: number
   needsActionCount: number
+  disabledReason?: string
+  hasActiveExecution: boolean
+  locale: string
   isBusy: boolean
   onTabChange: (tab: AutomationDetailTab) => void
   onRefresh: () => void
   onEdit: () => void
+  onDelete: () => void
   onTogglePause: () => void
   onExecuteNow: () => void
-  onRotateSecret: () => void
   t: TFunction
 }) {
   return (
-    <header className="shrink-0 space-y-2.5">
+    <header className="shrink-0 space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
           <Button
@@ -65,7 +74,10 @@ export function AutomationDetailHeader({
             </Link>
           </Button>
 
-          <h1 className="truncate text-lg font-semibold tracking-tight">
+          <h1
+            className="truncate text-lg font-semibold tracking-tight"
+            title={automation?.name}
+          >
             {automation ? automation.name : t("自动化详情")}
           </h1>
 
@@ -147,6 +159,11 @@ export function AutomationDetailHeader({
             >
               <PencilIcon />
             </Button>
+            <AutomationDeleteButton
+              busy={isBusy}
+              hasActiveExecution={hasActiveExecution}
+              onDelete={onDelete}
+            />
             {automation.status !== "completed" ? (
               <Button
                 type="button"
@@ -161,55 +178,48 @@ export function AutomationDetailHeader({
                 </span>
               </Button>
             ) : null}
-            <Button
-              type="button"
-              size="sm"
-              disabled={isBusy}
-              onClick={onExecuteNow}
-            >
-              <PlayIcon />
-              <span>{t("立即执行")}</span>
-            </Button>
+            <span title={disabledReason}>
+              <Button
+                type="button"
+                size="sm"
+                disabled={isBusy || Boolean(disabledReason)}
+                aria-description={disabledReason}
+                onClick={onExecuteNow}
+              >
+                <PlayIcon />
+                <span>{t("立即执行")}</span>
+              </Button>
+            </span>
           </div>
         ) : null}
       </div>
 
-      {automation?.trigger_type === "webhook" ? (
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border bg-card/70 px-3 py-2 text-xs">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1.5">
-            {automation.webhook_url ? (
-              <div className="flex min-w-0 items-center gap-1.5">
-                <span className="shrink-0 font-medium text-muted-foreground">
-                  {t("Webhook URL")}
-                </span>
-                <code className="max-w-xs truncate rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] sm:max-w-md">
-                  {automationWebhookUrl(automation.webhook_url)}
-                </code>
-                <CopyButton
-                  value={automationWebhookUrl(automation.webhook_url)}
-                  t={t}
-                />
-              </div>
-            ) : null}
-            <div className="flex items-center gap-1.5">
-              <span className="shrink-0 font-medium text-muted-foreground">
-                {t("密钥提示")}
-              </span>
-              <code className="rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[11px]">
-                {automation.webhook_secret_hint ?? "—"}
-              </code>
-            </div>
-          </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={isBusy}
-            onClick={onRotateSecret}
+      {automation ? (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground tabular-nums sm:pl-[calc(var(--theme-control-small-height)+0.625rem)]">
+          <span
+            className="max-w-full truncate"
+            title={automation.target_app_name}
           >
-            <KeyRoundIcon />
-            <span>{t("轮换密钥")}</span>
-          </Button>
+            {automation.target_app_name} v{automation.target_version_number}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>{formatScheduleSummary(automation, locale, t)}</span>
+          {automation.status === "active" &&
+          automation.next_run_at &&
+          automation.trigger_type !== "webhook" &&
+          automation.trigger_type !== "once" ? (
+            <span>
+              <span aria-hidden="true">· </span>
+              {t("下次执行时间")}{" "}
+              {formatDateTime(automation.next_run_at, locale, {
+                year: "numeric",
+                month: "2-digit",
+                day: "2-digit",
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+            </span>
+          ) : null}
         </div>
       ) : null}
     </header>

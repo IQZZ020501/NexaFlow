@@ -1,5 +1,9 @@
 "use client"
 import { useAgentQuestions } from "./agent-questions"
+import {
+  applyToolDecision,
+  mergeToolCallApprovals,
+} from "@/lib/agent-tool-approval"
 
 import { mergeAgentRunSnapshot, mergeAgentRunStreamEvent } from "./agent-run-events"
 export { mergeInitialAgentRun, mergeAgentRunSnapshot, mergeAgentRunStreamEvent } from "./agent-run-events"
@@ -555,7 +559,10 @@ export function AgentsPage({
       ) {
         return
       }
-      setToolCallsByRun((current) => ({ ...current, [runId]: calls }))
+      setToolCallsByRun((current) => ({
+        ...current,
+        [runId]: mergeToolCallApprovals(current[runId], calls),
+      }))
     },
     [hasToken, selectedWorkspaceId]
   )
@@ -1879,6 +1886,10 @@ export function AgentsPage({
         return
       }
       setRuns((current) => mergeAgentRunSnapshot(current, run))
+      setToolCallsByRun((current) => ({
+        ...current,
+        [runId]: applyToolDecision(current[runId] ?? [], callId, decision),
+      }))
       await loadRunToolCalls(selectedAgent.id, runId, conversationId)
       if (
         !isCurrentAgentConversation(

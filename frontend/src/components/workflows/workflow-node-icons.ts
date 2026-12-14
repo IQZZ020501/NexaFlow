@@ -4,7 +4,6 @@ import {
   BracesIcon,
   BrainCircuitIcon,
   ClipboardListIcon,
-  DatabaseIcon,
   FileTextIcon,
   FlagIcon,
   GitBranchIcon,
@@ -16,6 +15,7 @@ import {
   WrenchIcon,
 } from "lucide-react"
 
+import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 import type { WorkflowNodeType } from "@/lib/api/workflows"
 
 export const NODE_ICONS: Record<
@@ -26,7 +26,7 @@ export const NODE_ICONS: Record<
   end: FlagIcon,
   llm: BrainCircuitIcon,
   classifier: RouteIcon,
-  knowledge: DatabaseIcon,
+  knowledge: KnowledgeIcon,
   "reranker-node": ListFilterIcon,
   "form-node": ClipboardListIcon,
   "document-extract-node": FileTextIcon,

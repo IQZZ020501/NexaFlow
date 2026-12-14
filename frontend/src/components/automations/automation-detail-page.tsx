@@ -7,11 +7,12 @@ import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { TopLoadingBar } from "@/components/app/top-progress"
 import {
   isAutomationExecutionActive,
-  isExecutionNeedsAction,
+  manualExecutionDisabledReason,
   WebhookSecretDialog,
   type WebhookSecretDisclosure,
 } from "@/components/automations/automation-badges"
 import { AutomationConfigPanel } from "@/components/automations/automation-config-panel"
+import { useAutomationDelete } from "@/components/automations/automation-delete"
 import {
   AutomationDetailHeader,
   type AutomationDetailTab,
@@ -39,7 +40,8 @@ import {
   type Automation,
   type AutomationArtifactLink,
   type AutomationExecutionDetail,
-  type AutomationExecutionSummary,
+  type AutomationExecutionFilter,
+  type AutomationExecutionPage,
 } from "@/lib/api/automations"
 import { getErrorMessage } from "@/lib/errors"
 import { createUuid } from "@/lib/uuid"
@@ -84,33 +86,53 @@ function AutomationDetailContent({
   )
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState<SystemPageSize>(50)
-  const [total, setTotal] = React.useState(0)
+  const [filter, setFilter] = React.useState<AutomationExecutionFilter>("all")
+  const [history, setHistory] = React.useState<
+    (AutomationExecutionPage & { filter: AutomationExecutionFilter }) | null
+  >(null)
+  const historyRequest = React.useRef(0)
+  const [historyVersion, refreshHistory] = React.useReducer(
+    (version: number) => version + 1,
+    0
+  )
+  const detailRequest = React.useRef(0)
   const executeKey = React.useRef<string | null>(null)
   const [automation, setAutomation] = React.useState<Automation | null>(null)
-  const [executions, setExecutions] = React.useState<
-    AutomationExecutionSummary[]
-  >([])
+  const offset = (page - 1) * pageSize
+  const executions =
+    history?.filter === filter &&
+    history.offset === offset &&
+    history.limit === pageSize
+      ? history.items
+      : []
   const [pickedExecution, setPickedExecution] = React.useState<{
     forUrl: string | null
-    id: string
+    id: string | null
   } | null>(null)
   const [executionDetail, setExecutionDetail] =
     React.useState<AutomationExecutionDetail | null>(null)
 
+  const requestedId =
+    pickedExecution?.forUrl === urlExecutionId
+      ? pickedExecution.id
+      : urlExecutionId
   const selectedExecutionId =
-    (pickedExecution?.forUrl === urlExecutionId ? pickedExecution.id : null) ??
-    urlExecutionId ??
-    executions[0]?.id ??
-    null
+    requestedId &&
+    (filter === "all" || executions.some((item) => item.id === requestedId))
+      ? requestedId
+      : (executions[0]?.id ?? null)
   const visibleExecutionDetail =
     selectedExecutionId && executionDetail?.id === selectedExecutionId
       ? executionDetail
       : null
 
   const [isLoading, setIsLoading] = React.useState(true)
-  const [isLoadingDetail, setIsLoadingDetail] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [isActionBusy, setIsActionBusy] = React.useState(false)
+  const { confirmDelete, deleteDialog } = useAutomationDelete(
+    (id) => setIsActionBusy(Boolean(id)),
+    refreshHistory
+  )
   const [resolvingCallId, setResolvingCallId] = React.useState<string | null>(
     null
   )
@@ -128,29 +150,44 @@ function AutomationDetailContent({
       setIsLoading(false)
       return
     }
+    const request = ++historyRequest.current
     setError(null)
     try {
       const [autoData, listData] = await Promise.all([
         getAutomation(token, selectedWorkspaceId, automationId),
         listAutomationExecutions(token, selectedWorkspaceId, automationId, {
+          filter,
           limit: pageSize,
-          offset: (page - 1) * pageSize,
+          offset,
         }),
       ])
+      if (request !== historyRequest.current) return
       setAutomation(autoData)
-      setExecutions(listData.items)
-      setTotal(listData.total)
+      setHistory({ ...listData, filter })
+      if (page > 1 && listData.total <= listData.offset) {
+        setPage(Math.max(1, Math.ceil(listData.total / pageSize)))
+      }
     } catch (nextError) {
-      setError(getErrorMessage(nextError, t))
+      if (request === historyRequest.current)
+        setError(getErrorMessage(nextError, t))
     } finally {
-      setIsLoading(false)
+      if (request === historyRequest.current) setIsLoading(false)
     }
-  }, [automationId, selectedWorkspaceId, t, token, page, pageSize])
+  }, [
+    automationId,
+    selectedWorkspaceId,
+    t,
+    token,
+    filter,
+    offset,
+    page,
+    pageSize,
+  ])
 
   const loadExecutionDetail = React.useCallback(
     async (executionId: string) => {
       if (!token || !selectedWorkspaceId || !automationId) return
-      setIsLoadingDetail(true)
+      const request = ++detailRequest.current
       try {
         const detail = await getAutomationExecution(
           token,
@@ -158,11 +195,10 @@ function AutomationDetailContent({
           automationId,
           executionId
         )
-        setExecutionDetail(detail)
+        if (request === detailRequest.current) setExecutionDetail(detail)
       } catch (nextError) {
-        setError(getErrorMessage(nextError, t))
-      } finally {
-        setIsLoadingDetail(false)
+        if (request === detailRequest.current)
+          setError(getErrorMessage(nextError, t))
       }
     },
     [automationId, selectedWorkspaceId, t, token]
@@ -173,7 +209,7 @@ function AutomationDetailContent({
       void loadHeaderAndExecutions()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [loadHeaderAndExecutions, messageCenter?.refreshVersion])
+  }, [loadHeaderAndExecutions, messageCenter?.refreshVersion, historyVersion])
 
   React.useEffect(() => {
     if (!selectedExecutionId) {
@@ -185,36 +221,69 @@ function AutomationDetailContent({
     return () => window.clearTimeout(timer)
   }, [loadExecutionDetail, messageCenter?.refreshVersion, selectedExecutionId])
 
-  const shouldPoll = Boolean(
+  const hasActiveExecution = Boolean(
+    automation?.has_active_execution ||
     (visibleExecutionDetail &&
       isAutomationExecutionActive(
         visibleExecutionDetail.dispatch_status,
         visibleExecutionDetail.run_status
       )) ||
-    executions.some((item) =>
+    history?.items.some((item) =>
       isAutomationExecutionActive(item.dispatch_status, item.run_status)
     )
   )
+  const disabledReason = manualExecutionDisabledReason(
+    automation,
+    t,
+    hasActiveExecution
+  )
+
+  function changeHistory(
+    nextFilter: AutomationExecutionFilter,
+    nextPage: number,
+    size = pageSize
+  ) {
+    if (nextFilter === filter && nextPage === page && size === pageSize) return
+    historyRequest.current++
+    detailRequest.current++
+    setIsLoading(true)
+    setFilter(nextFilter)
+    setPage(nextPage)
+    setPageSize(size)
+    setPickedExecution({ forUrl: urlExecutionId, id: null })
+    if (urlExecutionId) router.replace(`/app/automations/${automationId}`)
+  }
 
   React.useEffect(() => {
-    if (!shouldPoll) return
-    const timer = setInterval(() => {
-      void loadHeaderAndExecutions()
-      if (selectedExecutionId) {
-        void loadExecutionDetail(selectedExecutionId)
-      }
-    }, 4000)
-    return () => clearInterval(timer)
+    if (!hasActiveExecution) return
+    let stopped = false
+    async function poll() {
+      await Promise.all([
+        loadHeaderAndExecutions(),
+        selectedExecutionId && loadExecutionDetail(selectedExecutionId),
+      ])
+      if (!stopped) timer = window.setTimeout(poll, 4000)
+    }
+    let timer = window.setTimeout(poll, 4000)
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+    }
   }, [
     loadExecutionDetail,
     loadHeaderAndExecutions,
     selectedExecutionId,
-    shouldPoll,
+    hasActiveExecution,
   ])
 
   function selectExecution(executionId: string) {
     setPickedExecution({ forUrl: urlExecutionId, id: executionId })
     router.replace(`/app/automations/${automationId}?execution=${executionId}`)
+  }
+
+  async function handleDelete() {
+    if (!automation || isActionBusy || hasActiveExecution) return
+    if (await confirmDelete(automation)) router.replace("/app/automations")
   }
 
   async function handlePauseResume() {
@@ -238,7 +307,14 @@ function AutomationDetailContent({
   }
 
   async function handleExecuteNow() {
-    if (!token || !selectedWorkspaceId || !automation || isActionBusy) return
+    if (
+      !token ||
+      !selectedWorkspaceId ||
+      !automation ||
+      isActionBusy ||
+      disabledReason
+    )
+      return
     setIsActionBusy(true)
     try {
       const created = await executeAutomationNow(
@@ -248,6 +324,8 @@ function AutomationDetailContent({
         (executeKey.current ??= createUuid())
       )
       executeKey.current = null
+      setFilter("all")
+      setPage(1)
       setExecutionDetail(created)
       setPickedExecution({ forUrl: urlExecutionId, id: created.id })
       setActiveTab("executions")
@@ -255,7 +333,7 @@ function AutomationDetailContent({
         `/app/automations/${automation.id}?execution=${created.id}`
       )
       notify("success", t("已触发立即执行"))
-      void loadHeaderAndExecutions()
+      refreshHistory()
     } catch (nextError) {
       notify("error", getErrorMessage(nextError, t))
     } finally {
@@ -284,12 +362,19 @@ function AutomationDetailContent({
         secret: rotated.webhook_secret,
       })
       notify("success", t("Webhook密钥已轮换"))
-      void loadHeaderAndExecutions()
+      refreshHistory()
     } catch (nextError) {
       notify("error", getErrorMessage(nextError, t))
     } finally {
       setIsActionBusy(false)
     }
+  }
+
+  function applyExecutionUpdate(updated: AutomationExecutionDetail) {
+    setExecutionDetail((current) =>
+      current?.id === updated.id ? updated : current
+    )
+    refreshHistory()
   }
 
   async function handleCancelExecution() {
@@ -310,9 +395,8 @@ function AutomationDetailContent({
         automation.id,
         visibleExecutionDetail.id
       )
-      setExecutionDetail(updated)
+      applyExecutionUpdate(updated)
       notify("success", t("已取消本次运行"))
-      void loadHeaderAndExecutions()
     } catch (nextError) {
       notify("error", getErrorMessage(nextError, t))
     } finally {
@@ -343,9 +427,8 @@ function AutomationDetailContent({
         callId,
         decision === "approve"
       )
-      setExecutionDetail(updated)
+      applyExecutionUpdate(updated)
       notify("success", t(decision === "approve" ? "批准执行" : "拒绝执行"))
-      void loadHeaderAndExecutions()
     } catch (nextError) {
       notify("error", getErrorMessage(nextError, t))
     } finally {
@@ -375,9 +458,8 @@ function AutomationDetailContent({
           data,
         }
       )
-      setExecutionDetail(updated)
+      applyExecutionUpdate(updated)
       notify("success", t("提交表单继续"))
-      void loadHeaderAndExecutions()
     } catch (nextError) {
       notify("error", getErrorMessage(nextError, t))
     } finally {
@@ -409,13 +491,8 @@ function AutomationDetailContent({
     }
   }
 
-  const needsActionCount = React.useMemo(
-    () =>
-      executions.filter((item) =>
-        isExecutionNeedsAction(item.dispatch_status, item.run_status)
-      ).length,
-    [executions]
-  )
+  const isLoadingDetail =
+    selectedExecutionId && !visibleExecutionDetail && !error
 
   return (
     <div className="flex min-h-full flex-col lg:h-[calc(100svh-3.5rem-var(--theme-page-padding)-1.5rem-1px)] lg:min-h-0">
@@ -425,8 +502,11 @@ function AutomationDetailContent({
         <AutomationDetailHeader
           automation={automation}
           activeTab={activeTab}
-          totalExecutions={total}
-          needsActionCount={needsActionCount}
+          totalExecutions={history?.counts?.all ?? history?.total ?? 0}
+          needsActionCount={history?.counts?.needs_action ?? 0}
+          disabledReason={disabledReason}
+          hasActiveExecution={hasActiveExecution}
+          locale={locale}
           isBusy={isActionBusy}
           onTabChange={setActiveTab}
           onRefresh={() => {
@@ -436,9 +516,9 @@ function AutomationDetailContent({
             }
           }}
           onEdit={() => setEditOpen(true)}
+          onDelete={() => void handleDelete()}
           onTogglePause={() => void handlePauseResume()}
           onExecuteNow={() => void handleExecuteNow()}
-          onRotateSecret={() => void handleRotateSecret()}
           t={t}
         />
 
@@ -455,17 +535,18 @@ function AutomationDetailContent({
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card shadow-xs lg:flex-row">
             <AutomationExecutionList
               executions={executions}
+              loading={isLoading}
+              filter={filter}
+              counts={history?.counts}
+              onFilterChange={(value) => changeHistory(value, 1)}
               selectedExecutionId={selectedExecutionId}
               page={page}
               pageSize={pageSize}
-              total={total}
+              total={history?.counts?.[filter] ?? history?.total ?? 0}
               locale={locale}
               onSelectExecution={selectExecution}
-              onPageChange={setPage}
-              onPageSizeChange={(size) => {
-                setPageSize(size)
-                setPage(1)
-              }}
+              onPageChange={(value) => changeHistory(filter, value)}
+              onPageSizeChange={(size) => changeHistory(filter, 1, size)}
               t={t}
             />
 
@@ -473,6 +554,7 @@ function AutomationDetailContent({
               key={visibleExecutionDetail?.id ?? "empty"}
               automationId={automationId}
               detail={visibleExecutionDetail}
+              loading={isLoading || Boolean(isLoadingDetail)}
               locale={locale}
               isActionBusy={isActionBusy}
               resolvingCallId={resolvingCallId}
@@ -518,7 +600,7 @@ function AutomationDetailContent({
                 secret: saved.webhook_secret,
               })
             }
-            void loadHeaderAndExecutions()
+            refreshHistory()
           }}
         />
       ) : null}
@@ -528,6 +610,7 @@ function AutomationDetailContent({
         t={t}
       />
       {confirmDialog}
+      {deleteDialog}
     </div>
   )
 }

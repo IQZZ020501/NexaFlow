@@ -26,7 +26,9 @@ from app.domain.agents.models import (
     AGENT_RUN_UNIFIED_AWAITING_INPUT_STATUS,
     AgentRunState,
 )
+from app.domain.audit.models import AuditLog
 from app.domain.automations import sign_webhook_payload
+from app.domain.automations.models import AutomationExecution
 from app.domain.notifications.models import UserNotification
 from app.domain.tools.models import ToolInvocation
 from app.domain.workflows.models import WorkflowRunDetail
@@ -434,6 +436,42 @@ def test_end_to_end_automations_lifecycle() -> None:
             orig_deadline_iso, call_id = asyncio.run(
                 _create_pause_tool_invocation(run_1_id, "awaiting_approval_v2")
             )
+            # A newer skipped receipt must not hide an older approval on another page.
+            automations_url = f"/api/v1/workspaces/{workspace_id}/automations"
+            automation_url = f"{automations_url}/{bob_auto_id}"
+            listed = client.get(automations_url, headers=auth_headers(bob_token)).json()
+            current = next(item for item in listed["items"] if item["id"] == bob_auto_id)
+            assert current["latest_execution"]["id"] == skipped_execs[0]
+            assert current["has_active_execution"] is True
+            assert (
+                client.delete(
+                    automation_url, headers=auth_headers(admin_token)
+                ).status_code
+                == 404
+            )
+            blocked = client.delete(automation_url, headers=auth_headers(bob_token))
+            assert blocked.status_code == 409
+            history_url = f"{automation_url}/executions"
+            history = client.get(
+                f"{history_url}?limit=1", headers=auth_headers(bob_token)
+            ).json()
+            assert history["items"][0]["id"] == skipped_execs[0]
+            assert history["counts"] == {"all": 2, "needs_action": 1, "failed": 0}
+            pending = client.get(
+                f"{history_url}?limit=1&filter=needs_action", headers=auth_headers(bob_token)
+            )
+            assert pending.headers["X-Total-Count"] == "1"
+            assert pending.json()["items"][0]["id"] == exec_1_id
+            empty = client.get(
+                f"{history_url}?filter=failed", headers=auth_headers(bob_token)
+            ).json()
+            assert empty["items"] == [] and empty["total"] == 0
+            assert client.get(
+                f"{history_url}?filter=invalid", headers=auth_headers(bob_token)
+            ).status_code == 422
+            assert client.get(
+                f"{history_url}?filter=needs_action", headers=auth_headers(admin_token)
+            ).status_code == 404
             assert (
                 asyncio.run(reconcile_automation_notifications(runtime_settings)) == 1
             )
@@ -487,6 +525,11 @@ def test_end_to_end_automations_lifecycle() -> None:
 
             # Complete run + artifact check (owner downloads, non-owner denied)
             asyncio.run(_complete_run(run_1_id, "Done!"))
+            completed = client.get(automation_url, headers=auth_headers(bob_token)).json()
+            assert completed["has_active_execution"] is False
+            assert client.get(history_url, headers=auth_headers(bob_token)).json()[
+                "counts"
+            ]["needs_action"] == 0
 
             async def _create_art() -> str:
                 from app.application.artifacts.service import create_generated_artifact
@@ -809,6 +852,12 @@ def test_end_to_end_automations_lifecycle() -> None:
         )
         assert takedown.status_code == 202
         assert takedown.json()["dispatch_status"] == "rejected"
+        failed = client.get(
+            f"/api/v1/workspaces/{workspace_id}/automations/{wh_id}/executions?filter=failed",
+            headers=auth_headers(admin_token),
+        ).json()
+        assert failed["total"] == failed["counts"]["failed"] == 1
+        assert failed["items"][0]["id"] == takedown.json()["id"]
 
         # Workflow automation: awaiting_input form + deadline non-reset + cancel + notification
         wf_resp = client.post(
@@ -918,6 +967,62 @@ def test_end_to_end_automations_lifecycle() -> None:
             assert (
                 asyncio.run(reconcile_automation_notifications(runtime_settings)) >= 1
             )
+
+        # Removing a webhook invalidates its URL and receipts while retaining its Runs.
+        headers = auth_headers(admin_token)
+        client.post(f"{auto_url}/pause", headers=headers).raise_for_status()
+        removed = client.delete(auto_url, headers=headers)
+        assert removed.status_code == 204 and not removed.content
+        assert client.delete(auto_url, headers=headers).status_code == 404
+        assert client.get(auto_url, headers=headers).status_code == 404
+        assert client.get(f"{auto_url}/executions", headers=headers).status_code == 404
+        assert (
+            client.get(automation_url, headers=auth_headers(bob_token)).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                wh_url,
+                content=payload_3,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-NexaFlow-Timestamp": ts,
+                    "X-NexaFlow-Event-Id": "evt-3",
+                    "X-NexaFlow-Signature": sign_webhook_payload(
+                        new_secret, ts, payload_3, "evt-3"
+                    ),
+                },
+            ).status_code
+            == 404
+        )
+        messages = client.get(
+            f"/api/v1/messages?workspace_id={workspace_id}", headers=headers
+        ).json()
+        retained = next(
+            message for message in messages if message["run_id"] == committed_run_id
+        )
+        assert retained["automation_id"] is None and retained["execution_id"] is None
+
+        async def _check_deleted_automation() -> None:
+            async with get_session_factory()() as db:
+                assert (
+                    await db.scalar(
+                        select(AutomationExecution.id).where(
+                            AutomationExecution.automation_id == wh_id
+                        )
+                    )
+                    is None
+                )
+                assert await agent_repository.get_agent_run_by_id(db, committed_run_id)
+                assert await db.scalar(
+                    select(AuditLog.id).where(
+                        AuditLog.action == "automation.delete",
+                        AuditLog.resource_id == wh_id,
+                        AuditLog.workspace_id == workspace_id,
+                    )
+                )
+
+        asyncio.run(_check_deleted_automation())
 
         # Delete Bob permanently -> removes Bob's personal notifications without FK errors
         assert (

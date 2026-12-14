@@ -9,11 +9,14 @@ import {
   cancelIntegrationAuthorization,
   completeIntegrationAuthorization,
   listIntegrations,
+  reauthorizeFeishu,
   type Integration,
   type IntegrationAuthorization,
   type IntegrationProvider,
 } from "@/lib/api/integrations"
 import { useEventCallback } from "@/lib/use-event-callback"
+
+import { showIntegrationLoading } from "./integration-loading"
 
 type Authorization = IntegrationAuthorization & {
   provider: IntegrationProvider
@@ -131,8 +134,13 @@ export function useIntegrationAuthorization({
       })
   }
 
-  async function start(provider: IntegrationProvider) {
+  async function start(
+    provider: IntegrationProvider,
+    action: "install" | "reauthorize" = "install"
+  ) {
     if (current.current) return
+    const reauthorizing =
+      !inChat && provider === "feishu" && action === "reauthorize"
     const attempt: Attempt = { popup: null }
     cancelling.current = null
     current.current = attempt
@@ -158,12 +166,23 @@ export function useIntegrationAuthorization({
       return entry
     }
 
+    function invalidAuthorization() {
+      return new Error(
+        t(
+          reauthorizing
+            ? "平台返回的授权信息无效，请重试。"
+            : "平台返回的授权信息无效，请重新安装。"
+        )
+      )
+    }
+
     function showStep(step: IntegrationAuthorization, advance = false) {
       if (
         !validAuthorization(provider, step) ||
+        (reauthorizing && step.phase !== "login") ||
         (advance && step.state !== attempt.state)
       )
-        throw new Error(t("平台返回的授权信息无效，请重新安装。"))
+        throw invalidAuthorization()
       if (!inChat && step.mode === "redirect") {
         window.location.assign(step.authorization_url)
         return
@@ -190,7 +209,13 @@ export function useIntegrationAuthorization({
       async function poll() {
         try {
           if (Date.now() >= deadline)
-            throw new Error(t("授权已超时，请重新安装。"))
+            throw new Error(
+              t(
+                reauthorizing
+                  ? "重新授权超时，请重试。"
+                  : "授权已超时，请重新安装。"
+              )
+            )
           // Only the redirect callback page receives Dida's authorization code.
           const result = await completeIntegrationAuthorization(
             token,
@@ -199,10 +224,14 @@ export function useIntegrationAuthorization({
             { state: step.state }
           )
           if (current.current !== attempt) return
-          if (result.provider !== provider)
-            throw new Error(t("平台返回的授权信息无效，请重新安装。"))
+          if (result.provider !== provider) throw invalidAuthorization()
           if (result.authorization) showStep(result.authorization, true)
-          else if (result.status === "connected") complete(result)
+          // A pending reauthorization leaves the previous connection active.
+          else if (
+            result.status === "connected" &&
+            !result.authorization_pending
+          )
+            complete(result)
           else schedule()
         } catch (error) {
           failed(error)
@@ -224,12 +253,14 @@ export function useIntegrationAuthorization({
       // account first, and always has a manual link when activation has expired.
       if (inChat || provider !== "dida") {
         attempt.popup = window.open("about:blank", "_blank")
-        if (attempt.popup?.document?.body)
-          attempt.popup.document.body.textContent = t("正在安装并验证 CLI…")
+        if (attempt.popup)
+          showIntegrationLoading(attempt.popup, provider, t, reauthorizing)
         // Feishu navigates this window twice, across different origins.
         if (attempt.popup && provider !== "feishu") attempt.popup.opener = null
       }
-      const step = await authorizeIntegration(token, workspaceId, provider)
+      const step = reauthorizing
+        ? await reauthorizeFeishu(token, workspaceId)
+        : await authorizeIntegration(token, workspaceId, provider)
       if (attempt.cancelled) {
         await cancelIntegrationAuthorization(
           token,

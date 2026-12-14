@@ -29,6 +29,7 @@ from app.application.agents import (
 from app.application.artifacts.service import list_authorized_run_artifacts
 from app.application.workflows.definitions.service import (
     cancel_workflow_run,
+    list_workflow_node_progress,
     prepare_workflow_run,
     resolve_workflow_tool_approval,
     submit_workflow_form,
@@ -80,7 +81,9 @@ from app.schemas.automations import (
     AutomationArtifactLinkResponse,
     AutomationCreateRequest,
     AutomationCreateResponse,
+    AutomationExecutionCounts,
     AutomationExecutionDetailResponse,
+    AutomationExecutionFilter,
     AutomationExecutionListResponse,
     AutomationExecutionSummaryResponse,
     AutomationInputConfig,
@@ -121,15 +124,12 @@ def _secret_hint(secret: str) -> str:
 def _execution_to_summary(
     execution: AutomationExecution,
     *,
-    run: Any | None = None,
+    run_status: str | None,
 ) -> AutomationExecutionSummaryResponse:
-    run_status = (
-        agent_run_display_status(run.status)
-        if run is not None
-        else (
-            "cancelled" if execution.last_reconciled_run_status == "cancelled" else None
-        )
-    )
+    if run_status is not None:
+        run_status = agent_run_display_status(run_status)
+    elif execution.last_reconciled_run_status == "cancelled":
+        run_status = "cancelled"
     return AutomationExecutionSummaryResponse(
         id=execution.id,
         automation_id=execution.automation_id,
@@ -154,8 +154,13 @@ def _automation_to_response(
     automation: Automation,
     *,
     target_app_name: str,
-    latest_execution: AutomationExecutionSummaryResponse | None = None,
+    latest: tuple[AutomationExecution, str | None, bool] | None = None,
 ) -> AutomationResponse:
+    latest_execution = None
+    has_active_execution = False
+    if latest is not None:
+        execution, run_status, has_active_execution = latest
+        latest_execution = _execution_to_summary(execution, run_status=run_status)
     return AutomationResponse(
         id=automation.id,
         workspace_id=automation.workspace_id,
@@ -186,6 +191,7 @@ def _automation_to_response(
         next_run_at=automation.next_run_at,
         last_triggered_at=automation.last_triggered_at,
         missed_run_count=automation.missed_run_count,
+        has_active_execution=has_active_execution,
         latest_execution=latest_execution,
         created_at=automation.created_at,
         updated_at=automation.updated_at,
@@ -360,24 +366,14 @@ def _normalize_configs(
     return trigger_config, input_config
 
 
-async def _latest_run_map(
-    db: AsyncSession,
-    executions: list[AutomationExecution],
-) -> dict[str, Any]:
-    run_ids = [item.run_id for item in executions if item.run_id is not None]
-    if not run_ids:
-        return {}
-    return await agent_repository.get_agent_runs_by_ids(
-        db, run_ids, workspace_id=executions[0].workspace_id
-    )
-
-
 async def create_automation(
     db: AsyncSession,
     workspace_id: str,
     payload: AutomationCreateRequest,
     actor: User,
     settings: Settings,
+    *,
+    commit: bool = True,
 ) -> AutomationCreateResponse:
     (
         agent,
@@ -466,7 +462,8 @@ async def create_automation(
         },
         workspace_id=workspace_id,
     )
-    await db.commit()
+    if commit:
+        await db.commit()
     base = _automation_to_response(automation, target_app_name=agent.name)
     return AutomationCreateResponse(
         **base.model_dump(),
@@ -493,29 +490,20 @@ async def list_automations(
     )
     latest_map = await automation_repository.list_latest_executions_by_automation_ids(
         db,
+        workspace_id,
         [item.id for item in items],
     )
-    runs_map = await _latest_run_map(db, list(latest_map.values()))
     app_names = await agent_repository.list_agent_names_by_ids(
         db, [item.target_app_id for item in items]
     )
 
     responses: list[AutomationResponse] = []
     for item in items:
-        latest = latest_map.get(item.id)
-        latest_summary = (
-            _execution_to_summary(
-                latest,
-                run=runs_map.get(latest.run_id) if latest.run_id else None,
-            )
-            if latest is not None
-            else None
-        )
         responses.append(
             _automation_to_response(
                 item,
                 target_app_name=app_names.get(item.target_app_id, item.target_app_id),
-                latest_execution=latest_summary,
+                latest=latest_map.get(item.id),
             )
         )
     return AutomationListResponse(
@@ -536,20 +524,13 @@ async def get_automation_detail(
     agent = await agent_repository.get_agent_by_id(db, automation.target_app_id)
     latest_map = await automation_repository.list_latest_executions_by_automation_ids(
         db,
+        workspace_id,
         [automation.id],
-    )
-    latest = latest_map.get(automation.id)
-    run = (
-        await agent_repository.get_agent_run_by_id(db, latest.run_id)
-        if latest and latest.run_id
-        else None
     )
     return _automation_to_response(
         automation,
         target_app_name=agent.name if agent is not None else automation.target_app_id,
-        latest_execution=_execution_to_summary(latest, run=run)
-        if latest is not None
-        else None,
+        latest=latest_map.get(automation.id),
     )
 
 
@@ -560,6 +541,8 @@ async def update_automation(
     payload: AutomationUpdateRequest,
     actor: User,
     settings: Settings,
+    *,
+    commit: bool = True,
 ) -> AutomationUpdateResponse:
     automation = await _load_owned_automation(
         db, workspace_id, automation_id, actor, lock=True
@@ -586,7 +569,7 @@ async def update_automation(
         or payload.workflow_version_id is not None
     ):
         (
-            agent,
+            _agent,
             pub_ver_id,
             wf_ver_id,
             version_number,
@@ -608,8 +591,6 @@ async def update_automation(
             automation.workflow_version_id = wf_ver_id
             automation.target_version_number = version_number
             revision_bumped = True
-    else:
-        agent = await agent_repository.get_agent_by_id(db, automation.target_app_id)
 
     next_trigger_type = payload.trigger_type or automation.trigger_type
     next_trigger_config = (
@@ -691,12 +672,46 @@ async def update_automation(
         {"config_revision": automation.config_revision},
         workspace_id=workspace_id,
     )
-    await db.commit()
-    response = _automation_to_response(
-        automation,
-        target_app_name=agent.name if agent is not None else automation.target_app_id,
-    )
+    if commit:
+        await db.commit()
+    response = await get_automation_detail(db, workspace_id, automation_id, actor)
     return AutomationUpdateResponse(**response.model_dump(), webhook_secret=raw_secret)
+
+
+async def _require_idle_automation(db: AsyncSession, automation_id: str) -> None:
+    if await automation_repository.has_active_execution_or_run(
+        db, automation_id, include_queued=True
+    ):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "An active execution is already running for this automation.",
+        )
+
+
+async def delete_automation(
+    db: AsyncSession,
+    workspace_id: str,
+    automation_id: str,
+    actor: User,
+    *,
+    commit: bool = True,
+) -> None:
+    automation = await _load_owned_automation(
+        db, workspace_id, automation_id, actor, lock=True
+    )
+    await _require_idle_automation(db, automation.id)
+    await automation_repository.delete_automation(db, automation)
+    record_audit_log(
+        db,
+        actor,
+        "automation.delete",
+        "automation",
+        automation.id,
+        automation.name,
+        workspace_id=workspace_id,
+    )
+    if commit:
+        await db.commit()
 
 
 async def pause_automation(
@@ -704,6 +719,8 @@ async def pause_automation(
     workspace_id: str,
     automation_id: str,
     actor: User,
+    *,
+    commit: bool = True,
 ) -> AutomationResponse:
     automation = await _load_owned_automation(
         db, workspace_id, automation_id, actor, lock=True
@@ -728,7 +745,8 @@ async def pause_automation(
             {},
             workspace_id=workspace_id,
         )
-        await db.commit()
+        if commit:
+            await db.commit()
     return await get_automation_detail(db, workspace_id, automation_id, actor)
 
 
@@ -738,6 +756,8 @@ async def resume_automation(
     automation_id: str,
     actor: User,
     settings: Settings,
+    *,
+    commit: bool = True,
 ) -> AutomationResponse:
     automation = await _load_owned_automation(
         db, workspace_id, automation_id, actor, lock=True
@@ -784,7 +804,11 @@ async def resume_automation(
             },
             workspace_id=workspace_id,
         )
-        await db.commit()
+        if commit:
+            await db.commit()
+    if not commit:
+        # Beat recovers queued webhook deliveries after the tool transaction commits.
+        return await get_automation_detail(db, workspace_id, automation_id, actor)
     await db.rollback()
     queued_id = await automation_repository.get_next_queued_execution_id(
         db, automation.id
@@ -1237,13 +1261,7 @@ async def execute_automation_manually(
             status.HTTP_409_CONFLICT,
             "Automation is paused; resume it before manual execution.",
         )
-    if await automation_repository.has_active_execution_or_run(
-        db, automation.id
-    ) or await automation_repository.get_next_queued_execution_id(db, automation.id):
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "An active execution is already running for this automation.",
-        )
+    await _require_idle_automation(db, automation.id)
     frozen_input = build_execution_input_snapshot(automation.input_config)
     now = utc_now()
     execution = AutomationExecution(
@@ -1504,27 +1522,26 @@ async def list_automation_executions(
     automation_id: str,
     actor: User,
     *,
+    execution_filter: AutomationExecutionFilter = "all",
     limit: int = 50,
     offset: int = 0,
 ) -> AutomationExecutionListResponse:
     await _load_owned_automation(db, workspace_id, automation_id, actor)
-    items, total = await automation_repository.list_executions_for_automation(
+    items, counts = await automation_repository.list_executions_for_automation(
         db,
         workspace_id,
         automation_id,
+        execution_filter=execution_filter,
         limit=limit,
         offset=offset,
     )
-    runs_map = await _latest_run_map(db, items)
     return AutomationExecutionListResponse(
         items=[
-            _execution_to_summary(
-                item,
-                run=runs_map.get(item.run_id) if item.run_id else None,
-            )
-            for item in items
+            _execution_to_summary(item, run_status=run_status)
+            for item, run_status in items
         ],
-        total=total,
+        total=counts[execution_filter],
+        counts=AutomationExecutionCounts(**counts),
         limit=limit,
         offset=offset,
     )
@@ -1561,6 +1578,7 @@ async def get_automation_execution_detail(
             raise HTTPException(404, "Automation run not found.")
     agent_run_resp = None
     workflow_run_resp = None
+    workflow_nodes = []
     tool_calls = []
     artifacts: list[AutomationArtifactLinkResponse] = []
     if run is not None:
@@ -1573,6 +1591,7 @@ async def get_automation_execution_detail(
             detail = await workflow_repository.get_run_detail(db, run.id)
             if detail is not None:
                 workflow_run_resp = await workflow_run_response(db, run, detail)
+                workflow_nodes = await list_workflow_node_progress(db, detail)
                 tool_calls = list(workflow_run_resp.tool_calls or [])
         else:
             agent_run_resp = run_to_response(run, trace_id=run.trace_id)
@@ -1607,13 +1626,14 @@ async def get_automation_execution_detail(
         except HTTPException:
             artifacts = []
 
-    summary = _execution_to_summary(execution, run=run)
+    summary = _execution_to_summary(execution, run_status=run.status if run else None)
     return AutomationExecutionDetailResponse(
         **summary.model_dump(),
         frozen_input=dict(execution.frozen_input or {}),
         frozen_config=dict(execution.frozen_config or {}),
         agent_run=agent_run_resp,
         workflow_run=workflow_run_resp,
+        workflow_nodes=workflow_nodes,
         tool_calls=tool_calls,
         artifacts=artifacts,
     )

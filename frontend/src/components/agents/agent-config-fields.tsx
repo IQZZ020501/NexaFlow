@@ -11,7 +11,6 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  DatabaseIcon,
   ImagePlusIcon,
   PlusIcon,
   SearchIcon,
@@ -22,6 +21,7 @@ import {
   WrenchIcon,
 } from "lucide-react"
 
+import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 import { ToolPicker } from "@/components/tools/tool-picker"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -588,7 +588,7 @@ export function AgentConfigFields({
                 onClick={() => setIsKnowledgeOpen((current) => !current)}
               >
                 <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
-                  <DatabaseIcon className="size-4" />
+                  <KnowledgeIcon className="size-4" />
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-medium">
@@ -711,7 +711,7 @@ export function AgentConfigFields({
         {form.id && form.appType === "agent" ? (
           <section className="rounded-xl border bg-background shadow-xs">
             <div className="flex items-center gap-3 px-4 py-3">
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-400">
                 <ImagePlusIcon className="size-4" />
               </span>
               <div className="min-w-0 flex-1">
@@ -811,7 +811,7 @@ export function AgentConfigFields({
           <DialogHeader className="border-b bg-muted/25 px-5 py-5 sm:px-6">
             <div className="flex items-start gap-3">
               <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
-                <DatabaseIcon className="size-5" />
+                <KnowledgeIcon className="size-5" />
               </span>
               <div className="min-w-0 pt-0.5">
                 <DialogTitle>{t("关联知识库")}</DialogTitle>
@@ -837,7 +837,7 @@ export function AgentConfigFields({
             {activeKnowledgeBases.length === 0 ? (
               <div className="flex min-h-40 flex-col items-center justify-center gap-3 rounded-xl border border-dashed bg-muted/20 p-6 text-center">
                 <span className="flex size-10 items-center justify-center rounded-xl bg-muted">
-                  <DatabaseIcon className="size-4 text-muted-foreground" />
+                  <KnowledgeIcon className="size-4 text-muted-foreground" />
                 </span>
                 <p className="text-sm text-muted-foreground">
                   {t("暂无可用知识库")}
@@ -871,7 +871,7 @@ export function AgentConfigFields({
                         onChange={() => toggleKnowledgeBase(knowledgeBase.id)}
                       />
                       <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
-                        <DatabaseIcon className="size-4" />
+                        <KnowledgeIcon className="size-4" />
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-medium">

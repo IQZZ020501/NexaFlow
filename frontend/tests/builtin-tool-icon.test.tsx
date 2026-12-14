@@ -1,7 +1,6 @@
 /* @jsxImportSource react */
 import { expect, test } from "bun:test"
 import {
-  BookOpenIcon,
   CalendarDaysIcon,
   Code2Icon,
   DatabaseIcon,
@@ -22,6 +21,7 @@ import {
   WrenchIcon,
 } from "lucide-react"
 
+import { KnowledgeIcon } from "../src/components/knowledge/knowledge-icon"
 import { BuiltinToolIcon } from "../src/components/tools/builtin-tool-icon"
 
 test("uses the matching file icon for each built-in file Skill", () => {
@@ -59,15 +59,15 @@ test("recognizes search operations across MCP namespaces and naming styles", () 
 
 test("uses a book for knowledge retrieval even with a custom search name", () => {
   expect(BuiltinToolIcon({ functionName: "search_knowledge" }).type).toBe(
-    BookOpenIcon
+    KnowledgeIcon
   )
   expect(BuiltinToolIcon({ functionName: "knowledge_retrieval" }).type).toBe(
-    BookOpenIcon
+    KnowledgeIcon
   )
   expect(
     BuiltinToolIcon({ functionName: "custom_search", toolKind: "knowledge" })
       .type
-  ).toBe(BookOpenIcon)
+  ).toBe(KnowledgeIcon)
 })
 
 test("distinguishes other existing execution, file, Skill and integration operations", () => {

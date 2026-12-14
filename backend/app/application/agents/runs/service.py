@@ -38,6 +38,7 @@ from app.domain.agents.access.publications import (
 from app.domain.agents.approval import (
     DEFAULT_AGENT_APPROVAL_MODE,
     AgentApprovalMode,
+    can_manage_automations,
     normalize_agent_approval_mode,
 )
 from app.domain.agents.models import (
@@ -88,6 +89,7 @@ from app.infra.db.session import get_session_factory
 from app.infra.execution.profile import execution_profile, sandbox_resource_profile
 from app.ports.tools import ToolRuntimeResult
 from app.schemas.agent_skills.contracts import AgentSkillDefinition
+from app.schemas.agents.automation import AUTOMATION_TOOL_INPUTS
 from app.schemas.agents.contracts import AgentRunResponse, AgentToolCallResponse
 
 AGENT_EVENT_PAGE_SIZE = 200
@@ -238,6 +240,15 @@ def execution_messages(
         "the search results', '检索结果如下', or '先说明检索结果'.\n"
         f"{web_deliverables_rule}"
     )
+    scheduling_rule = (
+        "Use NexaFlow create_automation for scheduled work (自动化、定时任务), "
+        "including recurring reports or meeting summaries. Put future actions in its prompt. "
+        "Never substitute a reminder, to-do or calendar event. Explain unavailable or "
+        "declined scheduling. Only write Dida tasks for explicit to-do, list or Dida "
+        "reminder requests. Clarify ambiguous intent.\n"
+        if run.application_snapshot.get("interactive_tools")
+        else ""
+    )
     messages: list[dict[str, Any]] = [
         {
             "role": "system",
@@ -250,6 +261,7 @@ def execution_messages(
                 f"Agent instructions:\n{run.instructions}\n\n"
                 f"{skill_context}"
                 f"{tool_rule}"
+                f"{scheduling_rule}"
             ),
         },
     ]
@@ -943,6 +955,17 @@ async def list_agent_run_tool_calls(
     ]
 
 
+def _approval_call_id(invocation: Any) -> str:
+    internal = invocation.policy_snapshot.get("internal_tool")
+    if invocation.origin == "workflow" or (
+        isinstance(internal, dict) and internal.get("policy_mode") == "automation"
+    ):
+        # A model can reuse a call ID across turns. Keep automation consent
+        # bound to the exact turn whose preview the user reviewed.
+        return invocation.invocation_id
+    return invocation.invocation_id.partition(":")[2]
+
+
 async def resolve_agent_run_tool_approval(
     db: AsyncSession,
     run: AgentRun,
@@ -964,16 +987,7 @@ async def resolve_agent_run_tool_approval(
             run.workspace_id,
             run.id,
         )
-        matching = [
-            item
-            for item in invocations
-            if (
-                item.invocation_id
-                if item.origin == "workflow"
-                else item.invocation_id.partition(":")[2]
-            )
-            == call_id
-        ]
+        matching = [item for item in invocations if _approval_call_id(item) == call_id]
         actionable = [
             item
             for item in matching
@@ -989,6 +1003,16 @@ async def resolve_agent_run_tool_approval(
             )
         invocation = candidates[0]
         internal = invocation.policy_snapshot.get("internal_tool")
+        automation = (
+            isinstance(internal, dict) and internal.get("policy_mode") == "automation"
+        )
+        if automation and (
+            not can_manage_automations(run)
+            or run.consumer_id != actor.id
+            or internal.get("tool_name") not in AUTOMATION_TOOL_INPUTS
+            or not internal.get("approval_required")
+        ):
+            raise HTTPException(409, "This automation decision is unavailable.")
         if isinstance(internal, dict) and internal.get("policy_mode") in {
             "question", "workspace_image"
         }:
@@ -1014,14 +1038,16 @@ async def resolve_agent_run_tool_approval(
         if not approve and invocation.status == "approved":
             raise HTTPException(status.HTTP_409_CONFLICT, "Agent tool call was approved.")
         now = utc_now()
-        snapshot = tool_snapshot_from_payload(
-            invocation.policy_snapshot.get("tool_snapshot")
-        )
-        approval_timeout_seconds = (
-            max(settings.agent_tool_timeout_seconds, 300)
-            if snapshot.execution_spec.get("builtin") == "image_generation"
-            else settings.agent_tool_timeout_seconds
-        )
+        approval_timeout_seconds = settings.agent_tool_timeout_seconds
+        if automation:
+            display_name = internal["tool_name"]
+        else:
+            snapshot = tool_snapshot_from_payload(
+                invocation.policy_snapshot.get("tool_snapshot")
+            )
+            display_name = snapshot.display_name
+            if snapshot.execution_spec.get("builtin") == "image_generation":
+                approval_timeout_seconds = max(approval_timeout_seconds, 300)
         approval_deadline = now + timedelta(seconds=approval_timeout_seconds)
         run_deadline = run.execution_deadline_at
         if run_deadline is not None:
@@ -1059,7 +1085,7 @@ async def resolve_agent_run_tool_approval(
                 "agent.tool_call.approve" if approve else "agent.tool_call.reject",
                 "tool_invocation",
                 invocation.id,
-                snapshot.display_name,
+                display_name,
                 {
                     "agent_id": run.agent_id,
                     "agent_run_id": run.id,
@@ -1544,6 +1570,7 @@ async def prepare_agent_run(
             workspace_id,
             actor.id if access_source == "console" else None,
             shell=execution_enabled,
+            published_chat=access_source == "public" and publication_version is not None,
             restricted_operations=restricted_operations,
         )
     run = AgentRun(

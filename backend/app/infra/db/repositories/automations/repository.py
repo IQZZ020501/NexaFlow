@@ -2,11 +2,17 @@
 
 from datetime import datetime
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.domain.agents.models import AGENT_RUN_ACTIVE_STATUSES, AgentRunState
+from app.domain.agents.models import (
+    AGENT_RUN_ACTIVE_STATUSES,
+    AGENT_RUN_AWAITING_APPROVAL_STATUSES,
+    AGENT_RUN_AWAITING_INPUT_STATUSES,
+    AGENT_RUN_FAILED_STATUS,
+    AgentRunState,
+)
 from app.domain.automations.models import (
     AUTOMATION_STATUS_ACTIVE,
     EXECUTION_DISPATCH_PENDING,
@@ -194,44 +200,105 @@ async def get_execution_by_dedup_key(
     return mapping.to_entity(AutomationExecution, row) if row is not None else None
 
 
+# Receipts rejected or skipped before dispatch have no RunState.
+_RUN_STATE_JOIN = and_(
+    AgentRunState.workspace_id == AutomationExecutionOrm.workspace_id,
+    AgentRunState.run_id == AutomationExecutionOrm.run_id,
+)
+
+
+def _active_run_or_dispatch(
+    execution: type[AutomationExecutionOrm],
+) -> ColumnElement[bool]:
+    # A paused receipt can still say pending_dispatch after the Run was cancelled.
+    return or_(
+        AgentRunState.status.in_(AGENT_RUN_ACTIVE_STATUSES),
+        and_(
+            execution.dispatch_status == EXECUTION_DISPATCH_PENDING,
+            AgentRunState.status.is_(None),
+        ),
+    )
+
+
+_UNFINISHED_EXECUTION = or_(
+    AutomationExecutionOrm.dispatch_status == EXECUTION_DISPATCH_QUEUED,
+    _active_run_or_dispatch(AutomationExecutionOrm),
+)
+
+
 async def list_executions_for_automation(
     db: AsyncSession,
     workspace_id: str,
     automation_id: str,
     *,
+    execution_filter: str = "all",
     limit: int = 50,
     offset: int = 0,
-) -> tuple[list[AutomationExecution], int]:
+) -> tuple[list[tuple[AutomationExecution, str | None]], dict[str, int]]:
     filters = (
         AutomationExecutionOrm.workspace_id == workspace_id,
         AutomationExecutionOrm.automation_id == automation_id,
     )
-    total = int(
-        await db.scalar(select(func.count(AutomationExecutionOrm.id)).where(*filters))
-        or 0
+    needs_action = AgentRunState.status.in_(
+        AGENT_RUN_AWAITING_APPROVAL_STATUSES + AGENT_RUN_AWAITING_INPUT_STATUSES
     )
-    rows = await db.scalars(
-        select(AutomationExecutionOrm)
+    failed = or_(
+        AutomationExecutionOrm.dispatch_status == EXECUTION_DISPATCH_REJECTED,
+        AgentRunState.status == AGENT_RUN_FAILED_STATUS,
+    )
+    stats = await db.execute(
+        select(
+            func.count(),
+            func.count().filter(needs_action),
+            func.count().filter(failed),
+        )
+        .select_from(AutomationExecutionOrm)
+        .outerjoin(AgentRunState, _RUN_STATE_JOIN)
         .where(*filters)
-        .order_by(
+    )
+    total, pending_count, failed_count = stats.one()
+    counts = {"all": total, "needs_action": pending_count, "failed": failed_count}
+    query = (
+        select(AutomationExecutionOrm, AgentRunState.status)
+        .outerjoin(AgentRunState, _RUN_STATE_JOIN)
+        .where(*filters)
+    )
+    if execution_filter == "needs_action":
+        query = query.where(needs_action)
+    elif execution_filter == "failed":
+        query = query.where(failed)
+
+    rows = await db.execute(
+        query.order_by(
             AutomationExecutionOrm.created_at.desc(),
             AutomationExecutionOrm.id.desc(),
         )
         .limit(limit)
         .offset(offset)
     )
-    return ([mapping.to_entity(AutomationExecution, row) for row in rows.all()], total)
+    items = [
+        (mapping.to_entity(AutomationExecution, row), run_status)
+        for row, run_status in rows
+    ]
+    return items, counts
 
 
 async def list_latest_executions_by_automation_ids(
     db: AsyncSession,
+    workspace_id: str,
     automation_ids: list[str],
-) -> dict[str, AutomationExecution]:
+) -> dict[str, tuple[AutomationExecution, str | None, bool]]:
     if not automation_ids:
         return {}
+    # A newer skipped receipt can follow a still-active Run.
     ranked = (
         select(
             AutomationExecutionOrm.id.label("execution_id"),
+            AgentRunState.status.label("run_status"),
+            func.count()
+            .filter(_UNFINISHED_EXECUTION)
+            .over(partition_by=AutomationExecutionOrm.automation_id)
+            .label("active_count"),
             func.row_number()
             .over(
                 partition_by=AutomationExecutionOrm.automation_id,
@@ -242,16 +309,26 @@ async def list_latest_executions_by_automation_ids(
             )
             .label("row_num"),
         )
-        .where(AutomationExecutionOrm.automation_id.in_(automation_ids))
+        .outerjoin(AgentRunState, _RUN_STATE_JOIN)
+        .where(
+            AutomationExecutionOrm.workspace_id == workspace_id,
+            AutomationExecutionOrm.automation_id.in_(automation_ids),
+        )
         .subquery()
     )
-    rows = await db.scalars(
-        select(AutomationExecutionOrm)
+    rows = await db.execute(
+        select(AutomationExecutionOrm, ranked.c.run_status, ranked.c.active_count)
         .join(ranked, ranked.c.execution_id == AutomationExecutionOrm.id)
         .where(ranked.c.row_num == 1)
     )
-    items = [mapping.to_entity(AutomationExecution, row) for row in rows.all()]
-    return {item.automation_id: item for item in items}
+    return {
+        row.automation_id: (
+            mapping.to_entity(AutomationExecution, row),
+            run_status,
+            active_count > 0,
+        )
+        for row, run_status, active_count in rows
+    }
 
 
 async def count_pending_webhook_executions(
@@ -275,19 +352,16 @@ async def has_active_execution_or_run(
     automation_id: str,
     *,
     exclude_execution_id: str | None = None,
+    include_queued: bool = False,
 ) -> bool:
     statement = (
         select(AutomationExecutionOrm.id)
-        .outerjoin(
-            AgentRunState,
-            AgentRunState.run_id == AutomationExecutionOrm.run_id,
-        )
+        .outerjoin(AgentRunState, _RUN_STATE_JOIN)
         .where(
             AutomationExecutionOrm.automation_id == automation_id,
-            or_(
-                AutomationExecutionOrm.dispatch_status == EXECUTION_DISPATCH_PENDING,
-                AgentRunState.status.in_(AGENT_RUN_ACTIVE_STATUSES),
-            ),
+            _UNFINISHED_EXECUTION
+            if include_queued
+            else _active_run_or_dispatch(AutomationExecutionOrm),
         )
         .limit(1)
     )
@@ -344,10 +418,7 @@ async def list_recoverable_execution_ids(
         )
         .where(
             other.automation_id == AutomationOrm.id,
-            or_(
-                other.dispatch_status == EXECUTION_DISPATCH_PENDING,
-                AgentRunState.status.in_(AGENT_RUN_ACTIVE_STATUSES),
-            ),
+            _active_run_or_dispatch(other),
         )
         .correlate(AutomationOrm)
         .exists()
@@ -406,6 +477,17 @@ async def list_unclosed_notification_executions(
         )
         for execution_row, automation_row in rows
     ]
+
+
+async def delete_automation(db: AsyncSession, automation: Automation) -> None:
+    """Cascade receipts and detach notification links, retaining the Runs."""
+    await db.execute(
+        delete(AutomationOrm).where(
+            AutomationOrm.id == automation.id,
+            AutomationOrm.workspace_id == automation.workspace_id,
+            AutomationOrm.owner_user_id == automation.owner_user_id,
+        )
+    )
 
 
 async def delete_automations_for_agent(

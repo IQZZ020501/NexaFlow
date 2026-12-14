@@ -142,6 +142,9 @@ export const en = {
   读取腾讯会议详情: "Read Tencent meeting details",
   正在加载集成: "Loading integrations",
   "正在安装并验证 CLI…": "Installing and verifying the CLI…",
+  "正在准备{name}": "Preparing {name}",
+  "准备完成后将自动跳转至登录授权页面，请保持此窗口打开。":
+    "You’ll be redirected to sign in and authorize when everything is ready. Keep this window open.",
   "安装、更新和运行集成需要 OpenSandbox，请联系管理员启用。":
     "Ask your administrator to enable OpenSandbox to install, update, and run integrations.",
   "集成 CLI 安装失败，请检查沙箱镜像和网络配置。":
@@ -158,6 +161,38 @@ export const en = {
     "Could not read or save the integration CLI cache. Check shared storage.",
   "集成 CLI 不可用，请检查沙箱配置并更新工具。":
     "Integration CLI is unavailable. Check the sandbox configuration and update tools.",
+  "查询飞书存储配额时，请将 params.quota_detail_id 设为当前用户 ID。":
+    "Feishu storage quota requires params.quota_detail_id (current user ID).",
+  "集成访问被拒绝，请检查应用权限和资源访问权限。":
+    "Integration permission denied. Check application permissions and resource access.",
+  "集成服务拒绝了请求参数，请核对操作的参数要求。":
+    "The integration rejected the request parameters. Check the operation schema.",
+  "集成调用过于频繁，请稍后重试。":
+    "Integration rate limit reached. Try again later.",
+  "集成服务返回的响应无效。": "The integration returned an invalid response.",
+  "集成结果超过 2 MiB，请缩小搜索范围或选择子文件夹。":
+    "Integration output exceeds 2 MiB. Narrow the search or select a subfolder.",
+  "集成平台拒绝了请求。": "The integration platform rejected the request.",
+  "集成 CLI 启动失败，请更新工具并检查沙箱。":
+    "The integration CLI could not start. Update tools and check the sandbox.",
+  "集成沙箱未返回结果。": "The integration sandbox did not return a result.",
+  "{message}（错误码 {code}）": "{message} (code {code})",
+  "飞书用户授权不足，请联系集成所有者在「工具 → 集成」中重新授权飞书。":
+    "Feishu user permission is missing. Ask the integration owner to reauthorize Feishu under Tools > Integrations.",
+  "飞书应用权限不足，请联系应用管理员。":
+    "The Feishu app lacks the required permission. Contact the app administrator.",
+  "请使用原先连接的飞书账号。已保留原连接。":
+    "Use the originally connected Feishu account. The existing connection was kept.",
+  "飞书未授予所需权限。已保留原连接。":
+    "Feishu did not grant the requested permissions. The existing connection was kept.",
+  重新授权: "Reauthorize",
+  重新授权飞书: "Reauthorize Feishu",
+  飞书已重新授权: "Feishu reauthorized",
+  "请用原先连接的飞书或 Lark 账号登录。请核对完整权限列表，特别是读取云空间文件清单和搜索文档的权限。取消后会保留原连接。":
+    "Sign in with the same Feishu or Lark account. Review all requested permissions, especially those for listing cloud files and searching documents. Cancelling keeps your current connection.",
+  "重新授权超时，请重试。": "Reauthorization timed out. Please try again.",
+  "平台返回的授权信息无效，请重试。":
+    "The provider returned invalid authorization details. Please try again.",
   "集成 CLI 执行失败。": "Integration CLI execution failed.",
   "集成 CLI 正忙，请稍后重试。":
     "Integration CLI is busy. Please try again later.",
@@ -498,7 +533,7 @@ export const en = {
     "Full access runs authorized tools automatically. Network commands skip approval only when an administrator has set every requested domain to Always allow. Each installation of command or skill dependencies still requires approval. Confirm that you understand the security impact of this mode.",
   启用完全访问: "Enable full access",
   外部读取或副作用操作前询问: "Ask for external reads or side effects",
-  "模型判断 MCP 调用是否需要确认": "Model decides when MCP calls need approval",
+  模型根据操作风险判断是否需要确认: "The model assesses risk and asks when needed",
   "自动运行已授权工具，仍受安全限制": "Auto-run authorized tools; limits apply",
   "执行权限：{mode}": "Execution permission: {mode}",
   编辑技能: "Edit Skill",
@@ -2788,8 +2823,19 @@ export const en = {
     "The selected model is unavailable or you do not have permission to use it",
   自动化: "Automations",
   创建自动化: "Create automation",
+  查询自动化: "List automations",
+  暂停自动化: "Pause automation",
+  恢复自动化: "Resume automation",
+  新名称: "New name",
+  自动化确认时间: "Schedule (Beijing time)",
+  "自动化已变更，请重新确认": "This automation changed. Refresh and review it again.",
+  "自动化执行时间已过，请重新设置": "The scheduled time has passed. Choose a new time.",
+  请在自动化详情页修改配置: "Edit this setting on the automation details page.",
   编辑自动化: "Edit automation",
   自动化详情: "Automation details",
+  "你没有此 Agent 的查看权限": "You don't have permission to view this Agent.",
+  "未写入第三方应用。定时执行请使用平台自动化，创建待办或日程需要明确指定。":
+    "No changes were made in the external app. Use NexaFlow automations for scheduled work. To create a to-do or calendar event, request it explicitly.",
   返回自动化列表: "Back to automations",
   "管理定时触发与 Webhook 事件驱动的后台运行任务。":
     "Manage scheduled and webhook-triggered background runs for published applications.",
@@ -2813,11 +2859,9 @@ export const en = {
   触发时刻: "Time (HH:MM)",
   执行星期: "Weekdays",
   最大排队数: "Max pending queue",
-  输入模式: "Input mode",
   文本输入: "Text",
   结构化JSON: "Structured JSON",
   任务提示词: "Task prompt",
-  JSON载荷: "JSON payload",
   "Webhook 提取路径（可选）": "Webhook extraction path (optional)",
   "Webhook 提示词模板（可选）": "Webhook prompt template (optional)",
   "外部 Webhook 数据仅会注入任务输入，不会修改目标应用、模型或权限配置。":
@@ -2870,8 +2914,7 @@ export const en = {
   下载产物: "Download",
   冻结输入: "Frozen inputs",
   自动化名称不能为空: "Automation name is required",
-  请选择目标应用和发布版本: "Select a target application and published version",
-  结构化JSON格式无效: "JSON payload must be a valid JSON object",
+  请选择已发布应用: "Select a published app",
   请至少选择一个星期: "Select at least one weekday",
   周一: "Mon",
   周二: "Tue",
@@ -2891,6 +2934,12 @@ export const en = {
   自动化已更新: "Automation updated",
   自动化已暂停: "Automation paused",
   自动化已恢复: "Automation resumed",
+  删除自动化: "Delete automation",
+  删除自动化说明:
+    "Delete “{name}”? This permanently removes its triggers, configuration, and execution history. The app and its run history will be kept.",
+  自动化删除前需结束任务:
+    "Cancel unfinished tasks or wait for them to finish before deleting this automation.",
+  自动化已删除: "Automation deleted",
   已触发立即执行: "Execution triggered",
   已取消本次运行: "Run cancelled",
   Webhook密钥已轮换: "Webhook secret rotated",
@@ -2913,6 +2962,8 @@ export const en = {
   执行记录: "Executions",
   配置与接入: "Configuration",
   结果与产物: "Output & Artifacts",
+  本次执行输入: "Run input",
+  "复制运行 ID": "Copy run ID",
   输入与快照: "Input & Snapshot",
   全部: "All",
   待处理: "Needs Action",

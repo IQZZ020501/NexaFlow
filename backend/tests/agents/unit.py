@@ -693,12 +693,95 @@ def test_tool_adapter_contract_is_provider_neutral() -> None:
     assert result.ok is True
     assert result.outcome == "confirmed"
 
+def test_interactive_scheduling_destinations() -> None:
+    from app.domain.agents.scheduling import blocks_reminder_substitution
+    from app.entities.runs import AgentRun
+
+    def blocked(goal, *, provider="dida", operation="create_task", args=None, **kwargs):
+        return blocks_reminder_substitution(
+            AgentRun(goal=goal, **kwargs),
+            {"provider": provider, "operation": operation},
+            args or {},
+        )
+
+    for goal in (
+        "每周五下午6点整理腾讯会议纪要",
+        "帮我创建定时任务",
+        "幫我建立自動化，每週五整理會議紀要",
+        "提醒我喝水",
+        "不要在滴答清单里建待办",
+        "每天汇总滴答清单中的待办",
+        "每周在滴答清单里查找并整理本周任务",
+        "Read the tasks in TickTick and summarize them weekly",
+        "Show me my Dida tasks",
+        "Schedule a weekly report",
+    ):
+        assert blocked(goal, access_source="public"), goal
+    for goal in (
+        "在滴答清单新建一个待办，提醒我整理会议纪要",
+        "创建一个待办，每周五整理会议纪要",
+        "请在滴答清单里加一个任务，明天取快递",
+        "在滴答清單新增每天喝水的提醒",
+        "帮我新建一个采购清单",
+        "Add a weekly to-do in TickTick to review the report",
+        "Create a checklist for the conference",
+    ):
+        assert not blocked(goal), goal
+
+    goal = "每周五汇总会议纪要"
+    assert not blocked(goal, operation="list_tasks")
+    assert not blocked(goal, operation="update_task", args={"priority": 1})
+    assert blocked(goal, operation="update_task", args={"repeat_flag": "FREQ=WEEKLY"})
+    assert not blocked(
+        "把滴答清单的读书提醒改到周五",
+        operation="update_task",
+        args={"reminders": ["09:00"]},
+    )
+    assert not blocked(goal, provider="tencent_meeting", operation="list_ended")
+    assert blocked(goal, provider="tencent_meeting", operation="create_meeting")
+    assert not blocked(
+        "每周五安排例会", provider="tencent_meeting", operation="create_meeting"
+    )
+    assert not blocked(
+        "Schedule a weekly meeting to review reports",
+        provider="tencent_meeting",
+        operation="create_meeting",
+    )
+    assert blocked(
+        goal,
+        provider="feishu",
+        operation="write_api",
+        args={"operation": "calendar.events.create"},
+    )
+    assert not blocked(
+        goal,
+        provider="feishu",
+        operation="write_api",
+        args={"operation": "docs.create"},
+    )
+    for source in ("automation", "api"):
+        assert not blocked(goal, access_source=source)
+    assert not blocked(goal, depth=1)
+
+    # An integration grant, model question, or previous turn is not a request.
+    harness = {"questions": [{"turn": 1, "question": "滴答待办？", "answer": goal}]}
+    assert blocked("安排一下", checkpoint={"harness": harness})
+    harness["questions"].append({"turn": 2, "answer": "新建待办"})
+    assert not blocked("安排一下", checkpoint={"harness": harness})
+    harness.update(segment_start=2, inputs=[{"content": goal}])
+    harness["questions"].append(
+        {"turn": 3, "answer": "创建待办", "integration": "dida"}
+    )
+    assert blocked("创建滴答待办", checkpoint={"harness": harness})
+
+
 def test_agent_approval_modes_only_change_interactive_consent() -> None:
     from pydantic import ValidationError
 
     from app.domain.agents.approval import (
         agent_mcp_requires_approval,
         agent_tool_requires_approval,
+        automation_change_requires_approval,
         can_use_allowed_network,
         model_decides_mcp_approval,
         normalize_agent_approval_mode,
@@ -782,6 +865,14 @@ def test_agent_approval_modes_only_change_interactive_consent() -> None:
 
     run = AgentRun(application_snapshot={"approval_mode": "full_access"})
     assert run_agent_approval_mode(run) == "full_access"
+    for version, mode in ((1, "full_access"), (2, "always_ask"), (2, "invalid")):
+        frozen = AgentRun(
+            application_snapshot={
+                "approval_mode": mode,
+                "interactive_tools": {"automations": version},
+            }
+        )
+        assert automation_change_requires_approval(frozen, model_requires_approval=False)
     for frozen_mode in ("always_ask", "full_access", "ask_risky"):
         api_run = AgentRun(
             access_source="api", application_snapshot={"approval_mode": frozen_mode}
@@ -5070,6 +5161,7 @@ def main() -> None:
     test_tool_contracts_deep_freeze_nested_json()
     test_freeze_json_rejects_non_json_values()
     test_tool_adapter_contract_is_provider_neutral()
+    test_interactive_scheduling_destinations()
     test_agent_approval_modes_only_change_interactive_consent()
     test_model_mcp_approval_envelope_preserves_arguments()
     test_agent_tool_definition_comes_from_unified_snapshot()

@@ -300,7 +300,8 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
 
   const catalogTools = tools.filter(
     (tool) =>
-      (tool.kind === "builtin" || tool.kind === "mcp") &&
+      (tool.kind === "mcp" ||
+        (tool.kind === "builtin" && tool.function_name !== "skill_creator")) &&
       isRegularTool(tool.function_name) &&
       (!initialKind || tool.kind === activeKind)
   )
@@ -322,7 +323,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
   const isSkillsTab = Boolean(initialKind) && activeKind === "builtin"
   const filteredSkills = sortToolResources<ToolSummary | AgentSkill>(
     [
-      ...tools.filter(
+      ...catalogTools.filter(
         (tool) =>
           isBuiltinSkillTool(tool.function_name) &&
           (!query ||

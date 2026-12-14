@@ -22,6 +22,7 @@ from app.api.deps import (
 from app.application.automations import (
     cancel_automation_execution,
     create_automation,
+    delete_automation,
     execute_automation_manually,
     get_automation_detail,
     get_automation_execution_detail,
@@ -40,6 +41,7 @@ from app.schemas.automations import (
     AutomationCreateResponse,
     AutomationExecuteRequest,
     AutomationExecutionDetailResponse,
+    AutomationExecutionFilter,
     AutomationExecutionListResponse,
     AutomationListResponse,
     AutomationResponse,
@@ -143,6 +145,16 @@ async def update_workspace_automation(
     )
 
 
+@router.delete("/{automation_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_workspace_automation(
+    automation_id: str,
+    context: WorkspaceContextPathDep,
+    db: DbSessionDep,
+) -> Response:
+    await delete_automation(db, context.workspace.id, automation_id, context.user)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.post("/{automation_id}/pause", response_model=AutomationResponse)
 async def pause_workspace_automation(
     automation_id: str,
@@ -224,6 +236,7 @@ async def list_workspace_automation_executions(
     context: WorkspaceContextPathDep,
     db: DbSessionDep,
     response: Response,
+    execution_filter: Annotated[AutomationExecutionFilter, Query(alias="filter")] = "all",
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> AutomationExecutionListResponse:
@@ -232,6 +245,7 @@ async def list_workspace_automation_executions(
         context.workspace.id,
         automation_id,
         context.user,
+        execution_filter=execution_filter,
         limit=limit,
         offset=offset,
     )
