@@ -16,6 +16,8 @@ import {
 import { ReactFlowProvider } from "@xyflow/react"
 import type { ReactElement } from "react"
 
+import { createWorkflowTemplate } from "@/lib/workflows/templates"
+import { variableText } from "@/components/workflows/workflow-variable-text"
 import { WorkflowNodeCard } from "@/components/workflows/workflow-node"
 import type { Agent } from "@/lib/api/agents"
 import type { KnowledgeBase } from "@/lib/api/knowledge"
@@ -244,6 +246,10 @@ function renderNode(
   return renderPage(ui)
 }
 
+function openMore() {
+  fireEvent.click(screen.getByRole("button", { name: "更多设置" }))
+}
+
 beforeEach(() => {
   mockUseSession()
 })
@@ -279,6 +285,166 @@ describe("WorkflowNodeCard", () => {
         expect(screen.getByText(label)).toBeTruthy()
       }
     }
+  })
+
+  test("shows the question, retrieval query and model prompt before any advanced settings", () => {
+    const flow = createWorkflowTemplate("knowledge", (key) => key, {
+      id: "kb",
+      embedding_model_id: null,
+    })!
+    for (const { id, data } of flow.nodes) {
+      const { unmount } = renderNode(
+        nodeData(data.type, {
+          ...data,
+          nodes: flow.nodes,
+          edges: flow.edges,
+          knowledgeBases: [knowledgeBase("kb", "Docs")],
+        }),
+        { id }
+      )
+      expect(screen.getAllByText(data.title)).toHaveLength(1)
+      expect(screen.queryByText("输出参数")).toBeNull()
+      if (data.type === "start") {
+        expect(screen.getByText("用户问题")).toBeTruthy()
+        expect(screen.getByText("上传文件")).toBeTruthy()
+        expect(screen.queryByText("当前时间")).toBeNull()
+      } else if (data.type === "knowledge") {
+        expect(screen.getByRole("button", { name: "Docs" })).toBeTruthy()
+        expect(screen.getByLabelText("检索问题")).toBeTruthy()
+        expect(screen.queryByLabelText("检索模式")).toBeNull()
+        openMore()
+        expect(screen.getByLabelText("检索模式")).toBeTruthy()
+      } else if (data.type === "llm") {
+        expect(screen.getByRole("button", { name: "节点模型" })).toBeTruthy()
+        expect(screen.getByLabelText("提示词")).toBeTruthy()
+        expect(screen.queryByLabelText("角色设定")).toBeNull()
+        expect(screen.queryByText("多轮对话数")).toBeNull()
+        openMore()
+        expect(screen.getByLabelText("角色设定")).toBeTruthy()
+        expect(screen.getByText("输出参数")).toBeTruthy()
+      } else {
+        expect(screen.getByText("AI 回答 → 模型回复")).toBeTruthy()
+        expect(screen.getByText("返回内容")).toBeTruthy()
+        expect(screen.queryByText("输出映射")).toBeNull()
+        expect(screen.queryByDisplayValue("result")).toBeNull()
+      }
+      unmount()
+    }
+  })
+
+  test("warns only about branch-specific replies and can resume collection without losing other fields", async () => {
+    const updates: WorkflowNodeData[] = []
+    const flow = createWorkflowTemplate("classify", (key) => key)!
+    const data = nodeData("end", {
+      nodes: flow.nodes,
+      edges: flow.edges,
+      config: { outputs: { result: "{{greeting.answer}}", extra: false } },
+      onUpdate: (next) => updates.push(next),
+    })
+    const { unmount } = renderNode(data, { id: "end" })
+    expect(screen.getByText(/分支可能跳过/)).toBeTruthy()
+    expect(screen.getByText("另有 1 个输出字段")).toBeTruthy()
+    const picker = screen.getByRole("button", { name: /问候 → 回复内容/ })
+    fireEvent.pointerDown(picker)
+    fireEvent.click(picker)
+    fireEvent.click(
+      await screen.findByRole("menuitem", {
+        name: "自动汇总已执行分支的回复",
+      })
+    )
+    expect(updates.at(-1)?.config.outputs).toEqual({ extra: false })
+    unmount()
+
+    const next = renderNode(
+      { ...data, config: { outputs: { extra: false } } },
+      { id: "end" }
+    )
+    const auto = screen.getByRole("button", {
+      name: "自动汇总已执行分支的回复",
+    })
+    fireEvent.pointerDown(auto)
+    fireEvent.click(auto)
+    fireEvent.click(await screen.findByRole("menuitem", { name: "用户问题" }))
+    expect(updates.at(-1)?.config.outputs).toEqual({
+      extra: false,
+      result: "{{start.question}}",
+    })
+    next.unmount()
+
+    renderNode(
+      { ...data, config: { outputs: { result: "{{start.question}}" } } },
+      { id: "end" }
+    )
+    expect(screen.queryByText(/分支可能跳过/)).toBeNull()
+  })
+
+  test("a reply shared after classifier branches merge needs no warning", () => {
+    const flow = createWorkflowTemplate("classify", (key) => key)!
+    const nodes = [...flow.nodes, graphNode("shared", "llm", "共同回复")]
+    const edges = [
+      ...flow.edges.map((edge) =>
+        edge.target === "end" ? { ...edge, target: "shared" } : edge
+      ),
+      { id: "merged", source: "shared", target: "end" },
+    ]
+    renderNode(
+      nodeData("end", {
+        config: { outputs: { result: "{{shared.text}}" } },
+        nodes,
+        edges,
+      }),
+      { id: "end" }
+    )
+    expect(screen.getByText("共同回复 → 模型回复")).toBeTruthy()
+    expect(screen.queryByText(/分支可能跳过/)).toBeNull()
+  })
+
+  test("adding an output after removing an earlier field keeps existing values", () => {
+    const updates: WorkflowNodeData[] = []
+    renderNode(
+      nodeData("end", {
+        config: { outputs: { result: "answer", output_3: "do not overwrite" } },
+        onUpdate: (data) => updates.push(data),
+      })
+    )
+    openMore()
+    fireEvent.click(screen.getByRole("button", { name: "添加" }))
+    const values = updates.at(-1)?.config.outputs as Record<string, unknown>
+    expect(Object.keys(values)).toHaveLength(3)
+    expect(values.output_3).toBe("do not overwrite")
+  })
+
+  test("classifier labels can be edited without changing the connected handle", () => {
+    const updates: WorkflowNodeData[] = []
+    const outlets: (string | null)[] = []
+    const original = {
+      label: "产品问题",
+      handle: "product",
+      description: "Support",
+    }
+    renderNode(
+      nodeData("classifier", {
+        config: { classes: [original, { label: "物流", handle: "delivery" }] },
+        onAddNext: (_, handle) => outlets.push(handle),
+        onUpdate: (data) => updates.push(data),
+      })
+    )
+    expect(screen.queryByLabelText("分类出口")).toBeNull()
+    fireEvent.click(
+      screen.getByRole("button", { name: "在「产品问题」后添加节点" })
+    )
+    expect(outlets).toEqual(["product"])
+    fireEvent.change(screen.getByDisplayValue("产品问题"), {
+      target: { value: "售后服务" },
+    })
+    expect(updates.at(-1)?.config.classes).toEqual([
+      { ...original, label: "售后服务" },
+      { label: "物流", handle: "delivery" },
+    ])
+    fireEvent.click(screen.getByRole("button", { name: "添加分类" }))
+    expect(updates.at(-1)?.config.classes).toHaveLength(3)
+    fireEvent.click(screen.getAllByRole("button", { name: "删除分支" })[1])
+    expect(updates.at(-1)?.config.classes).toEqual([original])
   })
 
   test("collapses and re-expands the configuration", () => {
@@ -393,7 +559,7 @@ describe("WorkflowNodeCard", () => {
         },
       })
     )
-    expect(screen.getByText("Current Time")).toBeTruthy()
+    expect(screen.getByDisplayValue("Current Time")).toBeTruthy()
   })
 
   test("tool node keeps unavailable bindings visible and offers version upgrades", () => {
@@ -448,7 +614,7 @@ describe("WorkflowNodeCard", () => {
     expect(card.className).toContain("ring-2")
   })
 
-  test("knowledge node selects its knowledge base", async () => {
+  test("knowledge node selects keyword search for a base without embeddings", async () => {
     const updates: WorkflowNodeData[] = []
     renderNode(
       nodeData("knowledge", {
@@ -458,6 +624,7 @@ describe("WorkflowNodeCard", () => {
             id: "kb-1",
             workspace_id: WS,
             name: "Docs",
+            embedding_model_id: null,
             description: "",
             status: "active",
             permission: "edit",
@@ -474,6 +641,7 @@ describe("WorkflowNodeCard", () => {
     fireEvent.click(await screen.findByText("Docs"))
     expect(updates.length).toBeGreaterThan(0)
     expect(updates.at(-1)?.config.knowledge_base_ids).toContain("kb-1")
+    expect(updates.at(-1)?.config.search_mode).toBe("keywords")
   })
 
   test("LLM model selector commits a model choice", async () => {
@@ -540,6 +708,7 @@ describe("WorkflowNodeCard", () => {
         config: { outputs: { result: "{{start.question}}" } },
       })
     )
+    openMore()
     fireEvent.click(screen.getByRole("button", { name: "添加" }))
     const outputs = updates.at(-1)?.config.outputs as Record<string, unknown>
     expect(Object.keys(outputs).length).toBe(2)
@@ -640,6 +809,7 @@ describe("WorkflowNodeCard", () => {
         config: { prompt: "x", dialogue_type: "NODE", dialogue_number: 2 },
       })
     )
+    openMore()
     expect(screen.getByText("仅取本节点历史")).toBeTruthy()
     const dialogueTrigger = screen.getByRole("button", { name: "多轮对话数" })
     fireEvent.pointerDown(dialogueTrigger)
@@ -666,6 +836,7 @@ describe("WorkflowNodeCard", () => {
         config: { prompt: "x" },
       })
     )
+    openMore()
     fireEvent.click(screen.getByRole("button", { name: "添加工具和技能" }))
     fireEvent.click(screen.getByRole("checkbox", { name: "Weather" }))
     expect(updates.at(-1)?.config.tools).toEqual([
@@ -685,6 +856,7 @@ describe("WorkflowNodeCard", () => {
         },
       })
     )
+    openMore()
     fireEvent.click(screen.getByRole("button", { name: "添加工具和技能" }))
     fireEvent.click(screen.getByRole("checkbox", { name: "Weather" }))
     expect(removals.at(-1)?.config.tools).toEqual([])
@@ -692,6 +864,7 @@ describe("WorkflowNodeCard", () => {
 
   test("LLM node lists no available tools", () => {
     renderNode(nodeData("llm", { config: { prompt: "x" } }))
+    openMore()
     expect(screen.getByText("添加 MCP 工具或技能")).toBeTruthy()
   })
 
@@ -716,6 +889,7 @@ describe("WorkflowNodeCard", () => {
         },
       })
     )
+    openMore()
     expect(screen.getByText(/gone-1/)).toBeTruthy()
     expect(screen.getByText("My MCP")).toBeTruthy()
     expect(screen.queryByText("My MCP / fetch")).toBeNull()
@@ -746,12 +920,14 @@ describe("WorkflowNodeCard", () => {
         },
       })
     )
+    openMore()
     fireEvent.click(screen.getByRole("checkbox", { name: "My MCP" }))
     expect(removals.at(-1)?.config.mcp_servers).toEqual([])
   })
 
   test("LLM node with MCP enabled but no servers shows empty state", () => {
     renderNode(nodeData("llm", { config: { prompt: "x", mcp_enable: true } }))
+    openMore()
     expect(screen.getByText("暂无可用 MCP 工具")).toBeTruthy()
   })
 
@@ -778,7 +954,7 @@ describe("WorkflowNodeCard", () => {
     )
     expect(screen.getByText("IF")).toBeTruthy()
     expect(screen.getByText("ELSE")).toBeTruthy()
-    expect(screen.getByText("分支 · 2")).toBeTruthy()
+    expect(screen.queryByText("分支 · 2")).toBeNull()
     // Change the field reference via the variable picker.
     fireEvent.pointerDown(
       screen.getByRole("button", { name: "start · question" })
@@ -794,6 +970,13 @@ describe("WorkflowNodeCard", () => {
       target: { value: "world" },
     })
     expect(ruleList(branchList(updates.at(-1))[0])[0].value).toBe("world")
+    const valuePicker = screen.getAllByRole("button", { name: "插入变量" })[0]
+    fireEvent.pointerDown(valuePicker)
+    fireEvent.click(valuePicker)
+    fireEvent.click(await screen.findByRole("menuitem", { name: "当前时间" }))
+    expect(ruleList(branchList(updates.at(-1))[0])[0].value).toBe(
+      "{{global.time}}"
+    )
     // Toggle the condition combinator.
     fireEvent.click(screen.getByRole("button", { name: "任一满足" }))
     expect(branchList(updates.at(-1))[0].condition).toBe("or")
@@ -863,7 +1046,9 @@ describe("WorkflowNodeCard", () => {
         },
       })
     )
+    fireEvent.click(screen.getByRole("button", { name: "收起节点" }))
     expect(screen.getByText("分支 · 2")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "展开节点" }))
     expect((screen.getByLabelText("比较值") as HTMLInputElement).value).toBe(
       "yes"
     )
@@ -894,6 +1079,7 @@ describe("WorkflowNodeCard", () => {
     expect(updates.at(-1)?.config.knowledge_base_ids).toEqual(["kb-2"])
     expect(updates.at(-1)?.config.knowledge_base_id).toBeNull()
     // Switch the search mode.
+    openMore()
     const modeTrigger = screen.getByLabelText("检索模式")
     fireEvent.pointerDown(modeTrigger)
     fireEvent.click(modeTrigger)
@@ -939,6 +1125,7 @@ describe("WorkflowNodeCard", () => {
         config: { reranker_reference_list: ["{{start.question}}"] },
       })
     )
+    openMore()
     expect(
       screen
         .getAllByText(/^(最大引用字符数|重排结果列表|重排结果)$/)
@@ -1000,10 +1187,10 @@ describe("WorkflowNodeCard", () => {
         },
       })
     )
-    expect(screen.getByText("分类出口 · 4")).toBeTruthy()
-    // Class handles render as output rows and source handle labels.
-    expect(screen.getAllByText("tech").length).toBeGreaterThan(0)
-    expect(screen.getAllByText("sales").length).toBeGreaterThan(0)
+    openMore()
+    // Only the actual classifier result is an output. Routes are handles.
+    expect(screen.getByText("分类结果")).toBeTruthy()
+    expect(screen.getAllByLabelText("分类名称")).toHaveLength(3)
     // Model dropdown resets to the workflow default (modal menu: the trigger
     // becomes aria-hidden once open, so reuse the captured element).
     const modelTrigger = screen.getByRole("button", { name: "节点模型" })
@@ -1134,8 +1321,8 @@ describe("WorkflowNodeCard", () => {
       })
     )
 
-    fireEvent.pointerDown(screen.getByRole("button", { name: "SF" }))
-    fireEvent.click(screen.getByRole("button", { name: "SF" }))
+    fireEvent.pointerDown(screen.getByRole("button", { name: "插入变量" }))
+    fireEvent.click(screen.getByRole("button", { name: "插入变量" }))
     fireEvent.click(await screen.findByRole("menuitem", { name: "用户问题" }))
     expect(updates.at(-1)?.config.arguments).toMatchObject({
       city: "{{start.question}}",
@@ -1161,6 +1348,46 @@ describe("WorkflowNodeCard", () => {
     expect(screen.getByText("JSON 格式无效")).toBeTruthy()
   })
 
+  test("JSON object and array pickers keep existing fields and prevent duplicate keys", async () => {
+    const updates: WorkflowNodeData[] = []
+    const { unmount } = renderNode(
+      nodeData("tool", {
+        onUpdate: (data) => updates.push(data),
+        config: {
+          tool: { tool_id: "tool-1", version_id: "version-1" },
+          arguments: { city: "SF" },
+        },
+      })
+    )
+    const name = screen.getByLabelText("字段名")
+    const picker = screen.getByRole("button", {
+      name: "插入变量",
+    }) as HTMLButtonElement
+    expect(picker.disabled).toBe(true)
+    fireEvent.change(name, { target: { value: "city" } })
+    expect(picker.disabled).toBe(true)
+    fireEvent.change(name, { target: { value: "query" } })
+    fireEvent.pointerDown(picker)
+    fireEvent.click(picker)
+    fireEvent.click(await screen.findByRole("menuitem", { name: "用户问题" }))
+    expect(updates.at(-1)?.config.arguments).toEqual({
+      city: "SF",
+      query: "{{start.question}}",
+    })
+    unmount()
+    renderNode(
+      nodeData("variable", {
+        config: { value: [1, "x"] },
+        onUpdate: (data) => updates.push(data),
+      })
+    )
+    const append = screen.getByRole("button", { name: "插入变量" })
+    fireEvent.pointerDown(append)
+    fireEvent.click(append)
+    fireEvent.click(await screen.findByRole("menuitem", { name: "当前时间" }))
+    expect(updates.at(-1)?.config.value).toEqual([1, "x", "{{global.time}}"])
+  })
+
   test("template node shows localized preview and edits content", async () => {
     const updates: WorkflowNodeData[] = []
     renderNode(
@@ -1172,13 +1399,32 @@ describe("WorkflowNodeCard", () => {
         },
       })
     )
+    fireEvent.click(screen.getByRole("button", { name: "收起节点" }))
     expect(screen.getByText(/模板内容 · Hello/)).toBeTruthy()
-    // The localized preview button (named by its label) replaces the textarea.
-    expect(screen.getAllByText(/Hello/).length).toBeGreaterThan(0)
-    expect(screen.getByText(/【全局变量 · 当前时间】/)).toBeTruthy()
-    expect(screen.getByText(/【开始节点 · 用户问题】/)).toBeTruthy()
-    fireEvent.click(screen.getByRole("button", { name: "模板内容" }))
-    const editor = screen.getByRole("textbox", { name: "模板内容" })
+    fireEvent.click(screen.getByRole("button", { name: "展开节点" }))
+    const editor = screen.getByRole("textbox", {
+      name: "模板内容",
+    }) as HTMLTextAreaElement
+    expect(editor.value).toBe(
+      "Hello 【全局变量 → 当前时间】 and 【开始节点 → 用户问题】"
+    )
+    editor.setSelectionRange(0, editor.value.length)
+    let copied = ""
+    fireEvent.copy(editor, {
+      clipboardData: {
+        setData: (_type: string, text: string) => {
+          copied = text
+        },
+      },
+    })
+    expect(copied).toBe("Hello {{global.time}} and {{start.question}}")
+    fireEvent.change(editor, { target: { value: editor.value + "!" } })
+    expect(updates.at(-1)?.config.template).toBe(
+      "Hello {{global.time}} and {{start.question}}!"
+    )
+    fireEvent.click(screen.getByRole("button", { name: "编辑表达式" }))
+    expect(editor.value).toBe("Hello {{global.time}} and {{start.question}}")
+    fireEvent.click(screen.getByRole("button", { name: "可视化编辑" }))
     fireEvent.focus(editor)
     fireEvent.select(editor)
     fireEvent.change(editor, { target: { value: "New template" } })
@@ -1233,6 +1479,177 @@ describe("WorkflowNodeCard", () => {
     expect(updates.at(-1)?.config.value).toBe("xyz")
   })
 
+  test("adding a successor supplies the actual output handle and anchor", () => {
+    const calls: Parameters<NonNullable<WorkflowNodeData["onAddNext"]>>[] = []
+    const onAddNext = (...args: (typeof calls)[number]) => calls.push(args)
+    const { unmount } = renderNode(nodeData("start", { onAddNext }))
+    const button = screen.getByRole("button", { name: "添加下一步" })
+    expect(button.classList.contains("opacity-0")).toBe(true)
+    expect(button.classList.contains("pointer-events-none")).toBe(true)
+    expect(button.classList.contains("group-hover/outlet:opacity-100")).toBe(
+      true
+    )
+    expect(button.classList.contains("focus-visible:opacity-100")).toBe(true)
+    expect(
+      button.parentElement?.querySelector(".react-flow__handle.source")
+    ).toBeTruthy()
+    fireEvent.click(button)
+    expect(calls[0][0]).toBe("node-1")
+    expect(calls[0][1]).toBeNull()
+    expect(calls[0][2]).toBe(button)
+    unmount()
+    const { unmount: unmountBranch } = renderNode(
+      nodeData("condition", { onAddNext })
+    )
+    const first = screen.getByRole("button", { name: "在「IF」后添加节点" })
+    const last = screen.getByRole("button", { name: "在「ELSE」后添加节点" })
+    expect(first.parentElement?.classList.contains("group/outlet")).toBe(true)
+    expect(first.parentElement).not.toBe(last.parentElement)
+    fireEvent.click(first)
+    expect(calls[1][1]).toBe("true")
+    fireEvent.click(screen.getByRole("button", { name: "收起节点" }))
+    fireEvent.click(
+      screen.getByRole("button", { name: "在「ELSE」后添加节点" })
+    )
+    expect(calls[2][1]).toBe("false")
+    unmountBranch()
+    renderNode(nodeData("end", { onAddNext }))
+    renderNode(nodeData("llm", { onAddNext, readOnly: true }))
+    expect(screen.queryByRole("button", { name: "添加下一步" })).toBeNull()
+  })
+
+  test("node errors can reopen a collapsed card and focus a missing knowledge base", async () => {
+    let focused = 0
+    renderNode(
+      nodeData("knowledge", {
+        knowledgeBases: [knowledgeBase("kb-1", "Docs")],
+        errorMessage: "请选择知识库",
+        onFocusError: () => focused++,
+        focusRequest: { id: "node-1" },
+      })
+    )
+    await waitFor(() => {
+      expect(
+        document.activeElement ===
+          screen.getByRole("button", { name: "选择知识库" })
+      ).toBe(true)
+    })
+    fireEvent.click(screen.getByRole("button", { name: "收起节点" }))
+    fireEvent.click(screen.getByRole("button", { name: "请选择知识库" }))
+    expect(screen.getByRole("button", { name: "选择知识库" })).toBeTruthy()
+    expect(focused).toBe(1)
+  })
+
+  test("a broken reference reopens the affected advanced setting", async () => {
+    const shared = {
+      nodes: [graphNode("start", "start", "开始")],
+      edges: [{ id: "input", source: "start", target: "node-1" }],
+      focusRequest: { id: "node-1" },
+      errorMessage: "请选择上游节点的变量",
+    }
+    const { unmount } = renderNode(
+      nodeData("llm", {
+        ...shared,
+        config: {
+          prompt: "{{start.question}}",
+          system_prompt: "{{deleted.text}}",
+        },
+      })
+    )
+    await waitFor(() => {
+      expect(document.activeElement?.id).toBe("node-1-llm-system")
+    })
+    unmount()
+    renderNode(
+      nodeData("end", {
+        ...shared,
+        config: {
+          outputs: {
+            result: "{{start.question}}",
+            extra: "{{deleted.answer}}",
+          },
+        },
+      })
+    )
+    await waitFor(() => {
+      expect(document.activeElement?.textContent).toBe("选择引用变量")
+    })
+    expect(
+      screen
+        .getByRole("button", { name: "更多设置" })
+        .getAttribute("aria-expanded")
+    ).toBe("true")
+  })
+
+  test("end output selects an upstream model answer, never a disconnected node", async () => {
+    const updates: WorkflowNodeData[] = []
+    renderNode(
+      nodeData("end", {
+        onUpdate: (data) => updates.push(data),
+        nodes: [
+          graphNode("qa", "llm", "AI 回答"),
+          graphNode("other", "knowledge", "无关"),
+        ],
+        edges: [{ id: "e", source: "qa", target: "node-1" }],
+        config: { outputs: { result: "", extra: false } },
+      })
+    )
+    const picker = screen.getByRole("button", { name: "选择引用变量" })
+    fireEvent.pointerDown(picker)
+    fireEvent.click(picker)
+    fireEvent.click(await screen.findByRole("menuitem", { name: "模型回复" }))
+    expect(screen.queryByText("无关")).toBeNull()
+    expect(updates.at(-1)?.config.outputs).toEqual({
+      result: "{{qa.text}}",
+      extra: false,
+    })
+  })
+
+  test("visual variable edits preserve IDs even when two labels match", () => {
+    const view = variableText("X {{abc.text}} + {{def.text}}", () => "same")
+    expect(view.text).toBe("X 【same】 + 【same】")
+    expect(view.edit(view.text.replace(" + ", " / ")).value).toBe(
+      "X {{abc.text}} / {{def.text}}"
+    )
+    expect(view.edit(view.text.slice(0, -1)).value).toBe("X {{abc.text}} + ")
+    expect(view.replace(3, 5, "{{g.text}}").value).toBe(
+      "X {{g.text}} + {{def.text}}"
+    )
+    expect(view.replace(3, 3, "!").value).toBe("X {{abc.text}}! + {{def.text}}")
+    const repeated = variableText("{{a.text}}{{b.text}}", () => "label")
+    expect(repeated.edit("【label】", 0).value).toBe("{{b.text}}")
+    expect(repeated.edit("【label】", 7).value).toBe("{{a.text}}")
+    const literal = "literal 【custom】"
+    expect(view.edit(literal, literal.length).value).toBe(literal)
+    expect(view.copy(3, 4)).toBe("{{abc.text}}")
+    expect(view.copy(0, view.text.length)).toBe("X {{abc.text}} + {{def.text}}")
+    expect(view.edit("X new" + view.text.slice(4), 5).value).toBe(
+      "X new + {{def.text}}"
+    )
+  })
+
+  test("assignment offers the same variable picker as the end node", async () => {
+    const updates: WorkflowNodeData[] = []
+    renderNode(
+      nodeData("variable", {
+        onUpdate: (data) => updates.push(data),
+        nodes: [
+          graphNode("start", "start", "Start"),
+          graphNode("classify", "classifier", "问题分类"),
+        ],
+        edges: [{ id: "edge", source: "classify", target: "node-1" }],
+        config: { value: "{{start.question}}" },
+      })
+    )
+    const input = screen.getByLabelText("变量值") as HTMLTextAreaElement
+    expect(input.value).toContain("开始节点 → 用户问题")
+    const trigger = screen.getByRole("button", { name: "插入变量" })
+    fireEvent.pointerDown(trigger)
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole("menuitem", { name: "分类结果" }))
+    expect(updates.at(-1)?.config.value).toBe("{{classify.class}}")
+  })
+
   test("end node renames an output key and edits its expression", () => {
     const updates: WorkflowNodeData[] = []
     renderNode(
@@ -1241,6 +1658,7 @@ describe("WorkflowNodeCard", () => {
         config: { outputs: { result: "{{start.question}}", output_2: "" } },
       })
     )
+    openMore()
     fireEvent.change(screen.getAllByLabelText("字段名")[0], {
       target: { value: "renamed" },
     })
@@ -1248,7 +1666,8 @@ describe("WorkflowNodeCard", () => {
       renamed: "{{start.question}}",
       output_2: "",
     })
-    fireEvent.change(screen.getAllByLabelText("表达式")[1], {
+    fireEvent.click(screen.getAllByRole("button", { name: "自定义" })[1])
+    fireEvent.change(screen.getByLabelText("表达式"), {
       target: { value: "{{start.files}}" },
     })
     expect(updates.at(-1)?.config.outputs).toMatchObject({
@@ -1271,6 +1690,7 @@ describe("WorkflowNodeCard", () => {
       ["start", "question"],
       "用户问题",
     ])
+    openMore()
     fireEvent.click(screen.getByRole("switch", { name: "返回内容" }))
     expect(updates.at(-1)?.config.is_result).toBe(false)
   })
@@ -1345,6 +1765,7 @@ describe("WorkflowNodeCard", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "删除" })[0])
     expect(fieldList(updates.at(-1)).length).toBe(1)
     // Form content editor and result checkbox.
+    openMore()
     fireEvent.change(screen.getByLabelText("表单输出内容"), {
       target: { value: "{{ form }}!" },
     })
@@ -1378,7 +1799,8 @@ describe("WorkflowNodeCard", () => {
         config: { agent_version_id: "v9" },
       })
     )
-    expect(screen.getAllByText("Research agent").length).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole("button", { name: "收起节点" }))
+    expect(screen.getByText("Research agent")).toBeTruthy()
   })
 
   test("output field copy buttons copy references and notify", async () => {
@@ -1398,7 +1820,8 @@ describe("WorkflowNodeCard", () => {
       configurable: true,
     })
     renderNode(nodeData("start", {}))
-    fireEvent.click(screen.getAllByRole("button", { name: "复制变量" })[0])
+    openMore()
+    fireEvent.click(screen.getAllByRole("button", { name: "复制变量" })[2])
     await waitFor(() => expect(notifyCalls).toEqual([["success", "已复制"]]))
     expect(written[0]).toBe("{{global.time}}")
     Object.defineProperty(navigator, "clipboard", {
@@ -1425,6 +1848,7 @@ describe("WorkflowNodeCard", () => {
       configurable: true,
     })
     renderNode(nodeData("template", { config: { template: "x" } }))
+    openMore()
     fireEvent.click(screen.getByRole("button", { name: "复制变量" }))
     await waitFor(() => expect(notifyCalls).toEqual([["error", "复制失败"]]))
     Object.defineProperty(navigator, "clipboard", {
@@ -1462,6 +1886,7 @@ describe("WorkflowNodeCard", () => {
     )
     expect(screen.queryByText("Search tracks")).toBeNull()
     expect(screen.queryByText("Get lyrics")).toBeNull()
+    openMore()
     fireEvent.click(screen.getByRole("button", { name: "添加工具和技能" }))
     fireEvent.click(screen.getByRole("checkbox", { name: "Music" }))
     expect(updates.at(-1)?.config.tools).toEqual([
@@ -1481,6 +1906,7 @@ describe("WorkflowNodeCard", () => {
         },
       })
     )
+    openMore()
     fireEvent.click(screen.getByRole("button", { name: "添加工具和技能" }))
     expect(
       (screen.getByRole("checkbox", { name: "Music" }) as HTMLInputElement)
@@ -1518,6 +1944,7 @@ describe("WorkflowNodeCard", () => {
         },
       })
     )
+    openMore()
     fireEvent.click(screen.getByRole("button", { name: "添加工具和技能" }))
     expect(
       (screen.getByRole("checkbox", { name: "Music" }) as HTMLInputElement)

@@ -29,6 +29,7 @@ import {
   toolGroupName,
   workflowToolDisabledReason,
 } from "@/lib/tool-groups"
+import { cn } from "@/lib/utils"
 import {
   WORKFLOW_BASIC_NODE_TYPES,
   WORKFLOW_NODE_PRESETS,
@@ -52,6 +53,38 @@ type WorkflowNodePaletteProps = {
   isToolsLoading?: boolean
   toolsError?: string | null
   onRetryTools?: () => void
+  anchor?: HTMLElement
+  inserting?: boolean
+  sourceId?: string
+  targetId?: string
+  onClose?: () => void
+}
+
+/** Rank common next steps without changing which nodes the user can add. */
+function suggestedNodes(
+  source: WorkflowNodeType,
+  target?: WorkflowNodeType
+): WorkflowNodeType[] {
+  switch (source) {
+    case "start":
+      if (target === "llm") return ["knowledge", "form-node"]
+      if (target === "knowledge") return ["llm", "form-node"]
+      return ["llm", "knowledge"]
+    case "knowledge":
+      return target === "llm"
+        ? ["reranker-node", "condition"]
+        : ["llm", "reply-node"]
+    case "classifier":
+    case "condition":
+      return ["reply-node", "llm"]
+    case "llm":
+      return ["end", "reply-node", "llm"]
+    case "agent":
+    case "reply-node":
+      return ["end", "llm", "condition"]
+    default:
+      return ["llm", "reply-node"]
+  }
 }
 
 /**
@@ -89,6 +122,11 @@ export function WorkflowNodePalette({
   isToolsLoading = false,
   toolsError = null,
   onRetryTools,
+  anchor,
+  inserting,
+  sourceId,
+  targetId,
+  onClose,
 }: WorkflowNodePaletteProps) {
   const [open, setOpen] = React.useState(false)
   const [tab, setTab] = React.useState("basic")
@@ -126,6 +164,11 @@ export function WorkflowNodePalette({
   const startNodeId =
     graph.nodes.find((node) => node.data.type === "start")?.id ?? "start"
 
+  function close() {
+    setOpen(false)
+    onClose?.()
+  }
+
   function add(
     type: WorkflowNodeType,
     title?: string,
@@ -133,36 +176,151 @@ export function WorkflowNodePalette({
   ) {
     if (disabled) return
     onAdd(type, title, config)
-    setOpen(false)
+    close()
   }
 
   if (readOnly) return null
 
+  const source = graph.nodes.find((node) => node.id === sourceId)?.data.type
+  const target = graph.nodes.find((node) => node.id === targetId)?.data.type
+  const end = graph.nodes.find((node) => node.data.type === "end")
+  // A free branch can join an existing end even if a sibling already leads there.
+  const hideEnd =
+    inserting ||
+    Boolean(targetId) ||
+    (end &&
+      graph.edges.some(
+        (edge) =>
+          edge.source === sourceId &&
+          !edge.sourceHandle &&
+          edge.target === end.id
+      ))
+  const basic = WORKFLOW_BASIC_NODE_TYPES.map((type) => {
+    const existing =
+      type === "end"
+        ? Boolean(end)
+        : type === "start" &&
+          graph.nodes.some((node) => node.data.type === "start")
+    const connectEnd = anchor && existing && type === "end"
+    return {
+      id: type,
+      type,
+      label: connectEnd ? t("连接到结束节点") : workflowNodeLabel(type, t),
+      alias:
+        type === "llm"
+          ? t("AI 回答")
+          : type === "knowledge"
+            ? t("知识库检索")
+            : "",
+      disabled: existing && !connectEnd,
+      onClick: () => add(type),
+    }
+  }).filter(
+    ({ type }) => !anchor || (type !== "start" && !(type === "end" && hideEnd))
+  )
+  const presets = WORKFLOW_NODE_PRESETS.map((preset) => ({
+    id: preset.id,
+    type: preset.type,
+    label: t(preset.label),
+    alias: "",
+    disabled: false,
+    onClick: () =>
+      add(preset.type, t(preset.label), preset.config(t, startNodeId)),
+  }))
+  const nodeQuery = query.replaceAll(" ", "")
+  const choices = [...basic, ...presets].filter(
+    ({ label, alias }) =>
+      !nodeQuery ||
+      [label, alias].some((name) =>
+        name.toLowerCase().replaceAll(" ", "").includes(nodeQuery)
+      )
+  )
+  const suggested: typeof choices =
+    anchor && source && !query
+      ? suggestedNodes(source, target)
+          .flatMap((type) =>
+            basic.filter((item) => item.type === type && !item.disabled)
+          )
+          .slice(0, 2)
+      : []
+  const remaining = choices.filter((item) => !suggested.includes(item))
+
+  function nodeGroup(items: typeof choices, title?: string, highlight = false) {
+    return (
+      <fieldset className="min-w-0">
+        {title ? (
+          <legend className="mb-2 text-xs font-medium text-muted-foreground">
+            {title}
+          </legend>
+        ) : null}
+        <div className="grid grid-cols-2 gap-2">
+          {items.map(({ id, type, label, disabled, onClick }) => {
+            const Icon = NODE_ICONS[type]
+            return (
+              <button
+                key={id}
+                type="button"
+                disabled={disabled}
+                className={cn(
+                  "flex min-h-10 items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 max-sm:min-h-11",
+                  highlight
+                    ? "bg-primary/10 text-primary hover:bg-primary/15"
+                    : "bg-muted/40"
+                )}
+                onClick={onClick}
+              >
+                <Icon className="size-4 shrink-0" />
+                <span className="min-w-0 [overflow-wrap:anywhere]">
+                  {label}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      </fieldset>
+    )
+  }
+
   return (
     <PopoverPrimitive.Root
-      open={open}
+      open={Boolean(anchor) || open}
       onOpenChange={(nextOpen) => {
         setOpen(nextOpen)
+        if (!nextOpen) onClose?.()
         if (nextOpen) {
           setTab("basic")
           setSearch("")
         }
       }}
     >
-      <PopoverPrimitive.Trigger asChild>
-        <Button
-          type="button"
-          variant="outline"
-          aria-label={t("添加节点")}
-          disabled={disabled}
-        >
-          <PlusIcon />
-          <span className="hidden sm:inline">{t("添加节点")}</span>
-        </Button>
-      </PopoverPrimitive.Trigger>
+      {anchor ? (
+        <PopoverPrimitive.Anchor virtualRef={{ current: anchor }} />
+      ) : (
+        <PopoverPrimitive.Trigger asChild>
+          <Button
+            type="button"
+            variant="outline"
+            aria-label={t("添加节点")}
+            disabled={disabled}
+          >
+            <PlusIcon />
+            <span className="hidden sm:inline">{t("添加节点")}</span>
+          </Button>
+        </PopoverPrimitive.Trigger>
+      )}
       <PopoverPrimitive.Portal>
         <PopoverPrimitive.Content
-          align="end"
+          aria-label={t("节点库")}
+          align={anchor ? "center" : "end"}
+          onCloseAutoFocus={
+            anchor
+              ? (event) => {
+                  event.preventDefault()
+                  if (document.activeElement === document.body)
+                    anchor.focus({ preventScroll: true })
+                }
+              : undefined
+          }
           sideOffset={8}
           collisionPadding={12}
           className="z-50 flex h-[32rem] max-h-[calc(100svh-2rem)] w-[min(26rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-xl outline-none max-sm:h-[70svh] max-sm:max-h-[calc(100svh-9rem)] max-sm:w-[calc(100vw-1.5rem)]"
@@ -171,17 +329,16 @@ export function WorkflowNodePalette({
             <p className="min-w-0 flex-1 truncate text-sm font-semibold">
               {t("节点库")}
             </p>
-            <IconButton
-              label={t("关闭")}
-              className="sm:hidden"
-              onClick={() => setOpen(false)}
-            >
+            <IconButton label={t("关闭")} className="sm:hidden" onClick={close}>
               <XIcon className="size-4" />
             </IconButton>
           </div>
           <TabsPrimitive.Root
             value={tab}
-            onValueChange={setTab}
+            onValueChange={(next) => {
+              setTab(next)
+              setSearch("")
+            }}
             className="flex min-h-0 flex-1 flex-col"
           >
             <TabsPrimitive.List className="grid grid-cols-3 border-b bg-muted/30 p-1">
@@ -205,67 +362,38 @@ export function WorkflowNodePalette({
               </TabsPrimitive.Trigger>
             </TabsPrimitive.List>
 
-            {tab !== "basic" ? (
-              <div className="border-b p-3">
-                <div className="relative">
-                  <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    role="searchbox"
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                    className="h-8 bg-background pl-8 text-xs"
-                    placeholder={t("按名称搜索")}
-                  />
-                </div>
-              </div>
-            ) : null}
+            <div className="relative mx-3 mt-3">
+              <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                role="searchbox"
+                aria-label={t("按名称搜索")}
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                className="h-8 bg-background pl-8 text-xs"
+                placeholder={t("按名称搜索")}
+              />
+            </div>
 
             <TabsPrimitive.Content
               value="basic"
-              className="min-h-0 flex-1 overflow-y-auto p-3 outline-none"
+              className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3 outline-none"
             >
-              <div className="grid grid-cols-2 gap-2">
-                {WORKFLOW_BASIC_NODE_TYPES.map((type) => {
-                  const Icon = NODE_ICONS[type]
-                  const disabled =
-                    ["start", "end"].includes(type) &&
-                    graph.nodes.some((node) => node.data.type === type)
-                  return (
-                    <button
-                      key={type}
-                      type="button"
-                      disabled={disabled}
-                      className="flex min-h-10 items-center gap-2 rounded-md border bg-background px-2.5 py-2 text-left text-xs font-medium shadow-xs transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40 max-sm:!min-h-11"
-                      onClick={() => add(type)}
-                    >
-                      <Icon className="size-4 shrink-0 text-muted-foreground" />
-                      <span className="truncate">
-                        {workflowNodeLabel(type, t)}
-                      </span>
-                    </button>
-                  )
-                })}
-                {WORKFLOW_NODE_PRESETS.map((preset) => {
-                  const Icon = NODE_ICONS[preset.type]
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      className="flex min-h-10 items-center gap-2 rounded-md border bg-background px-2.5 py-2 text-left text-xs font-medium shadow-xs transition-colors hover:bg-muted max-sm:!min-h-11"
-                      onClick={() =>
-                        add(
-                          preset.type,
-                          t(preset.label),
-                          preset.config(t, startNodeId)
-                        )
-                      }
-                    >
-                      <Icon className="size-4 shrink-0 text-muted-foreground" />
-                      <span className="truncate">{t(preset.label)}</span>
-                    </button>
-                  )
-                })}
-              </div>
+              {suggested.length
+                ? nodeGroup(suggested, t("推荐节点"), true)
+                : null}
+              {choices.length ? (
+                nodeGroup(
+                  remaining,
+                  suggested.length ? t("其他节点") : undefined
+                )
+              ) : (
+                <p
+                  role="status"
+                  className="py-8 text-center text-sm text-muted-foreground"
+                >
+                  {t("没有匹配的节点")}
+                </p>
+              )}
             </TabsPrimitive.Content>
 
             <TabsPrimitive.Content

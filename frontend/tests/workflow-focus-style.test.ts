@@ -23,24 +23,24 @@ function openingTag(source: string, id: string) {
 }
 
 test("workflow basic info fields use a single focus border", () => {
-  const directControls = [
-    openingTag(workflowCanvasSource, 'id="basic-info-name"'),
-    openingTag(workflowCanvasSource, 'id="basic-info-description"'),
-    openingTag(interactionFieldsSource, "${idPrefix}-input-title"),
-  ]
+  expect(workflowCanvasSource).not.toContain("basic-info-name")
+  expect(workflowCanvasSource).not.toContain("basic-info-description")
+  const titleControl = openingTag(
+    interactionFieldsSource,
+    "${idPrefix}-input-title"
+  )
   const textareaStyleStart = interactionFieldsSource.indexOf("const textareaClass")
   const textareaStyles = interactionFieldsSource.slice(
     textareaStyleStart,
     interactionFieldsSource.indexOf("\n    :", textareaStyleStart)
   )
 
-  for (const control of [...directControls.slice(1), textareaStyles]) {
+  for (const control of [titleControl, textareaStyles]) {
     expect(control).toContain("focus-visible:border-ring")
     expect(control).not.toMatch(/focus-visible:ring-[1-9]/)
   }
 
-  expect(directControls[0]).toContain("focus-visible:border-ring")
-  expect(directControls[0]).toContain("focus-visible:ring-0")
+  expect(titleControl).toContain("focus-visible:ring-0")
 })
 
 test("workflow binary settings use switches", () => {

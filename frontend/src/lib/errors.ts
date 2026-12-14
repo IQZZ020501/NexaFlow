@@ -403,7 +403,7 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Workspace daily run quota exceeded.":
     "工作空间今日运行额度已用完，请联系管理员",
   "Workflow draft changed; reload it before saving.":
-    "工作流草稿已更新，请刷新后再保存",
+    "工作流草稿已更新，请刷新后重试",
   "Workflow version must be republished before it can run.":
     "请先发布工作流的最新版本",
   "Workflow is not published.": "请先发布工作流的最新版本",

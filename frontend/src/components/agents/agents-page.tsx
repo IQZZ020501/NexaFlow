@@ -39,6 +39,7 @@ import { feedbackConfirmationLabel } from "@/components/app/run-action-bar"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
 import { AgentConfigFields } from "@/components/agents/agent-config-fields"
+import { WorkflowCreateDialog } from "@/components/agents/workflow-create-dialog"
 import {
   AgentDetailWorkspace,
   type AgentWorkspaceComposerApi,
@@ -124,6 +125,12 @@ import type { AgentSkillRef } from "@/lib/api/agent-skills"
 import { createStreamEventBatcher } from "@/lib/stream-batcher"
 import { listAgentSkills, type AgentSkill } from "@/lib/api/agent-skills"
 import { listKnowledgeBases, type KnowledgeBase } from "@/lib/api/knowledge"
+import { updateWorkflowDefinition } from "@/lib/api/workflows"
+import {
+  createWorkflowTemplate,
+  WORKFLOW_TEMPLATES,
+  type WorkflowTemplate,
+} from "@/lib/workflows/templates"
 import { listRegisteredModels, type RegisteredModel } from "@/lib/api/llm"
 import { listMcpServers, type McpServer } from "@/lib/api/mcp"
 import {
@@ -357,6 +364,8 @@ export function AgentsPage({
   } | null>(null)
   const sessionInputBusyRef = React.useRef(false)
   const [form, setForm] = React.useState<AgentFormState>(EMPTY_FORM)
+  const [workflowTemplate, setWorkflowTemplate] =
+    React.useState<WorkflowTemplate>("blank")
   const [isLoading, setIsLoading] = React.useState(true)
   const [isRunsLoading, setIsRunsLoading] = React.useState(false)
   const [isDialogOpen, setIsDialogOpen] = React.useState(false)
@@ -1094,13 +1103,23 @@ export function AgentsPage({
 
   function openCreateDialog() {
     setForm({ ...EMPTY_FORM, modelId: activeModels[0]?.id ?? "" })
+    setWorkflowTemplate("blank")
     setIsChooserOpen(true)
+  }
+
+  function templateName(template: WorkflowTemplate) {
+    const label = t(WORKFLOW_TEMPLATES.find(({ id }) => id === template)!.label)
+    const names = new Set(agents.map(({ name }) => name))
+    let candidate = label
+    for (let i = 2; names.has(candidate); i++) candidate = `${label} ${i}`
+    return candidate
   }
 
   function chooseAppType(appType: AppType) {
     setForm((current) => ({
       ...current,
       appType,
+      name: appType === "workflow" ? templateName("blank") : current.name,
       interactionConfig: normalizeInteractionConfigForAppType(
         current.interactionConfig,
         appType
@@ -1115,16 +1134,37 @@ export function AgentsPage({
     router.push(appViewPath(agent.id, agent.app_type, "overview"))
   }
 
+  const creatingWorkflow = !form.id && form.appType === "workflow"
+  const creatingKnowledgeWorkflow =
+    creatingWorkflow && workflowTemplate === "knowledge"
+  const templateBases = creatingKnowledgeWorkflow
+    ? knowledgeBases.filter(
+        (base) => base.status === "active" && base.permission !== "none"
+      )
+    : []
+  const templateBase = templateBases.find(
+    (base) => base.id === form.knowledgeBaseIds[0]
+  )
+  const saveDisabled =
+    isSaving ||
+    !form.name.trim() ||
+    !form.modelId ||
+    (creatingKnowledgeWorkflow && !templateBase)
+
   async function handleSaveAgent(event?: React.FormEvent<HTMLFormElement>) {
     event?.preventDefault()
-    if (!token || !selectedWorkspaceId || !form.name.trim() || !form.modelId)
-      return
+    if (!token || !selectedWorkspaceId || saveDisabled) return
     setIsSaving(true)
     try {
       const interactionConfig = normalizeInteractionConfigForAppType(
         form.interactionConfig,
         form.appType
       )
+      if (creatingWorkflow && workflowTemplate === "document") {
+        interactionConfig.file_upload = true
+        interactionConfig.file_upload_setting.file_upload_type = ["document"]
+        interactionConfig.prologue = t("请上传文档并输入总结要求。")
+      }
       const payload = {
         name: form.name.trim(),
         app_type: form.appType,
@@ -1163,20 +1203,47 @@ export function AgentsPage({
           t(updated.app_type === "workflow" ? "工作流已更新" : "Agent 已更新")
         )
       } else {
+        const graph = creatingWorkflow
+          ? createWorkflowTemplate(workflowTemplate, t, templateBase)
+          : null
         const created = await createAgent(token, selectedWorkspaceId, {
           ...payload,
           tools: form.appType === "workflow" ? [] : form.tools,
           skills: form.appType === "workflow" ? [] : (form.skills ?? []),
         })
+        try {
+          if (graph) {
+            // Only replace the initial revision, never a concurrent edit.
+            await updateWorkflowDefinition(
+              token,
+              selectedWorkspaceId,
+              created.id,
+              1,
+              graph
+            )
+          }
+          notify(
+            "success",
+            t(created.app_type === "workflow" ? "工作流已创建" : "Agent 已创建")
+          )
+        } catch (error) {
+          notify(
+            "error",
+            `${t("工作流已创建，但未能确认模板已保存。请在画布中检查。")} ${getErrorMessage(error, t)}`
+          )
+        }
         setAgents((current) => [created, ...current])
         setForm(formFromAgent(created))
-        router.push(`/app/apps/${created.id}`)
-        notify(
-          "success",
-          t(created.app_type === "workflow" ? "工作流已创建" : "Agent 已创建")
+        router.push(
+          appViewPath(
+            created.id,
+            created.app_type,
+            creatingWorkflow ? "settings" : "overview"
+          )
         )
       }
       setIsDialogOpen(false)
+      return true
     } catch (error) {
       reportError(error)
     } finally {
@@ -2509,58 +2576,86 @@ export function AgentsPage({
 
   function renderAgentDialog() {
     return (
-      <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-        <DialogContent className="max-h-[calc(100svh-2rem)] max-w-xl overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              {form.id ? t("编辑应用") : t("新建应用")}
-              <Badge variant="secondary">
-                {form.appType === "workflow" ? t("工作流") : t("Agent")}
-              </Badge>
-            </DialogTitle>
-            <DialogDescription>
-              {t(
-                !form.id
-                  ? "填写应用名称、描述和模型。"
-                  : form.appType === "workflow"
+      <Dialog
+        open={isDialogOpen}
+        onOpenChange={(open) => {
+          if (!isSaving) setIsDialogOpen(open)
+        }}
+      >
+        {creatingWorkflow ? (
+          <WorkflowCreateDialog
+            form={form}
+            setForm={setForm}
+            models={models}
+            template={workflowTemplate}
+            onTemplateChange={(id) => {
+              if (
+                !form.name.trim() ||
+                form.name === templateName(workflowTemplate)
+              ) {
+                setForm({ ...form, name: templateName(id) })
+              }
+              setWorkflowTemplate(id)
+            }}
+            bases={templateBases}
+            base={templateBase}
+            saveDisabled={saveDisabled}
+            readOnly={isSaving}
+            onSubmit={handleSaveAgent}
+            onCancel={() => setIsDialogOpen(false)}
+            t={t}
+          />
+        ) : (
+          <DialogContent className="max-h-[calc(100svh-2rem)] max-w-xl overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                {form.id ? t("编辑应用") : t("新建应用")}
+                <Badge variant="secondary">
+                  {form.appType === "workflow" ? t("工作流") : t("Agent")}
+                </Badge>
+              </DialogTitle>
+              <DialogDescription>
+                {t(
+                  form.appType === "workflow"
                     ? "设置工作流默认模型和可使用的资源，创建后进入画布编排。"
-                    : "只需选择 Agent 可以使用的模型、知识和工具。"
-              )}
-            </DialogDescription>
-          </DialogHeader>
-          <form onSubmit={handleSaveAgent}>
-            <AgentConfigFields
-              form={form}
-              setForm={setForm}
-              models={models}
-              knowledgeBases={knowledgeBases}
-              skills={agentSkills}
-              tools={tools}
-              token={token ?? ""}
-              workspaceId={selectedWorkspaceId ?? ""}
-              readOnly={false}
-              t={t}
-            />
-            <DialogFooter className="pt-5">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setIsDialogOpen(false)}
-              >
-                {t("取消")}
-              </Button>
-              <Button
-                type="submit"
-                disabled={isSaving || !form.name.trim() || !form.modelId}
-              >
-                {isSaving ? (
-                  <LoaderCircleIcon className="animate-spin" />
-                ) : null}
-                {form.id ? t("保存") : t("新建应用")}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
+                    : !form.id
+                      ? "填写应用名称、描述和模型。"
+                      : "只需选择 Agent 可以使用的模型、知识和工具。"
+                )}
+              </DialogDescription>
+            </DialogHeader>
+            <form onSubmit={handleSaveAgent}>
+              <AgentConfigFields
+                form={form}
+                setForm={setForm}
+                models={models}
+                knowledgeBases={knowledgeBases}
+                skills={agentSkills}
+                tools={tools}
+                token={token ?? ""}
+                workspaceId={selectedWorkspaceId ?? ""}
+                readOnly={isSaving}
+                t={t}
+              />
+              <DialogFooter className="pt-5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isSaving}
+                  onClick={() => setIsDialogOpen(false)}
+                >
+                  {t("取消")}
+                </Button>
+                <Button type="submit" disabled={saveDisabled}>
+                  {isSaving ? (
+                    <LoaderCircleIcon className="animate-spin" />
+                  ) : null}
+                  {form.id ? t("保存") : t("新建应用")}
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        )}
       </Dialog>
     )
   }

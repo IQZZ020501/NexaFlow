@@ -1757,7 +1757,15 @@ def test_workflow_api_definition_publish_run_and_audit() -> None:
         )
         assert conflict.status_code == 409, conflict.text
 
-        published = client.post(f"{base}/publish", headers=headers)
+        stale_publish = client.post(
+            f"{base}/publish", headers=headers, json={"expected_revision": 2}
+        )
+        assert stale_publish.status_code == 409, stale_publish.text
+        assert stale_publish.json()["detail"] == conflict.json()["detail"]
+
+        published = client.post(
+            f"{base}/publish", headers=headers, json={"expected_revision": 3}
+        )
         assert published.status_code == 201, published.text
         assert published.json()["version_number"] == 1
         assert published.json()["definition_revision"] == 3
@@ -1811,10 +1819,19 @@ def test_workflow_api_definition_publish_run_and_audit() -> None:
         assert diverged_agent.status_code == 200, diverged_agent.text
         assert diverged_agent.json()["has_unpublished_changes"] is True
 
+        stale_run = client.post(
+            f"{base}/runs",
+            headers=headers,
+            json={"source": "draft", "question": "stale", "expected_revision": 3},
+        )
+        assert stale_run.status_code == 409, stale_run.text
+        assert stale_run.json()["detail"] == conflict.json()["detail"]
+        assert client.get(f"{base}/runs", headers=headers).json() == []
+
         draft_run = client.post(
             f"{base}/runs",
             headers=headers,
-            json={"source": "draft", "question": "release-ready"},
+            json={"source": "draft", "question": "release-ready", "expected_revision": 4},
         )
         assert draft_run.status_code == 201, draft_run.text
         assert draft_run.json()["status"] == "succeeded", draft_run.text
@@ -1889,6 +1906,7 @@ def test_workflow_api_definition_publish_run_and_audit() -> None:
             json={
                 "source": "published",
                 "version_number": 1,
+                "expected_revision": 3,
                 "question": "version-one",
             },
         )

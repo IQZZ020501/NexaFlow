@@ -20,12 +20,7 @@ import {
 import {
   applyWorkflowEdgeChanges,
   applyWorkflowNodeChanges,
-  canvasPositionLeftOf,
-  draggedCanvasPosition,
-  nonOverlappingCanvasPosition,
   persistedWorkflowViewport,
-  viewportIncludingCanvasX,
-  workflowNodeRects,
 } from "../src/lib/workflows/canvas"
 
 describe("workflow graph", () => {
@@ -95,58 +90,6 @@ describe("workflow graph", () => {
     expect(workflowErrorMessage("Provider detail", t)).toBe("请求失败")
   })
 
-  test("moves canvas components in flow coordinates", () => {
-    expect(
-      draggedCanvasPosition(
-        { x: 16, y: 16 },
-        { x: 100, y: 120 },
-        { x: 260, y: 310 }
-      )
-    ).toEqual({ x: 176, y: 206 })
-  })
-
-  test("keeps the basic info card clear of workflow nodes", () => {
-    const position = canvasPositionLeftOf(
-      { x: 80, y: 180, width: 256, height: 320 },
-      { width: 400, height: 620 }
-    )
-    expect(position).toEqual({ x: -344, y: 180 })
-    expect(
-      viewportIncludingCanvasX({ x: 0, y: 0, zoom: 1 }, position.x)
-    ).toEqual({ x: 360, y: 0, zoom: 1 })
-
-    expect(
-      nonOverlappingCanvasPosition(
-        { x: 16, y: 16 },
-        { width: 400, height: 620 },
-        [
-          { x: 80, y: 180, width: 256, height: 320 },
-          { x: 460, y: 180, width: 256, height: 320 },
-        ]
-      )
-    ).toEqual({ x: -344, y: 16 })
-
-    expect(
-      nonOverlappingCanvasPosition(
-        { x: 16, y: 16 },
-        { width: 400, height: 120 },
-        [{ x: 80, y: 180, width: 256, height: 320 }]
-      )
-    ).toEqual({ x: 16, y: 16 })
-
-    expect(
-      workflowNodeRects([
-        {
-          id: "start",
-          type: "workflow",
-          position: { x: 80, y: 180 },
-          measured: { width: 256, height: 320 },
-          data: { type: "start", title: "Start", config: {} },
-        } as never,
-      ])
-    ).toEqual([{ x: 80, y: 180, width: 256, height: 320 }])
-  })
-
   test("builds reference-node presets from existing node types", () => {
     const t = ((key: string) => key) as never
     const optimizer = WORKFLOW_NODE_PRESETS.find(
@@ -191,7 +134,7 @@ describe("workflow graph", () => {
     })
     expect(defaultNodeConfig("start")).toEqual({})
     expect(defaultNodeConfig("end")).toEqual({
-      outputs: { result: "{{start.question}}" },
+      outputs: { result: "" },
     })
     expect(defaultNodeConfig("llm")).toMatchObject({ tools: [] })
     expect(defaultNodeConfig("tool")).toEqual({

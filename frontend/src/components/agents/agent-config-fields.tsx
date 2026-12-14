@@ -1,10 +1,8 @@
 "use client"
 
 import type { AccessToken } from "@/lib/api-client"
-import { ModelScopeLabel } from "@/components/llm/model-scope-label"
 
 import * as React from "react"
-import { LazyModelIcon as ModelIcon } from "@/components/llm/lazy-model-icon"
 import {
   BotIcon,
   BrainCircuitIcon,
@@ -17,7 +15,6 @@ import {
   SlidersHorizontalIcon,
   LoaderCircleIcon,
   WandSparklesIcon,
-  WorkflowIcon,
   WrenchIcon,
 } from "lucide-react"
 
@@ -44,29 +41,26 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { IconButton } from "@/components/ui/icon-button"
 import { useSession } from "@/contexts/session-context"
-import type { TFunction } from "@/i18n"
 import { generateAgentInstructions } from "@/lib/api/agents"
 import type { KnowledgeBase } from "@/lib/api/knowledge"
-import type { RegisteredModel } from "@/lib/api/llm"
 import type { ToolSummary } from "@/lib/api/tools"
 import type { AgentSkill, AgentSkillRef } from "@/lib/api/agent-skills"
 import { toolBindingGroups } from "@/lib/tool-groups"
 import { isRegularTool } from "@/lib/tool-visibility"
 
-import type { AgentFormState } from "./agents-page"
+import {
+  AgentBasicFields,
+  AgentOptionalFields,
+  type AgentBasicFieldsProps,
+} from "./agent-basic-fields"
 
-type AgentConfigFieldsProps = {
-  form: AgentFormState
-  setForm: React.Dispatch<React.SetStateAction<AgentFormState>>
-  models: RegisteredModel[]
+type AgentConfigFieldsProps = AgentBasicFieldsProps & {
   knowledgeBases: KnowledgeBase[]
   skills?: AgentSkill[]
   tools: ToolSummary[]
   token: AccessToken
   workspaceId: string
   hasLegacyToolBindings?: boolean
-  readOnly: boolean
-  t: TFunction
 }
 
 /**
@@ -97,6 +91,7 @@ export function AgentConfigFields({
   t,
 }: AgentConfigFieldsProps) {
   const { notify } = useSession()
+  const basicFields = { form, setForm, models, readOnly, t }
   const [resourcePicker, setResourcePicker] = React.useState<
     "knowledge" | null
   >(null)
@@ -110,16 +105,6 @@ export function AgentConfigFields({
   const [isGeneratingInstructions, setIsGeneratingInstructions] =
     React.useState(false)
 
-  const configurableModels = models.filter(
-    (model) =>
-      model.model_type === "LLM" &&
-      (model.status === "active" || model.id === form.modelId)
-  )
-  const imageModels = models.filter(
-    (model) =>
-      model.model_type === "IMAGE" &&
-      (model.status === "active" || model.id === form.imageModelId)
-  )
   const activeKnowledgeBases = knowledgeBases.filter(
     (knowledgeBase) => knowledgeBase.status === "active"
   )
@@ -132,17 +117,6 @@ export function AgentConfigFields({
         .includes(query)
     )
   }, [activeKnowledgeBases, knowledgeSearch])
-  const selectedModel = configurableModels.find(
-    (model) => model.id === form.modelId
-  )
-  const activeImageModels = imageModels.filter(
-    (model) => model.status === "active"
-  )
-  // Without an explicit choice the selector shows the first active image model
-  // of the workspace; saving then pins it for this Agent.
-  const selectedImageModel =
-    imageModels.find((model) => model.id === form.imageModelId) ??
-    activeImageModels[0]
   const selectedKnowledgeBaseNames = form.knowledgeBaseIds
     .map((id) => knowledgeBases.find((item) => item.id === id)?.name)
     .filter((name): name is string => Boolean(name))
@@ -271,17 +245,23 @@ export function AgentConfigFields({
     }
   }
 
+  if (form.appType === "workflow") {
+    return (
+      <div className="grid gap-4 sm:grid-cols-2">
+        <AgentBasicFields {...basicFields} />
+        {form.id ? <AgentStatusField {...basicFields} /> : null}
+        <AgentOptionalFields {...basicFields} />
+      </div>
+    )
+  }
+
   return (
     <>
       <FieldGroup className="gap-3">
         <section className="rounded-xl border bg-background p-4 shadow-xs">
           <div className="mb-4 flex items-center gap-3">
             <span className="flex size-9 items-center justify-center rounded-lg bg-foreground text-background">
-              {form.appType === "workflow" ? (
-                <WorkflowIcon className="size-4" />
-              ) : (
-                <BotIcon className="size-4" />
-              )}
+              <BotIcon className="size-4" />
             </span>
             <div>
               <h3 className="text-sm font-semibold">{t("基本信息")}</h3>
@@ -289,180 +269,14 @@ export function AgentConfigFields({
                 {t(
                   !form.id
                     ? "填写应用名称、描述和模型。"
-                    : form.appType === "workflow"
-                      ? "配置工作流的默认模型。"
-                      : "配置 Agent 使用的模型、知识库和工具。"
+                    : "配置 Agent 使用的模型、知识库和工具。"
                 )}
               </p>
             </div>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field>
-              <FieldLabel htmlFor="agent-name">
-                {t(form.appType === "workflow" ? "工作流名称" : "Agent 名称")}
-              </FieldLabel>
-              <Input
-                id="agent-name"
-                value={form.name}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    name: event.target.value,
-                  }))
-                }
-                maxLength={120}
-                disabled={readOnly}
-                required
-              />
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor="agent-model">{t("选择模型")}</FieldLabel>
-              <DropdownMenu modal={false}>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    id="agent-model"
-                    type="button"
-                    variant="outline"
-                    className="h-9 w-full justify-between px-3 font-normal"
-                    disabled={readOnly}
-                  >
-                    <span className="flex min-w-0 flex-1 items-center gap-2 truncate text-left">
-                      {selectedModel ? (
-                        <ModelIcon
-                          model={selectedModel.model_name}
-                          size={16}
-                          type="color"
-                          className="shrink-0"
-                        />
-                      ) : null}
-                      <span className="min-w-0 truncate">
-                        {selectedModel?.name ?? t("选择模型")}
-                      </span>
-                    </span>
-                    <ChevronDownIcon data-icon="inline-end" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="start"
-                  className="max-h-72 w-(--radix-dropdown-menu-trigger-width) min-w-0 overflow-y-auto"
-                >
-                  <DropdownMenuGroup>
-                    {configurableModels.map((model) => (
-                      <DropdownMenuItem
-                        key={model.id}
-                        className="justify-between"
-                        onSelect={() =>
-                          setForm((current) => ({
-                            ...current,
-                            modelId: model.id,
-                          }))
-                        }
-                      >
-                        <span className="flex min-w-0 items-center gap-2 truncate">
-                          <ModelIcon
-                            model={model.model_name}
-                            size={16}
-                            type="color"
-                            className="shrink-0"
-                          />
-                          <span className="min-w-0 truncate">{model.name}</span>
-                          <ModelScopeLabel visibility={model.visibility} />
-                        </span>
-                        {model.id === form.modelId ? (
-                          <CheckIcon className="text-primary" />
-                        ) : null}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor="agent-image-model">
-                {t("选择生图模型")}
-              </FieldLabel>
-              <DropdownMenu modal={false}>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    id="agent-image-model"
-                    type="button"
-                    variant="outline"
-                    className="h-9 w-full justify-between px-3 font-normal"
-                    disabled={readOnly || imageModels.length === 0}
-                  >
-                    <span className="flex min-w-0 flex-1 items-center gap-2 truncate text-left">
-                      <span className="min-w-0 truncate">
-                        {selectedImageModel?.name ?? t("选择生图模型")}
-                      </span>
-                    </span>
-                    <ChevronDownIcon data-icon="inline-end" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="start"
-                  className="max-h-72 w-(--radix-dropdown-menu-trigger-width) min-w-0 overflow-y-auto"
-                >
-                  <DropdownMenuGroup>
-                    {imageModels.map((model) => (
-                      <DropdownMenuItem
-                        key={model.id}
-                        className="justify-between"
-                        onSelect={() =>
-                          setForm((current) => ({
-                            ...current,
-                            imageModelId: model.id,
-                          }))
-                        }
-                      >
-                        <span className="flex min-w-0 items-center gap-2 truncate">
-                          <ModelIcon
-                            model={model.model_name}
-                            size={16}
-                            type="color"
-                            className="shrink-0"
-                          />
-                          <span className="min-w-0 truncate">{model.name}</span>
-                          <ModelScopeLabel visibility={model.visibility} />
-                        </span>
-                        {model.id === selectedImageModel?.id ? (
-                          <CheckIcon className="text-primary" />
-                        ) : null}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <p className="text-xs text-muted-foreground">
-                {imageModels.length
-                  ? t("图片生成工具使用的生图模型。")
-                  : t("工作空间暂无启用的生图模型，请先在模型页添加。")}
-              </p>
-            </Field>
-
-            <Field className="sm:col-span-2">
-              <FieldLabel htmlFor="agent-description">{t("描述")}</FieldLabel>
-              <textarea
-                id="agent-description"
-                value={form.description}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    description: event.target.value,
-                  }))
-                }
-                className="min-h-20 w-full resize-y rounded-lg border border-input bg-muted/20 px-3 py-2 text-sm leading-6 shadow-xs transition-[color,box-shadow] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:bg-background focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/20"
-                placeholder={t(
-                  form.appType === "workflow"
-                    ? "说明工作流的用途和适用场景。"
-                    : "说明 Agent 的用途和适用场景。"
-                )}
-                maxLength={500}
-                rows={3}
-                disabled={readOnly}
-              />
-            </Field>
+            <AgentBasicFields {...basicFields} />
+            <AgentOptionalFields {...basicFields} />
           </div>
         </section>
 
@@ -749,53 +563,7 @@ export function AgentConfigFields({
 
         {form.id ? (
           <section className="rounded-xl border bg-background p-4 shadow-xs">
-            <Field>
-              <div className="flex items-center gap-2">
-                <span className="flex size-8 items-center justify-center rounded-lg bg-muted">
-                  <SlidersHorizontalIcon className="size-4 text-muted-foreground" />
-                </span>
-                <FieldLabel htmlFor="agent-status">{t("状态")}</FieldLabel>
-              </div>
-              <DropdownMenu modal={false}>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    id="agent-status"
-                    type="button"
-                    variant="outline"
-                    className="h-9 w-full justify-between px-3 font-normal"
-                    disabled={readOnly}
-                  >
-                    <span>
-                      {t(form.status === "active" ? "已启用" : "已停用")}
-                    </span>
-                    <ChevronDownIcon data-icon="inline-end" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="start"
-                  className="w-(--radix-dropdown-menu-trigger-width)"
-                >
-                  <DropdownMenuGroup>
-                    {(["active", "disabled"] as const).map((status) => (
-                      <DropdownMenuItem
-                        key={status}
-                        className="justify-between"
-                        onSelect={() =>
-                          setForm((current) => ({ ...current, status }))
-                        }
-                      >
-                        <span>
-                          {t(status === "active" ? "已启用" : "已停用")}
-                        </span>
-                        {form.status === status ? (
-                          <CheckIcon className="text-primary" />
-                        ) : null}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </Field>
+            <AgentStatusField {...basicFields} />
           </section>
         ) : null}
       </FieldGroup>
@@ -1041,5 +809,58 @@ export function AgentConfigFields({
         />
       ) : null}
     </>
+  )
+}
+
+function AgentStatusField({
+  form,
+  setForm,
+  readOnly,
+  t,
+}: Pick<AgentBasicFieldsProps, "form" | "setForm" | "readOnly" | "t">) {
+  return (
+    <Field>
+      <div className="flex items-center gap-2">
+        {form.appType === "agent" ? (
+          <span className="flex size-8 items-center justify-center rounded-lg bg-muted">
+            <SlidersHorizontalIcon className="size-4 text-muted-foreground" />
+          </span>
+        ) : null}
+        <FieldLabel htmlFor="agent-status">{t("状态")}</FieldLabel>
+      </div>
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            id="agent-status"
+            type="button"
+            variant="outline"
+            className="h-9 w-full justify-between px-3 font-normal"
+            disabled={readOnly}
+          >
+            <span>{t(form.status === "active" ? "已启用" : "已停用")}</span>
+            <ChevronDownIcon data-icon="inline-end" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="start"
+          className="w-(--radix-dropdown-menu-trigger-width)"
+        >
+          <DropdownMenuGroup>
+            {(["active", "disabled"] as const).map((status) => (
+              <DropdownMenuItem
+                key={status}
+                className="justify-between"
+                onSelect={() => setForm((current) => ({ ...current, status }))}
+              >
+                <span>{t(status === "active" ? "已启用" : "已停用")}</span>
+                {form.status === status ? (
+                  <CheckIcon className="text-primary" />
+                ) : null}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </Field>
   )
 }

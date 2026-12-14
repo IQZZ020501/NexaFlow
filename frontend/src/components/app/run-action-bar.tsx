@@ -26,6 +26,7 @@ type RunActionBarProps = {
   regenerating?: boolean
   feedbackPending?: boolean
   regenerateDisabled?: boolean
+  regenerateLabel?: string
   onRegenerate: () => void
   onFeedback: (value: FeedbackValue) => void
   t: TFunction
@@ -61,10 +62,14 @@ export function RunActionBar({
   regenerating = false,
   feedbackPending = false,
   regenerateDisabled = false,
+  regenerateLabel,
   onRegenerate,
   onFeedback,
   t,
 }: RunActionBarProps) {
+  const label = regenerating
+    ? t("正在重新生成")
+    : (regenerateLabel ?? t("重新生成"))
   const regenerateButtonDisabled =
     regenerateDisabled || regenerating || feedbackPending
   const feedbackButtonsDisabled = regenerating || feedbackPending
@@ -83,8 +88,8 @@ export function RunActionBar({
               variant="ghost"
               size="icon-xs"
               className="text-muted-foreground"
-              aria-label={t(regenerating ? "正在重新生成" : "重新生成")}
-              title={t(regenerating ? "正在重新生成" : "重新生成")}
+              aria-label={label}
+              title={label}
               aria-busy={regenerating}
               disabled={regenerateButtonDisabled}
               onClick={onRegenerate}
@@ -96,9 +101,7 @@ export function RunActionBar({
               )}
             </Button>
           </TooltipTrigger>
-          <TooltipContent>
-            {t(regenerating ? "正在重新生成" : "重新生成")}
-          </TooltipContent>
+          <TooltipContent>{label}</TooltipContent>
         </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>

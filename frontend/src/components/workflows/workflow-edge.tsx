@@ -11,6 +11,7 @@ import { XIcon } from "lucide-react"
 
 type WorkflowEdgeData = Record<string, unknown> & {
   deleteLabel: string
+  touch: boolean
   readOnly: boolean
   onDelete: (id: string) => void
 }
@@ -46,7 +47,7 @@ export function WorkflowEdgeCard({
     sourcePosition,
     targetPosition,
   })
-  const showDelete = !data?.readOnly && (hovered || selected)
+  const showDelete = data && !data.readOnly && (data.touch ? selected : hovered)
 
   return (
     <g
@@ -70,17 +71,17 @@ export function WorkflowEdgeCard({
           y={labelY - 22}
           width={44}
           height={44}
-          className="overflow-visible"
+          className="pointer-events-none overflow-visible"
         >
-          <div className="pointer-events-none flex size-full items-center justify-center">
+          <div className="flex h-full items-center justify-center">
             <button
               type="button"
-              className="nodrag nopan pointer-events-auto flex size-6 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-md transition-[color,background-color,transform] hover:scale-110 hover:bg-destructive hover:text-destructive-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:size-10"
-              aria-label={data?.deleteLabel}
-              title={data?.deleteLabel}
+              aria-label={data.deleteLabel}
+              title={data.deleteLabel}
+              className="nodrag nopan pointer-events-auto flex size-6 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-sm hover:border-destructive hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-sm:size-10"
               onClick={(event) => {
                 event.stopPropagation()
-                data?.onDelete(id)
+                data.onDelete(id)
               }}
             >
               <XIcon className="size-3.5 max-sm:size-4" />

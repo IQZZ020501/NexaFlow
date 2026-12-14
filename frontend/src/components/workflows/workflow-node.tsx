@@ -6,6 +6,7 @@ import * as React from "react"
 import { LazyModelIcon as ModelIcon } from "@/components/llm/lazy-model-icon"
 import {
   BotIcon,
+  BracesIcon,
   CheckCircle2Icon,
   CheckIcon,
   CircleAlertIcon,
@@ -23,6 +24,7 @@ import {
   XIcon,
 } from "lucide-react"
 import { NODE_ICONS } from "./workflow-node-icons"
+import { variableText } from "./workflow-variable-text"
 import { Handle, Position, type NodeProps } from "@xyflow/react"
 
 import { useLanguage } from "@/contexts/language-provider"
@@ -49,8 +51,10 @@ import {
   WORKFLOW_START_FIELDS,
   WORKFLOW_START_GLOBALS,
   upstreamWorkflowFields,
+  upstreamWorkflowNodes,
   workflowNodeLabel,
 } from "@/lib/workflows/graph"
+import { hasMissingSource } from "@/lib/workflows/validation"
 import { CardMoreMenu } from "@/components/ui/card-more-menu"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { Button } from "@/components/ui/button"
@@ -162,6 +166,8 @@ const OUTPUT_FIELD_LABELS: Partial<
   Record<WorkflowNodeType, Record<string, TranslationKey>>
 > = {
   classifier: { class: "分类结果" },
+  condition: { branch_name: "分支名称" },
+  "reply-node": { answer: "回复内容" },
   template: { text: "模板内容" },
   variable: { value: "变量值" },
   tool: { result: "工具结果" },
@@ -204,9 +210,12 @@ function workflowVariablePathLabel(
   nodes: WorkflowNode[],
   t: TFunction
 ) {
-  if (sourceId === "global") {
-    const global = WORKFLOW_START_GLOBALS.find((item) => item.value === field)
-    return global ? `${t("全局变量")} · ${t(global.label)}` : null
+  if (sourceId === "global" || !field) {
+    const global = WORKFLOW_START_GLOBALS.find(
+      (item) => item.value === (field || sourceId)
+    )
+    if (global) return `${t("全局变量")} → ${t(global.label)}`
+    return null
   }
   const source = nodes.find((item) => item.id === sourceId)
   if (!source) return null
@@ -219,7 +228,7 @@ function workflowVariablePathLabel(
   const fieldLabel = startField
     ? t(startField.label)
     : outputFieldLabel(source.data.type, field, t)
-  return `${sourceTitle} · ${fieldLabel}`
+  return `${sourceTitle} → ${fieldLabel}`
 }
 
 /**
@@ -236,31 +245,24 @@ function workflowVariableReferenceLabel(
   t: TFunction
 ) {
   const match = reference.match(
-    /^{{\s*([A-Za-z0-9_-]+)\.([A-Za-z0-9_.-]+)\s*}}$/
+    /^{{\s*([A-Za-z0-9_-]+)(?:\.([A-Za-z0-9_.-]+))?\s*}}$/
   )
   return match
-    ? (workflowVariablePathLabel(match[1], match[2], nodes, t) ?? reference)
+    ? (workflowVariablePathLabel(match[1], match[2] ?? "", nodes, t) ??
+        reference)
     : reference
 }
 
-/**
- * Formats workflow variable references in text using localized labels.
- *
- * @param rawValue - The text containing workflow variable references
- * @param nodes - Workflow nodes used to resolve variable sources
- * @returns The text with resolved references replaced by localized labels
- */
 function workflowVariableTextLabel(
   rawValue: string,
   nodes: WorkflowNode[],
-  t: TFunction
+  t: TFunction,
+  form = false
 ) {
-  return rawValue.replace(
-    /{{\s*([A-Za-z0-9_-]+)\.([A-Za-z0-9_.-]+)\s*}}/g,
-    (reference, sourceId: string, field: string) => {
-      const label = workflowVariablePathLabel(sourceId, field, nodes, t)
-      return label ? `【${label}】` : reference
-    }
+  return variableText(rawValue, (source, field) =>
+    form && !field && source === "form"
+      ? t("表单收集")
+      : workflowVariablePathLabel(source, field, nodes, t)
   )
 }
 
@@ -443,15 +445,15 @@ function publishedAgentVersionId(agent: Agent) {
  */
 function configSummary(node: WorkflowNodeData, t: TFunction) {
   const config = node.config
+  const preview = (value: unknown) =>
+    typeof value === "string"
+      ? previewValue(workflowVariableTextLabel(value, node.nodes ?? [], t).text)
+      : ""
   switch (node.type) {
     case "start":
       return null
-    case "end": {
-      const outputs = config.outputs
-      const count =
-        outputs && typeof outputs === "object" ? Object.keys(outputs).length : 0
-      return `${t("输出映射")} · ${count}`
-    }
+    case "end":
+      return returnLabel(config.outputs, node.nodes ?? [], t)
     case "llm":
       return config.model_id ? t("节点模型") : t("使用工作流默认模型")
     case "classifier": {
@@ -459,7 +461,7 @@ function configSummary(node: WorkflowNodeData, t: TFunction) {
       return `${t("分类出口")} · ${count + (config.default_handle ? 1 : 0)}`
     }
     case "knowledge":
-      return `${t("检索查询")} · ${previewValue(config.query) || t("未配置")}`
+      return `${t("检索查询")} · ${preview(config.query) || t("未配置")}`
     case "reranker-node": {
       const count = Array.isArray(config.reranker_reference_list)
         ? config.reranker_reference_list.length
@@ -473,16 +475,16 @@ function configSummary(node: WorkflowNodeData, t: TFunction) {
       return `${t("表单字段")} · ${count}`
     }
     case "document-extract-node":
-      return `${t("文档")} · ${previewValue(config.document_list) || t("未配置")}`
+      return `${t("文档")} · ${preview(config.document_list) || t("未配置")}`
     case "condition": {
       return `${t("分支")} · ${conditionBranches(config).length}`
     }
     case "reply-node":
       return t(config.reply_type === "referencing" ? "引用变量" : "自定义")
     case "template":
-      return `${t("模板内容")} · ${previewValue(config.template) || t("未配置")}`
+      return `${t("模板内容")} · ${preview(config.template) || t("未配置")}`
     case "variable":
-      return `${t("变量值")} · ${previewValue(config.value) || t("未配置")}`
+      return `${t("变量值")} · ${preview(config.value) || t("未配置")}`
     case "tool": {
       const reference =
         config.tool && typeof config.tool === "object"
@@ -526,7 +528,9 @@ function JsonEditor({
   readOnly,
   onChange,
   t,
-  accessory,
+  node,
+  nodeId,
+  objectOnly = false,
 }: {
   id: string
   label: string
@@ -534,36 +538,96 @@ function JsonEditor({
   readOnly: boolean
   onChange: (value: unknown) => void
   t: TFunction
-  accessory?: React.ReactNode
+  node?: WorkflowNodeData
+  nodeId?: string
+  objectOnly?: boolean
 }) {
-  const [text, setText] = React.useState(() => JSON.stringify(value, null, 2))
-  const [invalid, setInvalid] = React.useState(false)
+  const serialized = JSON.stringify(value, null, 2)
+  // Retain incomplete JSON while typing, and update on external changes (e.g. restored drafts).
+  const [draft, setDraft] = React.useState<{
+    value: string
+    text: string
+    invalid: boolean
+  }>()
+  const current = draft?.value === serialized ? draft : undefined
+  const text = current?.text ?? serialized
+  const view = workflowVariableTextLabel(text, node?.nodes ?? [], t)
+  const [field, setField] = React.useState("")
+  const name = field.trim()
+  const object =
+    value && typeof value === "object" && !Array.isArray(value) ? value : null
+  const duplicate = Boolean(object && name && Object.hasOwn(object, name))
+
+  function change(next: string) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(next)
+    } catch {
+      setDraft({ value: serialized, text: next, invalid: true })
+      return
+    }
+    if (
+      objectOnly &&
+      (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    ) {
+      setDraft({ value: serialized, text: next, invalid: true })
+      return
+    }
+    setDraft({
+      value: JSON.stringify(parsed, null, 2),
+      text: next,
+      invalid: false,
+    })
+    onChange(parsed)
+  }
 
   return (
     <div className="grid min-w-0 gap-1.5 text-xs font-medium">
-      <div className="flex items-center justify-between gap-2">
-        <label htmlFor={id}>{label}</label>
-        {accessory}
-      </div>
+      <label htmlFor={id}>{label}</label>
+      {node && nodeId && !readOnly ? (
+        <div className="flex min-w-0 items-center gap-1">
+          {object ? (
+            <Input
+              className="h-7 min-w-0 flex-1 px-1.5 text-xs"
+              value={field}
+              aria-label={t("字段名")}
+              placeholder={t("字段名")}
+              aria-invalid={duplicate}
+              onChange={(event) => setField(event.target.value)}
+            />
+          ) : null}
+          <VariablePicker
+            node={node}
+            nodeId={nodeId}
+            t={t}
+            disabled={
+              current?.invalid || Boolean(object && (!name || duplicate))
+            }
+            onInsert={(reference) => {
+              const next = object
+                ? { ...object, [name]: reference }
+                : Array.isArray(value)
+                  ? [...value, reference]
+                  : reference
+              change(JSON.stringify(next, null, 2))
+              setField("")
+            }}
+          />
+        </div>
+      ) : null}
       <textarea
         id={id}
-        className="min-h-28 resize-y rounded-md border bg-background p-2 font-mono text-xs leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-destructive"
-        value={text}
+        className="min-h-28 min-w-0 resize-y rounded-md border bg-background p-2 font-mono text-xs leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-destructive"
+        value={view.text}
         readOnly={readOnly}
-        aria-invalid={invalid}
-        onChange={(event) => {
-          const next = event.target.value
-          setText(next)
-          try {
-            const parsed = JSON.parse(next)
-            setInvalid(false)
-            onChange(parsed)
-          } catch {
-            setInvalid(true)
-          }
-        }}
+        aria-invalid={current?.invalid}
+        onChange={(event) =>
+          change(
+            view.edit(event.target.value, event.target.selectionStart).value
+          )
+        }
       />
-      {invalid ? (
+      {current?.invalid ? (
         <span className="font-normal text-destructive">
           {t("JSON 格式无效")}
         </span>
@@ -642,6 +706,7 @@ function VariablePicker({
   label,
   className,
   disabled = false,
+  onAuto,
   onInsert,
 }: {
   nodeId: string
@@ -650,6 +715,7 @@ function VariablePicker({
   label?: string
   className?: string
   disabled?: boolean
+  onAuto?: () => void
   onInsert: (reference: string, path: string[], description: string) => void
 }) {
   const [open, setOpen] = React.useState(false)
@@ -658,8 +724,12 @@ function VariablePicker({
   const upstream = React.useMemo(() => {
     const nodes = node.nodes ?? []
     const edges = node.edges ?? []
-    return upstreamWorkflowFields(nodes, edges, nodeId, outputFieldNames)
-  }, [node.edges, node.nodes, nodeId])
+    return upstreamWorkflowFields(nodes, edges, nodeId, (source) =>
+      outputFieldNames(
+        source.type === "tool" ? { ...source, tools: node.tools } : source
+      )
+    ).filter((group) => group.id !== nodeId)
+  }, [node.edges, node.nodes, node.tools, nodeId])
   const upstreamFieldLabel = (sourceId: string, field: string) => {
     const source = (node.nodes ?? []).find((item) => item.id === sourceId)
     return source ? outputFieldLabel(source.data.type, field, t) : field
@@ -674,8 +744,9 @@ function VariablePicker({
           type="button"
           variant="ghost"
           disabled={disabled}
+          title={displayLabel}
           className={cn(
-            "h-6 px-1.5 text-[11px] font-normal text-muted-foreground",
+            "h-6 max-w-full min-w-0 px-1.5 text-[11px] font-normal text-muted-foreground",
             className
           )}
         >
@@ -687,25 +758,40 @@ function VariablePicker({
         align="start"
         className="max-h-80 w-60 overflow-y-auto"
       >
-        <p className="px-2 pt-1.5 pb-0.5 text-[10px] font-medium text-muted-foreground">
-          {t("全局变量")}
-        </p>
-        {WORKFLOW_START_GLOBALS.map((field) => (
-          <DropdownMenuItem
-            key={field.value}
-            onSelect={() => {
-              onInsert(
-                `{{global.${field.value}}}`,
-                ["global", field.value],
-                t(field.label)
+        {onAuto ? (
+          <>
+            <DropdownMenuItem onSelect={onAuto}>
+              {t("自动汇总已执行分支的回复")}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
+        {upstream.map((group) => (
+          <React.Fragment key={group.id}>
+            <p className="px-2 pt-1.5 pb-0.5 text-[10px] font-medium text-muted-foreground">
+              {group.title}
+            </p>
+            {group.fields.map((field) => {
+              const displayLabel = upstreamFieldLabel(group.id, field)
+              return (
+                <DropdownMenuItem
+                  key={field}
+                  onSelect={() => {
+                    onInsert(
+                      `{{${group.id}.${field}}}`,
+                      [group.id, field],
+                      `${group.title} → ${displayLabel}`
+                    )
+                    setOpen(false)
+                  }}
+                >
+                  <span className="min-w-0 flex-1 truncate text-xs">
+                    {displayLabel}
+                  </span>
+                </DropdownMenuItem>
               )
-              setOpen(false)
-            }}
-          >
-            <span className="min-w-0 flex-1 truncate text-xs">
-              {t(field.label)}
-            </span>
-          </DropdownMenuItem>
+            })}
+          </React.Fragment>
         ))}
         <p className="px-2 pt-1.5 pb-0.5 text-[10px] font-medium text-muted-foreground">
           {t("开始节点")}
@@ -727,50 +813,49 @@ function VariablePicker({
             </span>
           </DropdownMenuItem>
         ))}
+        {node.type === "form-node" ? (
+          <DropdownMenuItem
+            disabled={/{{\s*form\s*}}/.test(
+              String(node.config.form_content_format ?? "{{ form }}")
+            )}
+            onSelect={() => {
+              onInsert("{{ form }}", ["form"], t("表单收集"))
+              setOpen(false)
+            }}
+          >
+            {t("表单收集")}
+          </DropdownMenuItem>
+        ) : null}
         <DropdownMenuSeparator />
-        {upstream.length ? (
-          upstream.map((group) => (
-            <React.Fragment key={group.id}>
-              <p className="px-2 pt-1.5 pb-0.5 text-[10px] font-medium text-muted-foreground">
-                {group.title}
-              </p>
-              {group.fields.map((field) => {
-                const displayLabel = upstreamFieldLabel(group.id, field)
-                return (
-                  <DropdownMenuItem
-                    key={field}
-                    onSelect={() => {
-                      onInsert(
-                        `{{${group.id}.${field}}}`,
-                        [group.id, field],
-                        `${group.title} > ${displayLabel}`
-                      )
-                      setOpen(false)
-                    }}
-                  >
-                    <span className="min-w-0 flex-1 truncate text-xs">
-                      {displayLabel}
-                    </span>
-                  </DropdownMenuItem>
-                )
-              })}
-            </React.Fragment>
-          ))
-        ) : (
-          <p className="px-2 py-2 text-xs text-muted-foreground">
-            {t("暂无可引用变量")}
-          </p>
-        )}
+        <p className="px-2 pt-1.5 pb-0.5 text-[10px] font-medium text-muted-foreground">
+          {t("全局变量")}
+        </p>
+        {WORKFLOW_START_GLOBALS.map((field) => (
+          <DropdownMenuItem
+            key={field.value}
+            onSelect={() => {
+              onInsert(
+                `{{global.${field.value}}}`,
+                ["global", field.value],
+                t(field.label)
+              )
+              setOpen(false)
+            }}
+          >
+            <span className="min-w-0 flex-1 truncate text-xs">
+              {t(field.label)}
+            </span>
+          </DropdownMenuItem>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   )
 }
 
 /**
- * Renders a text editor with optional workflow-variable insertion and localized previews.
+ * Renders a text editor with inline variables and an optional expression view.
  *
  * @param value - The text or value displayed and edited as text
- * @param insertVariables - Whether to enable workflow-variable insertion and localized previews
  * @returns The text editor component
  */
 function TextEditor({
@@ -783,7 +868,6 @@ function TextEditor({
   node,
   nodeId,
   t,
-  insertVariables = false,
 }: {
   id: string
   label: string
@@ -794,95 +878,210 @@ function TextEditor({
   node: WorkflowNodeData
   nodeId: string
   t: TFunction
-  insertVariables?: boolean
 }) {
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null)
-  const [editing, setEditing] = React.useState(false)
+  const [source, setSource] = React.useState(false)
   const rawValue = typeof value === "string" ? value : JSON.stringify(value)
-  const selectionRef = React.useRef({
-    start: rawValue.length,
-    end: rawValue.length,
-  })
-  const localizedValue = insertVariables
-    ? workflowVariableTextLabel(rawValue, node.nodes ?? [], t)
-    : rawValue
-  const showLocalizedPreview = !editing && localizedValue !== rawValue
-  const insertReference = React.useCallback(
-    (reference: string) => {
-      const { start, end } = selectionRef.current
-      onChange(rawValue.slice(0, start) + reference + rawValue.slice(end))
-      const nextPosition = start + reference.length
-      selectionRef.current = { start: nextPosition, end: nextPosition }
-      setEditing(true)
-      requestAnimationFrame(() => {
-        const textarea = textareaRef.current
-        textarea?.focus()
-        textarea?.setSelectionRange(nextPosition, nextPosition)
-      })
-    },
-    [onChange, rawValue]
-  )
+  const view = source
+    ? variableText(rawValue, () => null)
+    : workflowVariableTextLabel(
+        rawValue,
+        node.nodes ?? [],
+        t,
+        node.type === "form-node"
+      )
+  const selection = React.useRef<{ start: number; end: number } | null>(null)
+
+  function insertReference(reference: string) {
+    const range = selection.current ?? {
+      start: view.text.length,
+      end: view.text.length,
+    }
+    const next = view.replace(range.start, range.end, reference)
+    onChange(next.value)
+    const displayed = source
+      ? reference
+      : workflowVariableTextLabel(
+          reference,
+          node.nodes ?? [],
+          t,
+          node.type === "form-node"
+        ).text
+    const caret = next.caret - reference.length + displayed.length
+    selection.current = { start: caret, end: caret }
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus()
+      textareaRef.current?.setSelectionRange(caret, caret)
+    })
+  }
+
+  function copyExpression(event: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const { selectionStart, selectionEnd } = event.currentTarget
+    if (selectionStart === selectionEnd) return
+    event.preventDefault()
+    event.clipboardData.setData(
+      "text/plain",
+      view.copy(selectionStart, selectionEnd)
+    )
+    if (event.type === "cut" && !readOnly) {
+      const next = view.replace(selectionStart, selectionEnd, "")
+      onChange(next.value)
+      requestAnimationFrame(() =>
+        textareaRef.current?.setSelectionRange(next.caret, next.caret)
+      )
+    }
+  }
+
   return (
-    <div className="grid gap-1.5 text-xs font-medium">
-      <span className="flex items-center justify-between gap-2">
-        <label htmlFor={id}>{label}</label>
-        {insertVariables && !readOnly ? (
-          <VariablePicker
+    <div className="grid min-w-0 gap-1.5 text-xs font-medium">
+      <span className="flex items-center gap-1">
+        <label className="mr-auto" htmlFor={id}>
+          {label}
+        </label>
+        {!readOnly ? (
+          <>
+            <VariablePicker
+              nodeId={nodeId}
+              node={node}
+              t={t}
+              onInsert={insertReference}
+            />
+            <IconButton
+              label={t(source ? "可视化编辑" : "编辑表达式")}
+              className="size-6 text-muted-foreground"
+              aria-pressed={source}
+              onClick={() => {
+                selection.current = null
+                setSource(!source)
+              }}
+            >
+              <BracesIcon className="size-3.5" />
+            </IconButton>
+          </>
+        ) : null}
+      </span>
+      <textarea
+        ref={textareaRef}
+        id={id}
+        rows={rows}
+        onCopy={copyExpression}
+        onCut={copyExpression}
+        data-config-focus={
+          id === `${nodeId}-llm-prompt` ||
+          id === `${nodeId}-reply-content` ||
+          undefined
+        }
+        className="w-full min-w-0 resize-y rounded-md border bg-background px-2.5 py-2 text-sm leading-5 font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        value={view.text}
+        readOnly={readOnly}
+        onBlur={(event) => {
+          selection.current = {
+            start: event.currentTarget.selectionStart,
+            end: event.currentTarget.selectionEnd,
+          }
+        }}
+        onChange={(event) => {
+          const next = view.edit(
+            event.target.value,
+            event.target.selectionStart
+          )
+          onChange(next.value)
+          if (
+            next.caret !== event.target.selectionStart &&
+            !(event.nativeEvent as InputEvent).isComposing
+          ) {
+            requestAnimationFrame(() =>
+              textareaRef.current?.setSelectionRange(next.caret, next.caret)
+            )
+          }
+        }}
+      />
+    </div>
+  )
+}
+
+/** Use an upstream field directly, retaining an editable expression for custom outputs. */
+function OutputValue({
+  id,
+  nodeId,
+  node,
+  value,
+  onChange,
+  t,
+  readOnly,
+}: {
+  id: string
+  nodeId: string
+  node: WorkflowNodeData
+  value: unknown
+  onChange: (value: unknown) => void
+  t: TFunction
+  readOnly: boolean
+}) {
+  const [custom, setCustom] = React.useState(false)
+  const raw = typeof value === "string" ? value : JSON.stringify(value)
+  const referenceLabel = workflowVariableReferenceLabel(
+    raw,
+    node.nodes ?? [],
+    t
+  )
+  const label = !raw
+    ? t("选择引用变量")
+    : referenceLabel !== raw
+      ? referenceLabel
+      : workflowVariableTextLabel(raw, node.nodes ?? [], t).text
+  return (
+    <div className="col-span-2 grid min-w-0 gap-1">
+      <div className="flex min-w-0 items-center gap-1" data-config-focus>
+        <VariablePicker
+          nodeId={nodeId}
+          node={node}
+          t={t}
+          label={label.includes("{{") ? t("选择引用变量") : label}
+          className="h-8 min-w-0 flex-1 justify-between border bg-background px-2 text-xs text-foreground"
+          disabled={readOnly}
+          onInsert={(reference) => {
+            onChange(reference)
+            setCustom(false)
+          }}
+        />
+        {!readOnly ? (
+          <IconButton
+            label={t("自定义")}
+            className="size-6"
+            aria-expanded={custom}
+            onClick={() => setCustom(!custom)}
+          >
+            <PencilIcon className="size-3.5" />
+          </IconButton>
+        ) : null}
+      </div>
+      {custom && !readOnly ? (
+        typeof value === "string" ? (
+          <TextEditor
+            id={id}
             nodeId={nodeId}
             node={node}
             t={t}
-            onInsert={insertReference}
+            label={t("表达式")}
+            rows={2}
+            value={value}
+            readOnly={false}
+            onChange={onChange}
           />
-        ) : null}
-      </span>
-      {showLocalizedPreview ? (
-        <button
-          type="button"
-          id={id}
-          className="w-full min-w-0 rounded-md border bg-background px-2.5 py-2 text-left text-sm leading-5 font-normal break-words whitespace-pre-wrap outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
-          style={{ minHeight: `${rows * 20 + 18}px` }}
-          disabled={readOnly}
-          onClick={() => {
-            setEditing(true)
-            requestAnimationFrame(() => {
-              const textarea = textareaRef.current
-              textarea?.focus()
-              textarea?.setSelectionRange(
-                selectionRef.current.start,
-                selectionRef.current.end
-              )
-            })
-          }}
-        >
-          {localizedValue}
-        </button>
-      ) : (
-        <textarea
-          ref={textareaRef}
-          id={id}
-          rows={rows}
-          className="w-full min-w-0 resize-y rounded-md border bg-background px-2.5 py-2 text-sm leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          value={rawValue}
-          readOnly={readOnly}
-          onFocus={() => {
-            if (!readOnly) setEditing(true)
-          }}
-          onSelect={(event) => {
-            selectionRef.current = {
-              start: event.currentTarget.selectionStart,
-              end: event.currentTarget.selectionEnd,
-            }
-          }}
-          onBlur={(event) => {
-            selectionRef.current = {
-              start: event.currentTarget.selectionStart,
-              end: event.currentTarget.selectionEnd,
-            }
-            setEditing(false)
-          }}
-          onChange={(event) => onChange(event.target.value)}
-        />
-      )}
+        ) : (
+          <JsonEditor
+            id={id}
+            node={node}
+            nodeId={nodeId}
+            t={t}
+            label={t("表达式")}
+            value={value}
+            readOnly={false}
+            onChange={onChange}
+          />
+        )
+      ) : null}
     </div>
   )
 }
@@ -1127,6 +1326,62 @@ function LlmSettingsDialog({
   )
 }
 
+/** Each branch has its own hover area. The handle stays above the button for dragging. */
+function WorkflowOutlet({
+  node,
+  nodeId,
+  handle,
+  name,
+  top = "50%",
+  className,
+  t,
+}: {
+  node: WorkflowNodeData
+  nodeId: string
+  handle: string | null
+  name?: string
+  top?: string
+  className?: string
+  t: TFunction
+}) {
+  const label = name ? t("在「{name}」后添加节点", { name }) : t("添加下一步")
+  return (
+    <div
+      className={cn("group/outlet absolute right-0 z-20 size-0", className)}
+      style={{ top }}
+    >
+      <Handle
+        id={handle}
+        type="source"
+        position={Position.Right}
+        title={name}
+        className="!pointer-events-auto !right-0 !z-20 !size-4 !border-[3px] !border-card !bg-foreground"
+      />
+      {!node.readOnly && node.onAddNext ? (
+        <button
+          type="button"
+          aria-label={label}
+          title={label}
+          aria-haspopup="dialog"
+          className={cn(
+            "nodrag nopan pointer-events-none absolute bottom-2 left-2 flex size-6 items-center justify-center rounded-full border bg-background text-muted-foreground opacity-0 shadow-sm transition-opacity hover:border-primary hover:text-primary max-sm:size-8",
+            // Bridge the gap to the handle only while visible, leaving nearby edges accessible.
+            "group-hover/outlet:pointer-events-auto group-hover/outlet:opacity-100 before:absolute before:-bottom-2 before:-left-2 before:size-4",
+            "focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring",
+            "[@media(hover:none)]:group-data-[selected=true]:pointer-events-auto [@media(hover:none)]:group-data-[selected=true]:opacity-100"
+          )}
+          onClick={(event) => {
+            event.stopPropagation()
+            node.onAddNext?.(nodeId, handle, event.currentTarget)
+          }}
+        >
+          <PlusIcon className="size-3.5" />
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
 /**
  * Edits conditional branches and their rules for a workflow node.
  *
@@ -1182,6 +1437,8 @@ function ConditionEditor({
         index === ruleIndex ? { ...rule, ...patch } : rule
       ),
     })
+  const compareValue = (rule: ConditionRule) =>
+    workflowVariableTextLabel(String(rule.value ?? ""), node.nodes ?? [], t)
   const removeBranch = (branchIndex: number) =>
     updateBranches(branches.filter((_, index) => index !== branchIndex))
 
@@ -1240,12 +1497,13 @@ function ConditionEditor({
                   </IconButton>
                 ) : null}
               </span>
-              <Handle
-                id={branch.id}
-                type="source"
-                position={Position.Right}
-                title={displayType}
-                className="!pointer-events-auto !absolute !top-1/2 !right-[-1.375rem] !z-20 !size-4 !border-[3px] !border-card !bg-foreground"
+              <WorkflowOutlet
+                node={node}
+                nodeId={nodeId}
+                handle={branch.id}
+                name={displayType}
+                className="-right-[1.375rem]"
+                t={t}
               />
             </div>
             {isElse ? (
@@ -1325,13 +1583,16 @@ function ConditionEditor({
                       {!CONDITION_VALUELESS_COMPARE.has(rule.compare) ? (
                         <Input
                           className="h-8 min-w-0 text-xs"
-                          value={rule.value}
+                          value={compareValue(rule).text}
                           readOnly={readOnly}
                           aria-label={t("比较值")}
                           placeholder={t("比较值")}
                           onChange={(event) =>
                             updateRule(branchIndex, ruleIndex, {
-                              value: event.target.value,
+                              value: compareValue(rule).edit(
+                                event.target.value,
+                                event.target.selectionStart
+                              ).value,
                             })
                           }
                         />
@@ -1359,6 +1620,20 @@ function ConditionEditor({
                         <Trash2Icon className="size-3.5" />
                       </IconButton>
                     </div>
+                    {!readOnly &&
+                    !CONDITION_VALUELESS_COMPARE.has(rule.compare) ? (
+                      <VariablePicker
+                        nodeId={nodeId}
+                        node={node}
+                        t={t}
+                        className="justify-self-end"
+                        onInsert={(reference) =>
+                          updateRule(branchIndex, ruleIndex, {
+                            value: reference,
+                          })
+                        }
+                      />
+                    ) : null}
                   </div>
                 ))
               : null}
@@ -1414,16 +1689,6 @@ function ConditionEditor({
         <PlusIcon />
         {t("添加分支")}
       </Button>
-      <section className="grid gap-2 border-t border-border/70 pt-3">
-        <h3 className="px-1 text-[10px] font-medium text-muted-foreground">
-          {t("输出参数")}
-        </h3>
-        <OutputFieldRow
-          displayValue={t("分支名称")}
-          reference={`{{${nodeId}.branch_name}}`}
-          t={t}
-        />
-      </section>
     </div>
   )
 }
@@ -1472,18 +1737,13 @@ function ToolArgumentsFields({
     return (
       <JsonEditor
         id={`${nodeId}-tool-arguments`}
+        nodeId={nodeId}
+        node={node}
+        objectOnly
         label={t("工具参数")}
         value={value}
         readOnly={readOnly}
-        onChange={(nextValue) => {
-          if (
-            nextValue &&
-            typeof nextValue === "object" &&
-            !Array.isArray(nextValue)
-          ) {
-            onChange(nextValue as Record<string, unknown>)
-          }
-        }}
+        onChange={(nextValue) => onChange(nextValue as Record<string, unknown>)}
         t={t}
       />
     )
@@ -1516,22 +1776,8 @@ function ToolArgumentsFields({
               label={`${title}${required.has(name) ? " *" : ""}`}
               value={name in value ? value[name] : defaultValue}
               readOnly={readOnly}
-              accessory={
-                <VariablePicker
-                  nodeId={nodeId}
-                  node={node}
-                  t={t}
-                  label={
-                    typeof value[name] === "string" && value[name]
-                      ? value[name]
-                      : t("插入变量")
-                  }
-                  disabled={readOnly}
-                  onInsert={(reference) =>
-                    onChange({ ...value, [name]: reference })
-                  }
-                />
-              }
+              node={node}
+              nodeId={nodeId}
               onChange={(nextValue) =>
                 onChange({ ...value, [name]: nextValue })
               }
@@ -1552,26 +1798,150 @@ function ToolArgumentsFields({
           label={name}
           value={extraValue}
           readOnly={readOnly}
-          accessory={
-            <VariablePicker
-              nodeId={nodeId}
-              node={node}
-              t={t}
-              label={
-                typeof extraValue === "string" && extraValue
-                  ? extraValue
-                  : t("插入变量")
-              }
-              disabled={readOnly}
-              onInsert={(reference) =>
-                onChange({ ...value, [name]: reference })
-              }
-            />
-          }
+          node={node}
+          nodeId={nodeId}
           onChange={(nextValue) => onChange({ ...value, [name]: nextValue })}
           t={t}
         />
       ))}
+    </fieldset>
+  )
+}
+
+function returnLabel(outputs: unknown, nodes: WorkflowNode[], t: TFunction) {
+  if (!outputs || typeof outputs !== "object" || !("result" in outputs)) {
+    return t("自动汇总已执行分支的回复")
+  }
+  const { result } = outputs
+  if (result === "") return t("选择引用变量")
+  if (typeof result !== "string") return t("自定义")
+  const label = workflowVariableReferenceLabel(result, nodes, t)
+  if (label !== result) return label
+  const text = workflowVariableTextLabel(result, nodes, t).text
+  return text.includes("{{")
+    ? t("选择引用变量")
+    : previewValue(text) || t("自定义")
+}
+
+// An explicit reply can be missing when a router has a path around it.
+// A reply downstream of the merge belongs to every incoming path.
+function isBranchReply(node: WorkflowNodeData, result: unknown) {
+  const source =
+    typeof result === "string" &&
+    result.match(/^{{\s*([\w-]+)\.(?:answer|text|result)\s*}}$/)?.[1]
+  const nodes = node.nodes ?? []
+  const edges = node.edges ?? []
+  if (
+    !source ||
+    !nodes.some(
+      (item) =>
+        item.id === source &&
+        ["llm", "reply-node", "form-node"].includes(item.data.type)
+    )
+  )
+    return false
+  const upstream = upstreamWorkflowNodes(nodes, edges, source)
+  const onPath = new Set([source, ...upstream.map((item) => item.id)])
+  return upstream.some((item) => {
+    if (item.data.type !== "condition" && item.data.type !== "classifier")
+      return false
+    if (
+      !edges.some((edge) => edge.source === item.id && !onPath.has(edge.target))
+    )
+      return false
+    // A parallel incoming path can still trigger the reply irrespective of this branch.
+    return !upstreamWorkflowNodes(
+      nodes,
+      edges.filter((edge) => edge.source !== item.id),
+      source
+    ).some((node) => node.data.type === "start")
+  })
+}
+
+function ClassifierBranches({
+  nodeId,
+  node,
+  readOnly,
+  onChange,
+  t,
+}: {
+  nodeId: string
+  node: WorkflowNodeData
+  readOnly: boolean
+  onChange: (classes: unknown[]) => void
+  t: TFunction
+}) {
+  const classes = Array.isArray(node.config.classes) ? node.config.classes : []
+  const outlet = (handle: string, name: string) => (
+    <WorkflowOutlet
+      node={node}
+      nodeId={nodeId}
+      handle={handle}
+      name={name}
+      className="-right-3.5"
+      t={t}
+    />
+  )
+  return (
+    <fieldset className="grid min-w-0 gap-1.5">
+      <legend className="mb-1 text-xs font-medium">{t("分类出口")}</legend>
+      {classes.map((item, index) => {
+        const label = String(item?.label ?? "")
+        const handle = String(item?.handle ?? "")
+        return (
+          <div
+            key={handle || index}
+            className="relative flex min-h-10 min-w-0 items-center gap-1.5"
+          >
+            <Input
+              value={label}
+              readOnly={readOnly}
+              maxLength={120}
+              aria-label={t("分类名称")}
+              placeholder={t("分类名称")}
+              aria-invalid={!label.trim()}
+              data-config-focus={!label.trim() || undefined}
+              onChange={(event) =>
+                onChange(
+                  classes.map((current, i) =>
+                    index === i
+                      ? { ...current, label: event.target.value }
+                      : current
+                  )
+                )
+              }
+            />
+            {!readOnly && classes.length > 1 ? (
+              <IconButton
+                label={t("删除分支")}
+                className="size-6 shrink-0"
+                onClick={() => onChange(classes.filter((_, i) => i !== index))}
+              >
+                <Trash2Icon className="size-3.5" />
+              </IconButton>
+            ) : null}
+            {handle ? outlet(handle, label || t("分类名称")) : null}
+          </div>
+        )
+      })}
+      <div className="relative flex min-h-10 items-center px-2 text-xs text-muted-foreground">
+        {t("默认出口")}
+        {outlet(String(node.config.default_handle ?? "default"), t("默认出口"))}
+      </div>
+      {!readOnly ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={classes.length >= 20}
+          onClick={() =>
+            onChange([...classes, { handle: createUuid(), label: "" }])
+          }
+        >
+          <PlusIcon />
+          {t("添加分类")}
+        </Button>
+      ) : null}
     </fieldset>
   )
 }
@@ -1592,6 +1962,8 @@ function ToolArgumentsFields({
  * @param t - Translation function used for labels and messages.
  */
 function NodeConfigFields({
+  more,
+  onToggleMore,
   nodeId,
   node,
   agent,
@@ -1607,6 +1979,8 @@ function NodeConfigFields({
 }: {
   nodeId: string
   node: WorkflowNodeData
+  more: boolean
+  onToggleMore: () => void
   agent: Agent
   models: RegisteredModel[]
   knowledgeBases: KnowledgeBase[]
@@ -1621,11 +1995,15 @@ function NodeConfigFields({
   const config = node.config
   const updateConfig = (patch: Record<string, unknown>) =>
     onUpdate({ ...node, config: { ...config, ...patch } })
-  const outputEntries =
+  const outputs =
     config.outputs && typeof config.outputs === "object"
-      ? Object.entries(config.outputs as Record<string, unknown>)
-      : []
-  const updateOutputItem = (index: number, key: string, value: string) => {
+      ? (config.outputs as Record<string, unknown>)
+      : {}
+  const outputEntries = Object.entries(outputs)
+  const resultIndex = outputEntries.findIndex(([key]) => key === "result")
+  const extraOutputs = outputEntries.length - (resultIndex >= 0 ? 1 : 0)
+  const outputFields = more ? outputFieldNames(node) : []
+  const updateOutputItem = (index: number, key: string, value: unknown) => {
     if (outputEntries.some(([itemKey], i) => i !== index && itemKey === key))
       return
     updateConfig({
@@ -1640,13 +2018,11 @@ function NodeConfigFields({
     updateConfig({
       outputs: Object.fromEntries(outputEntries.filter((_, i) => i !== index)),
     })
-  const addOutputItem = () =>
-    updateConfig({
-      outputs: {
-        ...(config.outputs as Record<string, unknown>),
-        [`output_${outputEntries.length + 1}`]: "",
-      },
-    })
+  const addOutputItem = () => {
+    let index = outputEntries.length + 1
+    while (Object.hasOwn(outputs, `output_${index}`)) index++
+    updateConfig({ outputs: { ...outputs, [`output_${index}`]: "" } })
+  }
   const activeModels = models.filter(
     (model) => model.model_type === "LLM" && model.status === "active"
   )
@@ -1687,13 +2063,20 @@ function NodeConfigFields({
   const searchModeLabel =
     KNOWLEDGE_SEARCH_MODES.find((item) => item.value === searchMode)?.label ??
     "向量检索"
-  const toggleKnowledgeBase = (knowledgeBaseId: string) =>
+  const toggleKnowledgeBase = (knowledgeBaseId: string) => {
+    const base = availableKnowledge.find((item) => item.id === knowledgeBaseId)
+    const useKeywords =
+      !selectedKnowledgeIds.length &&
+      base?.embedding_model_id === null &&
+      searchMode === "embedding"
     updateConfig({
       knowledge_base_id: null,
       knowledge_base_ids: selectedKnowledgeIds.includes(knowledgeBaseId)
         ? selectedKnowledgeIds.filter((item) => item !== knowledgeBaseId)
         : [...selectedKnowledgeIds, knowledgeBaseId],
+      ...(useKeywords ? { search_mode: "keywords" } : {}),
     })
+  }
   const availableMcp = mcpServers
     .filter((server) => server.status === "active")
     .flatMap((server) =>
@@ -1831,52 +2214,45 @@ function NodeConfigFields({
   const replyFieldDescription =
     typeof replyFields?.[1] === "string" ? replyFields[1] : ""
   return (
-    <div className="grid gap-3">
-      {node.type === "end" ? (
-        <fieldset className="grid gap-2">
-          <legend className="text-xs font-medium">{t("输出映射")}</legend>
-          {outputEntries.map(([key, value], index) => (
-            <div
-              key={index}
-              className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2"
-            >
-              <Input
-                value={key}
-                readOnly={readOnly}
-                aria-label={t("字段名")}
-                onChange={(event) =>
-                  updateOutputItem(
-                    index,
-                    event.target.value,
-                    String(value ?? "")
-                  )
-                }
-              />
-              <Input
-                className="min-w-0 font-mono"
-                value={String(value ?? "")}
-                readOnly={readOnly}
-                aria-label={t("表达式")}
-                onChange={(event) =>
-                  updateOutputItem(index, key, event.target.value)
-                }
-              />
-              {!readOnly ? (
-                <IconButton
-                  label={t("删除")}
-                  className="size-6 shrink-0"
-                  onClick={() => removeOutputItem(index)}
-                >
-                  <XIcon className="size-3.5" />
-                </IconButton>
-              ) : null}
-            </div>
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
+      {node.type === "start" ? (
+        <div className="grid min-w-0 gap-1.5">
+          {WORKFLOW_START_FIELDS.map((field) => (
+            <OutputFieldRow
+              key={field.value}
+              displayValue={t(field.label)}
+              reference={`{{${nodeId}.${field.value}}}`}
+              t={t}
+            />
           ))}
-          {!readOnly ? (
-            <Button type="button" variant="outline" onClick={addOutputItem}>
-              <PlusIcon />
-              {t("添加")}
-            </Button>
+        </div>
+      ) : null}
+      {node.type === "end" ? (
+        <fieldset data-config-focus className="grid min-w-0 gap-1.5">
+          <legend className="mb-1.5 text-xs font-medium">
+            {t("返回内容")}
+          </legend>
+          <VariablePicker
+            nodeId={nodeId}
+            node={node}
+            t={t}
+            disabled={readOnly}
+            label={returnLabel(outputs, node.nodes ?? [], t)}
+            className="h-9 w-full justify-start border bg-background px-2 text-xs text-foreground shadow-xs hover:bg-muted"
+            onInsert={(reference) =>
+              updateConfig({ outputs: { ...outputs, result: reference } })
+            }
+            onAuto={() => removeOutputItem(resultIndex)}
+          />
+          {isBranchReply(node, outputs.result) ? (
+            <p className="text-xs leading-5 text-muted-foreground">
+              {t("分支可能跳过。建议自动汇总已执行分支的回复。")}
+            </p>
+          ) : null}
+          {extraOutputs ? (
+            <p className="text-xs text-muted-foreground">
+              {t("另有 {count} 个输出字段", { count: extraOutputs })}
+            </p>
           ) : null}
         </fieldset>
       ) : null}
@@ -1939,7 +2315,7 @@ function NodeConfigFields({
                         className="shrink-0"
                       />
                       <span className="min-w-0 truncate">{model.name}</span>
-                          <ModelScopeLabel visibility={model.visibility} />
+                      <ModelScopeLabel visibility={model.visibility} />
                     </span>
                     {model.id === config.model_id ? (
                       <span className="text-primary">✓</span>
@@ -1950,239 +2326,19 @@ function NodeConfigFields({
             </DropdownMenu>
           </label>
           <TextEditor
-            id={`${nodeId}-llm-system`}
-            label={t("角色设定")}
-            value={config.system_prompt ?? ""}
-            readOnly={readOnly}
-            onChange={(system_prompt) => updateConfig({ system_prompt })}
-            node={node}
-            nodeId={nodeId}
-            t={t}
-            insertVariables
-          />
-          <TextEditor
             id={`${nodeId}-llm-prompt`}
             label={t("提示词")}
             value={config.prompt ?? ""}
             readOnly={readOnly}
-            rows={6}
+            rows={Math.min(
+              7,
+              Math.max(3, String(config.prompt ?? "").split("\n").length)
+            )}
             onChange={(prompt) => updateConfig({ prompt })}
             node={node}
             nodeId={nodeId}
             t={t}
-            insertVariables
           />
-          <div className="grid gap-1.5 text-xs font-medium">
-            <span className="flex items-center justify-between gap-2">
-              <label
-                id={`${nodeId}-llm-dialogue-label`}
-                htmlFor={`${nodeId}-llm-dialogue`}
-              >
-                {t("多轮对话数")}
-              </label>
-              <DropdownMenu modal={false}>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    id={`${nodeId}-llm-dialogue-type`}
-                    type="button"
-                    variant="outline"
-                    className="h-7 w-40 justify-between px-2 text-[11px] font-normal"
-                    aria-label={t("多轮对话数")}
-                    disabled={readOnly}
-                  >
-                    <span className="truncate">
-                      {dialogueType === "WORKFLOW"
-                        ? t("整条流程历史")
-                        : t("仅取本节点历史")}
-                    </span>
-                    <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="end"
-                  side="bottom"
-                  sideOffset={4}
-                  className="w-(--radix-dropdown-menu-trigger-width) min-w-40"
-                >
-                  {(
-                    [
-                      ["NODE", "仅取本节点历史"],
-                      ["WORKFLOW", "整条流程历史"],
-                    ] as const
-                  ).map(([value, label]) => (
-                    <DropdownMenuItem
-                      key={value}
-                      className="justify-between whitespace-nowrap"
-                      onSelect={() => updateConfig({ dialogue_type: value })}
-                    >
-                      {t(label)}
-                      {dialogueType === value ? (
-                        <CheckIcon className="size-4 text-primary" />
-                      ) : null}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </span>
-            <Input
-              id={`${nodeId}-llm-dialogue`}
-              type="number"
-              min={0}
-              max={20}
-              step={1}
-              value={Number(config.dialogue_number ?? 1)}
-              readOnly={readOnly}
-              onChange={(event) =>
-                updateConfig({ dialogue_number: Number(event.target.value) })
-              }
-            />
-          </div>
-          <WorkflowCapabilityPicker
-            tools={tools}
-            skills={skills}
-            value={{ tools: selectedToolRefs, skills: selectedSkillRefs }}
-            readOnly={readOnly}
-            onChange={(value) => updateConfig(value)}
-            t={t}
-          />
-          {"mcp_enable" in config || "mcp_servers" in config ? (
-            <>
-              <div className="flex items-center justify-between gap-2 text-xs font-medium">
-                <span>{t("启用 MCP")}</span>
-                <button
-                  type="button"
-                  role="switch"
-                  id={`${nodeId}-llm-mcp`}
-                  aria-checked={Boolean(config.mcp_enable)}
-                  aria-label={t("启用 MCP")}
-                  disabled={readOnly}
-                  onClick={() =>
-                    updateConfig({
-                      mcp_enable: !config.mcp_enable,
-                      mcp_servers: config.mcp_enable ? [] : selectedMcpRefs,
-                    })
-                  }
-                  className={`relative h-5 w-9 cursor-pointer rounded-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 max-sm:w-12 ${
-                    config.mcp_enable ? "bg-primary" : "bg-muted-foreground/40"
-                  }`}
-                >
-                  <span
-                    className={`block size-4 rounded-full bg-background shadow-sm transition-transform ${
-                      config.mcp_enable
-                        ? "translate-x-[18px] max-sm:translate-x-[26px]"
-                        : "translate-x-0.5"
-                    }`}
-                  />
-                </button>
-              </div>
-              {config.mcp_enable ? (
-                <fieldset className="grid gap-1.5 text-xs font-medium">
-                  <legend>{t("MCP 工具（可多选）")}</legend>
-                  <div className="grid max-h-32 gap-2 overflow-y-auto rounded-md border bg-background p-2">
-                    {legacyMcpGroups.length ? (
-                      legacyMcpGroups.map((group) => {
-                        const checked = group.tools.every(mcpSelected)
-                        const partial =
-                          !checked && group.tools.some(mcpSelected)
-                        const exceedsLimit =
-                          selectedMcpRefs.length +
-                            group.tools.filter((tool) => !mcpSelected(tool))
-                              .length >
-                          20
-                        return (
-                          <div
-                            key={group.id}
-                            className="flex items-center gap-2"
-                          >
-                            <label
-                              className="flex min-w-0 flex-1 items-center gap-2 text-xs font-normal"
-                              title={
-                                exceedsLimit
-                                  ? t("选择此服务将超过 20 个工具上限")
-                                  : undefined
-                              }
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                aria-checked={partial ? "mixed" : checked}
-                                ref={(element) => {
-                                  if (element) element.indeterminate = partial
-                                }}
-                                disabled={
-                                  readOnly || (!checked && exceedsLimit)
-                                }
-                                onChange={(event) =>
-                                  toggleMcpGroup(group, event.target.checked)
-                                }
-                              />
-                              <span className="min-w-0 truncate">
-                                {group.name}
-                              </span>
-                            </label>
-                            {partial && exceedsLimit ? (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-sm"
-                                disabled={readOnly}
-                                aria-label={t("移除工具 {name}", {
-                                  name: group.name,
-                                })}
-                                onClick={() => toggleMcpGroup(group, false)}
-                              >
-                                <XIcon className="size-3" />
-                              </Button>
-                            ) : null}
-                          </div>
-                        )
-                      })
-                    ) : (
-                      <span className="font-normal text-muted-foreground">
-                        {t("暂无可用 MCP 工具")}
-                      </span>
-                    )}
-                  </div>
-                </fieldset>
-              ) : null}
-            </>
-          ) : null}
-          <div className="flex items-center justify-between gap-2 text-xs font-medium">
-            <span>{t("返回内容")}</span>
-            <button
-              type="button"
-              role="switch"
-              id={`${nodeId}-llm-result`}
-              aria-checked={isResult}
-              aria-label={t("返回内容")}
-              disabled={readOnly}
-              onClick={() => updateConfig({ is_result: !isResult })}
-              className={`relative h-5 w-9 cursor-pointer rounded-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 max-sm:w-12 ${
-                isResult ? "bg-primary" : "bg-muted-foreground/40"
-              }`}
-            >
-              <span
-                className={`block size-4 rounded-full bg-background shadow-sm transition-transform ${
-                  isResult
-                    ? "translate-x-[18px] max-sm:translate-x-[26px]"
-                    : "translate-x-0.5"
-                }`}
-              />
-            </button>
-          </div>
-          <section className="grid min-w-0 gap-2 border-t border-border/70 pt-3">
-            <h3 className="px-1 text-[10px] font-medium text-muted-foreground">
-              {t("输出参数")}
-            </h3>
-            {LLM_OUTPUT_FIELDS.map((item) => (
-              <OutputFieldRow
-                key={item.field}
-                displayValue={t(item.label)}
-                reference={`{{${nodeId}.${item.field}}}`}
-                t={t}
-              />
-            ))}
-          </section>
         </>
       ) : null}
       {node.type === "reply-node" ? (
@@ -2222,7 +2378,7 @@ function NodeConfigFields({
             </DropdownMenu>
           </div>
           {replyType === "referencing" ? (
-            <div className="grid gap-1.5 text-xs font-medium">
+            <div data-config-focus className="grid gap-1.5 text-xs font-medium">
               <span>{t("引用字段")}</span>
               <VariablePicker
                 nodeId={nodeId}
@@ -2230,6 +2386,13 @@ function NodeConfigFields({
                 t={t}
                 disabled={readOnly}
                 label={
+                  (replyFieldPath.length > 1 &&
+                    workflowVariablePathLabel(
+                      replyFieldPath[0],
+                      replyFieldPath.slice(1).join("."),
+                      node.nodes ?? [],
+                      t
+                    )) ||
                   replyFieldDescription ||
                   (replyFieldPath.length
                     ? replyFieldPath.join(" > ")
@@ -2247,47 +2410,13 @@ function NodeConfigFields({
               label={t("内容")}
               value={config.content ?? ""}
               readOnly={readOnly}
-              rows={6}
+              rows={4}
               onChange={(content) => updateConfig({ content })}
               node={node}
               nodeId={nodeId}
               t={t}
-              insertVariables
             />
           )}
-          <div className="flex items-center justify-between gap-2 text-xs font-medium">
-            <span>{t("返回内容")}</span>
-            <button
-              type="button"
-              role="switch"
-              id={`${nodeId}-reply-result`}
-              aria-checked={isResult}
-              aria-label={t("返回内容")}
-              disabled={readOnly}
-              onClick={() => updateConfig({ is_result: !isResult })}
-              className={`relative h-5 w-9 cursor-pointer rounded-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 max-sm:w-12 ${
-                isResult ? "bg-primary" : "bg-muted-foreground/40"
-              }`}
-            >
-              <span
-                className={`block size-4 rounded-full bg-background shadow-sm transition-transform ${
-                  isResult
-                    ? "translate-x-[18px] max-sm:translate-x-[26px]"
-                    : "translate-x-0.5"
-                }`}
-              />
-            </button>
-          </div>
-          <section className="grid min-w-0 gap-2 border-t border-border/70 pt-3">
-            <h3 className="px-1 text-[10px] font-medium text-muted-foreground">
-              {t("输出参数")}
-            </h3>
-            <OutputFieldRow
-              displayValue={t("内容 {answer}")}
-              reference={`{{${nodeId}.answer}}`}
-              t={t}
-            />
-          </section>
         </>
       ) : null}
       {node.type === "classifier" ? (
@@ -2326,7 +2455,12 @@ function NodeConfigFields({
                       updateConfig({ model_id: model.id || null })
                     }
                   >
-                    <span className="flex min-w-0 items-center gap-2"><span className="truncate">{model.name}</span>{"visibility" in model ? <ModelScopeLabel visibility={model.visibility} /> : null}</span>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="truncate">{model.name}</span>
+                      {"visibility" in model ? (
+                        <ModelScopeLabel visibility={model.visibility} />
+                      ) : null}
+                    </span>
                     {model.id === String(config.model_id ?? "") ? (
                       <CheckIcon className="text-primary" />
                     ) : null}
@@ -2340,233 +2474,88 @@ function NodeConfigFields({
             label={t("分类输入")}
             value={config.input ?? ""}
             readOnly={readOnly}
+            rows={2}
             onChange={(input) => updateConfig({ input })}
             node={node}
             nodeId={nodeId}
             t={t}
-            insertVariables
           />
-          <JsonEditor
-            id={`${nodeId}-classifier-classes`}
-            label={t("分类出口")}
-            value={config.classes ?? []}
+          <ClassifierBranches
+            node={node}
+            nodeId={nodeId}
+            t={t}
             readOnly={readOnly}
             onChange={(classes) => updateConfig({ classes })}
-            t={t}
           />
-          <label
-            className="grid gap-1.5 text-xs font-medium"
-            htmlFor={`${nodeId}-classifier-default`}
-          >
-            {t("默认出口")}
-            <Input
-              id={`${nodeId}-classifier-default`}
-              value={String(config.default_handle ?? "default")}
-              readOnly={readOnly}
-              onChange={(event) =>
-                updateConfig({ default_handle: event.target.value })
-              }
-            />
-          </label>
         </>
       ) : null}
       {node.type === "knowledge" ? (
-        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5">
-          <section className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
-            <h3 className="px-1 text-[10px] font-medium text-muted-foreground">
-              {t("节点设置")}
-            </h3>
-
-            <fieldset className="grid gap-3">
-              <legend className="mb-1 text-xs font-medium">
-                {t("检索范围")}
-              </legend>
-              <DropdownMenu modal={false}>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="h-8 w-full justify-between px-2.5 text-xs font-normal"
-                    disabled={readOnly || !availableKnowledge.length}
-                  >
-                    <span className="min-w-0 truncate text-left">
-                      {selectedKnowledgeNames.length === 1
-                        ? selectedKnowledgeNames[0]
-                        : selectedKnowledgeNames.length > 1
-                          ? t("已选择 {value} 个知识库", {
-                              value: selectedKnowledgeNames.length,
-                            })
-                          : t("选择知识库")}
-                    </span>
-                    <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="start"
-                  className="max-h-72 w-(--radix-dropdown-menu-trigger-width) min-w-0 overflow-y-auto"
+        <>
+          <fieldset className="grid min-w-0 gap-1.5">
+            <legend className="mb-1 text-xs font-medium">
+              {t("检索范围")}
+            </legend>
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-8 w-full justify-between px-2.5 text-xs font-normal"
+                  data-config-focus
+                  disabled={readOnly || !availableKnowledge.length}
                 >
-                  {availableKnowledge.map((item) => {
-                    const selected = selectedKnowledgeIds.includes(item.id)
-                    return (
-                      <DropdownMenuItem
-                        key={item.id}
-                        className="min-h-8 justify-between px-2.5 py-1.5 text-xs"
-                        onSelect={(event) => {
-                          event.preventDefault()
-                          toggleKnowledgeBase(item.id)
-                        }}
-                      >
-                        <span className="min-w-0 truncate">{item.name}</span>
-                        {selected ? (
-                          <CheckIcon className="text-primary" />
-                        ) : null}
-                      </DropdownMenuItem>
-                    )
-                  })}
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <p className="px-1 text-xs leading-5 text-muted-foreground">
-                {availableKnowledge.length
-                  ? t("工作区可用的知识库展示在这里")
-                  : t("暂无可用知识库")}
-              </p>
-            </fieldset>
-
-            <fieldset className="grid gap-1.5">
-              <legend className="text-xs font-medium">{t("检索参数")}</legend>
-              <div className="grid grid-cols-[minmax(0,1fr)_7.5rem] items-center gap-3 text-xs">
-                <span
-                  id={`${nodeId}-knowledge-mode-label`}
-                  className="text-muted-foreground"
-                >
-                  {t("检索模式")}
-                </span>
-                <DropdownMenu modal={false}>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      id={`${nodeId}-knowledge-mode`}
-                      type="button"
-                      variant="outline"
-                      className="h-7 w-full justify-between px-2 text-[11px] font-normal"
-                      aria-labelledby={`${nodeId}-knowledge-mode-label`}
-                      disabled={readOnly}
+                  <span className="min-w-0 truncate text-left">
+                    {selectedKnowledgeNames.length === 1
+                      ? selectedKnowledgeNames[0]
+                      : selectedKnowledgeNames.length > 1
+                        ? t("已选择 {value} 个知识库", {
+                            value: selectedKnowledgeNames.length,
+                          })
+                        : t("选择知识库")}
+                  </span>
+                  <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="start"
+                className="max-h-72 w-(--radix-dropdown-menu-trigger-width) min-w-0 overflow-y-auto"
+              >
+                {availableKnowledge.map((item) => {
+                  const selected = selectedKnowledgeIds.includes(item.id)
+                  return (
+                    <DropdownMenuItem
+                      key={item.id}
+                      className="min-h-8 justify-between px-2.5 py-1.5 text-xs"
+                      onSelect={(event) => {
+                        event.preventDefault()
+                        toggleKnowledgeBase(item.id)
+                      }}
                     >
-                      <span className="truncate">{t(searchModeLabel)}</span>
-                      <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent
-                    align="end"
-                    side="bottom"
-                    sideOffset={4}
-                    className="w-(--radix-dropdown-menu-trigger-width) min-w-24"
-                  >
-                    {KNOWLEDGE_SEARCH_MODES.map((item) => (
-                      <DropdownMenuItem
-                        key={item.value}
-                        className="justify-between"
-                        onSelect={() =>
-                          updateConfig({ search_mode: item.value })
-                        }
-                      >
-                        {t(item.label)}
-                        {searchMode === item.value ? (
-                          <CheckIcon className="size-4 text-primary" />
-                        ) : null}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-xs">
-                <label
-                  className="text-muted-foreground"
-                  htmlFor={`${nodeId}-knowledge-similarity`}
-                >
-                  {t("相似度")}
-                </label>
-                <NumberStepper
-                  id={`${nodeId}-knowledge-similarity`}
-                  min={0}
-                  max={1}
-                  step={0.1}
-                  value={Number(config.similarity ?? 0.6)}
-                  readOnly={readOnly}
-                  onChange={(similarity) => updateConfig({ similarity })}
-                  t={t}
-                />
-              </div>
-              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-xs">
-                <label
-                  className="text-muted-foreground"
-                  htmlFor={`${nodeId}-knowledge-limit`}
-                >
-                  {t("引用分段数")}
-                </label>
-                <NumberStepper
-                  id={`${nodeId}-knowledge-limit`}
-                  min={1}
-                  max={8}
-                  value={Number(config.limit ?? 3)}
-                  readOnly={readOnly}
-                  onChange={(limit) => updateConfig({ limit })}
-                  t={t}
-                />
-              </div>
-              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-xs">
-                <label
-                  className="text-muted-foreground"
-                  htmlFor={`${nodeId}-knowledge-max-chars`}
-                >
-                  {t("最大引用字符数")}
-                </label>
-                <NumberStepper
-                  id={`${nodeId}-knowledge-max-chars`}
-                  min={1}
-                  max={20000}
-                  step={100}
-                  value={Number(config.max_paragraph_char_number ?? 5000)}
-                  readOnly={readOnly}
-                  onChange={(maxParagraphCharNumber) =>
-                    updateConfig({
-                      max_paragraph_char_number: maxParagraphCharNumber,
-                    })
-                  }
-                  t={t}
-                />
-              </div>
-            </fieldset>
-
-            <TextEditor
-              id={`${nodeId}-knowledge-query`}
-              label={t("检索问题")}
-              value={config.query ?? ""}
-              readOnly={readOnly}
-              rows={2}
-              onChange={(query) => updateConfig({ query })}
-              node={node}
-              nodeId={nodeId}
-              t={t}
-              insertVariables
-            />
-          </section>
-
-          <section className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 border-t border-border/70 pt-3">
-            <h3 className="px-1 text-[10px] font-medium text-muted-foreground">
-              {t("输出参数")}
-            </h3>
-            <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2">
-              {KNOWLEDGE_OUTPUT_FIELDS.map((item) => (
-                <OutputFieldRow
-                  key={item.field}
-                  displayValue={t(item.label)}
-                  reference={`{{${nodeId}.${item.field}}}`}
-                  t={t}
-                />
-              ))}
-            </div>
-          </section>
-        </div>
+                      <span className="min-w-0 truncate">{item.name}</span>
+                      {selected ? <CheckIcon className="text-primary" /> : null}
+                    </DropdownMenuItem>
+                  )
+                })}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {!availableKnowledge.length ? (
+              <p className="text-xs leading-5 text-muted-foreground">
+                {t("暂无可用知识库")}
+              </p>
+            ) : null}
+          </fieldset>
+          <TextEditor
+            id={`${nodeId}-knowledge-query`}
+            label={t("检索问题")}
+            value={config.query ?? ""}
+            readOnly={readOnly}
+            rows={2}
+            onChange={(query) => updateConfig({ query })}
+            node={node}
+            nodeId={nodeId}
+            t={t}
+          />
+        </>
       ) : null}
       {node.type === "reranker-node" ? (
         <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
@@ -2595,7 +2584,10 @@ function NodeConfigFields({
                       updateConfig({ reranker_model_id: model.id })
                     }
                   >
-                    <span className="flex min-w-0 items-center gap-2"><span className="truncate">{model.name}</span><ModelScopeLabel visibility={model.visibility} /></span>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="truncate">{model.name}</span>
+                      <ModelScopeLabel visibility={model.visibility} />
+                    </span>
                     {selectedReranker?.id === model.id ? <CheckIcon /> : null}
                   </DropdownMenuItem>
                 ))}
@@ -2672,46 +2664,6 @@ function NodeConfigFields({
               />
             ) : null}
           </fieldset>
-          {(
-            [
-              ["top_n", "引用分段数", 1, 50, 1],
-              ["similarity", "相似度", 0, 2, 0.1],
-              ["max_paragraph_char_number", "最大引用字符数", 1, 20000, 100],
-            ] as const
-          ).map(([key, label, min, max, step]) => (
-            <div
-              key={key}
-              className="flex items-center justify-between gap-3 text-xs"
-            >
-              <label
-                htmlFor={`${nodeId}-reranker-${key}`}
-                className="text-muted-foreground"
-              >
-                {t(label)}
-              </label>
-              <NumberStepper
-                id={`${nodeId}-reranker-${key}`}
-                value={Number(
-                  rerankerSetting[key] ??
-                    (key === "max_paragraph_char_number"
-                      ? 5000
-                      : key === "top_n"
-                        ? 3
-                        : 0)
-                )}
-                min={min}
-                max={max}
-                step={step}
-                readOnly={readOnly}
-                t={t}
-                onChange={(value) =>
-                  updateConfig({
-                    reranker_setting: { ...rerankerSetting, [key]: value },
-                  })
-                }
-              />
-            </div>
-          ))}
         </div>
       ) : null}
       {node.type === "form-node" ? (
@@ -2879,30 +2831,6 @@ function NodeConfigFields({
               </Button>
             ) : null}
           </fieldset>
-          <TextEditor
-            id={`${nodeId}-form-content`}
-            label={t("表单输出内容")}
-            value={config.form_content_format ?? "{{ form }}"}
-            readOnly={readOnly}
-            rows={4}
-            onChange={(form_content_format) =>
-              updateConfig({ form_content_format })
-            }
-            node={node}
-            nodeId={nodeId}
-            t={t}
-          />
-          <label className="flex items-center gap-2 text-xs font-medium">
-            <input
-              type="checkbox"
-              checked={config.is_result !== false}
-              disabled={readOnly}
-              onChange={(event) =>
-                updateConfig({ is_result: event.target.checked })
-              }
-            />
-            {t("返回内容")}
-          </label>
         </div>
       ) : null}
       {node.type === "document-extract-node" ? (
@@ -2916,7 +2844,6 @@ function NodeConfigFields({
           node={node}
           nodeId={nodeId}
           t={t}
-          insertVariables
         />
       ) : null}
       {node.type === "condition" ? (
@@ -2939,12 +2866,13 @@ function NodeConfigFields({
           node={node}
           nodeId={nodeId}
           t={t}
-          insertVariables
         />
       ) : null}
       {node.type === "variable" ? (
         <JsonEditor
           id={`${nodeId}-variable-value`}
+          nodeId={nodeId}
+          node={node}
           label={t("变量值")}
           value={config.value ?? null}
           readOnly={readOnly}
@@ -3032,14 +2960,6 @@ function NodeConfigFields({
               disabled
             />
           </label>
-          <label className="grid gap-1.5 text-xs font-medium">
-            {t("已发布版本")}
-            <Input
-              value={directToolReference?.version_id ?? ""}
-              readOnly
-              disabled
-            />
-          </label>
           {directToolUnavailable ? (
             <div
               role="alert"
@@ -3090,10 +3010,6 @@ function NodeConfigFields({
               disabled
             />
           </label>
-          <label className="grid gap-1.5 text-xs font-medium">
-            {t("已发布版本")}
-            <Input value={selectedAgentVersionId} readOnly disabled />
-          </label>
           <TextEditor
             id={`${nodeId}-agent-input`}
             label={t("输入内容")}
@@ -3104,7 +3020,6 @@ function NodeConfigFields({
             node={node}
             nodeId={nodeId}
             t={t}
-            insertVariables
           />
         </>
       ) : null}
@@ -3160,6 +3075,9 @@ function NodeConfigFields({
           </fieldset>
           <JsonEditor
             id={`${nodeId}-mcp-arguments`}
+            objectOnly
+            nodeId={nodeId}
+            node={node}
             label={t("工具参数")}
             value={config.arguments ?? {}}
             readOnly={readOnly}
@@ -3170,8 +3088,576 @@ function NodeConfigFields({
           />
         </>
       ) : null}
+      <button
+        type="button"
+        aria-expanded={more}
+        className="flex min-h-7 w-full items-center justify-between gap-1 rounded-sm border-t border-border/70 px-1 pt-1.5 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={onToggleMore}
+      >
+        {t("更多设置")}
+        <ChevronDownIcon className={cn("size-3.5", more && "rotate-180")} />
+      </button>
+      {more ? (
+        <>
+          {node.type === "start" ? (
+            <div className="grid min-w-0 gap-1.5">
+              <p className="px-1 text-[10px] font-medium text-muted-foreground">
+                {t("全局变量")}
+              </p>
+              {WORKFLOW_START_GLOBALS.map((field) => (
+                <OutputFieldRow
+                  key={field.value}
+                  displayValue={t(field.label)}
+                  reference={`{{global.${field.value}}}`}
+                  t={t}
+                />
+              ))}
+            </div>
+          ) : null}
+          {node.type === "end" ? (
+            <fieldset className="grid min-w-0 gap-2">
+              <legend className="text-xs font-medium">{t("输出映射")}</legend>
+              {outputEntries.map(([key, value], index) => (
+                <div
+                  key={index}
+                  id={`${nodeId}-mapping-${index}`}
+                  className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-1.5"
+                >
+                  <Input
+                    value={key}
+                    readOnly={readOnly}
+                    aria-label={t("字段名")}
+                    onChange={(event) =>
+                      updateOutputItem(index, event.target.value, value)
+                    }
+                  />
+                  {!readOnly ? (
+                    <IconButton
+                      label={t("删除")}
+                      className="size-6 shrink-0"
+                      onClick={() => removeOutputItem(index)}
+                    >
+                      <XIcon className="size-3.5" />
+                    </IconButton>
+                  ) : null}
+                  <OutputValue
+                    id={`${nodeId}-output-${index}`}
+                    nodeId={nodeId}
+                    node={node}
+                    value={value}
+                    onChange={(next) => updateOutputItem(index, key, next)}
+                    t={t}
+                    readOnly={readOnly}
+                  />
+                </div>
+              ))}
+              {!readOnly ? (
+                <Button type="button" variant="outline" onClick={addOutputItem}>
+                  <PlusIcon />
+                  {t("添加")}
+                </Button>
+              ) : null}
+            </fieldset>
+          ) : null}
+
+          {node.type === "llm" ? (
+            <>
+              <TextEditor
+                id={`${nodeId}-llm-system`}
+                label={t("角色设定")}
+                value={config.system_prompt ?? ""}
+                readOnly={readOnly}
+                onChange={(system_prompt) => updateConfig({ system_prompt })}
+                node={node}
+                nodeId={nodeId}
+                t={t}
+              />
+              <div className="grid gap-1.5 text-xs font-medium">
+                <span className="flex items-center justify-between gap-2">
+                  <label
+                    id={`${nodeId}-llm-dialogue-label`}
+                    htmlFor={`${nodeId}-llm-dialogue`}
+                  >
+                    {t("多轮对话数")}
+                  </label>
+                  <DropdownMenu modal={false}>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        id={`${nodeId}-llm-dialogue-type`}
+                        type="button"
+                        variant="outline"
+                        className="h-7 w-40 justify-between px-2 text-[11px] font-normal"
+                        aria-label={t("多轮对话数")}
+                        disabled={readOnly}
+                      >
+                        <span className="truncate">
+                          {dialogueType === "WORKFLOW"
+                            ? t("整条流程历史")
+                            : t("仅取本节点历史")}
+                        </span>
+                        <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent
+                      align="end"
+                      side="bottom"
+                      sideOffset={4}
+                      className="w-(--radix-dropdown-menu-trigger-width) min-w-40"
+                    >
+                      {(
+                        [
+                          ["NODE", "仅取本节点历史"],
+                          ["WORKFLOW", "整条流程历史"],
+                        ] as const
+                      ).map(([value, label]) => (
+                        <DropdownMenuItem
+                          key={value}
+                          className="justify-between whitespace-nowrap"
+                          onSelect={() =>
+                            updateConfig({ dialogue_type: value })
+                          }
+                        >
+                          {t(label)}
+                          {dialogueType === value ? (
+                            <CheckIcon className="size-4 text-primary" />
+                          ) : null}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </span>
+                <Input
+                  id={`${nodeId}-llm-dialogue`}
+                  type="number"
+                  min={0}
+                  max={20}
+                  step={1}
+                  value={Number(config.dialogue_number ?? 1)}
+                  readOnly={readOnly}
+                  onChange={(event) =>
+                    updateConfig({
+                      dialogue_number: Number(event.target.value),
+                    })
+                  }
+                />
+              </div>
+              <WorkflowCapabilityPicker
+                tools={tools}
+                skills={skills}
+                value={{ tools: selectedToolRefs, skills: selectedSkillRefs }}
+                readOnly={readOnly}
+                onChange={(value) => updateConfig(value)}
+                t={t}
+              />
+              {"mcp_enable" in config || "mcp_servers" in config ? (
+                <>
+                  <div className="flex items-center justify-between gap-2 text-xs font-medium">
+                    <span>{t("启用 MCP")}</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      id={`${nodeId}-llm-mcp`}
+                      aria-checked={Boolean(config.mcp_enable)}
+                      aria-label={t("启用 MCP")}
+                      disabled={readOnly}
+                      onClick={() =>
+                        updateConfig({
+                          mcp_enable: !config.mcp_enable,
+                          mcp_servers: config.mcp_enable ? [] : selectedMcpRefs,
+                        })
+                      }
+                      className={`relative h-5 w-9 cursor-pointer rounded-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 max-sm:w-12 ${
+                        config.mcp_enable
+                          ? "bg-primary"
+                          : "bg-muted-foreground/40"
+                      }`}
+                    >
+                      <span
+                        className={`block size-4 rounded-full bg-background shadow-sm transition-transform ${
+                          config.mcp_enable
+                            ? "translate-x-[18px] max-sm:translate-x-[26px]"
+                            : "translate-x-0.5"
+                        }`}
+                      />
+                    </button>
+                  </div>
+                  {config.mcp_enable ? (
+                    <fieldset className="grid gap-1.5 text-xs font-medium">
+                      <legend>{t("MCP 工具（可多选）")}</legend>
+                      <div className="grid max-h-32 gap-2 overflow-y-auto rounded-md border bg-background p-2">
+                        {legacyMcpGroups.length ? (
+                          legacyMcpGroups.map((group) => {
+                            const checked = group.tools.every(mcpSelected)
+                            const partial =
+                              !checked && group.tools.some(mcpSelected)
+                            const exceedsLimit =
+                              selectedMcpRefs.length +
+                                group.tools.filter((tool) => !mcpSelected(tool))
+                                  .length >
+                              20
+                            return (
+                              <div
+                                key={group.id}
+                                className="flex items-center gap-2"
+                              >
+                                <label
+                                  className="flex min-w-0 flex-1 items-center gap-2 text-xs font-normal"
+                                  title={
+                                    exceedsLimit
+                                      ? t("选择此服务将超过 20 个工具上限")
+                                      : undefined
+                                  }
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    aria-checked={partial ? "mixed" : checked}
+                                    ref={(element) => {
+                                      if (element)
+                                        element.indeterminate = partial
+                                    }}
+                                    disabled={
+                                      readOnly || (!checked && exceedsLimit)
+                                    }
+                                    onChange={(event) =>
+                                      toggleMcpGroup(
+                                        group,
+                                        event.target.checked
+                                      )
+                                    }
+                                  />
+                                  <span className="min-w-0 truncate">
+                                    {group.name}
+                                  </span>
+                                </label>
+                                {partial && exceedsLimit ? (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    disabled={readOnly}
+                                    aria-label={t("移除工具 {name}", {
+                                      name: group.name,
+                                    })}
+                                    onClick={() => toggleMcpGroup(group, false)}
+                                  >
+                                    <XIcon className="size-3" />
+                                  </Button>
+                                ) : null}
+                              </div>
+                            )
+                          })
+                        ) : (
+                          <span className="font-normal text-muted-foreground">
+                            {t("暂无可用 MCP 工具")}
+                          </span>
+                        )}
+                      </div>
+                    </fieldset>
+                  ) : null}
+                </>
+              ) : null}
+            </>
+          ) : null}
+          {node.type === "llm" || node.type === "reply-node" ? (
+            <div className="flex items-center justify-between gap-2 text-xs font-medium">
+              <span>{t("返回内容")}</span>
+              <button
+                type="button"
+                role="switch"
+                id={`${nodeId}-${node.type}-result`}
+                aria-checked={isResult}
+                aria-label={t("返回内容")}
+                disabled={readOnly}
+                onClick={() => updateConfig({ is_result: !isResult })}
+                className={`relative h-5 w-9 cursor-pointer rounded-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 max-sm:w-12 ${
+                  isResult ? "bg-primary" : "bg-muted-foreground/40"
+                }`}
+              >
+                <span
+                  className={`block size-4 rounded-full bg-background shadow-sm transition-transform ${
+                    isResult
+                      ? "translate-x-[18px] max-sm:translate-x-[26px]"
+                      : "translate-x-0.5"
+                  }`}
+                />
+              </button>
+            </div>
+          ) : null}
+          {node.type === "classifier" ? (
+            <>
+              <JsonEditor
+                id={`${nodeId}-classifier-classes`}
+                label={t("分类出口")}
+                value={config.classes ?? []}
+                readOnly={readOnly}
+                onChange={(classes) => updateConfig({ classes })}
+                t={t}
+              />
+              <label
+                className="grid gap-1.5 text-xs font-medium"
+                htmlFor={`${nodeId}-classifier-default`}
+              >
+                {t("默认出口")}
+                <Input
+                  id={`${nodeId}-classifier-default`}
+                  value={String(config.default_handle ?? "default")}
+                  readOnly={readOnly}
+                  onChange={(event) =>
+                    updateConfig({ default_handle: event.target.value })
+                  }
+                />
+              </label>
+            </>
+          ) : null}
+          {node.type === "knowledge" ? (
+            <fieldset className="grid gap-1.5">
+              <legend className="text-xs font-medium">{t("检索参数")}</legend>
+              <div className="grid grid-cols-[minmax(0,1fr)_7.5rem] items-center gap-3 text-xs">
+                <span
+                  id={`${nodeId}-knowledge-mode-label`}
+                  className="text-muted-foreground"
+                >
+                  {t("检索模式")}
+                </span>
+                <DropdownMenu modal={false}>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      id={`${nodeId}-knowledge-mode`}
+                      type="button"
+                      variant="outline"
+                      className="h-7 w-full justify-between px-2 text-[11px] font-normal"
+                      aria-labelledby={`${nodeId}-knowledge-mode-label`}
+                      disabled={readOnly}
+                    >
+                      <span className="truncate">{t(searchModeLabel)}</span>
+                      <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent
+                    align="end"
+                    side="bottom"
+                    sideOffset={4}
+                    className="w-(--radix-dropdown-menu-trigger-width) min-w-24"
+                  >
+                    {KNOWLEDGE_SEARCH_MODES.map((item) => (
+                      <DropdownMenuItem
+                        key={item.value}
+                        className="justify-between"
+                        onSelect={() =>
+                          updateConfig({ search_mode: item.value })
+                        }
+                      >
+                        {t(item.label)}
+                        {searchMode === item.value ? (
+                          <CheckIcon className="size-4 text-primary" />
+                        ) : null}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-xs">
+                <label
+                  className="text-muted-foreground"
+                  htmlFor={`${nodeId}-knowledge-similarity`}
+                >
+                  {t("相似度")}
+                </label>
+                <NumberStepper
+                  id={`${nodeId}-knowledge-similarity`}
+                  min={0}
+                  max={1}
+                  step={0.1}
+                  value={Number(config.similarity ?? 0.6)}
+                  readOnly={readOnly}
+                  onChange={(similarity) => updateConfig({ similarity })}
+                  t={t}
+                />
+              </div>
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-xs">
+                <label
+                  className="text-muted-foreground"
+                  htmlFor={`${nodeId}-knowledge-limit`}
+                >
+                  {t("引用分段数")}
+                </label>
+                <NumberStepper
+                  id={`${nodeId}-knowledge-limit`}
+                  min={1}
+                  max={8}
+                  value={Number(config.limit ?? 3)}
+                  readOnly={readOnly}
+                  onChange={(limit) => updateConfig({ limit })}
+                  t={t}
+                />
+              </div>
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-xs">
+                <label
+                  className="text-muted-foreground"
+                  htmlFor={`${nodeId}-knowledge-max-chars`}
+                >
+                  {t("最大引用字符数")}
+                </label>
+                <NumberStepper
+                  id={`${nodeId}-knowledge-max-chars`}
+                  min={1}
+                  max={20000}
+                  step={100}
+                  value={Number(config.max_paragraph_char_number ?? 5000)}
+                  readOnly={readOnly}
+                  onChange={(maxParagraphCharNumber) =>
+                    updateConfig({
+                      max_paragraph_char_number: maxParagraphCharNumber,
+                    })
+                  }
+                  t={t}
+                />
+              </div>
+            </fieldset>
+          ) : null}
+          {node.type === "reranker-node" ? (
+            <>
+              {(
+                [
+                  ["top_n", "引用分段数", 1, 50, 1],
+                  ["similarity", "相似度", 0, 2, 0.1],
+                  [
+                    "max_paragraph_char_number",
+                    "最大引用字符数",
+                    1,
+                    20000,
+                    100,
+                  ],
+                ] as const
+              ).map(([key, label, min, max, step]) => (
+                <div
+                  key={key}
+                  className="flex items-center justify-between gap-3 text-xs"
+                >
+                  <label
+                    htmlFor={`${nodeId}-reranker-${key}`}
+                    className="text-muted-foreground"
+                  >
+                    {t(label)}
+                  </label>
+                  <NumberStepper
+                    id={`${nodeId}-reranker-${key}`}
+                    value={Number(
+                      rerankerSetting[key] ??
+                        (key === "max_paragraph_char_number"
+                          ? 5000
+                          : key === "top_n"
+                            ? 3
+                            : 0)
+                    )}
+                    min={min}
+                    max={max}
+                    step={step}
+                    readOnly={readOnly}
+                    t={t}
+                    onChange={(value) =>
+                      updateConfig({
+                        reranker_setting: { ...rerankerSetting, [key]: value },
+                      })
+                    }
+                  />
+                </div>
+              ))}
+            </>
+          ) : null}
+          {node.type === "form-node" ? (
+            <>
+              <TextEditor
+                id={`${nodeId}-form-content`}
+                label={t("表单输出内容")}
+                value={config.form_content_format ?? "{{ form }}"}
+                readOnly={readOnly}
+                rows={4}
+                onChange={(form_content_format) =>
+                  updateConfig({ form_content_format })
+                }
+                node={node}
+                nodeId={nodeId}
+                t={t}
+              />
+              <label className="flex items-center gap-2 text-xs font-medium">
+                <input
+                  type="checkbox"
+                  checked={config.is_result !== false}
+                  disabled={readOnly}
+                  onChange={(event) =>
+                    updateConfig({ is_result: event.target.checked })
+                  }
+                />
+                {t("返回内容")}
+              </label>
+            </>
+          ) : null}
+          {node.type === "tool" ? (
+            <label className="grid gap-1.5 text-xs font-medium">
+              {t("已发布版本")}
+              <Input
+                value={directToolReference?.version_id ?? ""}
+                readOnly
+                disabled
+              />
+            </label>
+          ) : null}
+          {node.type === "agent" ? (
+            <label className="grid gap-1.5 text-xs font-medium">
+              {t("已发布版本")}
+              <Input value={selectedAgentVersionId} readOnly disabled />
+            </label>
+          ) : null}
+          {outputFields.length ? (
+            <section className="grid min-w-0 gap-1.5">
+              <h3 className="text-xs font-medium">{t("输出参数")}</h3>
+              {outputFields.map((field) => (
+                <OutputFieldRow
+                  key={field}
+                  displayValue={outputFieldLabel(node.type, field, t)}
+                  reference={`{{${nodeId}.${field}}}`}
+                  t={t}
+                />
+              ))}
+            </section>
+          ) : null}
+        </>
+      ) : null}
     </div>
   )
+}
+
+// Resolve references only when the user asks to locate an error. Some fields
+// are hidden until the advanced settings are expanded.
+function missingReferenceField(node: WorkflowNodeData, id: string) {
+  const nodes = node.nodes ?? []
+  const upstream = new Set(
+    upstreamWorkflowNodes(nodes, node.edges ?? [], id).map((item) => item.id)
+  )
+  const nodeIds = new Set(nodes.map((item) => item.id))
+  const missing = (value: unknown) =>
+    hasMissingSource({ ...node, config: { value } }, upstream, nodeIds)
+  const config = node.config
+  if (node.type === "llm" && missing(config.system_prompt))
+    return { id: `${id}-llm-system`, more: true }
+  if (node.type === "form-node" && missing(config.form_content_format))
+    return { id: `${id}-form-content`, more: true }
+  if (node.type === "knowledge" && missing(config.query))
+    return { id: `${id}-knowledge-query`, more: false }
+  if (node.type === "classifier" && missing(config.input))
+    return { id: `${id}-classifier-input`, more: false }
+  if (
+    node.type === "end" &&
+    config.outputs &&
+    typeof config.outputs === "object"
+  ) {
+    const row = Object.entries(config.outputs).findIndex(
+      ([key, value]) => key !== "result" && missing(value)
+    )
+    if (row !== -1) return { id: `${id}-mapping-${row}`, more: true }
+  }
 }
 
 /**
@@ -3199,13 +3685,48 @@ export function WorkflowNodeCard({ data, selected, id }: NodeProps) {
         ]
       : []
   const StatusIcon = status ? STATUS_ICONS[status] : CircleDotDashedIcon
-  const summary = configSummary(node, t)
   const [expanded, setExpanded] = React.useState(true)
+  const [more, setMore] = React.useState(false)
+  const summary = !expanded ? configSummary(node, t) : null
+  const locateField = React.useEffectEvent(() =>
+    node.errorMessage === t("请选择上游节点的变量")
+      ? missingReferenceField(node, id)
+      : undefined
+  )
+  const cardRef = React.useRef<HTMLDivElement>(null)
+  React.useEffect(() => {
+    if (node.focusRequest?.id !== id) return
+    let frame = requestAnimationFrame(() => {
+      const field = locateField()
+      setExpanded(true)
+      if (field?.more) setMore(true)
+      frame = requestAnimationFrame(() => {
+        const card = cardRef.current
+        if (!card) return
+        const invalid = field && document.getElementById(field.id)
+        const control =
+          (invalid?.matches("textarea")
+            ? invalid
+            : invalid?.querySelector<HTMLElement>(
+                "[data-config-focus] button:not([disabled])"
+              )) ??
+          card.querySelector<HTMLElement>(
+            "input[data-config-focus], textarea[data-config-focus], button[data-config-focus]:not([disabled]), [data-config-focus] button:not([disabled])"
+          ) ??
+          card.querySelector<HTMLElement>(
+            "[data-node-config] :is(button,input,textarea):not([disabled])"
+          )
+        const target = control ?? card
+        target.focus({ preventScroll: true })
+      })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [node.focusRequest, id])
   const [settingsOpen, setSettingsOpen] = React.useState(false)
   const [renaming, setRenaming] = React.useState(false)
   const [title, setTitle] = React.useState(node.title)
   const sourceHandles =
-    node.type === "condition" && expanded
+    (node.type === "condition" || node.type === "classifier") && expanded
       ? []
       : node.type === "condition"
         ? branches.map((branch) => branch.id)
@@ -3214,7 +3735,6 @@ export function WorkflowNodeCard({ data, selected, id }: NodeProps) {
           : node.type === "end"
             ? []
             : [null]
-  const outputFields = outputFieldNames(node)
   const canOperate = !node.readOnly && !["start", "end"].includes(node.type)
   const canRename = !node.readOnly && node.type === "start"
   const onRename = node.onRename as
@@ -3239,8 +3759,16 @@ export function WorkflowNodeCard({ data, selected, id }: NodeProps) {
 
   return (
     <div
+      ref={cardRef}
+      data-selected={selected}
+      tabIndex={-1}
+      style={
+        sourceHandles.length > 1
+          ? { minHeight: (sourceHandles.length + 1) * 48 }
+          : undefined
+      }
       className={cn(
-        "group relative min-h-24 rounded-xl border bg-card px-3.5 py-3 shadow-md transition-[border-color,box-shadow,opacity] hover:shadow-lg",
+        "group relative rounded-xl border bg-card px-3.5 py-3 shadow-md transition-[border-color,box-shadow,opacity] hover:shadow-lg",
         node.type === "condition"
           ? "w-80 max-sm:w-[min(20rem,calc(100vw-3.5rem))]"
           : [
@@ -3254,7 +3782,8 @@ export function WorkflowNodeCard({ data, selected, id }: NodeProps) {
             ? "w-80 max-sm:w-[min(20rem,calc(100vw-3.5rem))]"
             : "w-64 max-sm:w-[min(16rem,calc(100vw-3.5rem))]",
         selected && "border-foreground shadow-lg ring-2 ring-foreground/10",
-        status && STATUS_STYLES[status]
+        status && STATUS_STYLES[status],
+        node.errorMessage && "border-destructive"
       )}
     >
       {node.type !== "start" ? (
@@ -3264,10 +3793,10 @@ export function WorkflowNodeCard({ data, selected, id }: NodeProps) {
           className="!pointer-events-auto !z-20 !size-4 !border-[3px] !border-card !bg-muted-foreground"
         />
       ) : null}
-      <div className="flex items-start gap-2.5 pr-1">
+      <div className="flex items-center gap-2.5 pr-1">
         <span
           className={cn(
-            "flex size-9 shrink-0 items-center justify-center rounded-lg",
+            "flex size-8 shrink-0 items-center justify-center rounded-lg",
             NODE_ACCENTS[node.type]
           )}
         >
@@ -3298,9 +3827,11 @@ export function WorkflowNodeCard({ data, selected, id }: NodeProps) {
               {node.title}
             </span>
           )}
-          <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">
-            {workflowNodeLabel(node.type, t)}
-          </span>
+          {node.title !== workflowNodeLabel(node.type, t) ? (
+            <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">
+              {workflowNodeLabel(node.type, t)}
+            </span>
+          ) : null}
         </span>
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
           {status ? (
@@ -3405,57 +3936,23 @@ export function WorkflowNodeCard({ data, selected, id }: NodeProps) {
           ) : null}
         </div>
       </div>
+      {node.errorMessage ? (
+        <button
+          type="button"
+          className="nodrag nopan mt-2 flex w-full items-center gap-1.5 rounded-md bg-destructive/10 px-2 py-1.5 text-left text-xs font-medium break-words text-destructive hover:bg-destructive/15 focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={(event) => {
+            event.stopPropagation()
+            setExpanded(true)
+            node.onFocusError?.()
+          }}
+        >
+          <CircleAlertIcon className="size-3.5 shrink-0" />
+          <span className="min-w-0">{node.errorMessage}</span>
+        </button>
+      ) : null}
       {summary ? (
         <div className="mt-3 border-t border-border/70 pt-2 text-[11px] text-muted-foreground">
           <span className="block truncate">{summary}</span>
-        </div>
-      ) : null}
-      {expanded &&
-      ![
-        "knowledge",
-        "llm",
-        "condition",
-        "reply-node",
-        "document-extract-node",
-        "form-node",
-        "reranker-node",
-      ].includes(node.type) ? (
-        <div className="mt-2 space-y-1.5 border-t border-border/70 pt-2">
-          {node.type === "start" ? (
-            <>
-              <p className="px-1 text-[10px] font-medium text-muted-foreground">
-                {t("全局变量")}
-              </p>
-              {WORKFLOW_START_GLOBALS.map((field) => (
-                <OutputFieldRow
-                  key={field.value}
-                  label={t(field.label)}
-                  reference={`{{global.${field.value}}}`}
-                  t={t}
-                />
-              ))}
-              <p className="px-1 pt-1 text-[10px] font-medium text-muted-foreground">
-                {t("输入字段")}
-              </p>
-              {WORKFLOW_START_FIELDS.map((field) => (
-                <OutputFieldRow
-                  key={field.value}
-                  label={t(field.label)}
-                  reference={`{{${id}.${field.value}}}`}
-                  t={t}
-                />
-              ))}
-            </>
-          ) : (
-            outputFields.map((field) => (
-              <OutputFieldRow
-                key={field}
-                displayValue={outputFieldLabel(node.type, field, t)}
-                reference={`{{${id}.${field}}}`}
-                t={t}
-              />
-            ))
-          )}
         </div>
       ) : null}
       {expanded &&
@@ -3466,8 +3963,13 @@ export function WorkflowNodeCard({ data, selected, id }: NodeProps) {
       node.mcpServers &&
       node.tools &&
       node.agents ? (
-        <div className="nodrag mt-2 border-t border-border/70 pt-2">
+        <div
+          data-node-config
+          className="nodrag mt-2 border-t border-border/70 pt-2"
+        >
           <NodeConfigFields
+            more={more}
+            onToggleMore={() => setMore((open) => !open)}
             nodeId={nodeId}
             node={node}
             agent={node.agent}
@@ -3483,21 +3985,6 @@ export function WorkflowNodeCard({ data, selected, id }: NodeProps) {
           />
         </div>
       ) : null}
-      {expanded &&
-      (node.type === "document-extract-node" ||
-        node.type === "form-node" ||
-        node.type === "reranker-node") ? (
-        <div className="mt-2 space-y-1.5 border-t border-border/70 pt-2">
-          {outputFields.map((field) => (
-            <OutputFieldRow
-              key={field}
-              displayValue={outputFieldLabel(node.type, field, t)}
-              reference={`{{${id}.${field}}}`}
-              t={t}
-            />
-          ))}
-        </div>
-      ) : null}
       {node.type === "llm" && onUpdate ? (
         <LlmSettingsDialog
           open={settingsOpen}
@@ -3510,33 +3997,21 @@ export function WorkflowNodeCard({ data, selected, id }: NodeProps) {
         />
       ) : null}
       {sourceHandles.map((handle, index) => (
-        <React.Fragment key={handle ?? "default"}>
-          {handle && node.type !== "condition" ? (
-            <span
-              className="pointer-events-none absolute right-3 z-10 -translate-y-1/2 rounded bg-card px-1 text-[10px] text-muted-foreground"
-              style={{
-                top:
-                  sourceHandles.length === 1
-                    ? "50%"
-                    : `${((index + 1) / (sourceHandles.length + 1)) * 100}%`,
-              }}
-            >
-              {handle}
-            </span>
-          ) : null}
-          <Handle
-            id={handle}
-            type="source"
-            position={Position.Right}
-            className="!pointer-events-auto !z-20 !size-4 !border-[3px] !border-card !bg-foreground"
-            style={{
-              top:
-                sourceHandles.length === 1
-                  ? "50%"
-                  : `${((index + 1) / (sourceHandles.length + 1)) * 100}%`,
-            }}
-          />
-        </React.Fragment>
+        <WorkflowOutlet
+          key={handle ?? "default"}
+          node={node}
+          nodeId={nodeId}
+          handle={handle}
+          name={
+            node.type === "condition"
+              ? branches[index].type
+              : node.type === "classifier" && Array.isArray(config.classes)
+                ? config.classes[index]?.label || t("默认出口")
+                : handle || undefined
+          }
+          top={`${((index + 1) / (sourceHandles.length + 1)) * 100}%`}
+          t={t}
+        />
       ))}
       {confirmDialog}
     </div>
@@ -3546,19 +4021,16 @@ export function WorkflowNodeCard({ data, selected, id }: NodeProps) {
 /**
  * Displays an output field reference with an option to copy the reference.
  *
- * @param label - Optional label displayed before the output value
- * @param displayValue - Optional text displayed instead of the reference
+ * @param displayValue - Readable name of the field
  * @param reference - The output field reference to copy
  * @param t - Translation function for button labels and notifications
  */
 function OutputFieldRow({
-  label,
   displayValue,
   reference,
   t,
 }: {
-  label?: string
-  displayValue?: string
+  displayValue: string
   reference: string
   t: TFunction
 }) {
@@ -3566,14 +4038,7 @@ function OutputFieldRow({
 
   return (
     <div className="flex w-full min-w-0 items-center gap-2 overflow-hidden rounded-md bg-muted/50 px-2 py-1.5">
-      {label ? (
-        <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
-          {label}
-        </span>
-      ) : null}
-      <span className="min-w-0 flex-1 truncate text-[10px] text-muted-foreground">
-        {displayValue ?? reference}
-      </span>
+      <span className="min-w-0 flex-1 truncate text-xs">{displayValue}</span>
       <IconButton
         label={t("复制变量")}
         className="size-6"
@@ -3605,14 +4070,14 @@ function outputFieldNames(node: WorkflowNodeData) {
   ) {
     return Object.keys(config.outputs)
   }
-  if (node.type === "classifier" && Array.isArray(config.classes)) {
-    return config.classes.flatMap((item) =>
-      item &&
-      typeof item === "object" &&
-      typeof (item as Record<string, unknown>).handle === "string"
-        ? [String((item as Record<string, unknown>).handle)]
-        : []
-    )
+  if (node.type === "llm") {
+    const settings = config.model_setting
+    return settings &&
+      typeof settings === "object" &&
+      "reasoning_content_enable" in settings &&
+      settings.reasoning_content_enable
+      ? LLM_OUTPUT_FIELDS.map((item) => item.field)
+      : ["text"]
   }
   if (node.type === "tool" && config.tool && typeof config.tool === "object") {
     const reference = config.tool as Partial<ToolRef>

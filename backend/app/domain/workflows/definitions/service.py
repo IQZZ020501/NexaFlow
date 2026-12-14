@@ -75,6 +75,7 @@ from app.schemas.workflows.contracts import (
 )
 
 OUTPUT_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+DRAFT_CHANGED_DETAIL = "Workflow draft changed; reload it before saving."
 
 
 async def _workflow_agent_snapshots(
@@ -522,6 +523,13 @@ async def get_or_create_definition(
     return await workflow_repository.refresh_definition(db, definition)
 
 
+def require_draft_revision(
+    definition: WorkflowDefinition, expected_revision: int | None
+) -> None:
+    if expected_revision is not None and definition.revision != expected_revision:
+        raise HTTPException(status.HTTP_409_CONFLICT, DRAFT_CHANGED_DETAIL)
+
+
 async def save_definition(
     db: AsyncSession,
     agent: Agent,
@@ -555,10 +563,7 @@ async def save_definition(
     )
     if updated is None:
         await db.rollback()
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "Workflow draft changed; reload it before saving.",
-        )
+        raise HTTPException(status.HTTP_409_CONFLICT, DRAFT_CHANGED_DETAIL)
     await sync_application_tool_bindings(
         db,
         agent.workspace_id,
@@ -577,7 +582,8 @@ async def save_definition(
         actor.id,
     )
     await db.commit()
-    return await workflow_repository.refresh_definition(db, updated)
+    # A read after commit could return another editor's intervening revision.
+    return updated
 
 
 async def publish_definition(
@@ -585,12 +591,15 @@ async def publish_definition(
     agent: Agent,
     actor: User,
     workspace_role: str | None,
+    *,
+    expected_revision: int | None = None,
 ) -> WorkflowVersion:
     definition = await workflow_repository.lock_definition(
         db, agent.workspace_id, agent.id
     )
     if definition is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow definition not found.")
+    require_draft_revision(definition, expected_revision)
     (
         graph,
         snapshots,

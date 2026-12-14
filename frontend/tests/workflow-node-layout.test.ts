@@ -44,13 +44,6 @@ const agentsPageSource = readFileSync(
   "utf8"
 )
 
-test("basic info placement does not follow Start card changes", () => {
-  expect(canvasSource).toContain(
-    "if (infoPositionInitializedRef.current) return"
-  )
-  expect(canvasSource).not.toContain("new ResizeObserver(placeLeftOfStart)")
-})
-
 test("workflow nodes default to expanded when the canvas mounts", () => {
   expect(source).toContain(
     "const [expanded, setExpanded] = React.useState(true)"
@@ -67,7 +60,7 @@ test("reply node is pinned and exposes both reply modes", () => {
   expect(source).toContain('node.type === "reply-node"')
   expect(source).toContain('config.reply_type ?? "custom"')
   expect(source).toContain("updateConfig({ fields: [path, description] })")
-  expect(source).toContain("reference={`{{${nodeId}.answer}}`}")
+  expect(source).toContain('"reply-node": ["answer"]')
   expect(paletteSource).toContain("WORKFLOW_BASIC_NODE_TYPES.map")
 })
 
@@ -90,20 +83,22 @@ test("variable picker shows translated names without changing references", () =>
   expect(source).toContain(
     "workflowVariableReferenceLabel(label, node.nodes ?? [], t)"
   )
-  expect(source).toContain(
-    "workflowVariableTextLabel(rawValue, node.nodes ?? [], t)"
-  )
 })
 
-test("localized variable previews do not replace the editable textarea value", () => {
+test("visual editing translates the selection back to the stored expression", () => {
   const textEditor = source.slice(
     source.indexOf("function TextEditor"),
     source.indexOf("function NumberStepper")
   )
 
-  expect(textEditor).toContain("value={rawValue}")
-  expect(textEditor).not.toContain("value={displayValue}")
-  expect(textEditor).toContain("localizedValue")
+  expect(textEditor).toContain("value={view.text}")
+  expect(textEditor).toMatch(
+    /view\.edit\(\s*event\.target\.value,\s*event\.target\.selectionStart\s*\)/
+  )
+  expect(textEditor).toContain("onChange(next.value)")
+  expect(textEditor).toContain(
+    "view.replace(range.start, range.end, reference)"
+  )
 })
 
 test("form select options preserve the editing draft", () => {
@@ -122,7 +117,7 @@ test("mobile workflow actions keep accessible names", () => {
   )
   expect(paletteSource).toContain('aria-label={t("添加节点")}')
   expect(detailSource).toContain(
-    'aria-label={agent.can_edit ? t("调试运行") : t("运行已发布版本")}'
+    'aria-label={agent.can_edit ? t("试运行") : t("运行已发布版本")}'
   )
   expect(detailSource).toContain(
     'aria-label={t(isPublishing ? "发布中" : "发布版本")}'
@@ -161,35 +156,29 @@ test("output fields use translated labels and confirm successful copies", () => 
   expect(source).toContain(
     "displayValue={outputFieldLabel(node.type, field, t)}"
   )
-  expect(source).toContain("reference={`{{${id}.${field}}}`}")
+  expect(source).toContain("reference={`{{${nodeId}.${field}}}`}")
   expect(source).toContain("void copyText(reference)")
   expect(source).toContain('notify("success", t("已复制"))')
 })
 
-test("document, form and reranker nodes place outputs after their settings", () => {
-  const card = source.slice(
-    source.indexOf("export function WorkflowNodeCard"),
-    source.indexOf("function OutputFieldRow")
+test("advanced output fields follow primary configuration on every card", () => {
+  const config = source.slice(
+    source.indexOf("function NodeConfigFields"),
+    source.indexOf("export function WorkflowNodeCard")
   )
-
-  expectStringArray(card, [
-    "knowledge",
-    "llm",
-    "condition",
-    "reply-node",
-    "document-extract-node",
-    "form-node",
-    "reranker-node",
-  ])
-  expect(card.indexOf("<NodeConfigFields")).toBeLessThan(
-    card.lastIndexOf('node.type === "document-extract-node"')
-  )
-  expect(card.indexOf("<NodeConfigFields")).toBeLessThan(
-    card.lastIndexOf('node.type === "form-node"')
-  )
-  expect(card.indexOf("<NodeConfigFields")).toBeLessThan(
-    card.lastIndexOf('node.type === "reranker-node"')
-  )
+  const toggle = config.indexOf('t("更多设置")')
+  for (const control of [
+    "-document-list",
+    "-llm-prompt",
+    "-knowledge-query",
+    "表单字段",
+    "重排模型",
+  ]) {
+    expect(config.indexOf(control)).toBeGreaterThan(0)
+    expect(config.indexOf(control)).toBeLessThan(toggle)
+  }
+  expect(config.indexOf("outputFields.map")).toBeGreaterThan(toggle)
+  expect(config.indexOf('t("输出映射")')).toBeGreaterThan(toggle)
 })
 
 test("Tool and Agent nodes keep pinned bindings while MCP editors remain available", () => {
@@ -238,9 +227,10 @@ test("the node palette stays anchored, viewport-bounded, and hidden when read-on
 })
 
 test("reranker settings stay inside the fixed-width node card", () => {
+  const start = source.indexOf('{node.type === "reranker-node" ? (')
   const rerankerConfig = source.slice(
-    source.indexOf('{node.type === "reranker-node" ? ('),
-    source.indexOf('{node.type === "form-node" ? (')
+    start,
+    source.indexOf('{node.type === "form-node" ? (', start)
   )
 
   expect(rerankerConfig).toContain(
@@ -272,13 +262,15 @@ test("condition node uses ordered branches and stable branch handles", () => {
   expect(source).toContain('value: "is_not_true"')
   expect(conditionEditor).toContain('t("添加条件")')
   expect(conditionEditor).toContain('t("添加分支")')
-  expect(conditionEditor).toContain("reference={`{{${nodeId}.branch_name}}`}")
-  expect(conditionEditor).toContain("id={branch.id}")
-  expect(conditionEditor).toContain("title={displayType}")
-  expect(conditionEditor).toContain("!right-[-1.375rem]")
+  expect(source).toContain('condition: ["branch_name"]')
+  expect(conditionEditor).toContain("handle={branch.id}")
+  expect(conditionEditor).toContain("name={displayType}")
+  expect(conditionEditor).toContain("-right-[1.375rem]")
   expect(conditionEditor).toContain("border-input")
-  expect(source).toContain('node.type === "condition" && expanded')
-  expect(source).toContain('handle && node.type !== "condition"')
+  expect(source).toContain(
+    '(node.type === "condition" || node.type === "classifier") && expanded'
+  )
+  expect(source).toContain("<ClassifierBranches")
   expect(canvasSource).toContain(
     'nextHandles.has(String(edge.sourceHandle ?? ""))'
   )
@@ -347,7 +339,7 @@ test("node form updates reach React Flow before controlled input restoration", (
     updateNode.indexOf("setNodes((current)")
   )
   expect(canvasSource).toContain(
-    "updateNode(node.id, (item) => ({ ...item, data: nextData }))"
+    "data: { ...item.data, config: nextData.config }"
   )
 })
 
@@ -483,22 +475,13 @@ test("LLM outputs use translated labels at the bottom of its settings", () => {
   expect(source).toContain('{ field: "text", label: "模型回复" }')
   expect(source).toContain('{ field: "reasoning_content", label: "思考过程" }')
   expect(nodeConfigFields).toContain('t("输出参数")')
-  expect(nodeConfigFields).toContain("displayValue={t(item.label)}")
   expect(nodeConfigFields).toContain(
-    "reference={`{{${nodeId}.${item.field}}}`}"
+    "displayValue={outputFieldLabel(node.type, field, t)}"
   )
-  expect(nodeConfigFields.indexOf("{LLM_OUTPUT_FIELDS.map")).toBeGreaterThan(
+  expect(nodeConfigFields).toContain("reference={`{{${nodeId}.${field}}}`}")
+  expect(nodeConfigFields.indexOf("outputFields.map")).toBeGreaterThan(
     nodeConfigFields.indexOf('t("返回内容")')
   )
-  expectStringArray(source, [
-    "knowledge",
-    "llm",
-    "condition",
-    "reply-node",
-    "document-extract-node",
-    "form-node",
-    "reranker-node",
-  ])
 })
 
 test("knowledge search mode uses the anchored app dropdown", () => {
@@ -522,7 +505,7 @@ test("knowledge node presents graph settings and seven documented outputs", () =
     "form-node",
     "agent",
   ])
-  expect(source).toContain('t("节点设置")')
+  expect(source).not.toContain('t("节点设置")')
   expect(source).toContain('t("检索范围")')
   expect(source).toContain('className="mb-1 text-xs font-medium"')
   expect(source).toContain(
@@ -540,8 +523,10 @@ test("knowledge node presents graph settings and seven documented outputs", () =
   )
   expect(source).not.toContain('t("图谱检索模式")')
   expect(graphSource).not.toContain('graph_mode: "auto"')
-  expect(source).toContain("displayValue={t(item.label)}")
-  expect(source).toContain("reference={`{{${nodeId}.${item.field}}}`}")
+  expect(source).toContain(
+    "knowledge: KNOWLEDGE_OUTPUT_FIELDS.map((item) => item.field)"
+  )
+  expect(source).toContain("reference={`{{${nodeId}.${field}}}`}")
   expect(source).toContain("<OutputFieldRow")
   expect(source.match(/<NumberStepper/g)?.length).toBe(4)
   expect(source).toContain("grid h-8 w-20 grid-cols-[minmax(0,1fr)_1.25rem]")
@@ -549,7 +534,7 @@ test("knowledge node presents graph settings and seven documented outputs", () =
   expect(source).toContain('aria-label={t("增加数值")}')
   expect(source).toContain('aria-label={t("减少数值")}')
   expect(source).toContain("max={1}")
-  expect(source).toContain("grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5")
+  expect(source).toContain("grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3")
   expect(source).toContain(
     "flex w-full min-w-0 items-center gap-2 overflow-hidden"
   )

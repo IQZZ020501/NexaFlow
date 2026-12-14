@@ -458,6 +458,10 @@ class WorkflowDefinitionUpdateRequest(BaseModel):
     graph: WorkflowGraph
 
 
+class WorkflowPublishRequest(BaseModel):
+    expected_revision: int | None = Field(default=None, ge=1)
+
+
 class WorkflowVersionRestoreRequest(BaseModel):
     expected_revision: int = Field(ge=1)
 
@@ -492,6 +496,7 @@ class WorkflowValidationRequest(BaseModel):
 class WorkflowRunCreateRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     source: Literal["draft", "published"] = "draft"
+    expected_revision: int | None = Field(default=None, ge=1)
     version_number: int | None = Field(default=None, ge=1)
     file_ids: list[str] = Field(default_factory=list)
 
