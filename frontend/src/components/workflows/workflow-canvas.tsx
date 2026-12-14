@@ -42,6 +42,7 @@ import type {
 } from "@/lib/api/workflows"
 import {
   WORKFLOW_BASIC_NODE_TYPES,
+  availableWorkflowNodeTitle,
   createWorkflowEdge,
   createWorkflowNode,
   ensureConditionElseIfBranches,
@@ -183,7 +184,8 @@ function CanvasInner(props: WorkflowCanvasProps) {
       type: WorkflowNodeType,
       position?: { x: number; y: number },
       title = workflowNodeLabel(type, props.t),
-      config?: Record<string, unknown>
+      config?: Record<string, unknown>,
+      copyLabel?: string
     ) => {
       if (props.readOnly) return
       setNodes((current) => {
@@ -194,7 +196,7 @@ function CanvasInner(props: WorkflowCanvasProps) {
           return current
         const node = createWorkflowNode(
           type,
-          title,
+          availableWorkflowNodeTitle(title, current, copyLabel),
           current.length,
           config,
           startNodeId
@@ -397,25 +399,17 @@ function CanvasInner(props: WorkflowCanvasProps) {
 
   const copyNode = React.useCallback(
     (nodeId: string) => {
-      if (props.readOnly) return
       const source = nodes.find((node) => node.id === nodeId)
       if (!source) return
-      const copy = createWorkflowNode(
+      addNode(
         source.data.type,
-        `${source.data.title} ${t("副本")}`,
-        nodes.length
+        { x: source.position.x + 300, y: source.position.y + 80 },
+        source.data.title,
+        source.data.config,
+        t("副本")
       )
-      copy.position = { x: source.position.x + 300, y: source.position.y + 80 }
-      copy.data.config = structuredClone(source.data.config)
-      setNodes((current) => [
-        ...current,
-        {
-          ...copy,
-          position: availableWorkflowNodePosition(copy.position, current),
-        },
-      ])
     },
-    [nodes, props.readOnly, t]
+    [addNode, nodes, t]
   )
 
   const deleteNode = React.useCallback(

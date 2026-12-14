@@ -4,6 +4,7 @@ import {
   WORKFLOW_BASIC_NODE_TYPES,
   WORKFLOW_NODE_PRESETS,
   WORKFLOW_NODE_TYPES,
+  availableWorkflowNodeTitle,
   createWorkflowEdge,
   createWorkflowNode,
   defaultNodeConfig,
@@ -28,6 +29,41 @@ import {
 } from "../src/lib/workflows/canvas"
 
 describe("workflow graph", () => {
+  test("numbers new nodes by title without renaming existing nodes", () => {
+    const title = "大语言模型"
+    const first = createWorkflowNode("llm", title, 0)
+    const second = createWorkflowNode("llm", `${title} 2`, 1)
+    const nodes = [first, second]
+
+    expect(availableWorkflowNodeTitle(title, [])).toBe(title)
+    expect(availableWorkflowNodeTitle(title, [first])).toBe("大语言模型 2")
+    expect(availableWorkflowNodeTitle(title, nodes)).toBe("大语言模型 3")
+    expect(availableWorkflowNodeTitle("问题优化", nodes)).toBe("问题优化")
+
+    second.data.title = "大语言模型 3"
+    expect(availableWorkflowNodeTitle(title, nodes)).toBe("大语言模型 2")
+    expect(nodes.map((node) => node.data.title)).toEqual([
+      title,
+      "大语言模型 3",
+    ])
+  })
+
+  test("reserves custom titles across types and keeps copy labels within 120 characters", () => {
+    const existing = createWorkflowNode("tool", "Research", 0)
+    const renamed = createWorkflowNode("agent", "Research 2", 1)
+    expect(availableWorkflowNodeTitle("Research", [existing, renamed])).toBe(
+      "Research 3"
+    )
+    const title = "长".repeat(120)
+    const source = createWorkflowNode("agent", title, 0)
+    const copyTitle = availableWorkflowNodeTitle(title, [source], "副本")
+    expect(copyTitle).toBe(`${"长".repeat(117)} 副本`)
+    const copy = createWorkflowNode("agent", copyTitle, 1)
+    expect(availableWorkflowNodeTitle(title, [source, copy], "副本")).toBe(
+      `${"长".repeat(115)} 副本 2`
+    )
+  })
+
   test("presents workflow execution details in the active language", () => {
     const t = ((key: string) => key) as never
     const graph = {

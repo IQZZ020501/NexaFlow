@@ -82,6 +82,26 @@ export function workflowNodeLabel(type: WorkflowNodeType, t: TFunction) {
   return t(WORKFLOW_NODE_LABELS[type])
 }
 
+/** Pick the first unused title, reserving space for suffixes within the API's 120-character limit. */
+export function availableWorkflowNodeTitle(
+  title: string,
+  nodes: WorkflowNode[],
+  copyLabel?: string
+) {
+  const used = new Set(nodes.map((node) => node.data.title.trim()))
+  const base = Array.from(title.trim())
+  const copy = copyLabel ? ` ${copyLabel}` : ""
+  for (let number = 1; ; number++) {
+    const suffix = number === 1 ? copy : `${copy} ${number}`
+    const name = base
+      .slice(0, 120 - suffix.length)
+      .join("")
+      .trimEnd()
+    const candidate = name + suffix
+    if (!used.has(candidate)) return candidate
+  }
+}
+
 /**
  * Resolves the display label for a workflow execution node.
  *
