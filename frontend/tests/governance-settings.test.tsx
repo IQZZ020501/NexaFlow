@@ -699,6 +699,16 @@ describe("sandbox security center", () => {
         login: ["work.medialab.qq.com"],
         invoke: ["api.meeting.qq.com"],
       },
+      github: {
+        install: ["github.com", "release-assets.githubusercontent.com"],
+        login: ["github.com", "api.github.com"],
+        invoke: ["api.github.com"],
+      },
+      notion: {
+        install: ["registry.npmjs.org"],
+        login: ["app.notion.com"],
+        invoke: ["api.notion.com"],
+      },
     },
   }
 
@@ -733,6 +743,10 @@ describe("sandbox security center", () => {
     expect(screen.getByText("部署未放行")).toBeTruthy()
     expect(screen.getByText("open.larksuite.com")).toBeTruthy()
     expect(screen.getByText("登录 腾讯会议")).toBeTruthy()
+    expect(screen.getByText("登录 GitHub")).toBeTruthy()
+    expect(screen.getByText("调用 GitHub")).toBeTruthy()
+    expect(screen.getByText("登录 Notion")).toBeTruthy()
+    expect(screen.getByText("调用 Notion")).toBeTruthy()
     expect(screen.getByText("调用 滴答清单").textContent).toContain("拒绝")
     fireEvent.click(screen.getByRole("button", { name: "添加域名" }))
     fireEvent.change(screen.getByLabelText("公网域名 2"), {

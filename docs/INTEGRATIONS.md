@@ -1,22 +1,24 @@
 # 第三方应用集成
 
-工具页的「集成」位于 MCP 右侧，独立地址为 `/app/tools/integrations`。滴答清单、飞书和腾讯会议默认均未安装；浏览目录不会连接平台、交换 Token 或创建工具。点击「安装」后在平台登录授权，服务端接受有效授权结果才会显示「已安装」。
+工具页的「集成」位于 MCP 右侧，独立地址为 `/app/tools/integrations`。滴答清单、飞书、腾讯会议、GitHub 和 Notion 默认均未安装；浏览目录不会连接平台、交换 Token 或创建工具。点击「安装」后在平台登录授权，服务端接受有效授权结果才会显示「已安装」。
 
 ## 安装与执行环境
 
 生产部署必须配置 OpenSandbox。根 Compose 默认拉取沙箱镜像，部署前需设置 `x-settings.sandbox-api-key`。升级时应用和执行镜像必须配套，后者应包含 `runtime/cli_job.py` 与 `runtime/cli_install.py`。单机部署见[部署指南](DEPLOYMENT.md)，本地运行 `make dev`。API 与 Agent Worker 必须共享私有对象存储（本地目录或 S3）和部署密钥。
 
-点击「安装」或「更新工具」时，平台在独立的临时沙箱中准备指定版本并运行 `--help`。执行镜像仅包含安装逻辑和滴答的依赖锁。宿主机无需安装这三个程序。首次下载时，安装沙箱只能访问对应的发布站点，且不持有账号授权。
+点击「安装」或「更新工具」时，平台在独立的临时沙箱中准备指定版本并运行 `--help`。执行镜像仅包含安装逻辑和滴答的依赖锁。宿主机无需安装这些程序。首次下载时，安装沙箱只能访问对应的发布站点，且不持有账号授权。
 
 | 平台 | 固定程序 | 安装来源和校验 | 调用沙箱允许访问 |
 | --- | --- | --- | --- |
 | 滴答清单 | `@suibiji/dida-cli` 0.1.16 | `registry.npmjs.org`，`npm ci` 按锁文件校验依赖，禁用安装脚本 | `api.dida365.com` |
 | 飞书 / Lark | `lark-cli` 1.0.100 | `github.com`、`release-assets.githubusercontent.com`，分架构校验 SHA-256 | 按品牌使用 `open.feishu.cn` 或 `open.larksuite.com` |
 | 腾讯会议 | `@tencentcloud/tmeet` 1.1.4 | `registry.npmjs.org`，校验发布包 SHA-512 并提取对应架构的 `tmeet` | `work.medialab.qq.com`、`api.meeting.qq.com` |
+| GitHub | `gh` 2.106.1 | `github.com`、`release-assets.githubusercontent.com`，分架构校验固定 SHA-256 | `api.github.com` |
+| Notion | `ntn` 0.23.38 | `registry.npmjs.org`，校验发布包 SHA-256，仅提取对应架构的 Linux 程序 | `api.notion.com` |
 
 通过校验的程序按平台、版本和执行主机架构（Linux amd64 / arm64）缓存在私有存储 `integration-cli/v1/` 下。缓存可跨用户复用，只包含程序和依赖。每次调用都在新沙箱中核验清单和归档摘要，使用独立的临时用户目录。缺少对应架构的缓存或校验失败时停止调用，需在对应架构上「更新工具」恢复。多架构部署需分别准备缓存。
 
-首次安装遇到临时网络中断时，飞书和腾讯会议会丢弃未完成的文件，从原发布地址重新下载一次。滴答清单允许 npm 对临时下载错误重试一次。总超时保持不变。安装包摘要不符或跳转到未获许可的域名时，安装立即停止。下载重试不涉及登录或业务操作。
+首次安装遇到临时网络中断时，飞书、腾讯会议、GitHub 和 Notion 的程序包下载会丢弃未完成的文件，从原发布地址重新下载一次。滴答清单允许 npm 对临时下载错误重试一次。总超时保持不变。安装包摘要不符或跳转到未获许可的域名时，安装立即停止。下载重试不涉及登录或业务操作。
 
 安装失败时，API 警告日志记录平台和失败阶段。可按 `stage` 排查，`startup` 对应沙箱启动或准备，`policy` 对应管理员禁止下载域名，`download` 对应发布站点连接与下载，`verification` 对应安装包校验或启动自检，`cache` 对应共享存储读写。无法确定阶段时保留 `unknown`。日志不包含下载签名链接或 CLI 原始输出。
 
@@ -52,6 +54,14 @@
 
 腾讯会议使用[官方 CLI](https://github.com/TencentCloud/tencentmeeting-cli) 的 `tmeet auth login --no-browser`。登录沙箱只允许连接 `work.medialab.qq.com`，浏览器打开经过校验的 `meeting.tencent.com` 授权链接。原页面每五秒查询结果，登录成功后加密保存当前账号的 CLI 配置。取消、卸载、重新安装或过期的授权不能写回连接。调用时同一连接串行使用，CLI 更新的登录状态仅可由当前租约持有者写回。旧版腾讯会议连接需重新认证一次。
 
+GitHub 使用[官方 GitHub CLI](https://github.com/cli/cli/releases/tag/v2.106.1) 的设备授权。点击「安装」，复制一次性代码，点击「前往授权」，只在 [GitHub 设备登录页](https://github.com/login/device) 输入代码并确认。部署者无需注册 OAuth 应用，用户无需提供 Token。请核对 GitHub 展示的账号和权限，CLI 的授权范围可能大于下面列出的工具范围。
+
+登录沙箱只允许访问 `github.com` 和 `api.github.com`。它在临时私有目录运行 `gh auth login --web`，只向安装窗口传递一次性代码。登录成功后，服务端加密保存本次账号的访问令牌。业务调用使用独立沙箱，授权失效后需重新登录。GitHub Enterprise Server 自定义域名暂不支持。
+
+Notion 使用[官方 Notion CLI](https://developers.notion.com/cli/get-started/authentication) 的两步登录。仅限 Notion 工作区正式成员，访客和受限成员不能登录。点击「前往授权」后，先核对 Notion 页面和安装窗口的验证码，仅在相同时批准。无需输入验证码、填写 Token 或注册应用。
+
+登录沙箱只访问 `app.notion.com`，在同一个临时目录内运行 `ntn login --no-browser` 和 `ntn login poll`。只将本次授权的工作区令牌加密保存，不缓存工作区资料。GitHub 和 Notion 的一次性代码仅用于本次授权界面，取消或过期后需重新发起登录。
+
 ## 安装与使用
 
 | 集成 | 当前提供的 Agent 工具 |
@@ -59,10 +69,29 @@
 | 滴答清单 | 与 DIDA CLI 对齐的 50 项工具：任务及评论、清单及文件夹和看板列、标签、习惯及打卡、专注、第三方日历、倒数日和偏好 |
 | 飞书 / Lark | 289 项固定接口操作：消息、邮箱、日历、云文档、电子表格、Base、幻灯片、画板、知识库、云空间、思维笔记、妙记、视频会议、任务、审批、考勤、通讯录、OKR |
 | 腾讯会议 | 35 项工具：会议管理与搜索、受邀成员、录制与下载地址、AI 纪要与转写、参会报告与导出、企业通讯录、会中控制 |
+| GitHub | 10 项查询和 2 项写入，覆盖仓库、Issue、PR、评论、提交、Actions 和发布版本 |
+| Notion | 4 项查询和 2 项写入，覆盖搜索、页面和数据库信息、内容块、创建子页面和追加段落 |
 
 安装成功才创建对应来源、不可变工具版本和审批策略；随后可在 Agent 的工具选择器选择整个集成。调用继续使用 `tool_invocations` 账本、运行归属检查和对话审批模式；写操作不会在结果不明时自动重放。当前集成限账号本人交互式使用，不支持共享账号、机器 API 或工作流调用。
 
 已安装且授权有效的账号可点击「更新工具」准备 CLI 并同步本人的目录。飞书和滴答清单可沿用有效的个人授权。更新不调用平台业务接口。相同定义重复更新不会创建多余版本。更新后，在 Agent 工具选择器中取消并重新勾选此集成，然后保存，以选择新增工具并切换到当前版本；已有绑定和运行快照不会自动获得新能力。定义发生变化的旧工具仍会被现有版本校验阻止，需重新选择后再使用。全新安装直接提供完整目录。
+
+### GitHub CLI 工具范围
+
+| 分类 | 操作标识 |
+| --- | --- |
+| 仓库和提交 | `list_repos`、`get_repo`、`list_commits` |
+| Issue、PR 和讨论 | `list_issues`、`get_issue`、`list_pulls`、`get_pull`、`list_comments` |
+| Actions 和发布 | `list_runs`、`list_releases` |
+| 写入 | `create_issue`、`add_comment` |
+
+除列出仓库外，操作均指定 `owner/name` 格式的仓库。列表按页读取，默认每页 10 条，最多 100 条。Issue 列表可能包含 PR，可通过 `pull_request` 字段区分。评论指 Issue 或 PR 的会话评论。创建 Issue 和发表评论遵循当前对话审批策略。仅允许预定义的 `gh api` 请求，不开放任意命令、代码推送、合并 PR、触发 Actions 或发布版本。
+
+### Notion CLI 工具范围
+
+`search` 按标题搜索页面和数据源，`get_database` 读取数据库信息。用 `get_page` 获取页面属性，再以页面或块 ID 调用 `list_children` 逐层读取正文。列表默认每页 25 条，最多 100 条。下一页使用原样返回的 `next_cursor`。搜索使用只读 POST 请求。
+
+`create_page` 在指定父页面下创建子页面，`append_paragraph` 在页面或内容块下追加一段纯文本。两者都遵循对话审批策略。仅允许固定的 [`ntn api` 请求](https://developers.notion.com/cli/guides/api-requests)，API 版本固定为 `2025-09-03`，不开放任意路径、请求头或文件参数。
 
 ### 飞书 CLI 工具范围
 
@@ -125,7 +154,7 @@
 
 `tests.agents.interactive` 通过模拟平台验证授权卡、取消和过期回调、重认证后保留已绑定操作的范围、工具审批及同一任务恢复。`tests.execution.cli_cache` 覆盖缓存校验后交付凭据、派发前撤销网络许可和拒绝重复交付。
 
-从 `backend/` 运行 `uv run python -m tests.tools.integrations`、`uv run python -m tests.tools.integration_providers`、`uv run python -m tests.tools.feishu`、`uv run python -m tests.tools.dida` 和 `uv run python -m tests.tools.tencent_meeting`，覆盖无 SMTP 配置时发起浏览器 OAuth、可信来源与伪造 Host 隔离、公共客户端自动注册、PKCE、旧授权退役、路由、加密、个人隔离、回调重放、刷新、迟到授权、卸载、重新安装、目录替换和真实调用账本，以及各平台的 CLI 参数边界与读写行为；飞书额外覆盖个人应用注册、两步设备授权、Lark 品牌切换、授权链接校验、轮询间隔、全部固定参数 schema 和读写隔离。`tests.tools.unit` 覆盖回调来源规范化及本地回环地址规则。`tests.tools.cli` 和 `tests.execution.cli_cache` 覆盖沙箱请求、域名、登录消息与缓存完整性。在根目录运行 `uv run --project sandbox python -m sandbox.tests` 验证安装器和进程协议。上述测试不访问用户账号或注册真实客户端。前端回归位于 `frontend/tests/integrations.test.tsx` 和 `frontend/tests/errors.test.ts`。开发启动器的实际端口与环境覆盖回归运行根目录 `uv run --project backend python -m unittest scripts.dev_test scripts.compose_test`。部署前需应用迁移 `202611200002`，并使用实际账号完成三方授权和业务接口联调。CLI 切换无需新增数据库迁移。升级时同步更新执行镜像、API、Worker 和前端，再更新或重新认证已有集成并在 Agent 中重新勾选保存。
+从 `backend/` 运行 `uv run python -m tests.tools.integrations`、`uv run python -m tests.tools.integration_providers`、`uv run python -m tests.tools.feishu`、`uv run python -m tests.tools.dida`、`uv run python -m tests.tools.tencent_meeting`、`uv run python -m tests.tools.github` 和 `uv run python -m tests.tools.notion`，覆盖无 SMTP 配置时发起浏览器 OAuth、可信来源与伪造 Host 隔离、公共客户端自动注册、PKCE、旧授权退役、路由、加密、个人隔离、回调重放、刷新、迟到授权、卸载、重新安装、目录替换和真实调用账本，以及各平台的 CLI 参数边界与读写行为；飞书额外覆盖个人应用注册、两步设备授权、Lark 品牌切换、授权链接校验、轮询间隔、全部固定参数 schema 和读写隔离。`tests.tools.unit` 覆盖回调来源规范化及本地回环地址规则。`tests.tools.cli` 和 `tests.execution.cli_cache` 覆盖沙箱请求、域名、登录消息与缓存完整性。在根目录运行 `uv run --project sandbox python -m sandbox.tests` 验证安装器和进程协议。上述测试不访问用户账号或注册真实客户端。前端回归位于 `frontend/tests/integrations.test.tsx` 和 `frontend/tests/errors.test.ts`。开发启动器的实际端口与环境覆盖回归运行根目录 `uv run --project backend python -m unittest scripts.dev_test scripts.compose_test`。部署前需应用迁移 `202611200002`，并使用实际账号完成各平台授权和业务接口联调。CLI 切换无需新增数据库迁移。升级时同步更新执行镜像、API、Worker 和前端，再更新或重新认证已有集成并在 Agent 中重新勾选保存。
 
 `tests.tools.integration_concurrency` 需要通过 `NEXAFLOW_TEST_DATABASE_URL` 显式指定已迁移的隔离 PostgreSQL，验证并发刷新、并发更新目录、腾讯会议登录配置互斥与轮换、卸载后拒绝迟到写入及删除级联。
 

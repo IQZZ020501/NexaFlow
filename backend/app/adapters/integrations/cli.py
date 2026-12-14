@@ -2,10 +2,17 @@
 
 import asyncio
 import logging
+import re
 from dataclasses import replace
 from uuid import uuid4
 
-from app.adapters.integrations import dida_cli, feishu_cli, tencent_cli
+from app.adapters.integrations import (
+    dida_cli,
+    feishu_cli,
+    github_cli,
+    notion_cli,
+    tencent_cli,
+)
 from app.infra.observability.logger import get_logger, log_event
 from app.ports.execution import (
     ExecutionBusy,
@@ -164,14 +171,21 @@ async def install(provider, workspace_id, settings):
         raise _install_error(provider, result.get("install_error"))
 
 
-async def login(workspace_id, settings, on_login):
+async def login(provider, workspace_id, settings, on_login):
     scope = ExecutionScope(workspace_id, str(uuid4()), on_cli_login=on_login)
-    result = await _execute(settings, scope, "tencent_meeting", "login", 325)
-    if result.get("ok") is not True or not result.get("profile"):
-        raise IntegrationProviderError(
-            "Integration authorization failed. Please authorize again."
-        )
-    return result["profile"]
+    result = await _execute(settings, scope, provider, "login", 325)
+    if result.get("ok") is True:
+        if provider in {"github", "notion"}:
+            token = result.get("access_token")
+            if isinstance(token, str) and re.fullmatch(
+                r"[A-Za-z0-9_.-]{1,8000}", token
+            ):
+                return {"access_token": token}
+        elif provider == "tencent_meeting" and result.get("profile"):
+            return {"profile": result["profile"]}
+    raise IntegrationProviderError(
+        "Integration authorization failed. Please authorize again."
+    )
 
 
 def _isolated_scope(scope, provider, argv, output, grant, check_connection):
@@ -241,6 +255,10 @@ async def invoke(
     elif provider == "tencent_meeting":
         (argv,) = tencent_cli.commands(operation, arguments)
         grant = {"profile": credentials["profile"]}
+    elif provider in {"github", "notion"}:
+        client = github_cli if provider == "github" else notion_cli
+        (argv,) = client.commands(operation, arguments)
+        grant = {"access_token": credentials["access_token"]}
     else:
         raise IntegrationProviderError("Unsupported integration provider.")
     scope = execution_scope.get()

@@ -54,13 +54,15 @@ const requests: Array<{ url: string; method: string; body: unknown }> = []
 let installations: Integration[]
 
 beforeEach(() => {
-  installations = ["dida", "feishu", "tencent_meeting"].map((provider) => ({
-    provider,
-    status: "disconnected",
-    configured: true,
-    expires_at: null,
-    source_id: null,
-  })) as Integration[]
+  installations = ["dida", "feishu", "tencent_meeting", "github", "notion"].map(
+    (provider) => ({
+      provider,
+      status: "disconnected",
+      configured: true,
+      expires_at: null,
+      source_id: null,
+    })
+  ) as Integration[]
   requests.length = 0
   notifications.length = 0
   navigation.search = ""
@@ -162,7 +164,7 @@ test("places a stable integration link to the right of MCP without authorizing a
   view.unmount()
   catalog()
   await card()
-  expect(screen.getAllByText("未安装")).toHaveLength(3)
+  expect(screen.getAllByText("未安装")).toHaveLength(5)
   expect(screen.queryByRole("button", { name: "重新授权" })).toBeNull()
   expect(requests[0]?.url).toBe(`/api/v1/workspaces/${workspace}/integrations`)
   expect(requests.every((request) => request.method === "GET")).toBe(true)
@@ -716,6 +718,118 @@ test("a completed request from the previous workspace cannot redirect the curren
   expect(window.location.assign).not.toHaveBeenCalled()
 })
 
+const githubAuthorization = {
+  authorization_url: "https://github.com/login/device",
+  state: state.replace("dida", "github"),
+  mode: "device",
+  user_code: "ABCD-1234",
+  poll_seconds: 5,
+}
+
+const notionAuthorization = {
+  authorization_url:
+    "https://app.notion.com/workers/cli-login?verificationCode=ABC-123",
+  state: state.replace("dida", "notion"),
+  mode: "device",
+  user_code: "ABC-123",
+  poll_seconds: 5,
+}
+
+async function startDeviceLogin(
+  name: "GitHub" | "Notion",
+  authorization: typeof githubAuthorization
+) {
+  const fetch = globalThis.fetch
+  globalThis.fetch = (async (input, init) =>
+    String(input).endsWith(`/${name.toLowerCase()}/authorize`)
+      ? jsonResponse(authorization)
+      : fetch(input, init)) as typeof fetch
+  catalog()
+  fireEvent.click(
+    within(await card(name)).getByRole("button", { name: "安装" })
+  )
+}
+
+test("GitHub shows a copyable device code before navigation and clears it on cancellation", async () => {
+  await startDeviceLogin("GitHub", githubAuthorization)
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "安装 GitHub" })
+  )
+  expect(dialog.getByText("ABCD-1234")).toBeTruthy()
+  expect(dialog.getByText(/GitHub CLI 申请的权限/)).toBeTruthy()
+  expect(dialog.getByRole("button", { name: "复制一次性代码" })).toBeTruthy()
+  const link = dialog.getByRole("link", { name: "前往授权" })
+  expect(link.getAttribute("href")).toBe("https://github.com/login/device")
+  expect(link.getAttribute("rel")).toBe("noopener noreferrer")
+  expect(window.open).not.toHaveBeenCalled()
+  expect(window.location.assign).not.toHaveBeenCalled()
+  fireEvent.click(dialog.getByRole("button", { name: "取消" }))
+  await waitFor(() =>
+    expect(requests.at(-1)).toEqual({
+      url: `/api/v1/workspaces/${workspace}/integrations/github/cancel`,
+      method: "POST",
+      body: { state: githubAuthorization.state },
+    })
+  )
+  expect(screen.queryByText("ABCD-1234")).toBeNull()
+})
+
+test.each([
+  { user_code: "" },
+  { user_code: "ABCD-1234-too-long" },
+  { authorization_url: "https://github.com/login/device?code=ABCD-1234" },
+  { authorization_url: "https://github.com/other" },
+  { mode: "redirect" },
+])("GitHub refuses an invalid device challenge %j", async (change) => {
+  await startDeviceLogin("GitHub", { ...githubAuthorization, ...change })
+  await waitFor(() =>
+    expect(notifications).toEqual([
+      ["error", "平台返回的授权信息无效，请重新安装。"],
+    ])
+  )
+  expect(screen.queryByRole("dialog")).toBeNull()
+  expect(window.open).not.toHaveBeenCalled()
+})
+
+test("Notion asks the full workspace member to compare the codes without entering one", async () => {
+  await startDeviceLogin("Notion", notionAuthorization)
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "安装 Notion" })
+  )
+  expect(dialog.getByText("ABC-123")).toBeTruthy()
+  expect(dialog.getByText(/核对 Notion.*无需输入代码/)).toBeTruthy()
+  expect(dialog.queryByRole("button", { name: "复制一次性代码" })).toBeNull()
+  expect(dialog.getByRole("link").getAttribute("href")).toBe(
+    notionAuthorization.authorization_url
+  )
+  expect(window.open).not.toHaveBeenCalled()
+  fireEvent.click(dialog.getByRole("button", { name: "取消" }))
+  await waitFor(() =>
+    expect(requests.at(-1)).toEqual({
+      url: `/api/v1/workspaces/${workspace}/integrations/notion/cancel`,
+      method: "POST",
+      body: { state: notionAuthorization.state },
+    })
+  )
+  expect(screen.queryByText("ABC-123")).toBeNull()
+})
+
+test.each([
+  { user_code: "ABC-124" },
+  { user_code: "ABCD-1234" },
+  { authorization_url: notionAuthorization.authorization_url + "&extra=1" },
+  { authorization_url: "https://app.notion.com/login?verificationCode=ABC-123" },
+])("Notion refuses a mismatched or invalid challenge %j", async (change) => {
+  await startDeviceLogin("Notion", { ...notionAuthorization, ...change })
+  await waitFor(() =>
+    expect(notifications).toEqual([
+      ["error", "平台返回的授权信息无效，请重新安装。"],
+    ])
+  )
+  expect(screen.queryByRole("dialog")).toBeNull()
+  expect(window.open).not.toHaveBeenCalled()
+})
+
 test("device authorization is pending until the provider confirms it, and can be cancelled", async () => {
   const fetch = globalThis.fetch
   globalThis.fetch = (async (input, init) =>
@@ -791,21 +905,49 @@ test("search matches translated integration names", async () => {
   expect(screen.getByRole("article", { name: "飞书" })).toBeTruthy()
 })
 
-test("installed integration operations are selectable as one localized Agent capability", async () => {
-  const tools: ToolSummary[] = ["list_projects", "create_task"].map(
+test.each([
+  {
+    provider: "dida",
+    name: "Dida365",
+    label: "滴答清单",
+    operations: ["list_projects", "create_task"],
+    icon: "/integration-icons/dida.png",
+  },
+  {
+    provider: "github",
+    name: "GitHub",
+    label: "GitHub",
+    operations: ["list_repos", "create_issue"],
+    icon: "/integration-icons/github.svg",
+  },
+  {
+    provider: "notion",
+    name: "Notion",
+    label: "Notion",
+    operations: ["search", "append_paragraph"],
+    icon: "/integration-icons/notion.svg",
+  },
+])("selects installed operations as one capability with its icon", async ({
+  provider,
+  name,
+  label,
+  operations,
+  icon,
+}) => {
+  const tools: ToolSummary[] = operations.map(
     (operation, index) => ({
       id: `operation-${index}`,
       workspace_id: workspace,
       kind: "integration",
-      function_name: `dida_${operation}_${"a".repeat(32)}`,
-      display_name: `Dida365: ${operation}`,
+      function_name: `${provider}_${operation}_${"a".repeat(32)}`,
+      display_name: `${name}: ${operation}`,
       description: "Provider operation",
       current_version_id: `version-${index}`,
       status: "active",
       availability: "available",
       source: {
         id: "source",
-        name: "Dida365",
+        name,
         kind: "integration",
         transport: null,
       },
@@ -828,14 +970,15 @@ test("installed integration operations are selectable as one localized Agent cap
       onChange={changed}
     />
   )
-  const checkbox = await screen.findByRole("checkbox", { name: "滴答清单" })
+  const checkbox = await screen.findByRole("checkbox", { name: label })
   expect(screen.getAllByRole("checkbox")).toHaveLength(1)
+  expect(document.querySelector(`img[src="${icon}"]`)).toBeTruthy()
   fireEvent.click(checkbox)
   expect(changed).toHaveBeenCalledWith([
     { tool_id: "operation-0", version_id: "version-0" },
     { tool_id: "operation-1", version_id: "version-1" },
   ])
-  expect(screen.queryByText("Dida365: create_task")).toBeNull()
+  expect(screen.queryByText(tools[1]!.display_name)).toBeNull()
 })
 
 test("integration operation labels follow all three interface languages", () => {
@@ -849,6 +992,29 @@ test("integration operation labels follow all three interface languages", () => 
     expect(integrationToolName(`feishu_write_api_${"a".repeat(32)}`, t)).toBe(
       expected
     )
+  }
+})
+
+test("GitHub and Notion reads and writes have localized labels", () => {
+  for (const [name, hans, hant, en] of [
+    [
+      "github_list_runs",
+      "查看 GitHub Actions 运行记录",
+      "檢視 GitHub Actions 執行記錄",
+      "List GitHub Actions runs",
+    ],
+    ["github_add_comment", "发表 GitHub 评论", "發表 GitHub 留言", "Post GitHub comment"],
+    ["notion_search", "搜索 Notion 工作区", "搜尋 Notion 工作空間", "Search Notion workspace"],
+    ["notion_append_paragraph", "追加 Notion 段落", "追加 Notion 段落", "Append Notion paragraph"],
+  ]) {
+    for (const [language, expected] of [
+      ["zh-Hans", hans],
+      ["zh-Hant", hant],
+      ["en", en],
+    ] as const) {
+      const t: TFunction = (key, values) => translate(language, key, values)
+      expect(integrationToolName(`${name}_${"a".repeat(32)}`, t)).toBe(expected)
+    }
   }
 })
 

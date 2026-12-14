@@ -29,6 +29,22 @@ _GUIDES = {
         "occurrence and invitees before changing a meeting. Limit transcript or "
         "record searches to the requested meeting. Keep access links private.",
     ),
+    "github": (
+        "GitHub repositories, issues, pull requests, commits, Actions and releases",
+        "Resolve owner/name with list_repos. Check the repository and issue or pull "
+        "request number before reading conversations or posting. list_issues may "
+        "include pull requests. Use list_pulls for pull requests and list_runs for "
+        "CI results. Page through lists as needed. Check for duplicates before "
+        "create_issue or add_comment. Do not infer a write from a review request.",
+    ),
+    "notion": (
+        "Notion pages, content blocks and databases",
+        "Use search to find pages and data sources by title. Confirm ambiguous "
+        "matches before proceeding. get_page returns metadata. Use list_children "
+        "for the page body and follow nested blocks as needed. Pass next_cursor "
+        "unchanged as start_cursor. Confirm the parent and check existing content "
+        "before create_page or append_paragraph.",
+    ),
 }
 
 

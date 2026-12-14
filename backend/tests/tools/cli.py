@@ -100,6 +100,22 @@ class CliAdapterTests(unittest.IsolatedAsyncioTestCase):
                 ["api.dida365.com"],
             ),
             (
+                "github",
+                "list_repos",
+                {},
+                {"access_token"},
+                ["github.com", "release-assets.githubusercontent.com"],
+                ["api.github.com"],
+            ),
+            (
+                "notion",
+                "search",
+                {"query": "roadmap"},
+                {"access_token"},
+                ["registry.npmjs.org"],
+                ["api.notion.com"],
+            ),
+            (
                 "tencent_meeting",
                 "list_meetings",
                 {},
@@ -216,7 +232,7 @@ class CliAdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("private", str(caught.exception))
         self.reply = {"ok": True}
         with self.assertRaisesRegex(IntegrationProviderError, "authorization failed"):
-            await cli.login("workspace", self.settings, Mock())
+            await cli.login("tencent_meeting", "workspace", self.settings, Mock())
 
     async def test_capacity_and_write_uncertainty_preserve_the_parent_attempt(self):
         self.reply = ExecutionBusy("no slot")
@@ -341,7 +357,8 @@ class CliAdapterTests(unittest.IsolatedAsyncioTestCase):
         callback = Mock()
         self.reply = {"ok": True, "profile": "profile"}
         self.assertEqual(
-            await cli.login("workspace", self.settings, callback), "profile"
+            await cli.login("tencent_meeting", "workspace", self.settings, callback),
+            {"profile": "profile"},
         )
         [(scope, job, timeout)] = self.calls
         self.assertIs(scope.on_cli_login, callback)
@@ -350,6 +367,34 @@ class CliAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(timeout, 325)
         self.assertEqual(cli.network_domains(job), ["work.medialab.qq.com"])
         self.assertIs(execution_scope.get(), self.parent_scope)
+
+    async def test_device_login_only_accepts_a_valid_grant(self):
+        for provider, domains in (
+            ("github", ["github.com", "api.github.com"]),
+            ("notion", ["app.notion.com"]),
+        ):
+            callback = Mock()
+            self.reply = {
+                "ok": True,
+                "access_token": "test_grant",
+                "ignored": "private",
+            }
+            self.assertEqual(
+                await cli.login(provider, "workspace", self.settings, callback),
+                {"access_token": "test_grant"},
+            )
+            scope, job, timeout = self.calls[-1]
+            self.assertIs(scope.on_cli_login, callback)
+            self.assertIsNone(scope.on_log)
+            self.assertIsNone(scope.run_id)
+            self.assertEqual(timeout, 325)
+            self.assertEqual(cli.network_domains(job), domains)
+            for value in (None, "", "test\ngrant", "x" * 8001):
+                self.reply = {"ok": True, "access_token": value}
+                with self.assertRaisesRegex(
+                    IntegrationProviderError, "authorization failed"
+                ):
+                    await cli.login(provider, "workspace", self.settings, callback)
 
     async def test_only_login_receives_a_complete_bounded_sdk_message(self):
         callback, log = Mock(), AsyncMock()

@@ -75,7 +75,7 @@ def connection_tool():
         name="connect_integration",
         description=(
             "Call alone when the user's task requires unavailable or expired Dida365, "
-            "Feishu or Tencent Meeting access. Request their consent for this task. "
+            "Feishu, Tencent Meeting, GitHub or Notion access. Request consent for this task. "
             "Never ask for credentials. On connect, load the matching Skill and "
             "activate authorized tools. Respect cancellation. Never retry uncertain writes."
         ),
@@ -122,6 +122,16 @@ async def ask_user(
             or not run.application_snapshot.get("interactive_tools", {}).get("ask_user")
         ):
             raise AgentRunnerError("This Run cannot ask interactive questions.")
+        if (
+            connecting
+            and fields["integration"]
+            not in run.application_snapshot["interactive_tools"]["integrations"]
+        ):
+            return AgentToolResult(
+                content="This integration is not available in this task. Start a new task.",
+                summary="Integration unavailable.",
+                is_error=True,
+            )
         if connecting and len(run.checkpoint.get("pending_tool_calls", [])) != 1:
             return AgentToolResult(
                 content="Call connect_integration alone.",
