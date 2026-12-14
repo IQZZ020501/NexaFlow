@@ -270,6 +270,26 @@ class CliAdapterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(caught.exception.unauthorized)
                 self.assertIn(f"(code {code})", str(caught.exception))
 
+    async def test_tencent_cli_quota_exhaustion_does_not_expire_authorization(self):
+        self.reply = {
+            "ok": False,
+            "started": True,
+            "failure": "provider",
+            "provider_code": 500246,
+        }
+        with self.assertRaises(IntegrationProviderError) as caught:
+            await self.invoke(
+                "tencent_meeting", "get_by_code", {"meeting_code": "123456789"}
+            )
+        self.assertEqual(
+            str(caught.exception),
+            "Tencent Meeting CLI call quota exhausted. Do not retry until quota is available. (code 500246)",
+        )
+        self.assertFalse(caught.exception.unauthorized)
+        self.assertFalse(caught.exception.uncertain)
+        with self.assertRaisesRegex(IntegrationProviderError, "platform rejected"):
+            await self.invoke()
+
     async def test_invocation_errors_are_actionable_without_forwarding_guest_text(self):
         for category, message in (
             ("permission", "permission denied"),

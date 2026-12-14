@@ -2868,7 +2868,9 @@ export function PublicAgentChat({
                             key={run.id}
                             run={run}
                             toolCalls={
-                              toolCallsByRun[run.id] ?? EMPTY_TOOL_CALLS
+                              run.status === "cancelled"
+                                ? EMPTY_TOOL_CALLS
+                                : (toolCallsByRun[run.id] ?? EMPTY_TOOL_CALLS)
                             }
                             resolvingCallId={
                               resolvingCallId?.startsWith(`${run.id}:`)

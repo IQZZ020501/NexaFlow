@@ -52,6 +52,11 @@ describe("API error localization", () => {
       "整合呼叫過於頻繁，請稍後再試。",
     ],
     [
+      "Tencent Meeting CLI call quota exhausted. Do not retry until quota is available. (code 500246)",
+      "腾讯会议 CLI 调用次数已达上限，请在额度恢复后重试。（错误码 500246）",
+      "騰訊會議 CLI 呼叫次數已達上限，請在額度恢復後重試。（錯誤碼 500246）",
+    ],
+    [
       "The integration returned an invalid response.",
       "集成服务返回的响应无效。",
       "整合服務傳回的回應無效。",

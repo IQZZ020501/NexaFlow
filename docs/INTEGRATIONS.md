@@ -99,6 +99,8 @@
 
 ### 腾讯会议工具范围
 
+腾讯会议返回错误码 `500246` 时，当前 CLI 调用次数已达上限。请在腾讯会议侧核对可用额度，等额度恢复后再试。重新登录或更换查询方式无法补充额度。修改会议时使用创建结果 `data.meeting_info_list` 中对应的 `meeting_id`，或用 `get_by_code` 查询正式 ID。不要将显示用的 `meeting_code` 填入 `meeting_id`。
+
 | 分类 | 操作标识 |
 | --- | --- |
 | 会议管理与查询 | `list_meetings`、`get_meeting`、`get_by_code`、`list_ended`、`search_meetings`、`create_meeting`、`update_meeting`、`cancel_meeting` |

@@ -259,6 +259,56 @@ class CliJobTests(unittest.TestCase):
         )
         self.assertEqual(self.output.getvalue(), "")
 
+    def test_tencent_login_required_in_plain_stderr(self):
+        for reason in ("user config is empty", "user identity expired"):
+            with self.subTest(reason=reason):
+                message = f"Error: {reason}, please use 'tmeet auth login'"
+                result = self.invoke(
+                    f"print({message!r}, file=sys.stderr); sys.exit(1)", _TMEET
+                )
+                self.assertEqual(
+                    result, {**_FAILED, "started": True, "unauthorized": True}
+                )
+        self.assertEqual(
+            self.invoke(
+                "print(\"private: user identity expired, please use 'tmeet auth login'\", file=sys.stderr); sys.exit(1)",
+                _TMEET,
+            ),
+            {**_FAILED, "started": True},
+        )
+        self.assertEqual(self.output.getvalue(), "")
+
+    def test_tencent_business_errors_keep_only_numeric_codes(self):
+        for detail, code in (
+            ({"error_code": 500246, "new_error_code": 500246}, 500246),
+            ({"error_code": 123, "new_error_code": 456}, 456),
+            ({"error_code": 200190303}, 200190303),
+            ({"error_code": True, "new_error_code": "private"}, None),
+        ):
+            with self.subTest(detail=detail):
+                packet = json.dumps(
+                    {"error_info": {**detail, "message": "private https://example.org"}}
+                )
+                diagnostic = (
+                    f"Error: request failed, http status:400, business err: {packet}, "
+                    "trace:private"
+                )
+                expected = {**_FAILED, "started": True}
+                if code:
+                    expected["provider_code"] = code
+                if code == 200190303:
+                    expected["unauthorized"] = True
+                else:
+                    expected["failure"] = "provider"
+                self.assertEqual(
+                    self.invoke(
+                        f"print({diagnostic!r}, file=sys.stderr); sys.exit(1)", _TMEET
+                    ),
+                    expected,
+                )
+                self.assertEqual(self.invoke(f"print({packet!r})", _TMEET), expected)
+        self.assertEqual(self.output.getvalue(), "")
+
     def test_invocation_errors_keep_only_category_and_numeric_provider_code(self):
         for detail, category, code in (
             ({"type": "authorization", "code": 99991672}, "permission", 99991672),

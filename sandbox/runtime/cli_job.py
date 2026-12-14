@@ -317,6 +317,18 @@ def _unauthorized(provider, diagnostic):
 
 
 def _invocation_error(provider, stdout, stderr):
+    if provider == "tencent_meeting":
+        # tmeet 1.1.4 prints plain login errors and wraps the API error JSON
+        # in a status line on stderr even with --format=json.
+        if stderr.strip() in (
+            b"Error: user config is empty, please use 'tmeet auth login'",
+            b"Error: user identity expired, please use 'tmeet auth login'",
+        ):
+            return {"unauthorized": True}
+        if b"request failed, http status:" in stderr:
+            _, marker, body = stderr.partition(b", business err: ")
+            if marker:
+                stderr = body.rsplit(b", trace:", 1)[0]
     # lark-cli 1.0.100 writes a typed error envelope to stderr. Raw API
     # errors can instead arrive on stdout, even with a zero exit status.
     # Never propagate free text, troubleshooting URLs or arbitrary fields.
@@ -335,6 +347,8 @@ def _invocation_error(provider, stdout, stderr):
         if not isinstance(detail, dict):
             detail = {}
         code = detail.get("code") or value.get("code")
+        if provider == "tencent_meeting":
+            code = detail.get("new_error_code") or detail.get("error_code") or code
         kind, subtype = detail.get("type"), detail.get("subtype")
         result = {}
         if type(code) is int and 0 < code < 1_000_000_000:
@@ -364,6 +378,9 @@ def _invocation_error(provider, stdout, stderr):
                     **result,
                     "failure": "timeout" if subtype == "timeout" else "network",
                 }
+        elif provider == "tencent_meeting" and code is not None:
+            if code in (190303, 200190303):
+                return {**result, "unauthorized": True}
         elif _unauthorized(provider, stream):
             return {**result, "unauthorized": True}
         return {**result, "failure": "provider"}

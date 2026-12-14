@@ -20,6 +20,8 @@ const INTEGRATION_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
     "集成服务拒绝了请求参数，请核对操作的参数要求。",
   "Integration rate limit reached. Try again later.":
     "集成调用过于频繁，请稍后重试。",
+  "Tencent Meeting CLI call quota exhausted. Do not retry until quota is available.":
+    "腾讯会议 CLI 调用次数已达上限，请在额度恢复后重试。",
   "The integration returned an invalid response.": "集成服务返回的响应无效。",
   "Integration output exceeds 2 MiB. Narrow the search or select a subfolder.":
     "集成结果超过 2 MiB，请缩小搜索范围或选择子文件夹。",

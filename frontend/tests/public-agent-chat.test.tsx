@@ -3503,6 +3503,44 @@ describe("PublicAgentChat", () => {
     ).toBe(false)
   })
 
+  test("stops an approved tool waiting for execution when the run is cancelled", async () => {
+    const call = {
+      ...TOOL_CALL,
+      turn: 2,
+      tool_kind: "integration",
+      tool_name: "tencent_meeting_list_meetings",
+      server_name: "",
+      arguments: {},
+    } satisfies AgentToolCall
+    const progress = [
+      toolEvent("activate", "succeeded", { tool_name: "activate_tools" }),
+      toolEvent("previous", "failed", {
+        tool_kind: call.tool_kind,
+        tool_name: call.tool_name,
+        output: "Integration CLI execution failed.",
+      }),
+    ]
+    fetchHandler = agentFetchHandler({
+      history: { items: [run({ status: "awaiting_approval", result: "" })] },
+      streamResponses: [() => new Response(new ReadableStream())],
+      toolCalls: () => jsonResponse([call]),
+      cancelRun: () =>
+        jsonResponse(run({ status: "cancelled", result: "", progress })),
+    })
+    const { container } = renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    fireEvent.click(await screen.findByRole("button", { name: "批准并执行" }))
+    await screen.findByText("等待执行")
+    expect(screen.getByText("查看腾讯会议列表")).toBeTruthy()
+    fireEvent.click(screen.getByLabelText("停止生成"))
+    await screen.findByText("运行已取消")
+    expect(container.querySelectorAll(".animate-spin")).toHaveLength(0)
+    expect(screen.queryByText("等待执行")).toBeNull()
+    expect(screen.getByText("完成")).toBeTruthy()
+    expect(screen.getByText("集成 CLI 执行失败。")).toBeTruthy()
+  })
+
   test("cancels a run when the server response arrives after stop", async () => {
     const requests: string[] = []
     let resolveCreate!: (response: Response) => void

@@ -52,6 +52,11 @@ def _invocation_error(provider, response, write):
         code = None
     if unauthorized:
         message = "Integration authorization expired. Please install again."
+    elif provider == "tencent_meeting" and code == 500246:
+        message = (
+            "Tencent Meeting CLI call quota exhausted. "
+            "Do not retry until quota is available."
+        )
     elif provider == "feishu" and code in (99991676, 99991679):
         message = (
             "Feishu user permission is missing. Ask the integration owner to "
