@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from app.schemas.identity.contracts import UserResponse
 from app.schemas.time import AppDateTime
@@ -87,6 +87,18 @@ class ToolPermissionUpsertRequest(BaseModel):
     permission: Literal["view", "use"]
 
 
+class ToolSourcePermissionUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    permission: Literal["none", "view", "use"]
+    tool_ids: list[_ToolId] = Field(min_length=1)
+
+
+class ToolSourcePermissionResponse(_PublicToolResponse):
+    permission: Literal["none", "view", "use", "mixed"]
+    tool_ids: list[str]
+
+
 class ToolPolicyUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -105,6 +117,8 @@ __all__ = [
     "ToolPolicyUpdateRequest",
     "ToolRefSchema",
     "ToolSourceDetailResponse",
+    "ToolSourcePermissionResponse",
+    "ToolSourcePermissionUpdateRequest",
     "ToolSourceSummaryResponse",
     "ToolSummaryResponse",
 ]

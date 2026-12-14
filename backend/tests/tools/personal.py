@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import tests.support  # noqa: F401
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import create_async_engine
 from tests.support import activate_admin, auth_headers, create_active_user, test_client
 
@@ -197,6 +198,132 @@ def test_personal_configuration() -> None:
             assert (
                 discovery.await_args.args[0].bearer_token == f"token-for-{people[0][0]}"
             )
+
+
+def test_tool_source_permissions() -> None:
+    discovery = McpDiscovery(
+        tools=[
+            {"name": name, "description": name, "input_schema": {"type": "object"}}
+            for name in ("lookup", "search")
+        ]
+    )
+    with (
+        test_client() as client,
+        patch(
+            "app.domain.tools.mcp.service.discover_mcp_tools", return_value=discovery
+        ),
+    ):
+        admin, workspace_id = activate_admin(client)
+        owner = auth_headers(admin)
+        user_id, token = create_active_user(client, admin, "source-grantee")
+        member = auth_headers(token)
+        prefix = f"/api/v1/workspaces/{workspace_id}"
+
+        def create_source(name: str) -> str:
+            response = client.post(
+                f"{prefix}/tool-sources/mcp",
+                headers=owner,
+                json={"name": name, "url": f"https://{name}.example.com/mcp"},
+            )
+            assert response.status_code == 201, response.text
+            return response.json()["id"]
+
+        source_id = create_source("first")
+        other_id = create_source("second")
+        catalog = client.get(f"{prefix}/tools", headers=owner).json()
+        ids = [t["id"] for t in catalog if t["source"]["id"] == source_id]
+        assert len(ids) == 2
+        other_tool = next(t["id"] for t in catalog if t["source"]["id"] == other_id)
+        path = f"{prefix}/tool-sources/{source_id}/permissions"
+        url = f"{path}/{user_id}"
+        grant = {"permission": "use", "tool_ids": ids}
+        assert client.put(url, headers=owner, json=grant).status_code == 404
+        other_workspace = client.post(
+            "/api/v1/workspaces",
+            headers=owner,
+            json={"name": "Another workspace", "admin_user_id": user_id},
+        )
+        assert other_workspace.status_code == 201, other_workspace.text
+        foreign_url = url.replace(
+            workspace_id, other_workspace.json()["workspace"]["id"]
+        )
+        assert client.get(foreign_url, headers=owner).status_code == 404
+        assert client.put(foreign_url, headers=owner, json=grant).status_code == 404
+        joined = client.post(
+            f"{prefix}/members",
+            headers=owner,
+            json={"user_id": user_id, "role": "admin"},
+        )
+        assert joined.status_code == 201, joined.text
+        owner_id = client.get("/api/v1/auth/me", headers=owner).json()["user"]["id"]
+        self_grant = client.put(f"{path}/{owner_id}", headers=owner, json=grant)
+        assert self_grant.status_code == 422, self_grant.text
+        builtin = next(t["source"]["id"] for t in catalog if t["kind"] == "builtin")
+        builtin_url = url.replace(source_id, builtin)
+        assert client.get(builtin_url, headers=owner).status_code == 404
+        assert client.put(builtin_url, headers=owner, json=grant).status_code == 404
+
+        def assert_summary(permission: str) -> None:
+            response = client.get(url, headers=owner)
+            assert response.status_code == 200, response.text
+            assert response.json()["permission"] == permission
+            assert sorted(response.json()["tool_ids"]) == sorted(ids)
+
+        def assert_visible(expected: dict[str, str]) -> None:
+            response = client.get(f"{prefix}/tools", headers=member)
+            assert response.status_code == 200, response.text
+            tools = [tool for tool in response.json() if tool["kind"] == "mcp"]
+            assert {tool["id"]: tool["permission"] for tool in tools} == expected
+            for tool in tools:
+                assert not tool["can_manage"]
+                assert tool["can_use"] == (expected[tool["id"]] == "use")
+
+        assert_summary("none")
+        # Old individual grants stay intact until a whole-source update succeeds.
+        for tool_id in (ids[0], other_tool):
+            saved = client.put(
+                f"{prefix}/tools/{tool_id}/permissions/{user_id}",
+                headers=owner,
+                json={"permission": "view"},
+            )
+            assert saved.status_code == 200, saved.text
+        assert_summary("mixed")
+        invalid = client.put(url, headers=owner, json={**grant, "permission": "mixed"})
+        assert invalid.status_code == 422, invalid.text
+        empty = client.put(url, headers=owner, json={**grant, "tool_ids": []})
+        assert empty.status_code == 422, empty.text
+        for stale in (ids[:1], [ids[0], other_tool], [*ids, ids[0]]):
+            rejected = client.put(url, headers=owner, json={**grant, "tool_ids": stale})
+            assert rejected.status_code == 409, rejected.text
+        assert_visible({ids[0]: "view", other_tool: "view"})
+
+        saved = client.put(url, headers=owner, json=grant)
+        assert saved.status_code == 204 and not saved.content, saved.text
+        assert_summary("use")
+        assert_visible({ids[0]: "use", ids[1]: "use", other_tool: "view"})
+        # Even a workspace admin with use access cannot manage the source.
+        assert client.get(url, headers=member).status_code == 404
+        assert client.put(url, headers=member, json=grant).status_code == 404
+
+        view = {**grant, "permission": "view"}
+        with patch(
+            "app.domain.tools.access.permissions.record_audit_log",
+            side_effect=[None, HTTPException(503, "Audit unavailable")],
+        ):
+            failed = client.put(url, headers=owner, json=view)
+            assert failed.status_code == 503, failed.text
+        assert_summary("use")
+        assert client.put(url, headers=owner, json=view).status_code == 204
+        assert_summary("view")
+        assert_visible({ids[0]: "view", ids[1]: "view", other_tool: "view"})
+        revoke = {**grant, "permission": "none"}
+        assert client.put(url, headers=owner, json=revoke).status_code == 204
+        # Retrying a completed request is a no-op.
+        with patch("app.domain.tools.access.permissions.record_audit_log") as audit:
+            assert client.put(url, headers=owner, json=revoke).status_code == 204
+            audit.assert_not_called()
+        assert_summary("none")
+        assert_visible({other_tool: "view"})
 
 
 async def test_personal_name_migration() -> None:

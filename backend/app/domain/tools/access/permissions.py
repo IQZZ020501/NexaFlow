@@ -10,6 +10,10 @@ from app.domain.audit.services import record_audit_log
 from app.entities.identity.user import User
 from app.entities.tools import Tool, ToolAccess, ToolGrant, effective_tool_access
 from app.entities.workspaces.resource_permissions import ResourcePermission
+from app.schemas.tools.contracts import (
+    ToolSourcePermissionResponse,
+    ToolSourcePermissionUpdateRequest,
+)
 
 ToolPermissionLabel = Literal["owner", "admin", "view", "use"]
 TOOL_RESOURCE_TYPE = "tool"
@@ -160,6 +164,53 @@ async def list_tool_permissions(
     return [ToolPermissionEntry(grant=grant, user=user) for grant, user in rows]
 
 
+async def _require_member(
+    db: AsyncSession, workspace_id: str, target_user_id: str
+) -> User:
+    from app.infra.db.repositories.workspaces import resource_permissions as repository
+
+    target = await repository.get_active_workspace_member(db, workspace_id, target_user_id)
+    if target is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workspace member not found.")
+    return target
+
+
+def _validate_grant_target(target: User, actor: User, owner_id: str | None) -> None:
+    if target.id == actor.id:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Tool permissions cannot be granted to yourself.",
+        )
+    if target.id == owner_id:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Tool owners do not require explicit permissions.",
+        )
+
+
+def _audit_tool_permission(
+    db: AsyncSession,
+    tool: Tool,
+    actor: User,
+    target_user_id: str,
+    permission: str | None,
+    previous: str | None = None,
+) -> None:
+    details: dict[str, str | None] = {"user_id": target_user_id}
+    if permission is not None:
+        details.update(permission=permission, previous_permission=previous)
+    record_audit_log(
+        db,
+        actor,
+        "resource_permission.grant" if permission is not None else "resource_permission.revoke",
+        TOOL_RESOURCE_TYPE,
+        tool.id,
+        tool.function_name,
+        details,
+        workspace_id=tool.workspace_id,
+    )
+
+
 async def upsert_tool_permission(
     db: AsyncSession,
     workspace_id: str,
@@ -182,23 +233,8 @@ async def upsert_tool_permission(
     validate_tool_permission(permission)
     if tool.kind == "integration":
         raise HTTPException(422, "Personal integration connections cannot be shared.")
-    target = await repository.get_active_workspace_member(
-        db,
-        workspace_id,
-        target_user_id,
-    )
-    if target is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workspace member not found.")
-    if target.id == actor.id:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "Tool permissions cannot be granted to yourself.",
-        )
-    if target.id == tool.created_by_user_id:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "Tool owners do not require explicit permissions.",
-        )
+    target = await _require_member(db, workspace_id, target_user_id)
+    _validate_grant_target(target, actor, tool.created_by_user_id)
 
     previous = await repository.get_user_grant(
         db,
@@ -218,19 +254,8 @@ async def upsert_tool_permission(
             created_by_user_id=actor.id,
         ),
     )
-    record_audit_log(
-        db,
-        actor,
-        "resource_permission.grant",
-        TOOL_RESOURCE_TYPE,
-        tool.id,
-        tool.function_name,
-        {
-            "user_id": target.id,
-            "permission": permission,
-            "previous_permission": previous.permission if previous else None,
-        },
-        workspace_id=workspace_id,
+    _audit_tool_permission(
+        db, tool, actor, target.id, permission, previous.permission if previous else None
     )
     await db.commit()
     return ToolPermissionEntry(grant=grant, user=target)
@@ -266,16 +291,106 @@ async def revoke_tool_permission(
             status.HTTP_404_NOT_FOUND,
             "Tool permission not found.",
         )
-    record_audit_log(
-        db,
-        actor,
-        "resource_permission.revoke",
-        TOOL_RESOURCE_TYPE,
-        tool.id,
-        tool.function_name,
-        {"user_id": target_user_id},
-        workspace_id=workspace_id,
+    _audit_tool_permission(db, tool, actor, target_user_id, None)
+    await db.commit()
+
+
+async def _source_grants(
+    db: AsyncSession,
+    workspace_id: str,
+    source_id: str,
+    target_user_id: str,
+    actor: User,
+    workspace_role: str | None,
+    *,
+    for_update: bool,
+) -> tuple[list[Tool], dict[str, str]]:
+    from app.infra.db.repositories.tools import repository as tools
+    from app.infra.db.repositories.workspaces import resource_permissions as repository
+
+    # Discovery locks the source. Single-tool permission changes lock each tool.
+    getter = tools.lock_tool_source if for_update else tools.get_tool_source
+    source = await getter(db, workspace_id, source_id)
+    if (
+        source is None
+        or source.kind != "mcp"
+        or not source.mcp_server_id
+        or source.created_by_user_id != actor.id
+        or not has_tool_workspace_access(actor, workspace_role)
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Tool source not found.")
+    target = await _require_member(db, workspace_id, target_user_id)
+    if for_update:
+        _validate_grant_target(target, actor, source.created_by_user_id)
+
+    rows = await tools.list_tools_by_source(db, workspace_id, source.id, lock=for_update)
+    catalog = [tool for tool in rows if tool.status != "archived"]
+    for tool in catalog:
+        if tool.kind != "mcp":
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Tool not found.")
+        require_tool_manage(evaluate_tool_authorization(tool, actor, workspace_role, None))
+    grants = await repository.list_user_grants(
+        db, workspace_id, TOOL_RESOURCE_TYPE, [tool.id for tool in catalog], target.id
     )
+    return catalog, grants
+
+
+async def get_source_permission(
+    db: AsyncSession,
+    workspace_id: str,
+    source_id: str,
+    target_user_id: str,
+    actor: User,
+    workspace_role: str | None,
+) -> ToolSourcePermissionResponse:
+    catalog, grants = await _source_grants(
+        db, workspace_id, source_id, target_user_id, actor, workspace_role, for_update=False
+    )
+    permission: ToolGrant | Literal["mixed", "none"] = "none"
+    if grants:
+        if len(grants) != len(catalog) or len(set(grants.values())) > 1:
+            permission = "mixed"
+        else:
+            permission = cast(ToolGrant, next(iter(grants.values())))
+    return ToolSourcePermissionResponse(
+        permission=permission,
+        tool_ids=[tool.id for tool in catalog],
+    )
+
+
+async def set_source_permission(
+    db: AsyncSession,
+    workspace_id: str,
+    source_id: str,
+    target_user_id: str,
+    payload: ToolSourcePermissionUpdateRequest,
+    actor: User,
+    workspace_role: str | None,
+) -> None:
+    from app.infra.db.repositories.workspaces import resource_permissions as repository
+
+    catalog, grants = await _source_grants(
+        db, workspace_id, source_id, target_user_id, actor, workspace_role, for_update=True
+    )
+    current_ids = {tool.id for tool in catalog}
+    if len(current_ids) != len(payload.tool_ids) or current_ids != set(payload.tool_ids):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Tool source catalog changed.")
+    permission = None if payload.permission == "none" else payload.permission
+    changed = [tool for tool in catalog if grants.get(tool.id) != permission]
+    await repository.set_locked_resource_grants(
+        db,
+        workspace_id,
+        TOOL_RESOURCE_TYPE,
+        [tool.id for tool in changed],
+        target_user_id,
+        permission,
+        actor.id,
+        grants,
+    )
+    for tool in changed:
+        _audit_tool_permission(
+            db, tool, actor, target_user_id, permission, grants.get(tool.id)
+        )
     await db.commit()
 
 
@@ -284,6 +399,7 @@ __all__ = [
     "ToolPermissionEntry",
     "ToolPermissionLabel",
     "evaluate_tool_authorization",
+    "get_source_permission",
     "has_tool_workspace_access",
     "list_tool_permissions",
     "require_managed_tool",
@@ -291,6 +407,7 @@ __all__ = [
     "require_tool_use",
     "require_tool_view",
     "revoke_tool_permission",
+    "set_source_permission",
     "upsert_tool_permission",
     "validate_tool_permission",
 ]

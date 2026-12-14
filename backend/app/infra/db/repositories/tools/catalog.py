@@ -404,8 +404,10 @@ async def list_tools_by_source(
     db: AsyncSession,
     workspace_id: str,
     source_id: str,
+    *,
+    lock: bool = False,
 ) -> list[Tool]:
-    rows = await db.scalars(
+    statement = (
         select(ToolOrm)
         .where(
             ToolOrm.workspace_id == workspace_id,
@@ -413,6 +415,9 @@ async def list_tools_by_source(
         )
         .order_by(ToolOrm.created_at, ToolOrm.id)
     )
+    if lock:
+        statement = statement.with_for_update()
+    rows = await db.scalars(statement)
     return [to_entity(Tool, row) for row in rows.all()]
 
 async def save_tool(db: AsyncSession, entity: Tool) -> Tool:

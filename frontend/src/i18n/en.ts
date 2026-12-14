@@ -1559,6 +1559,11 @@ export const en = {
   不授权: "No access",
   管理: "Manage",
   资源授权已更新: "Resource permissions updated",
+  暂无可授权的工具: "No tools to share",
+  "1 个工具": "1 tool",
+  混合权限: "Mixed permissions",
+  "工具列表已变更，请重新确认授权":
+    "The tool list has changed. Review the permissions and try again.",
   "部分资源已不存在，已从列表移除":
     "Some resources no longer exist and were removed from the list",
   "资源已不存在，已从列表移除":
@@ -2553,6 +2558,15 @@ export const en = {
     "Global admins only; sensitive fields are redacted",
   会话安全: "Session security",
   安全中心: "Security center",
+  域名规则: "Domain rules",
+  尚未添加域名规则: "No domain rules yet",
+  运行限制: "Runtime limits",
+  文件与下载: "Files and downloads",
+  命令执行: "Command execution",
+  工具与依赖: "Tools and dependencies",
+  相关设置: "Related settings",
+  "域名数 {n}": "Domains ({n})",
+  含被拒绝的域名: "Blocked domains",
   规则版本: "Policy version",
   修改前: "Before",
   修改后: "After",

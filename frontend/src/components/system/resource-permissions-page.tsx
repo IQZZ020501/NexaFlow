@@ -41,10 +41,12 @@ import {
   type KnowledgeBaseListItem,
 } from "@/lib/api/knowledge"
 import {
+  getToolSourcePermission,
   listAllToolPermissions,
   listAllTools,
   revokeToolPermission,
   setToolPermission,
+  setToolSourcePermission,
   type ToolSummary,
 } from "@/lib/api/tools"
 import { listAllWorkspaceMembers, type WorkspaceMember } from "@/lib/api/system"
@@ -52,18 +54,23 @@ import { displayWorkspaceName, getMembershipRole } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
 import { ApiError } from "@/lib/api-client"
 import type { TFunction } from "@/i18n"
-import { toolDisplayDescription, toolDisplayName } from "@/lib/tool-display"
+import { groupTools, toolGroupName } from "@/lib/tool-groups"
 import { cn } from "@/lib/utils"
 
 export type ResourcePermissionPageType = "apps" | "knowledge" | "tools"
 type PermissionValue = "none" | "view" | "manage"
+type ResourceGrant = {
+  value: PermissionValue | "mixed"
+  toolIds?: string[]
+}
 
 type ResourceRow = {
   id: string
   name: string
-  description: string
+  description?: string
   status: string
   ownerId: string | null
+  toolSource?: { id: string; count: number }
 }
 
 const PAGE_CONFIG = {
@@ -150,22 +157,51 @@ function rowsForKnowledge(items: KnowledgeBaseListItem[]): ResourceRow[] {
 }
 
 function rowsForTools(items: ToolSummary[], t: TFunction): ResourceRow[] {
-  // The API rejects grant reads and writes for tools the actor cannot manage
-  // (system Python tools and user-created tools owned by someone else), so a
-  // grant table must not list them.
-  return items
-    .filter((item) => item.can_manage)
-    .map((item) => ({
-      id: item.id,
-      name: toolDisplayName(item, t),
-      description: toolDisplayDescription(item, t),
-      status: item.status,
-      ownerId: item.created_by_user_id,
-    }))
+  // System builtins are already public and personal integrations are private.
+  const shareable = items.filter(
+    (tool) =>
+      tool.can_manage &&
+      tool.kind !== "integration" &&
+      !(tool.kind === "builtin" && tool.created_by_user_id === null)
+  )
+  return groupTools(shareable).map((group) => {
+    const tool = group.tools[0]!
+    const isService = tool.kind === "mcp"
+    return {
+      id: isService ? group.id : tool.id,
+      name: toolGroupName(group, t),
+      status: group.tools.some((item) => item.status === "active")
+        ? "active"
+        : tool.status,
+      ownerId: tool.created_by_user_id,
+      toolSource: isService
+        ? { id: tool.source.id, count: group.tools.length }
+        : undefined,
+    }
+  })
 }
 
-function permissionLabel(value: PermissionValue, t: TFunction) {
-  if (value === "manage") return t("管理")
+function isPermissionLocked(resource: ResourceRow, member: WorkspaceMember) {
+  return (
+    resource.ownerId === member.user.id ||
+    (!resource.toolSource && member.role === "admin")
+  )
+}
+
+function isMissingMember(cause: unknown) {
+  return (
+    cause instanceof ApiError &&
+    cause.status === 404 &&
+    cause.message === "Workspace member not found."
+  )
+}
+
+function permissionLabel(
+  value: PermissionValue,
+  type: ResourcePermissionPageType,
+  t: TFunction
+) {
+  if (value === "manage") return type === "tools" ? t("使用") : t("管理")
   if (value === "view") return t("查看")
   return t("不授权")
 }
@@ -194,7 +230,7 @@ export function ResourcePermissionsPage({
     null
   )
   const [permissionByResource, setPermissionByResource] = React.useState<
-    Record<string, PermissionValue>
+    Record<string, ResourceGrant>
   >({})
   const [memberSearch, setMemberSearch] = React.useState("")
   const [isLoading, setIsLoading] = React.useState(true)
@@ -203,8 +239,10 @@ export function ResourcePermissionsPage({
     null
   )
   const [error, setError] = React.useState<string | null>(null)
-  const [loadedResourceScope, setLoadedResourceScope] =
-    React.useState<string | null>(null)
+  const [loadedCatalog, setLoadedCatalog] = React.useState<{
+    scope: string
+    requestId: number
+  } | null>(null)
   const [loadedPermissionKey, setLoadedPermissionKey] =
     React.useState<string | null>(null)
   const resourcesRequestRef = React.useRef(0)
@@ -236,7 +274,7 @@ export function ResourcePermissionsPage({
       getMembershipRole(session.me, selectedWorkspace.id) === "admin")
   )
   const resourceScope = JSON.stringify([token, selectedWorkspace?.id, type])
-  const hasLoadedResources = loadedResourceScope === resourceScope
+  const hasLoadedResources = loadedCatalog?.scope === resourceScope
 
   React.useEffect(() => {
     if (
@@ -294,7 +332,7 @@ export function ResourcePermissionsPage({
       setError(getErrorMessage(cause, t))
     } finally {
       if (requestId === resourcesRequestRef.current) {
-        setLoadedResourceScope(resourceScope)
+        setLoadedCatalog({ scope: resourceScope, requestId })
         setIsLoading(false)
       }
     }
@@ -316,13 +354,32 @@ export function ResourcePermissionsPage({
     resourceScope,
     selectedMember?.user.id,
     selectedMember?.role,
-    resources.map((resource) => [resource.id, resource.ownerId]),
+    resources.map((resource) => [
+      resource.id,
+      resource.ownerId,
+      resource.toolSource?.count,
+    ]),
   ])
+
+  const removeMissingMember = React.useCallback(
+    (userId: string) => {
+      setMembers((current) =>
+        current.filter((member) => member.user.id !== userId)
+      )
+      setSelectedMemberId(null)
+      notify("info", t("工作空间成员已移除"))
+    },
+    [notify, t]
+  )
 
   const loadPermissions = React.useCallback(async () => {
     const requestId = ++permissionsRequestRef.current
+    // On tab reactivation the last catalog stays visible during its refresh.
+    // Only query grants for the newest completed catalog.
+    if (loadedCatalog?.requestId !== resourcesRequestRef.current) return
     if (!token || !selectedWorkspace || !selectedMember) {
       setPermissionByResource({})
+      setIsPermissionsLoading(false)
       return
     }
     if (resourcesType !== type) {
@@ -333,14 +390,36 @@ export function ResourcePermissionsPage({
     }
     setIsPermissionsLoading(true)
     try {
-      // One request per resource because the existing API has no bulk
-      // permission endpoint; add a bulk endpoint when the catalog grows
-      // beyond practical page sizes.
-      const entries: Array<readonly [string, PermissionValue]> = []
+      const entries: Array<[string, ResourceGrant]> = []
       const staleIds: string[] = []
       await Promise.all(
         resources.map(async (resource) => {
           try {
+            if (resource.toolSource) {
+              if (isPermissionLocked(resource, selectedMember)) {
+                entries.push([resource.id, { value: "manage" }])
+                return
+              }
+              const grant = await getToolSourcePermission(
+                token,
+                selectedWorkspace.id,
+                resource.toolSource.id,
+                selectedMember.user.id
+              )
+              if (!grant.tool_ids.length) {
+                staleIds.push(resource.id)
+                return
+              }
+              entries.push([
+                resource.id,
+                {
+                  value:
+                    grant.permission === "use" ? "manage" : grant.permission,
+                  toolIds: grant.tool_ids,
+                },
+              ])
+              return
+            }
             const permissions =
               type === "apps"
                 ? await listAgentPermissions(
@@ -362,17 +441,17 @@ export function ResourcePermissionsPage({
             const grant = permissions.find(
               (permission) => permission.user.id === selectedMember.user.id
             )
-            const value: PermissionValue =
-              selectedMember.role === "admin" ||
-              resource.ownerId === selectedMember.user.id
+            const value =
+              isPermissionLocked(resource, selectedMember) ||
+              (type === "knowledge" && grant?.permission === "edit") ||
+              (type === "tools" && grant?.permission === "use")
                 ? "manage"
-                : !grant
-                  ? "none"
-                  : type === "knowledge" && grant.permission === "edit"
-                    ? "manage"
-                    : "view"
-            entries.push([resource.id, value] as const)
+                : grant
+                  ? "view"
+                  : "none"
+            entries.push([resource.id, { value }])
           } catch (cause) {
+            if (isMissingMember(cause)) throw cause
             if (cause instanceof ApiError && cause.status === 404) {
               // The resource was deleted after the list loaded; drop it
               // instead of failing the whole permission table.
@@ -396,7 +475,8 @@ export function ResourcePermissionsPage({
     } catch (cause) {
       if (requestId === permissionsRequestRef.current) {
         setPermissionByResource({})
-        notify("error", getErrorMessage(cause, t))
+        if (isMissingMember(cause)) removeMissingMember(selectedMember.user.id)
+        else notify("error", getErrorMessage(cause, t))
       }
     } finally {
       if (requestId === permissionsRequestRef.current) {
@@ -405,8 +485,10 @@ export function ResourcePermissionsPage({
       }
     }
   }, [
+    loadedCatalog,
     notify,
     permissionKey,
+    removeMissingMember,
     resources,
     resourcesType,
     selectedMember,
@@ -436,15 +518,24 @@ export function ResourcePermissionsPage({
   ) {
     if (!token || !selectedWorkspace || !selectedMember || busyResourceId)
       return
-    if (
-      selectedMember.role === "admin" ||
-      resource.ownerId === selectedMember.user.id
-    )
-      return
+    if (isPermissionLocked(resource, selectedMember)) return
     if (type === "apps" && value === "manage") return
+    const grant = permissionByResource[resource.id]
+    if (!grant) return
+    const requestId = permissionsRequestRef.current
     setBusyResourceId(resource.id)
     try {
-      if (value === "none") {
+      if (resource.toolSource) {
+        if (!grant.toolIds?.length) return
+        await setToolSourcePermission(
+          token,
+          selectedWorkspace.id,
+          resource.toolSource.id,
+          selectedMember.user.id,
+          value === "manage" ? "use" : value,
+          grant.toolIds
+        )
+      } else if (value === "none") {
         if (type === "apps")
           await revokeAgentPermission(
             token,
@@ -490,13 +581,25 @@ export function ResourcePermissionsPage({
           value === "manage" ? "use" : "view"
         )
       }
+      if (requestId !== permissionsRequestRef.current) return
       setPermissionByResource((current) => ({
         ...current,
-        [resource.id]: value,
+        [resource.id]: { ...grant, value },
       }))
       notify("success", t("资源授权已更新"))
     } catch (cause) {
-      if (cause instanceof ApiError && cause.status === 404) {
+      if (requestId !== permissionsRequestRef.current) return
+      if (isMissingMember(cause)) {
+        removeMissingMember(selectedMember.user.id)
+      } else if (
+        resource.toolSource &&
+        cause instanceof ApiError &&
+        cause.status === 409
+      ) {
+        notify("info", t("工具列表已变更，请重新确认授权"))
+        setLoadedPermissionKey(null)
+        void loadResources()
+      } else if (cause instanceof ApiError && cause.status === 404) {
         // The resource was deleted after the list loaded; drop it instead
         // of showing an error for a row that no longer exists.
         setResources((current) =>
@@ -525,17 +628,17 @@ export function ResourcePermissionsPage({
           </CardContent>
         </Card>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-[250px_minmax(0,1fr)]">
-          <aside className="min-w-0">
-            <Card className="gap-4 py-5 lg:sticky lg:top-0">
-              <CardHeader className="gap-1 px-5">
+        <div className="grid gap-4 lg:h-full lg:grid-cols-[250px_minmax(0,1fr)] lg:grid-rows-1">
+          <aside className="min-w-0 lg:min-h-0">
+            <Card className="gap-4 py-5 lg:h-full lg:overflow-y-auto">
+              <CardHeader className="shrink-0 gap-1 px-5">
                 <CardTitle className="flex items-center gap-2">
                   <UserRoundIcon className="size-4" />
                   {t("工作空间")}
                 </CardTitle>
                 <CardDescription>{t("选择工作空间下的用户")}</CardDescription>
               </CardHeader>
-              <CardContent className="space-y-4 px-3">
+              <CardContent className="space-y-4 px-3 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
                 <FilterDropdown
                   ariaLabel={t("选择工作空间")}
                   value={selectedWorkspace.id}
@@ -544,18 +647,19 @@ export function ResourcePermissionsPage({
                     value: workspace.id,
                     label: displayWorkspaceName(workspace, t),
                   }))}
-                  className="h-10 w-full justify-between px-3 font-normal"
+                  className="h-10 w-full shrink-0 justify-between px-3 font-normal"
                 />
-                <div className="border-t pt-4">
+                <div className="border-t pt-4 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
                   <p className="mb-2 px-3 text-xs font-medium text-muted-foreground">
                     {t("工作空间成员")}
                   </p>
                   <Input
+                    className="shrink-0"
                     value={memberSearch}
                     onChange={(event) => setMemberSearch(event.target.value)}
                     placeholder={t("搜索成员")}
                   />
-                  <div className="mt-2 max-h-[calc(100svh-26rem)] space-y-1 overflow-y-auto">
+                  <div className="mt-2 space-y-1 overflow-y-auto max-lg:max-h-[calc(100svh-26rem)] lg:min-h-16 lg:flex-1 lg:overscroll-contain">
                     {!hasLoadedResources ? (
                       <div className="flex min-h-12 items-center justify-center gap-2 text-sm text-muted-foreground">
                         <LoaderCircleIcon className="size-4 animate-spin" />
@@ -595,8 +699,8 @@ export function ResourcePermissionsPage({
             </Card>
           </aside>
 
-          <Card className="min-w-0 gap-0 overflow-hidden py-0">
-            <CardHeader className="gap-1 border-b px-5 py-5">
+          <Card className="min-w-0 gap-0 overflow-hidden py-0 lg:min-h-0">
+            <CardHeader className="shrink-0 gap-1 border-b px-5 py-5">
               <CardTitle className="flex items-center gap-2">
                 <ResourceIcon className={cn("size-5", config.color)} />
                 {t(config.label)}
@@ -607,8 +711,8 @@ export function ResourcePermissionsPage({
                   : t("选择用户")}
               </CardDescription>
             </CardHeader>
-            <CardContent className="p-0">
-              <div className="hidden gap-2 border-b bg-muted/30 px-5 py-3 text-sm font-medium text-muted-foreground md:grid md:grid-cols-[minmax(0,1fr)_minmax(250px,0.8fr)]">
+            <CardContent className="p-0 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-contain">
+              <div className="hidden gap-4 border-b bg-muted/30 px-5 py-3 text-sm font-medium text-muted-foreground md:grid md:grid-cols-[minmax(0,1fr)_minmax(250px,0.8fr)] lg:sticky lg:top-0 lg:z-10 lg:bg-muted">
                 <span>{t("名称")}</span>
                 <span>{t("权限")}</span>
               </div>
@@ -620,28 +724,55 @@ export function ResourcePermissionsPage({
                 </div>
               ) : resources.length ? (
                 resources.map((resource) => {
-                  const value = permissionByResource[resource.id] ?? "none"
+                  const grant = permissionByResource[resource.id]
+                  const value = grant?.value
+                  const toolCount =
+                    grant?.toolIds?.length ?? resource.toolSource?.count
                   const locked =
-                    selectedMember?.role === "admin" ||
-                    resource.ownerId === selectedMember?.user.id
+                    selectedMember &&
+                    isPermissionLocked(resource, selectedMember)
                   const busy = busyResourceId === resource.id
                   return (
                     <div
                       key={resource.id}
                       className="grid items-center gap-4 px-5 py-4 max-md:mx-3 max-md:mt-3 max-md:rounded-xl max-md:border max-md:bg-background max-md:p-3 max-md:last:mb-3 md:grid-cols-[minmax(0,1fr)_minmax(250px,0.8fr)] md:border-b md:last:border-b-0"
                     >
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-medium">
+                      <div
+                        className={cn(
+                          "min-w-0",
+                          type === "tools" &&
+                            "flex flex-wrap items-center gap-2"
+                        )}
+                      >
+                        <p
+                          className="truncate text-sm font-medium"
+                          title={resource.name}
+                        >
                           {resource.name}
                         </p>
-                        <p className="truncate text-xs text-muted-foreground">
-                          {resource.description || t("暂无描述")}
-                        </p>
+                        {toolCount ? (
+                          <span className="text-xs text-muted-foreground">
+                            {toolCount === 1
+                              ? t("1 个工具")
+                              : t("{value} 个工具", { value: toolCount })}
+                          </span>
+                        ) : type !== "tools" ? (
+                          <p className="truncate text-xs text-muted-foreground">
+                            {resource.description || t("暂无描述")}
+                          </p>
+                        ) : null}
+                        {value === "mixed" ? (
+                          <Badge variant="secondary">{t("混合权限")}</Badge>
+                        ) : null}
                         {resource.status !== "active" ? (
                           <StatusBadge status={resource.status} />
                         ) : null}
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+                      <div
+                        role="radiogroup"
+                        aria-label={resource.name}
+                        className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm"
+                      >
                         {(["none", "view", "manage"] as PermissionValue[]).map(
                           (permission) => (
                             <label
@@ -663,8 +794,9 @@ export function ResourcePermissionsPage({
                                   isLoading ||
                                   isPermissionsLoading ||
                                   !selectedMember ||
+                                  !grant ||
                                   locked ||
-                                  busy ||
+                                  Boolean(busyResourceId) ||
                                   (type === "apps" && permission === "manage")
                                 }
                                 onChange={() =>
@@ -672,7 +804,7 @@ export function ResourcePermissionsPage({
                                 }
                                 className="size-4 accent-primary"
                               />
-                              {permissionLabel(permission, t)}
+                              {permissionLabel(permission, type, t)}
                             </label>
                           )
                         )}
@@ -687,7 +819,7 @@ export function ResourcePermissionsPage({
                 })
               ) : (
                 <div className="py-16 text-center text-sm text-muted-foreground">
-                  {t("暂无数据")}
+                  {type === "tools" ? t("暂无可授权的工具") : t("暂无数据")}
                 </div>
               )}
             </CardContent>
