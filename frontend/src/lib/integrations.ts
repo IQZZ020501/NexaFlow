@@ -27,6 +27,22 @@ export const integrationCatalog = [
       "管理会议、受邀成员和录制，读取纪要、转写及参会报告，查询通讯录并执行会中控制。",
     documentation: "https://meeting.tencent.com/ai-tab/ai-cli/",
   },
+  {
+    provider: "github",
+    name: "GitHub",
+    icon: "/integration-icons/github.svg",
+    description:
+      "查看仓库、Issue、PR、提交、CI 运行和发布版本，创建 Issue，发表评论。",
+    documentation: "https://cli.github.com/manual/",
+  },
+  {
+    provider: "notion",
+    name: "Notion",
+    icon: "/integration-icons/notion.svg",
+    description:
+      "搜索工作区，读取页面、内容块和数据库，创建页面并追加段落。仅限 Notion 工作区正式成员。",
+    documentation: "https://developers.notion.com/cli/reference/commands",
+  },
 ] as const satisfies readonly {
   provider: IntegrationProvider
   name: TranslationKey
@@ -39,19 +55,37 @@ export function integrationName(provider: IntegrationProvider): TranslationKey {
   return integrationCatalog.find((entry) => entry.provider === provider)!.name
 }
 
+const sourceNames: Record<string, TranslationKey> = {
+  Dida365: "滴答清单",
+  Feishu: "飞书",
+  "Tencent Meeting": "腾讯会议",
+  GitHub: "GitHub",
+  Notion: "Notion",
+}
+
 export function integrationSourceName(name: string): TranslationKey | null {
-  return (
-    (
-      {
-        Dida365: "滴答清单",
-        Feishu: "飞书",
-        "Tencent Meeting": "腾讯会议",
-      } as const
-    )[name as "Dida365" | "Feishu" | "Tencent Meeting"] ?? null
-  )
+  return Object.hasOwn(sourceNames, name) ? sourceNames[name] : null
 }
 
 const operationLabels: Record<string, TranslationKey> = {
+  github_list_repos: "查看 GitHub 仓库列表",
+  github_get_repo: "读取 GitHub 仓库详情",
+  github_list_issues: "查看 GitHub Issue 列表",
+  github_get_issue: "读取 GitHub Issue 详情",
+  github_list_pulls: "查看 GitHub PR 列表",
+  github_get_pull: "读取 GitHub PR 详情",
+  github_list_commits: "查看 GitHub 提交记录",
+  github_list_runs: "查看 GitHub Actions 运行记录",
+  github_list_releases: "查看 GitHub 发布版本",
+  github_list_comments: "查看 GitHub 评论",
+  github_create_issue: "创建 GitHub Issue",
+  github_add_comment: "发表 GitHub 评论",
+  notion_search: "搜索 Notion 工作区",
+  notion_get_page: "读取 Notion 页面信息",
+  notion_list_children: "查看 Notion 子内容块",
+  notion_get_database: "读取 Notion 数据库信息",
+  notion_create_page: "创建 Notion 页面",
+  notion_append_paragraph: "追加 Notion 段落",
   tencent_meeting_get_by_code: "按会议号查询腾讯会议",
   tencent_meeting_list_ended: "查看腾讯历史会议",
   tencent_meeting_search_meetings: "搜索腾讯会议",

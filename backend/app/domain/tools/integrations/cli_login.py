@@ -1,4 +1,4 @@
-"""Keep tmeet's browser login process alive only for its authorization attempt."""
+"""Keep each native CLI alive only for the owner's device authorization attempt."""
 
 import asyncio
 import re
@@ -12,9 +12,10 @@ from app.infra.db.session import get_session_factory
 from app.ports import integrations as provider_api
 
 # Existing Tencent HTTP grants cannot initialize a native CLI profile.
-PROFILE_REVISION = 1
+TENCENT_PROFILE_REVISION = 1
+PROVIDERS = {"tencent_meeting", "github", "notion"}
 _FAILED = "Integration authorization failed. Please authorize again."
-_URL = re.compile(
+_TENCENT_URL = re.compile(
     r"https://meeting\.tencent\.com/marketplace/tencentmeeting-cli-auth\.html"
     r"\?code=[A-Za-z0-9_~+.=%-]{1,4096}"
 )
@@ -22,11 +23,11 @@ _pending: set[asyncio.Task] = set()
 _CHECK_SECONDS = 5
 
 
-async def _login(workspace_id, attempt, settings, on_login):
+async def _login(provider, workspace_id, attempt, settings, on_login):
     # Cancellation or replacement can be handled by a different API worker.
     # Don't hold a transaction or a database connection while the user signs in.
     guest = asyncio.create_task(
-        provider_api.login_tencent(workspace_id, settings, on_login)
+        provider_api.login_cli(provider, workspace_id, settings, on_login)
     )
     try:
         while True:
@@ -63,19 +64,38 @@ async def _save(attempt, ciphertext):
         await db.commit()
 
 
-async def start(workspace_id, attempt, settings, seal):
+async def start(provider, workspace_id, attempt, settings, seal):
     link = asyncio.get_running_loop().create_future()
 
-    def on_login(url):
-        if not link.done() and _URL.fullmatch(url):
-            link.set_result(url)
+    def on_login(value):
+        if link.done():
+            return
+        if provider == "github" and re.fullmatch(r"[A-Z0-9]{4}-[A-Z0-9]{4}", value):
+            link.set_result(
+                {
+                    "authorization_url": "https://github.com/login/device",
+                    "user_code": value,
+                }
+            )
+        elif provider == "notion" and re.fullmatch(r"[A-Z0-9]{3}-[A-Z0-9]{3}", value):
+            link.set_result(
+                {
+                    "authorization_url": (
+                        "https://app.notion.com/workers/cli-login?verificationCode="
+                        + value
+                    ),
+                    "user_code": value,
+                }
+            )
+        elif provider == "tencent_meeting" and _TENCENT_URL.fullmatch(value):
+            link.set_result({"authorization_url": value})
 
     async def run():
         try:
-            profile = await _login(workspace_id, attempt, settings, on_login)
+            grant = await _login(provider, workspace_id, attempt, settings, on_login)
             if not link.done():
                 raise provider_api.IntegrationProviderError(_FAILED)
-            await _save(attempt, seal({"profile": profile}, settings))
+            await _save(attempt, seal(grant, settings))
         except Exception as exc:
             if not link.done():
                 message = (

@@ -31,6 +31,39 @@ export const en = {
   全部消息已标为已读: "All messages marked as read",
   "授权范围（空格分隔）": "Scopes (separated by spaces)",
 
+  Notion: "Notion",
+  "搜索工作区，读取页面、内容块和数据库，创建页面并追加段落。仅限 Notion 工作区正式成员。":
+    "Search your workspace, read pages, blocks and databases, create pages and append paragraphs. Requires full Notion workspace membership.",
+  "请使用 Notion 工作区正式成员账号登录。集成会保留在当前工作空间的个人账号下。":
+    "Sign in as a full member of your Notion workspace. The integration stays linked to your personal account in this workspace.",
+  "点击「前往授权」，核对 Notion 页面上的代码与下方代码。仅在两者一致时批准，无需输入代码。":
+    "Follow the link and compare the code on Notion with the one below. Approve only if they match. You don’t need to enter a code.",
+  "搜索 Notion 工作区": "Search Notion workspace",
+  "读取 Notion 页面信息": "Read Notion page information",
+  "查看 Notion 子内容块": "List Notion child blocks",
+  "读取 Notion 数据库信息": "Read Notion database information",
+  "创建 Notion 页面": "Create Notion page",
+  "追加 Notion 段落": "Append Notion paragraph",
+  GitHub: "GitHub",
+  "查看仓库、Issue、PR、提交、CI 运行和发布版本，创建 Issue，发表评论。":
+    "View repositories, issues, pull requests, commits, CI runs and releases. Create issues and post comments.",
+  "如需登录，请使用页面显示的一次性代码。集成会保留在当前工作空间的个人账号下。":
+    "If sign-in is required, use the one-time code shown here. The integration stays linked to your personal account in this workspace.",
+  "复制一次性代码，点击「前往授权」后仅在 GitHub 输入。GitHub CLI 申请的权限可能超出本集成提供的操作范围，请核对后再授权。":
+    "Copy the one-time code and follow the link. Enter the code only on GitHub. Review the permissions before approving. GitHub CLI may request broader access than this integration uses.",
+  复制一次性代码: "Copy one-time code",
+  "查看 GitHub 仓库列表": "List GitHub repositories",
+  "读取 GitHub 仓库详情": "Read GitHub repository details",
+  "查看 GitHub Issue 列表": "List GitHub issues",
+  "读取 GitHub Issue 详情": "Read GitHub issue details",
+  "查看 GitHub PR 列表": "List GitHub pull requests",
+  "读取 GitHub PR 详情": "Read GitHub pull request details",
+  "查看 GitHub 提交记录": "List GitHub commits",
+  "查看 GitHub Actions 运行记录": "List GitHub Actions runs",
+  "查看 GitHub 发布版本": "List GitHub releases",
+  "查看 GitHub 评论": "List GitHub comments",
+  "创建 GitHub Issue": "Create GitHub issue",
+  "发表 GitHub 评论": "Post GitHub comment",
   "连接飞书或 Lark，管理消息、邮件、日历、文档、表格、会议、任务和审批等。":
     "Connect Feishu or Lark to manage messages, mail, calendars, documents, tables, meetings, tasks, approvals and more.",
   "请在飞书或 Lark 页面创建个人应用，完成后继续授权你的账号。无需填写应用凭据。":

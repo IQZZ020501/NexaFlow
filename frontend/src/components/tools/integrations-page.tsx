@@ -37,6 +37,7 @@ import {
 import { getErrorMessage } from "@/lib/errors"
 import { integrationCatalog, integrationName } from "@/lib/integrations"
 
+import { IntegrationDeviceCode } from "./integration-device-code"
 import {
   authorizationInstructions,
   useIntegrationAuthorization,
@@ -384,9 +385,14 @@ export function IntegrationsCatalog({
                   ? t(
                       "请用原先连接的飞书或 Lark 账号登录。请核对完整权限列表，特别是读取云空间文件清单和搜索文档的权限。取消后会保留原连接。"
                     )
-                  : authorizationInstructions(device.phase, t)}
+                  : authorizationInstructions(device, t)}
               </DialogDescription>
             </DialogHeader>
+            <IntegrationDeviceCode
+              provider={device.provider}
+              code={device.user_code}
+              t={t}
+            />
             <p
               role="status"
               className="flex items-center gap-2 text-sm text-muted-foreground"

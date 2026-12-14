@@ -15,6 +15,11 @@ from sqlalchemy import select
 from tests import support
 from tests.support import activate_admin, auth_headers, create_active_user, test_client
 
+from app.application.agents.tools.integrations import (
+    answer_integration,
+    effective_tools,
+)
+from app.application.agents.tools.interactive import ask_user
 from app.application.tools.runtime.service import (
     execute_tool_invocation,
     queue_tool_invocation,
@@ -22,12 +27,17 @@ from app.application.tools.runtime.service import (
 from app.domain.agents.approval import agent_tool_requires_approval
 from app.domain.tools.integrations import service
 from app.domain.tools.integrations.catalog import OPERATIONS
+from app.domain.tools.integrations.guides import (
+    integration_guides,
+    integration_manifest,
+)
 from app.domain.tools.integrations.models import (
     IntegrationApplication,
     IntegrationAuthorization,
     IntegrationConnection,
 )
 from app.domain.tools.runtime import build_tool_snapshot
+from app.entities.agents import AgentRun
 from app.entities.defaults import utc_now
 from app.infra.db.repositories.tools import integrations as connections
 from app.infra.db.repositories.tools import repository as tools
@@ -100,6 +110,45 @@ async def expire(workspace_id, user_id, provider, *, lease=False):
         return connection
 
 
+async def check_github_consent(workspace_id, owner_id, settings):
+    manifest = integration_manifest({"github": ["list_repos"]})
+    question = {"id": "question", "integration": "github", "answer": "connect"}
+    run = AgentRun(
+        workspace_id=workspace_id,
+        requested_by_user_id=owner_id,
+        configuration_source="draft",
+        worker_task_id="worker",
+        status="running",
+        application_snapshot={
+            "interactive_tools": {"integrations": manifest, "ask_user": True}
+        },
+        checkpoint={"harness": {"questions": [question]}},
+    )
+    async with get_session_factory()() as db:
+        await answer_integration(db, run, owner_id, question, "connect", settings)
+    (read,) = effective_tools(run, [])
+    assert read.execution_spec["operation"] == "list_repos"
+    (guide,) = integration_guides(run, [read])
+    assert guide.name == "GitHub"
+    assert "test_github_grant" not in str(run.checkpoint)
+
+    # Runs created before GitHub was available cannot approve a new provider.
+    del manifest["github"]
+    with patch(
+        "app.application.agents.tools.interactive.repository.get_agent_run_by_id",
+        AsyncMock(return_value=run),
+    ):
+        result = await ask_user(
+            run.id,
+            "worker",
+            1,
+            "call",
+            {"provider": "github"},
+            tool_name="connect_integration",
+        )
+        assert result.is_error and "Start a new task" in result.content
+
+
 def main():
     settings = replace(support.settings(), public_app_url="https://nexaflow.example")
     exchange = AsyncMock(
@@ -113,13 +162,14 @@ def main():
 
     approved = threading.Event()
 
-    async def device_login(workspace, settings, on_login):
+    async def device_login(provider, workspace, settings, on_login):
+        assert provider == "tencent_meeting"
         on_login(
             "https://meeting.tencent.com/marketplace/tencentmeeting-cli-auth.html?code=test"
         )
         while not approved.is_set():
             await asyncio.sleep(0.01)
-        return {"config/config.json": "private-tmeet-profile"}
+        return {"profile": {"config/config.json": "private-tmeet-profile"}}
 
     device_api = AsyncMock(side_effect=device_login)
     registration = AsyncMock(return_value="registered-public-client")
@@ -127,7 +177,7 @@ def main():
         patch.object(support, "settings", return_value=settings),
         patch.object(provider_api, "exchange_tokens", exchange),
         patch.object(provider_api, "install_cli", installer),
-        patch.object(provider_api, "login_tencent", device_api),
+        patch.object(provider_api, "login_cli", device_api),
         patch.object(provider_api, "register_public_client", registration),
         test_client() as client,
     ):
@@ -151,7 +201,13 @@ def main():
 
         catalog = client.get(root, headers=owner)
         assert catalog.status_code == 200, catalog.text
-        assert len(catalog.json()) == 3
+        assert [item["provider"] for item in catalog.json()] == [
+            "dida",
+            "feishu",
+            "tencent_meeting",
+            "github",
+            "notion",
+        ]
         assert {entry["status"] for entry in catalog.json()} == {"disconnected"}
         assert catalog.json()[0]["configured"] is True
         assert exchange.await_count == 0
@@ -612,7 +668,7 @@ def main():
 
         cancelled = threading.Event()
 
-        async def pending_login(workspace, settings, on_login):
+        async def pending_login(provider, workspace, settings, on_login):
             on_login(
                 "https://meeting.tencent.com/marketplace/tencentmeeting-cli-auth.html?code=cancel"
             )
@@ -622,8 +678,8 @@ def main():
                 cancelled.set()
 
         with (
-            patch.object(service.tencent_login, "_CHECK_SECONDS", 0.05),
-            patch.object(provider_api, "login_tencent", pending_login),
+            patch.object(service.cli_login, "_CHECK_SECONDS", 0.05),
+            patch.object(provider_api, "login_cli", pending_login),
         ):
             abandoned = begin("tencent_meeting")
             assert (
@@ -643,19 +699,19 @@ def main():
 
         approved.set()
 
-        async def await_profile():
+        async def await_profile(device, private_value):
             for _ in range(100):
                 async with get_session_factory()() as db:
                     attempt = await connections.authorization(
                         db, hashlib.sha256(device["state"].encode()).hexdigest()
                     )
                     if attempt.status == "ready":
-                        assert "private-tmeet-profile" not in attempt.secrets_ciphertext
+                        assert private_value not in attempt.secrets_ciphertext
                         return
                 await asyncio.sleep(0.02)
             raise AssertionError("Missing native login result")
 
-        asyncio.run(await_profile())
+        asyncio.run(await_profile(device, "private-tmeet-profile"))
         # Simulate an account installed before the expanded catalog was released.
         legacy_operations = deepcopy(OPERATIONS["tencent_meeting"][:2])
         legacy_operations[0]["description"] = "Legacy meeting list contract."
@@ -762,6 +818,83 @@ def main():
         client.delete(root + "/tencent_meeting", headers=owner)
         assert client.post(sync_url, headers=owner).status_code == 409
         assert complete(device, "tencent_meeting").status_code == 400
+
+        # A GitHub user code is only a prompt. Neither an arbitrary callback
+        # code nor a different user can finish the CLI's device flow.
+        github_approved = threading.Event()
+
+        async def github_login(provider, workspace, settings, on_login):
+            assert provider == "github" and workspace == workspace_id
+            on_login("https://example.invalid/private")
+            on_login("ABCD-1234")
+            while not github_approved.is_set():
+                await asyncio.sleep(0.01)
+            return {"access_token": "test_github_grant"}
+
+        with patch.object(provider_api, "login_cli", github_login):
+            device = begin("github")
+            assert device["authorization_url"] == "https://github.com/login/device"
+            assert device["mode"] == "device" and device["user_code"] == "ABCD-1234"
+            assert complete(device, "github", other).status_code == 400
+            assert complete(device, "github").json()["status"] == "disconnected"
+            github_approved.set()
+            asyncio.run(await_profile(device, "test_github_grant"))
+            installed = complete(device, "github").json()
+            assert installed["status"] == "connected"
+            assert "ABCD-1234" not in str(installed)
+            assert "test_github_grant" not in str(installed)
+            assert complete(device, "github").json() == installed
+        assert client.post(root + "/github/sync", headers=other).status_code == 409
+        assert client.post(root + "/github/sync", headers=owner).status_code == 200
+        asyncio.run(check_github_consent(workspace_id, owner_id, settings))
+        github_source = installed["source_id"]
+        read = asyncio.run(
+            saved_snapshot(workspace_id, owner_id, github_source, "list_repos")
+        )
+        write = asyncio.run(
+            saved_snapshot(workspace_id, owner_id, github_source, "create_issue")
+        )
+        assert read.effect == "external_read" and write.effect == "external_write"
+        assert agent_tool_requires_approval("always_ask", write)
+        with patch(
+            "app.application.tools.runtime.adapters.integration.call_integration",
+            AsyncMock(return_value=[{"full_name": "example/demo"}]),
+        ) as call:
+            result = asyncio.run(invoke(read, workspace_id, owner_id, settings))
+            assert result.ok and "example/demo" in str(result.data)
+            assert call.call_args.args[3] == {"access_token": "test_github_grant"}
+            assert "test_github_grant" not in str(result.data)
+            assert client.delete(root + "/github", headers=owner).status_code == 200
+            assert complete(device, "github").status_code == 400
+            assert not asyncio.run(invoke(read, workspace_id, owner_id, settings)).ok
+            assert call.await_count == 1
+
+        async def notion_login(provider, workspace, settings, on_login):
+            assert provider == "notion" and workspace == workspace_id
+            on_login("ABCD-1234")
+            on_login("ABC-DEF")
+            return {"access_token": "test_notion_grant"}
+
+        with patch.object(provider_api, "login_cli", notion_login):
+            device = begin("notion")
+            assert device["user_code"] == "ABC-DEF"
+            assert device["authorization_url"] == (
+                "https://app.notion.com/workers/cli-login?verificationCode=ABC-DEF"
+            )
+            asyncio.run(await_profile(device, "test_notion_grant"))
+            assert complete(device, "github").status_code == 400
+            assert complete(device, "notion", other).status_code == 400
+            installed = complete(device, "notion").json()
+            assert installed["status"] == "connected"
+            assert "test_notion_grant" not in str(installed)
+            assert "ABC-DEF" not in str(installed)
+        source = installed["source_id"]
+        read = asyncio.run(saved_snapshot(workspace_id, owner_id, source, "search"))
+        write = asyncio.run(
+            saved_snapshot(workspace_id, owner_id, source, "create_page")
+        )
+        assert read.effect == "external_read" and write.effect == "external_write"
+        assert agent_tool_requires_approval("always_ask", write)
 
         # The account's private grants cascade away; public tool history remains.
         deleted = client.delete(f"/api/v1/admin/users/{owner_id}", headers=admin)

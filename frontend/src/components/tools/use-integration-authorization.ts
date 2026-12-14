@@ -33,6 +33,8 @@ const authOrigins: Record<IntegrationProvider, string[]> = {
     "https://accounts.larksuite.com",
   ],
   tencent_meeting: ["https://meeting.tencent.com"],
+  github: ["https://github.com"],
+  notion: ["https://app.notion.com"],
 }
 
 function validAuthorization(
@@ -41,13 +43,28 @@ function validAuthorization(
 ) {
   try {
     const url = new URL(step.authorization_url)
-    return (
-      authOrigins[provider].includes(url.origin) &&
-      !url.username &&
-      !url.password &&
-      !!step.state &&
-      step.mode === (provider === "dida" ? "redirect" : "device")
+    if (
+      !authOrigins[provider].includes(url.origin) ||
+      url.username ||
+      url.password ||
+      !step.state ||
+      step.mode !== (provider === "dida" ? "redirect" : "device")
     )
+      return false
+    if (provider === "github")
+      return (
+        step.authorization_url === "https://github.com/login/device" &&
+        typeof step.user_code === "string" &&
+        /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(step.user_code)
+      )
+    if (provider === "notion")
+      return (
+        typeof step.user_code === "string" &&
+        /^[A-Z0-9]{3}-[A-Z0-9]{3}$/.test(step.user_code) &&
+        step.authorization_url ===
+          `https://app.notion.com/workers/cli-login?verificationCode=${step.user_code}`
+      )
+    return true
   } catch {
     return false
   }
@@ -67,9 +84,17 @@ function close(attempt: Attempt) {
 }
 
 export function authorizationInstructions(
-  phase: IntegrationAuthorization["phase"],
+  { provider, phase }: Authorization,
   t: TFunction
 ) {
+  if (provider === "github")
+    return t(
+      "复制一次性代码，点击「前往授权」后仅在 GitHub 输入。GitHub CLI 申请的权限可能超出本集成提供的操作范围，请核对后再授权。"
+    )
+  if (provider === "notion")
+    return t(
+      "点击「前往授权」，核对 Notion 页面上的代码与下方代码。仅在两者一致时批准，无需输入代码。"
+    )
   return t(
     phase === "application"
       ? "请在飞书或 Lark 页面创建个人应用，完成后继续授权你的账号。无需填写应用凭据。"
@@ -251,7 +276,12 @@ export function useIntegrationAuthorization({
       }
       // Reserve the popup before a potentially cold install. Chat checks the
       // account first, and always has a manual link when activation has expired.
-      if (inChat || provider !== "dida") {
+      // GitHub and Notion users must see the code before opening the link.
+      if (
+        provider !== "github" &&
+        provider !== "notion" &&
+        (inChat || provider !== "dida")
+      ) {
         attempt.popup = window.open("about:blank", "_blank")
         if (attempt.popup)
           showIntegrationLoading(attempt.popup, provider, t, reauthorizing)

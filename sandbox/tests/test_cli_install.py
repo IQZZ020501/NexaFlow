@@ -110,6 +110,78 @@ class CliInstallerTests(unittest.TestCase):
                     self.assertEqual(cache.getnames(), ["tmeet"])
                 cli.CACHE_FILE.unlink()
 
+    def test_github_installs_only_verified_host_binary_and_reuses_offline(self):
+        for machine, arch in (("x86_64", "amd64"), ("aarch64", "arm64")):
+            with self.subTest(machine=machine):
+                self.arch.return_value = machine
+                release = _archive(
+                    {
+                        "bin/gh": b"ignored",
+                        f"gh_2.106.1_linux_{arch}/bin/gh": arch.encode(),
+                        "README": b"unused",
+                    }
+                )
+                self.https.reset_mock()
+                self.https.return_value.getresponse.return_value = _response(release)
+                with patch.dict(
+                    cli._GH_SHA256, {arch: hashlib.sha256(release).hexdigest()}
+                ):
+                    [executable], digest = self.prepare("github", "2.106.1")
+                self.assertEqual(Path(executable).read_bytes(), arch.encode())
+                self.assertEqual(self.run.call_args.args[0], [executable, "--help"])
+                with tarfile.open(cli.CACHE_FILE) as cache:
+                    self.assertEqual(cache.getnames(), ["gh"])
+                [cached], _ = self.prepare(
+                    "github", "2.106.1", install=False, digest=digest
+                )
+                self.assertEqual(Path(cached).read_bytes(), arch.encode())
+                self.https.assert_called_once_with("github.com", timeout=20)
+                self.assertEqual(
+                    self.https.return_value.request.call_args.args,
+                    (
+                        "GET",
+                        f"/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_{arch}.tar.gz",
+                    ),
+                )
+                cli.CACHE_FILE.unlink()
+
+    def test_github_rejects_tampered_archive(self):
+        self.https.return_value.getresponse.return_value = _response(b"modified")
+        with self.assertRaisesRegex(ValueError, "vendor checksum"):
+            self.prepare("github", "2.106.1")
+        self.assertFalse(cli.CACHE_FILE.exists())
+        self.run.assert_not_called()
+
+    def test_notion_extracts_only_the_verified_native_binary(self):
+        release = _archive(
+            {
+                "package/bin/ntn": b"wrapper",
+                "package/install.cjs": b"script",
+                "package/dist/ntn-linux-x64/ntn": b"intel",
+                "package/dist/ntn-linux-arm64/ntn": b"arm",
+            }
+        )
+        for machine, expected in (("x86_64", b"intel"), ("aarch64", b"arm")):
+            with (
+                self.subTest(machine=machine),
+                patch.object(cli, "_NTN_SHA256", hashlib.sha256(release).hexdigest()),
+            ):
+                self.arch.return_value = machine
+                self.https.return_value.getresponse.return_value = _response(release)
+                [executable], digest = self.prepare("notion", "0.23.38")
+                self.assertEqual(Path(executable).read_bytes(), expected)
+                self.assertEqual(self.run.call_args.args[0], [executable, "--help"])
+                with tarfile.open(cli.CACHE_FILE) as cache:
+                    self.assertEqual(cache.getnames(), ["ntn"])
+                [cached], _ = self.prepare(
+                    "notion", "0.23.38", install=False, digest=digest
+                )
+                self.assertEqual(Path(cached).read_bytes(), expected)
+                cli.CACHE_FILE.unlink()
+        self.https.return_value.getresponse.return_value = _response(b"modified")
+        with self.assertRaisesRegex(ValueError, "vendor checksum"):
+            self.prepare("notion", "0.23.38")
+
     def test_interrupted_tencent_download_restarts_with_a_clean_file_and_hash(self):
         release = _archive({"package/dist/tmeet-Linux-x86_64": b"linux binary"})
         first = _response()

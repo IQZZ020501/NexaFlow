@@ -18,7 +18,18 @@ MAX_CACHE = 40 * 1024 * 1024
 MAX_DOWNLOAD = 55 * 1024 * 1024  # Vendor archives may contain several platforms.
 MAX_UNPACKED = 128 * 1024 * 1024
 MAX_FILES = 4096
-_VERSIONS = {"feishu": "1.0.100", "tencent_meeting": "1.1.4", "dida": "0.1.16"}
+_VERSIONS = {
+    "feishu": "1.0.100",
+    "tencent_meeting": "1.1.4",
+    "dida": "0.1.16",
+    "github": "2.106.1",
+    "notion": "0.23.38",
+}
+_NTN_SHA256 = "85a337d9640f9dcef20e21ada90f6651764238ccdb69619c9b1e893ce205bc4f"
+_GH_SHA256 = {
+    "amd64": "1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d",
+    "arm64": "b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024",
+}
 _LARK_SHA256 = {
     "amd64": "cd7363f731c9e5dd2becd909837922cffea8aad229d581a84eb13c6aa0ce6808",
     "arm64": "166e95ffaec34f82123f50316480250329884c09e71a6f92313047e2c5c3fa5d",
@@ -113,6 +124,14 @@ def _safe_path(name):
 def _extract(stream, app, entry, *, vendor=False):
     """Ignore vendor metadata. Never materialize directory links or special files."""
     total = 0
+    vendor_path = None
+    if vendor and entry == "gh":
+        vendor_path = f"{_github_package()}/bin/gh"
+    elif vendor and entry == "ntn":
+        arch = "x64" if _arch() == "amd64" else "arm64"
+        vendor_path = f"package/dist/ntn-linux-{arch}/ntn"
+    elif vendor and entry == "tmeet":
+        vendor_path = _tmeet_path()
     with tarfile.open(fileobj=stream, mode="r|gz") as archive:
         for count, member in enumerate(archive, 1):
             total += member.size
@@ -126,7 +145,7 @@ def _extract(stream, app, entry, *, vendor=False):
             if vendor:
                 if entry == "lark-cli" and relative.name != entry:
                     continue
-                if entry == "tmeet" and relative.as_posix() != _tmeet_path():
+                if vendor_path and member.name != vendor_path:
                     continue
                 relative = PurePosixPath(entry)
             elif entry == _DIDA_ENTRY:
@@ -198,6 +217,10 @@ def _tmeet_path():
     return f"package/dist/tmeet-Linux-{suffix}"
 
 
+def _github_package():
+    return f"gh_{_VERSIONS['github']}_linux_{_arch()}"
+
+
 def _run(argv, cwd, home, timeout):
     subprocess.run(
         argv,
@@ -245,6 +268,18 @@ def _install(provider, app, entry):
             bytes.fromhex(_LARK_SHA256[arch]),
             source,
         )
+    elif provider == "github":
+        _download(
+            f"https://github.com/cli/cli/releases/download/v{_VERSIONS['github']}/{_github_package()}.tar.gz",
+            bytes.fromhex(_GH_SHA256[_arch()]),
+            source,
+        )
+    elif provider == "notion":
+        _download(
+            f"https://registry.npmjs.org/ntn/-/ntn-{_VERSIONS['notion']}.tgz",
+            bytes.fromhex(_NTN_SHA256),
+            source,
+        )
     else:
         _download(
             "https://registry.npmjs.org/@tencentcloud/tmeet/-/tmeet-1.1.4.tgz",
@@ -263,9 +298,13 @@ def prepare(
         raise ValueError("Unsupported CLI release.")
     if digest is None and install is not True:
         raise ValueError("CLI installation required.")
-    entry = {"feishu": "lark-cli", "tencent_meeting": "tmeet", "dida": _DIDA_ENTRY}[
-        provider
-    ]
+    entry = {
+        "feishu": "lark-cli",
+        "tencent_meeting": "tmeet",
+        "dida": _DIDA_ENTRY,
+        "github": "gh",
+        "notion": "ntn",
+    }[provider]
     app = root.resolve() / "app"
     app.mkdir(mode=0o700)
     if digest is None:

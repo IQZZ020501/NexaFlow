@@ -25,6 +25,7 @@ import {
   type NetworkRule,
 } from "@/lib/api/system"
 import { getErrorMessage } from "@/lib/errors"
+import { integrationCatalog } from "@/lib/integrations"
 
 export function SecurityCenter() {
   const { t } = useLanguage()
@@ -258,11 +259,6 @@ function DedicatedDomains({ policy }: { policy: NetworkPolicy }) {
       .filter((rule) => rule.action === "deny")
       .map((rule) => rule.domain)
   )
-  const providers = {
-    dida: t("滴答清单"),
-    feishu: t("飞书"),
-    tencent_meeting: t("腾讯会议"),
-  }
   function row(label: string, domains: string[], registry = false) {
     const blocked = domains.some((host) => denied.has(host))
     const missing =
@@ -297,20 +293,19 @@ function DedicatedDomains({ policy }: { policy: NetworkPolicy }) {
         <dl className="divide-y text-sm">
           {row(t("Python 依赖安装"), package_domains.python, true)}
           {row(t("npm 依赖安装"), package_domains.node, true)}
-          {(Object.keys(providers) as Array<keyof typeof providers>).map(
-            (provider) => {
-              const group = integration_domains[provider]
-              const name = providers[provider]
-              return (
-                <React.Fragment key={provider}>
-                  {row(t("安装 {name}", { name }), group.install)}
-                  {group.login && row(t("登录 {name}", { name }), group.login)}
-                  {row(t("调用 {name}", { name }), group.invoke)}
-                  {group.invoke_lark && row(t("调用 Lark"), group.invoke_lark)}
-                </React.Fragment>
-              )
-            }
-          )}
+          {integrationCatalog.map(({ provider, name: label }) => {
+            const group = integration_domains[provider]
+            if (!group) return null
+            const name = t(label)
+            return (
+              <React.Fragment key={provider}>
+                {row(t("安装 {name}", { name }), group.install)}
+                {group.login && row(t("登录 {name}", { name }), group.login)}
+                {row(t("调用 {name}", { name }), group.invoke)}
+                {group.invoke_lark && row(t("调用 Lark"), group.invoke_lark)}
+              </React.Fragment>
+            )
+          })}
         </dl>
       </CardContent>
     </Card>

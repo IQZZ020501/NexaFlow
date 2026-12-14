@@ -31,7 +31,7 @@ Agent 根据任务按需调用知识检索、MCP 和技能（Skills），支持�
 | 可视化工作流 | 在画布中组合模型、知识检索、条件、表单、变量、工具和 Agent 节点，支持调试、发布版本与节点执行记录。 |
 | 知识库与 RAG | 文档和 QA 表导入、Markdown 预览、层级分段、向量与 BM25 混合检索、可选重排、来源引用和检索评测。 |
 | 模型接入 | 对接 OpenAI、Anthropic、Gemini、DeepSeek、百炼、Kimi、Ollama、vLLM 等供应商或兼容服务；个人模型与工作空间共享模型分别管理。 |
-| MCP 与应用集成 | 接入 Streamable HTTP / SSE MCP 服务。在 OpenSandbox 中按需安装滴答清单、飞书和腾讯会议 CLI，按个人账号授权，工具调用统一记录并遵循审批策略。 |
+| MCP 与应用集成 | 接入 Streamable HTTP / SSE MCP 服务。在 OpenSandbox 中按需安装滴答清单、飞书、腾讯会议、GitHub 和 Notion CLI，按个人账号授权，工具调用统一记录并遵循审批策略。 |
 | 技能 | 导入 `SKILL.md` 或 ZIP 技能包，按需加载指令、参考资料及 Python / JavaScript 脚本，固定版本绑定，依赖安装逐次审批。 |
 | 对话文件 | 直接上传文件、文件夹或 ZIP，跨消息继续处理；通过文档、PDF、表格和演示文稿指南生成或修改文件，右侧预览与聊天并行。 |
 | 自动化与通知 | 已发布 Agent / 工作流支持单次、每日、每周和 Webhook 触发；查看执行结果、接收通知并处理审批或表单。 |

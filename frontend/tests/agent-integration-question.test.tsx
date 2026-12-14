@@ -279,6 +279,80 @@ test("Feishu advances from application registration to login even with popups bl
   ).toBe(true)
 })
 
+test.each([
+  {
+    provider: "github" as const,
+    code: "DCBA-4321",
+    link: "https://github.com/login/device",
+  },
+  {
+    provider: "notion" as const,
+    code: "CBA-321",
+    link: "https://app.notion.com/workers/cli-login?verificationCode=CBA-321",
+  },
+])("device consent shows the code and submits only the confirmed decision", async ({
+  provider,
+  code,
+  link,
+}) => {
+  const entry = { provider, configured: true, status: "disconnected" }
+  let confirmed = false
+  withFetch((url, init) => {
+    if (url === base) return jsonResponse([entry])
+    if (url.endsWith("/authorize"))
+      return jsonResponse({
+        mode: "device",
+        state: "mine",
+        poll_seconds: 5,
+        user_code: code,
+        authorization_url: link,
+      })
+    calls.push(String(init?.body))
+    return jsonResponse(confirmed ? { ...entry, status: "connected" } : entry)
+  })
+  render(view(provider))
+  if (provider === "notion")
+    expect(screen.getByText(/Notion 工作区正式成员/)).toBeTruthy()
+  allow()
+  await screen.findByText(code)
+  expect(screen.getByRole("link").getAttribute("href")).toBe(link)
+  expect(window.open).not.toHaveBeenCalled()
+  expect(answers).not.toHaveBeenCalled()
+  confirmed = true
+  await waitFor(() =>
+    expect(answers.mock.calls).toEqual([["r1", "q1", "connect"]])
+  )
+  expect(calls.length).toBeGreaterThan(0)
+  expect(
+    calls.every((body) => body === JSON.stringify({ state: "mine" }))
+  ).toBe(true)
+  expect(screen.queryByText(code)).toBeNull()
+})
+
+test("GitHub consent clears an expired code and does not grant access", async () => {
+  withFetch((url) => {
+    if (url === base)
+      return jsonResponse([
+        { provider: "github", configured: true, status: "disconnected" },
+      ])
+    calls.push(url)
+    return jsonResponse({
+      mode: "device",
+      state: "mine",
+      poll_seconds: 5,
+      expires_in: 0,
+      user_code: "DCBA-4321",
+      authorization_url: "https://github.com/login/device",
+    })
+  })
+  render(view("github"))
+  allow()
+  await screen.findByText("授权已超时，请重新安装。")
+  expect(screen.queryByText("DCBA-4321")).toBeNull()
+  expect(calls).toEqual([base + "/github/authorize"])
+  expect(answers).not.toHaveBeenCalled()
+})
+
 test("skipping while a device callback is in flight never uninstalls or grants access", async () => {
   let finish!: (value: Response) => void
   const provider = "tencent_meeting"

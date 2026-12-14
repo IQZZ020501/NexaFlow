@@ -75,6 +75,8 @@ SUITES = (
     "tools.integration_providers",
     "tools.dida",
     "tools.feishu",
+    "tools.github",
+    "tools.notion",
     "tools.tencent_meeting",
     "tools.retirement",
     "smoke.test_main",

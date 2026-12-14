@@ -4,7 +4,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from app.schemas.time import AppDateTime
 
-IntegrationProvider = Literal["dida", "feishu", "tencent_meeting"]
+IntegrationProvider = Literal["dida", "feishu", "tencent_meeting", "github", "notion"]
 
 
 class IntegrationAuthorizeResponse(BaseModel):
@@ -13,6 +13,15 @@ class IntegrationAuthorizeResponse(BaseModel):
     mode: Literal["redirect", "device"]
     poll_seconds: int = 5
     phase: Literal["application", "login"] | None = None
+    user_code: (
+        Annotated[
+            str,
+            StringConstraints(
+                pattern=r"^([A-Z0-9]{4}-[A-Z0-9]{4}|[A-Z0-9]{3}-[A-Z0-9]{3})$"
+            ),
+        ]
+        | None
+    ) = None
     expires_in: int = 300
 
 

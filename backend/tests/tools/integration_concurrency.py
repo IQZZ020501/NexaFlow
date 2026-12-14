@@ -224,7 +224,7 @@ async def check_catalog_updates(configuration):
                 workspace_id=workspace_id,
                 user_id=user_id,
                 provider="tencent_meeting",
-                application_revision=service.tencent_login.PROFILE_REVISION,
+                application_revision=service.cli_login.TENCENT_PROFILE_REVISION,
                 status="connected",
                 generation=1,
                 secrets_ciphertext=service.seal(
