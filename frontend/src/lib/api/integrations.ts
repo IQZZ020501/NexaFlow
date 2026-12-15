@@ -1,6 +1,11 @@
 import { request, type AccessToken } from "@/lib/api-client"
 
-export type IntegrationProvider = "dida" | "feishu" | "tencent_meeting"
+export type IntegrationProvider =
+  | "dida"
+  | "feishu"
+  | "tencent_meeting"
+  | "github"
+  | "notion"
 export type Integration = {
   provider: IntegrationProvider
   status: "disconnected" | "connected" | "reauthorization_required"
@@ -12,6 +17,7 @@ export type Integration = {
 }
 export type IntegrationAuthorization = {
   authorization_url: string
+  user_code?: string | null
   state: string
   mode: "redirect" | "device"
   poll_seconds: number

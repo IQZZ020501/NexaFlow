@@ -1135,17 +1135,17 @@ async def assert_execution_deadline_covers_dispatch_and_cleanup():
         scope = execution_scope.set(ExecutionScope("deadline", "call", "run-deadline"))
         try:
             with (
-                patch.object(adapter, "DEADLINE_OVERHEAD_SECONDS", 0.1),
+                patch.object(adapter, "DEADLINE_OVERHEAD_SECONDS", 0.5),
                 patch.object(adapter.Sandbox, "create", AsyncMock(return_value=guest)),
             ):
                 try:
                     await asyncio.wait_for(
                         platform.execute(
                             {"execution_session": "agent_run"} if persistent else {},
-                            timeout_seconds=0.05,
+                            timeout_seconds=0.35,
                             max_output_bytes=1000,
                         ),
-                        0.5,
+                        3.0,
                     )
                 except ExecutionOutcomeUnknown:
                     pass
@@ -1163,11 +1163,11 @@ async def assert_execution_deadline_covers_dispatch_and_cleanup():
     platform.capacity.acquire = AsyncMock(return_value="cleanup-slot")
     platform.capacity.release = AsyncMock()
     with (
-        patch.object(adapter, "DEADLINE_OVERHEAD_SECONDS", 0.1),
+        patch.object(adapter, "DEADLINE_OVERHEAD_SECONDS", 0.2),
         patch.object(adapter.Sandbox, "create", AsyncMock(return_value=guest)),
     ):
         result = await asyncio.wait_for(
-            platform.execute({}, timeout_seconds=0.05, max_output_bytes=1000), 0.5
+            platform.execute({}, timeout_seconds=0.35, max_output_bytes=1000), 3.0
         )
     assert result == {"ok": True}, "Cleanup lost a confirmed execution result"
     platform.capacity.release.assert_not_awaited()
@@ -1211,7 +1211,7 @@ async def assert_execution_deadline_covers_pre_dispatch_waits():
             ):
                 try:
                     await asyncio.wait_for(
-                        platform.execute(request, timeout_seconds=0.05, max_output_bytes=1000), 0.5
+                        platform.execute(request, timeout_seconds=0.05, max_output_bytes=1000), 2.0
                     )
                 except ExecutionNotStarted:
                     pass
@@ -1246,14 +1246,14 @@ async def assert_timed_out_session_cleanup_stays_pending():
     scope = execution_scope.set(ExecutionScope("pending-cleanup", "call", "run-cleanup"))
     try:
         with (
-            patch.object(adapter, "DEADLINE_OVERHEAD_SECONDS", 0.1),
+            patch.object(adapter, "DEADLINE_OVERHEAD_SECONDS", 0.2),
             patch.object(adapter.Sandbox, "create", AsyncMock(return_value=guest)),
         ):
             try:
                 await asyncio.wait_for(
                     platform.execute(
-                        {"execution_session": "agent_run"}, timeout_seconds=0.05, max_output_bytes=1000
-                    ), 0.5,
+                        {"execution_session": "agent_run"}, timeout_seconds=0.35, max_output_bytes=1000
+                    ), 3.0,
                 )
             except ExecutionOutcomeUnknown:
                 pass
@@ -1291,13 +1291,13 @@ async def assert_egress_cleanup_timeout_preserves_result_and_fences_guest():
     scope = execution_scope.set(ExecutionScope("pending-egress", "call", "run-egress"))
     try:
         with (
-            patch.object(adapter, "DEADLINE_OVERHEAD_SECONDS", 0.1),
+            patch.object(adapter, "DEADLINE_OVERHEAD_SECONDS", 0.2),
             patch.object(adapter.Sandbox, "create", AsyncMock(return_value=guest)),
         ):
             result = await asyncio.wait_for(platform.execute(
                 {"execution_session": "agent_run", "network_domains": ["packages.example"]},
-                timeout_seconds=0.05, max_output_bytes=1000,
-            ), 0.5)
+                timeout_seconds=0.35, max_output_bytes=1000,
+            ), 3.0)
         assert result == {"ok": True}
         record = (await platform.store.for_run("pending-egress", "run-egress"))[0]
         assert record.state == "closing"

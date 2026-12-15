@@ -1400,7 +1400,15 @@ describe("AgentsPage create flow", () => {
   test("creates a workflow with workflow payload normalization", async () => {
     let createdBody = ""
     routes = [
-      ...baseRoutes([]),
+      ...baseRoutes(
+        [],
+        [],
+        [
+          model("model-1", "DeepSeek Chat", "deepseek-chat"),
+          model("image-1", "Seedream", "seedream-3", "active", "IMAGE"),
+          model("image-2", "Flux", "flux-pro", "active", "IMAGE"),
+        ]
+      ),
       {
         method: "POST",
         pathname: `/api/v1/workspaces/${WS}/agents`,
@@ -1419,7 +1427,32 @@ describe("AgentsPage create flow", () => {
       screen.getByText("按预设步骤编排固定流程，适合确定性的处理任务。")
     )
 
-    const dialog = screen.getByRole("dialog")
+    const dialog = screen.getByRole("dialog", { name: "新建工作流" })
+    const fields = within(dialog)
+    expect(fields.queryByText("基本信息")).toBeNull()
+    expect(fields.getAllByRole("radio")).toHaveLength(5)
+    expect(
+      fields.getByRole("radio", { name: "空白工作流", checked: true })
+    ).toBeTruthy()
+    expect(fields.queryByLabelText("选择知识库")).toBeNull()
+    expect(fields.queryByLabelText("描述")).toBeNull()
+    expect(fields.queryByLabelText("选择生图模型")).toBeNull()
+    const expand = fields.getByRole("button", { name: "更多设置" })
+    fireEvent.click(expand)
+    expect(expand.getAttribute("aria-expanded")).toBe("true")
+    fireEvent.change(fields.getByLabelText("描述"), {
+      target: { value: "Release checks" },
+    })
+    const image = fields.getByLabelText("选择生图模型")
+    expect(image.textContent).toContain("Seedream")
+    fireEvent.pointerDown(image)
+    fireEvent.click(image)
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Flux/ }))
+    fireEvent.click(expand)
+    expect(expand.getAttribute("aria-expanded")).toBe("false")
+    fireEvent.click(fields.getByRole("radio", { name: "问题分类与回复" }))
+    expect(fields.getByText("识别问题类型，发送对应的预设回复。")).toBeTruthy()
+    fireEvent.click(fields.getByRole("radio", { name: "空白工作流" }))
     fireEvent.change(within(dialog).getByLabelText("工作流名称"), {
       target: { value: "Release Flow" },
     })
@@ -1431,16 +1464,159 @@ describe("AgentsPage create flow", () => {
     const form = within(dialog).getByLabelText("工作流名称").closest("form")
     fireEvent.submit(form!)
     await waitFor(() =>
-      expect(navState.pushCalls).toContain("/app/apps/wf-new")
+      expect(navState.pushCalls).toContain("/workflow/wf-new")
     )
     const payload = JSON.parse(createdBody)
-    expect(payload.app_type).toBe("workflow")
+    expect(payload).toMatchObject({
+      app_type: "workflow",
+      name: "Release Flow",
+      description: "Release checks",
+      image_model_id: "image-2",
+    })
     expect(payload.tools).toEqual([])
     expect(payload.mcp_tools).toBeUndefined()
     expect(payload.knowledge_base_ids).toEqual([])
     expect(notifyCalls.some((call) => call.message === "工作流已创建")).toBe(
       true
     )
+  })
+
+  test("only requires a knowledge base for knowledge Q&A and resets on cancel", async () => {
+    routes = baseRoutes([]).map((route) =>
+      route.pathname.endsWith("/knowledge-bases")
+        ? { ...route, respond: () => jsonResponse([]) }
+        : route
+    )
+    renderPage(<AgentsPage />)
+    await screen.findByText("还没有应用")
+    function openWorkflow() {
+      fireEvent.click(screen.getAllByRole("button", { name: "新建应用" })[0])
+      fireEvent.click(
+        screen.getByText("按预设步骤编排固定流程，适合确定性的处理任务。")
+      )
+      return within(screen.getByRole("dialog", { name: "新建工作流" }))
+    }
+
+    const dialog = openWorkflow()
+    const submit = dialog.getByRole("button", {
+      name: "创建并进入画布",
+    }) as HTMLButtonElement
+    fireEvent.click(dialog.getByText("知识库问答"))
+    expect(dialog.getByLabelText("选择知识库").textContent).toContain(
+      "暂无可用知识库"
+    )
+    expect(submit.disabled).toBe(true)
+    fireEvent.click(dialog.getByText("AI 问答"))
+    expect(dialog.queryByLabelText("选择知识库")).toBeNull()
+    expect(submit.disabled).toBe(false)
+    fireEvent.click(dialog.getByRole("button", { name: "更多设置" }))
+    fireEvent.click(dialog.getByRole("button", { name: "取消" }))
+    const reopened = openWorkflow()
+    expect(reopened.queryByLabelText("描述")).toBeNull()
+    expect(reopened.getByDisplayValue("空白工作流")).toBeTruthy()
+  })
+
+  test("saves a knowledge template on the initial workflow draft before opening the canvas", async () => {
+    let created = ""
+    let saved = ""
+    routes = [
+      ...baseRoutes([makeAgent({ name: "知识库问答" })]),
+      {
+        method: "POST",
+        pathname: `/api/v1/workspaces/${WS}/agents`,
+        respond: (init) => {
+          created = String(init?.body)
+          return jsonResponse(makeWorkflow({ id: "wf-qa" }), 201)
+        },
+      },
+      {
+        method: "PUT",
+        pathname: `/api/v1/workspaces/${WS}/workflows/wf-qa/definition`,
+        respond: (init) => {
+          saved = String(init?.body)
+          return jsonResponse({ revision: 2 })
+        },
+      },
+    ]
+    renderPage(<AgentsPage />)
+    await screen.findByText("知识库问答")
+    fireEvent.click(screen.getByRole("button", { name: "新建应用" }))
+    fireEvent.click(
+      screen.getByText("按预设步骤编排固定流程，适合确定性的处理任务。")
+    )
+    const dialog = within(screen.getByRole("dialog"))
+    fireEvent.click(dialog.getByRole("radio", { name: "知识库问答" }))
+    const submit = dialog.getByRole("button", {
+      name: "创建并进入画布",
+    }) as HTMLButtonElement
+    expect(submit.disabled).toBe(true)
+    const trigger = dialog.getByLabelText("选择知识库")
+    fireEvent.pointerDown(trigger)
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole("menuitem", { name: "产品文档" }))
+    expect(submit.disabled).toBe(false)
+    fireEvent.click(submit)
+    await waitFor(() => expect(navState.pushCalls).toContain("/workflow/wf-qa"))
+    expect(JSON.parse(created)).toMatchObject({
+      name: "知识库问答 2",
+      model_id: "model-1",
+      knowledge_base_ids: [],
+    })
+    const { expected_revision, graph } = JSON.parse(saved)
+    expect(expected_revision).toBe(1)
+    expect(graph.nodes[1].data.config).toMatchObject({
+      knowledge_base_ids: ["knowledge-1"],
+      search_mode: "keywords",
+    })
+  })
+
+  test("keeps a created document workflow when its template save conflicts", async () => {
+    const created: string[] = []
+    routes = [
+      ...baseRoutes([]),
+      {
+        method: "POST",
+        pathname: `/api/v1/workspaces/${WS}/agents`,
+        respond: (init) => {
+          created.push(String(init?.body))
+          return jsonResponse(makeWorkflow({ id: "wf-doc" }), 201)
+        },
+      },
+      {
+        method: "PUT",
+        pathname: `/api/v1/workspaces/${WS}/workflows/wf-doc/definition`,
+        respond: () => jsonResponse({ detail: "Draft changed" }, 409),
+      },
+    ]
+    renderPage(<AgentsPage />)
+    await screen.findByText("还没有应用")
+    fireEvent.click(screen.getAllByRole("button", { name: "新建应用" })[0])
+    fireEvent.click(
+      screen.getByText("按预设步骤编排固定流程，适合确定性的处理任务。")
+    )
+    const dialog = within(screen.getByRole("dialog"))
+    fireEvent.change(dialog.getByLabelText("工作流名称"), {
+      target: { value: "My summary" },
+    })
+    fireEvent.click(dialog.getByText("文档总结"))
+    fireEvent.click(dialog.getByRole("button", { name: "创建并进入画布" }))
+    await waitFor(() =>
+      expect(navState.pushCalls).toContain("/workflow/wf-doc")
+    )
+    expect(created).toHaveLength(1)
+    expect(JSON.parse(created[0])).toMatchObject({
+      name: "My summary",
+      interaction_config: {
+        file_upload: true,
+        file_upload_setting: { file_upload_type: ["document"] },
+      },
+    })
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(
+      notifyCalls.some(
+        (call) => call.kind === "error" && call.message.includes("工作流已创建")
+      )
+    ).toBe(true)
   })
 
   test("keeps the create dialog open when the submit fails", async () => {

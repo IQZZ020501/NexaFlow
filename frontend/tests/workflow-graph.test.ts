@@ -4,6 +4,7 @@ import {
   WORKFLOW_BASIC_NODE_TYPES,
   WORKFLOW_NODE_PRESETS,
   WORKFLOW_NODE_TYPES,
+  availableWorkflowNodeTitle,
   createWorkflowEdge,
   createWorkflowNode,
   defaultNodeConfig,
@@ -19,15 +20,45 @@ import {
 import {
   applyWorkflowEdgeChanges,
   applyWorkflowNodeChanges,
-  canvasPositionLeftOf,
-  draggedCanvasPosition,
-  nonOverlappingCanvasPosition,
   persistedWorkflowViewport,
-  viewportIncludingCanvasX,
-  workflowNodeRects,
 } from "../src/lib/workflows/canvas"
 
 describe("workflow graph", () => {
+  test("numbers new nodes by title without renaming existing nodes", () => {
+    const title = "大语言模型"
+    const first = createWorkflowNode("llm", title, 0)
+    const second = createWorkflowNode("llm", `${title} 2`, 1)
+    const nodes = [first, second]
+
+    expect(availableWorkflowNodeTitle(title, [])).toBe(title)
+    expect(availableWorkflowNodeTitle(title, [first])).toBe("大语言模型 2")
+    expect(availableWorkflowNodeTitle(title, nodes)).toBe("大语言模型 3")
+    expect(availableWorkflowNodeTitle("问题优化", nodes)).toBe("问题优化")
+
+    second.data.title = "大语言模型 3"
+    expect(availableWorkflowNodeTitle(title, nodes)).toBe("大语言模型 2")
+    expect(nodes.map((node) => node.data.title)).toEqual([
+      title,
+      "大语言模型 3",
+    ])
+  })
+
+  test("reserves custom titles across types and keeps copy labels within 120 characters", () => {
+    const existing = createWorkflowNode("tool", "Research", 0)
+    const renamed = createWorkflowNode("agent", "Research 2", 1)
+    expect(availableWorkflowNodeTitle("Research", [existing, renamed])).toBe(
+      "Research 3"
+    )
+    const title = "长".repeat(120)
+    const source = createWorkflowNode("agent", title, 0)
+    const copyTitle = availableWorkflowNodeTitle(title, [source], "副本")
+    expect(copyTitle).toBe(`${"长".repeat(117)} 副本`)
+    const copy = createWorkflowNode("agent", copyTitle, 1)
+    expect(availableWorkflowNodeTitle(title, [source, copy], "副本")).toBe(
+      `${"长".repeat(115)} 副本 2`
+    )
+  })
+
   test("presents workflow execution details in the active language", () => {
     const t = ((key: string) => key) as never
     const graph = {
@@ -57,58 +88,6 @@ describe("workflow graph", () => {
       )
     ).toBe("重排内容必须包含非空文本。")
     expect(workflowErrorMessage("Provider detail", t)).toBe("请求失败")
-  })
-
-  test("moves canvas components in flow coordinates", () => {
-    expect(
-      draggedCanvasPosition(
-        { x: 16, y: 16 },
-        { x: 100, y: 120 },
-        { x: 260, y: 310 }
-      )
-    ).toEqual({ x: 176, y: 206 })
-  })
-
-  test("keeps the basic info card clear of workflow nodes", () => {
-    const position = canvasPositionLeftOf(
-      { x: 80, y: 180, width: 256, height: 320 },
-      { width: 400, height: 620 }
-    )
-    expect(position).toEqual({ x: -344, y: 180 })
-    expect(
-      viewportIncludingCanvasX({ x: 0, y: 0, zoom: 1 }, position.x)
-    ).toEqual({ x: 360, y: 0, zoom: 1 })
-
-    expect(
-      nonOverlappingCanvasPosition(
-        { x: 16, y: 16 },
-        { width: 400, height: 620 },
-        [
-          { x: 80, y: 180, width: 256, height: 320 },
-          { x: 460, y: 180, width: 256, height: 320 },
-        ]
-      )
-    ).toEqual({ x: -344, y: 16 })
-
-    expect(
-      nonOverlappingCanvasPosition(
-        { x: 16, y: 16 },
-        { width: 400, height: 120 },
-        [{ x: 80, y: 180, width: 256, height: 320 }]
-      )
-    ).toEqual({ x: 16, y: 16 })
-
-    expect(
-      workflowNodeRects([
-        {
-          id: "start",
-          type: "workflow",
-          position: { x: 80, y: 180 },
-          measured: { width: 256, height: 320 },
-          data: { type: "start", title: "Start", config: {} },
-        } as never,
-      ])
-    ).toEqual([{ x: 80, y: 180, width: 256, height: 320 }])
   })
 
   test("builds reference-node presets from existing node types", () => {
@@ -155,7 +134,7 @@ describe("workflow graph", () => {
     })
     expect(defaultNodeConfig("start")).toEqual({})
     expect(defaultNodeConfig("end")).toEqual({
-      outputs: { result: "{{start.question}}" },
+      outputs: { result: "" },
     })
     expect(defaultNodeConfig("llm")).toMatchObject({ tools: [] })
     expect(defaultNodeConfig("tool")).toEqual({

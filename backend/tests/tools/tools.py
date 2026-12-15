@@ -6056,9 +6056,11 @@ def main() -> None:
     from tests.tools.personal import (
         test_personal_configuration,
         test_personal_name_migration,
+        test_tool_source_permissions,
     )
 
     test_personal_configuration()
+    test_tool_source_permissions()
     asyncio.run(test_personal_name_migration())
     test_stable_catalog_contract_matches_legacy_mcp_identity()
     test_generic_artifact_migration_matches_catalog()

@@ -38,6 +38,7 @@ from app.schemas.workflows.contracts import (
     WorkflowDefinitionUpdateRequest,
     WorkflowFormSubmitRequest,
     WorkflowNodeExecutionListResponse,
+    WorkflowPublishRequest,
     WorkflowRunCreateRequest,
     WorkflowRunResponse,
     WorkflowToolApprovalRequest,
@@ -139,6 +140,7 @@ async def publish_definition(
     agent_id: str,
     context: Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)],
     db: Annotated[AsyncSession, Depends(get_db)],
+    payload: WorkflowPublishRequest | None = None,
 ) -> WorkflowVersionResponse:
     return await publish_workflow_definition(
         db,
@@ -146,6 +148,7 @@ async def publish_definition(
         agent_id,
         context.user,
         context.membership_role,
+        expected_revision=payload.expected_revision if payload else None,
     )
 
 

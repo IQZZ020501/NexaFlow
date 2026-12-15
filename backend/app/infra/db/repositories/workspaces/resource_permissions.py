@@ -1,4 +1,4 @@
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -14,13 +14,17 @@ from app.infra.db.mapping import save, to_entity, to_orm
 def _grant_predicate(
     workspace_id: str,
     resource_type: str,
-    resource_id: str,
+    resource_id: str | list[str],
     user_id: str,
 ) -> tuple[ColumnElement[bool], ...]:
     return (
         ResourcePermissionORM.workspace_id == workspace_id,
         ResourcePermissionORM.resource_type == resource_type,
-        ResourcePermissionORM.resource_id == resource_id,
+        (
+            ResourcePermissionORM.resource_id == resource_id
+            if isinstance(resource_id, str)
+            else ResourcePermissionORM.resource_id.in_(resource_id)
+        ),
         ResourcePermissionORM.user_id == user_id,
     )
 
@@ -43,6 +47,55 @@ async def get_user_grant(
         )
     )
     return to_entity(ResourcePermission, row) if row else None
+
+
+async def list_user_grants(
+    db: AsyncSession,
+    workspace_id: str,
+    resource_type: str,
+    resource_ids: list[str],
+    user_id: str,
+) -> dict[str, str]:
+    rows = await db.execute(
+        select(ResourcePermissionORM.resource_id, ResourcePermissionORM.permission)
+        .where(*_grant_predicate(workspace_id, resource_type, resource_ids, user_id))
+    )
+    return {resource_id: permission for resource_id, permission in rows}
+
+
+async def set_locked_resource_grants(
+    db: AsyncSession,
+    workspace_id: str,
+    resource_type: str,
+    resource_ids: list[str],
+    user_id: str,
+    permission: str | None,
+    actor_id: str,
+    previous: dict[str, str],
+) -> None:
+    """Apply changes after the caller locks the resources and reads their grants."""
+    existing = [key for key in resource_ids if key in previous]
+    if existing:
+        predicate = _grant_predicate(workspace_id, resource_type, existing, user_id)
+        if permission is None:
+            await db.execute(delete(ResourcePermissionORM).where(*predicate))
+        else:
+            await db.execute(
+                update(ResourcePermissionORM).where(*predicate).values(permission=permission)
+            )
+    if permission is not None:
+        db.add_all(
+            ResourcePermissionORM(
+                workspace_id=workspace_id,
+                resource_type=resource_type,
+                resource_id=key,
+                user_id=user_id,
+                permission=permission,
+                created_by_user_id=actor_id,
+            )
+            for key in resource_ids
+            if key not in previous
+        )
 
 
 async def create_resource_permission(

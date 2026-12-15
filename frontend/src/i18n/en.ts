@@ -1,6 +1,95 @@
 import type { TranslationKey } from "./zh-hans"
 
 export const en = {
+  请先保存设置再试运行: "Save settings before testing",
+  "恢复版本 v{version} 将替换当前草稿，未保存的画布更改会丢失。":
+    "Restoring v{version} replaces the draft and discards unsaved canvas changes.",
+  "分类 {number}": "Category {number}",
+  版本记录加载失败: "Could not load version history",
+  推荐节点: "Suggested nodes",
+  其他节点: "Other nodes",
+  没有匹配的节点: "No matching nodes",
+  "分支可能跳过。建议自动汇总已执行分支的回复。":
+    "Some branches may be skipped. Collect replies from branches that ran.",
+  "另有 {count} 个输出字段": "Other output fields ({count})",
+  分类名称: "Category name",
+  添加分类: "Add category",
+  请填写分类名称: "Enter a category name",
+  撤销上一步: "Undo",
+  重做: "Redo",
+  不能连接回上游节点: "You can’t connect back to an earlier step",
+  请移除循环连线: "Remove the connection that creates a loop",
+  "此出口已连接，可在卡片右侧添加节点":
+    "This output is connected. Add a step on the right side of the card.",
+  试运行: "Test run",
+  交互设置: "Interaction settings",
+  "输入一个问题，看看工作流如何回答。": "Ask a question to test this workflow.",
+  按上次配置重新生成: "Regenerate with the previous settings",
+  用当前草稿再试: "Try with current draft",
+  请重新上传文件后再试: "Upload the files again to retry",
+  上次运行结果: "Previous result",
+  "检索到 {count} 段资料": "Retrieved passages ({count})",
+  知识库未检索到相关资料: "No relevant passages found in the knowledge base",
+  工作流加载失败: "Couldn’t load the workflow",
+  "已保存先前的修改，最新更改仍待保存":
+    "Earlier edits saved. Your latest changes are still unsaved.",
+  "工作流草稿已更新，请刷新后重试":
+    "The workflow draft changed. Refresh and try again.",
+  新建工作流: "New workflow",
+  创建并进入画布: "Create and open",
+  更多设置: "More settings",
+  "描述、生图模型": "Description and image model",
+  "在画布上自由添加和连接节点。": "Add and connect nodes on the canvas.",
+  "由 AI 直接回答用户的问题。": "Let AI answer questions directly.",
+  "先检索知识库，再由 AI 根据检索结果回答。":
+    "Let AI answer using your knowledge base.",
+  "上传文档后，由 AI 提炼要点。":
+    "Summarize key points from uploaded documents.",
+  "识别问题类型，发送对应的预设回复。":
+    "Send a preset reply based on the question type.",
+  请选择知识库: "Select a knowledge base",
+  请填写提示词: "Enter a prompt",
+  请添加表单字段: "Add a form field",
+  请输入回复内容: "Enter a reply",
+  请选择返回内容: "Choose what to return",
+  请连接上一步: "Connect a preceding step",
+  请连接下一步: "Connect the next step",
+  请添加结束节点: "Add an end node",
+  请为每个分支连接一个节点: "Connect one node to each branch",
+  请检查节点配置: "Check the node settings",
+  请选择上游节点的变量: "Select a variable from a previous step",
+  定位节点: "Go to node",
+  技术详情: "Technical details",
+  添加下一步: "Add next step",
+  "在「{name}」后添加节点": "Add a node after “{name}”",
+  编辑表达式: "Edit expression",
+  可视化编辑: "Visual editor",
+  工作流模板: "Workflow template",
+  空白工作流: "Blank workflow",
+  "AI 问答": "AI Q&A",
+  知识库问答: "Knowledge base Q&A",
+  文档总结: "Document summary",
+  问题分类与回复: "Classify and reply",
+  "AI 回答": "AI answer",
+  问候: "Greeting",
+  意见反馈: "Feedback",
+  其他问题: "Other questions",
+  "你好！有什么可以帮你？": "Hello! How can I help?",
+  "感谢你的反馈。请补充具体情况和改进建议。":
+    "Thanks for your feedback. Please share the details and any suggestions for improvement.",
+  "请详细描述你的问题，以便我进一步解答。":
+    "Please describe your question in more detail so I can help.",
+  "请上传文档并输入总结要求。":
+    "Upload a document and describe the summary you need.",
+  "请根据用户要求总结文档。若未收到文档，请提示用户上传。":
+    "Summarize the document as requested. If no document was provided, ask the user to upload one.",
+  "工作流已创建，但未能确认模板已保存。请在画布中检查。":
+    "Workflow created. Check the canvas to see whether the template was saved.",
+  连接到结束节点: "Connect to end",
+  "为「{name}」选择来源": "Choose a source for “{name}”",
+  自动汇总已执行分支的回复: "Combine replies from branches that ran",
+  "请根据以下参考资料回答用户问题。":
+    "Answer the user’s question using the following reference material.",
   向量化未成功的文档: "Index unsuccessful documents",
   向量化全部文档: "Index all documents",
   向量化所选文档: "Index selected documents",
@@ -31,6 +120,39 @@ export const en = {
   全部消息已标为已读: "All messages marked as read",
   "授权范围（空格分隔）": "Scopes (separated by spaces)",
 
+  Notion: "Notion",
+  "搜索工作区，读取页面、内容块和数据库，创建页面并追加段落。仅限 Notion 工作区正式成员。":
+    "Search your workspace, read pages, blocks and databases, create pages and append paragraphs. Requires full Notion workspace membership.",
+  "请使用 Notion 工作区正式成员账号登录。集成会保留在当前工作空间的个人账号下。":
+    "Sign in as a full member of your Notion workspace. The integration stays linked to your personal account in this workspace.",
+  "点击「前往授权」，核对 Notion 页面上的代码与下方代码。仅在两者一致时批准，无需输入代码。":
+    "Follow the link and compare the code on Notion with the one below. Approve only if they match. You don’t need to enter a code.",
+  "搜索 Notion 工作区": "Search Notion workspace",
+  "读取 Notion 页面信息": "Read Notion page information",
+  "查看 Notion 子内容块": "List Notion child blocks",
+  "读取 Notion 数据库信息": "Read Notion database information",
+  "创建 Notion 页面": "Create Notion page",
+  "追加 Notion 段落": "Append Notion paragraph",
+  GitHub: "GitHub",
+  "查看仓库、Issue、PR、提交、CI 运行和发布版本，创建 Issue，发表评论。":
+    "View repositories, issues, pull requests, commits, CI runs and releases. Create issues and post comments.",
+  "如需登录，请使用页面显示的一次性代码。集成会保留在当前工作空间的个人账号下。":
+    "If sign-in is required, use the one-time code shown here. The integration stays linked to your personal account in this workspace.",
+  "复制一次性代码，点击「前往授权」后仅在 GitHub 输入。GitHub CLI 申请的权限可能超出本集成提供的操作范围，请核对后再授权。":
+    "Copy the one-time code and follow the link. Enter the code only on GitHub. Review the permissions before approving. GitHub CLI may request broader access than this integration uses.",
+  复制一次性代码: "Copy one-time code",
+  "查看 GitHub 仓库列表": "List GitHub repositories",
+  "读取 GitHub 仓库详情": "Read GitHub repository details",
+  "查看 GitHub Issue 列表": "List GitHub issues",
+  "读取 GitHub Issue 详情": "Read GitHub issue details",
+  "查看 GitHub PR 列表": "List GitHub pull requests",
+  "读取 GitHub PR 详情": "Read GitHub pull request details",
+  "查看 GitHub 提交记录": "List GitHub commits",
+  "查看 GitHub Actions 运行记录": "List GitHub Actions runs",
+  "查看 GitHub 发布版本": "List GitHub releases",
+  "查看 GitHub 评论": "List GitHub comments",
+  "创建 GitHub Issue": "Create GitHub issue",
+  "发表 GitHub 评论": "Post GitHub comment",
   "连接飞书或 Lark，管理消息、邮件、日历、文档、表格、会议、任务和审批等。":
     "Connect Feishu or Lark to manage messages, mail, calendars, documents, tables, meetings, tasks, approvals and more.",
   "请在飞书或 Lark 页面创建个人应用，完成后继续授权你的账号。无需填写应用凭据。":
@@ -169,6 +291,8 @@ export const en = {
     "The integration rejected the request parameters. Check the operation schema.",
   "集成调用过于频繁，请稍后重试。":
     "Integration rate limit reached. Try again later.",
+  "腾讯会议 CLI 调用次数已达上限，请在额度恢复后重试。":
+    "Tencent Meeting CLI call quota exhausted. Do not retry until quota is available.",
   "集成服务返回的响应无效。": "The integration returned an invalid response.",
   "集成结果超过 2 MiB，请缩小搜索范围或选择子文件夹。":
     "Integration output exceeds 2 MiB. Narrow the search or select a subfolder.",
@@ -1524,6 +1648,11 @@ export const en = {
   不授权: "No access",
   管理: "Manage",
   资源授权已更新: "Resource permissions updated",
+  暂无可授权的工具: "No tools to share",
+  "1 个工具": "1 tool",
+  混合权限: "Mixed permissions",
+  "工具列表已变更，请重新确认授权":
+    "The tool list has changed. Review the permissions and try again.",
   "部分资源已不存在，已从列表移除":
     "Some resources no longer exist and were removed from the list",
   "资源已不存在，已从列表移除":
@@ -1717,6 +1846,14 @@ export const en = {
   执行过程: "Execution process",
   查阅知识库: "Consult knowledge base",
   运行命令: "Run command",
+  搜索工具: "Search tools",
+  读取工具结果: "Read tool result",
+  "读取工具结果 × {count}": "Read tool result × {count}",
+  读取历史对话: "Read conversation history",
+  加载技能: "Load skill",
+  读取技能文件: "Read skill file",
+  运行技能脚本: "Run skill script",
+  安装技能依赖: "Install skill dependencies",
   搜索网页: "Search the web",
   读取网页: "Read webpage",
   工具执行结果不确定: "Tool outcome is uncertain",
@@ -1878,7 +2015,6 @@ export const en = {
   "选择的 MCP 工具展示在这里": "Selected MCP tools appear here",
   完成: "Done",
   操作已完成: "Integration operation completed.",
-  已读取工具结果: "Stored Tool result read.",
   API: "API",
   概览: "Overview",
   "此 Agent 未发布或不可访问。": "This Agent is unpublished or unavailable.",
@@ -2146,7 +2282,6 @@ export const en = {
   收起: "Collapse",
   "展开 {name} 的工具": "Show tools from {name}",
   "收起 {name} 的工具": "Hide tools from {name}",
-  拖动基本信息: "Move basic information",
   等于: "Equals",
   不等于: "Does not equal",
   包含: "Contains",
@@ -2188,7 +2323,6 @@ export const en = {
   "请在不改变原意的前提下优化下面的问题，只返回优化后的问题：\n\n{{start.question}}":
     "Improve the question below without changing its meaning. Return only the improved question:\n\n{{start.question}}",
   工作流名称: "Workflow name",
-  "配置工作流的默认模型。": "Configure the workflow's default model.",
   工作区可用的知识库展示在这里:
     "Knowledge bases available in this workspace appear here.",
   "说明工作流的用途和适用场景。": "Describe the workflow and when to use it.",
@@ -2220,7 +2354,6 @@ export const en = {
   应用设置: "App settings",
   删除工作流: "Delete workflow",
   工作流已保存: "Workflow saved",
-  调试运行: "Debug run",
   运行已发布版本: "Run published version",
   暂无可运行的已发布版本: "No published version is available to run",
   运行工作流: "Run workflow",
@@ -2252,7 +2385,7 @@ export const en = {
   "配置工作流的默认模型；知识库和只读 MCP 工具由节点选择。":
     "Configure the workflow's default model; select knowledge bases and read-only MCP tools in nodes.",
   "工作流版本 v{version} 已发布": "Workflow version v{version} published",
-  工作流调试已开始: "Workflow debug run started",
+  工作流试运行已开始: "Workflow test run started",
   工作流运行已开始: "Workflow run started",
   "将版本 v{version} 恢复为当前草稿？":
     "Restore version v{version} as the current draft?",
@@ -2292,12 +2425,6 @@ export const en = {
   输入字段: "Input fields",
   插入变量: "Insert variable",
   暂无可引用变量: "No variables available",
-  "问题将作为开始节点的 question 输出注入当前草稿。":
-    "The question is injected into the current draft as the Start node's question output.",
-  "问题将作为开始节点的 question 输出注入已发布版本 v{version}。":
-    "The question is injected into published version v{version} as the Start node's question output.",
-  "问题将作为开始节点的 question 输出注入已发布版本。":
-    "The question is injected into the published version as the Start node's question output.",
   "工作流 API 文档": "Workflow API documentation",
   "此页面只显示当前工作流的 API 接口。":
     "This page only documents the current workflow API.",
@@ -2511,6 +2638,15 @@ export const en = {
     "Global admins only; sensitive fields are redacted",
   会话安全: "Session security",
   安全中心: "Security center",
+  域名规则: "Domain rules",
+  尚未添加域名规则: "No domain rules yet",
+  运行限制: "Runtime limits",
+  文件与下载: "Files and downloads",
+  命令执行: "Command execution",
+  工具与依赖: "Tools and dependencies",
+  相关设置: "Related settings",
+  "域名数 {n}": "Domains ({n})",
+  含被拒绝的域名: "Blocked domains",
   规则版本: "Policy version",
   修改前: "Before",
   修改后: "After",
@@ -3071,8 +3207,6 @@ export const en = {
     "Execution resources are temporarily unavailable. Try again later.",
   "工作空间今日运行额度已用完，请联系管理员":
     "The workspace daily run quota is exhausted. Contact an administrator.",
-  "工作流草稿已更新，请刷新后再保存":
-    "The workflow draft changed. Refresh before saving.",
   请先发布工作流的最新版本: "Publish the latest workflow version first",
   "工作流工具配置已失效，请重新配置并发布":
     "The workflow tool configuration is no longer valid. Configure and publish it again.",

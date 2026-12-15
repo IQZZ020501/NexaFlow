@@ -1,10 +1,65 @@
 "use client"
 
 import * as React from "react"
-import { ChevronRightIcon } from "lucide-react"
+import { ChevronRightIcon, CircleCheckIcon } from "lucide-react"
 
+import { BuiltinToolIcon } from "@/components/tools/builtin-tool-icon"
+import type { TFunction } from "@/i18n"
+import type { AgentQuestion, AgentRunEvent } from "@/lib/api/agents"
+import type { ExternalAgentProgressEvent } from "@/lib/api/public-agents"
 import { toolInputSummary } from "@/lib/tool-display"
 import { cn } from "@/lib/utils"
+
+type ProcessStep = AgentQuestion | AgentRunEvent | ExternalAgentProgressEvent
+
+function isCompletedRead(step: ProcessStep) {
+  return (
+    "type" in step &&
+    step.type === "tool" &&
+    step.tool_name === "read_tool_result" &&
+    step.status === "succeeded"
+  )
+}
+
+/** Fold only adjacent successful reads. Keep errors and live calls visible. */
+export function renderProcessSteps<T extends ProcessStep>(
+  steps: T[],
+  t: TFunction,
+  renderStep: (step: T, index: number, defaultOpen: boolean) => React.ReactNode
+) {
+  const rows: React.ReactNode[] = []
+  for (let index = 0; index < steps.length;) {
+    const start = index
+    const first = steps[index++]
+    if (isCompletedRead(first)) {
+      while (index < steps.length && isCompletedRead(steps[index])) index++
+    }
+    if (index === start + 1) {
+      rows.push(renderStep(first, start, false))
+      continue
+    }
+    const reads = steps.slice(start, index)
+    rows.push(
+      <AgentToolCallRow
+        key={`reads-${"id" in first ? first.id : first.call_id}-${start}`}
+        title={t("读取工具结果 × {count}", { count: reads.length })}
+        detail={t("完成")}
+        icon={
+          <BuiltinToolIcon
+            functionName="read_tool_result"
+            className="size-3.5"
+          />
+        }
+        statusIcon={<CircleCheckIcon className="size-3.5 shrink-0" />}
+      >
+        {() =>
+          reads.map((step, offset) => renderStep(step, start + offset, true))
+        }
+      </AgentToolCallRow>
+    )
+  }
+  return rows
+}
 
 /** A compact tool summary that keeps the full input and result on demand. */
 export function AgentToolCallRow({
@@ -16,6 +71,7 @@ export function AgentToolCallRow({
   detail,
   input,
   expandable = true,
+  defaultOpen = false,
   children,
 }: {
   title: string
@@ -26,9 +82,10 @@ export function AgentToolCallRow({
   detail?: string | null
   input?: Record<string, unknown>
   expandable?: boolean
+  defaultOpen?: boolean
   children: () => React.ReactNode
 }) {
-  const [isOpen, setIsOpen] = React.useState(false)
+  const [isOpen, setIsOpen] = React.useState(defaultOpen)
   const contentId = React.useId()
   const summary = toolInputSummary(input)
   const heading = (

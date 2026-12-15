@@ -3,9 +3,9 @@ import { mergeRunWaiting, runWaitingLabel } from "@/lib/run-waiting"
 
 import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
-import Link from "next/link"
 import { useAutoFollowScroll } from "@/lib/use-auto-follow-scroll"
 import dynamic from "next/dynamic"
+import { Tabs } from "radix-ui"
 import {
   ArrowLeftIcon,
   ChevronDownIcon,
@@ -29,8 +29,9 @@ import {
   WorkflowIcon,
   XIcon,
 } from "lucide-react"
-import { AutomationIcon } from "@/components/automations/automation-icon"
 
+import { InteractionConfigFields } from "@/components/agents/interaction-config-fields"
+import { WorkflowRetrievalSummary } from "./workflow-retrieval-summary"
 import { AgentConfigFields } from "@/components/agents/agent-config-fields"
 import {
   feedbackConfirmationLabel,
@@ -77,7 +78,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { IconButton } from "@/components/ui/icon-button"
 import { WorkflowRuntimeForm } from "@/components/workflows/workflow-runtime-form"
-import type { TFunction } from "@/i18n"
+import type { TFunction, TranslationKey } from "@/i18n"
 import type { AgentDetailView } from "@/lib/agent-views"
 import { compareLiveStreamIds, type Agent } from "@/lib/api/agents"
 import type { AgentSkill } from "@/lib/api/agent-skills"
@@ -119,6 +120,11 @@ import {
   workflowExecutionNodeLabel,
   workflowGraphSignature,
 } from "@/lib/workflows/graph"
+import {
+  sameWorkflowContent,
+  workflowErrorNode,
+  workflowNodeErrors,
+} from "@/lib/workflows/validation"
 import { cn } from "@/lib/utils"
 
 import type { WorkflowNodeAddHandler } from "./workflow-canvas"
@@ -156,12 +162,13 @@ type WorkflowDetailWorkspaceProps = {
   standalone?: boolean
   onBack: () => void
   onDelete: () => void
-  onSaveApp: (event?: React.FormEvent<HTMLFormElement>) => void
+  onSaveApp: () => void | Promise<boolean | undefined>
   onViewChange: (view: AgentDetailView) => void
   notify: (kind: "success" | "error", message: string) => void
   t: TFunction
 }
 
+const EMPTY_RUNTIME_STATUSES = {}
 const TERMINAL_STATUSES = new Set(["succeeded", "failed", "cancelled"])
 
 function runStatusLabel(run: WorkflowRun, t: TFunction) {
@@ -251,6 +258,14 @@ export function WorkflowDetailWorkspace({
     null
   )
   const [graph, setGraph] = React.useState<WorkflowGraph | null>(null)
+  const [focusNode, setFocusNode] = React.useState<{ id: string } | null>(null)
+  const [serverIssue, setServerIssue] = React.useState<{
+    graph: WorkflowGraph
+    id: string
+    message: TranslationKey
+  } | null>(null)
+  const [versionLoadFailed, setVersionLoadFailed] = React.useState(false)
+  const [versionAttempt, setVersionAttempt] = React.useState(0)
   const [versions, setVersions] = React.useState<WorkflowVersion[]>([])
   const [currentRun, setCurrentRun] = React.useState<WorkflowRun | null>(null)
   const [executions, setExecutions] = React.useState<WorkflowNodeExecution[]>(
@@ -260,6 +275,7 @@ export function WorkflowDetailWorkspace({
     Record<string, WorkflowNodeExecution["status"]>
   >({})
   const [isLoading, setIsLoading] = React.useState(true)
+  const [loadAttempt, setLoadAttempt] = React.useState(0)
   const [isSaving, setIsSaving] = React.useState(false)
   const [isPublishing, setIsPublishing] = React.useState(false)
   const [isRunning, setIsRunning] = React.useState(false)
@@ -274,10 +290,13 @@ export function WorkflowDetailWorkspace({
     string | null
   >(null)
   const [settingsOpen, setSettingsOpen] = React.useState(false)
+  const [isRestoring, setIsRestoring] = React.useState(false)
   const [historyOpen, setHistoryOpen] = React.useState(false)
   const [runOpen, setRunOpen] = React.useState(false)
   const [runDetailsOpen, setRunDetailsOpen] = React.useState(false)
   const [runExpanded, setRunExpanded] = React.useState(false)
+  // The saved baseline can advance while the user keeps editing the canvas.
+  const [canvasRevision, setCanvasRevision] = React.useState(0)
   const [canvasGeneration, setCanvasGeneration] = React.useState(0)
   const [isCanvasReady, setIsCanvasReady] = React.useState(false)
   const [runQuestion, setRunQuestion] = React.useState("")
@@ -286,7 +305,9 @@ export function WorkflowDetailWorkspace({
   const [runVersionNumber, setRunVersionNumber] = React.useState<number | null>(
     null
   )
+  const executionRequest = React.useRef(0)
   const runAbortRef = React.useRef<AbortController | null>(null)
+  const runInputRef = React.useRef<HTMLTextAreaElement>(null)
   const runFileInputRef = React.useRef<HTMLInputElement>(null)
   const { scrollRef: runScrollRef, followOutput } = useAutoFollowScroll({
     content: currentRun,
@@ -308,6 +329,20 @@ export function WorkflowDetailWorkspace({
     workflowGraphSignature(definition.graph) !== workflowGraphSignature(graph)
   )
   const hasUnsavedChanges = isDirty || isAppDirty
+  const latestGraph = React.useRef(graph)
+  React.useLayoutEffect(() => {
+    latestGraph.current = graph
+  }, [graph])
+
+  React.useEffect(() => {
+    if (!hasUnsavedChanges) return
+    function warnOnClose(event: BeforeUnloadEvent) {
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener("beforeunload", warnOnClose)
+    return () => window.removeEventListener("beforeunload", warnOnClose)
+  }, [hasUnsavedChanges])
   const latestPublishedVersion = versions.reduce(
     (latest, version) => Math.max(latest, version.version_number),
     0
@@ -317,6 +352,15 @@ export function WorkflowDetailWorkspace({
     versions,
     runVersionNumber
   )
+  const shownVersion = runVersionNumber ?? runTarget?.versionNumber
+  const runMatchesTarget =
+    currentRun &&
+    (currentRun.source === "draft"
+      ? runTarget?.source === "draft"
+      : shownVersion === currentRun.version_number)
+  const previousDraft =
+    currentRun?.source === "draft" &&
+    (isDirty || currentRun.definition_revision !== definition?.revision)
   const currentRunQuestion =
     typeof currentRun?.inputs.question === "string"
       ? currentRun.inputs.question
@@ -332,7 +376,10 @@ export function WorkflowDetailWorkspace({
     currentRun && !TERMINAL_STATUSES.has(currentRun.status)
   )
   const runInputDisabled =
-    isRunning || isRunActive || (runTarget?.source === "draft" && isAppDirty)
+    isRunning ||
+    isRunActive ||
+    !!regeneratingRunId ||
+    (runTarget?.source === "draft" && (isAppDirty || isSaving))
   const visibleRunFiles = form.interactionConfig.file_upload ? runFiles : []
   const executionGraph = currentRun
     ? currentRun.source === "published"
@@ -343,6 +390,41 @@ export function WorkflowDetailWorkspace({
         ? definition.graph
         : null
     : null
+  const draftErrors = React.useMemo(
+    () => (graph && agent.can_edit ? workflowNodeErrors(graph, t) : null),
+    [agent.can_edit, graph, t]
+  )
+  const matchesCanvas = React.useMemo(
+    () =>
+      Boolean(
+        executionGraph && graph && sameWorkflowContent(graph, executionGraph)
+      ),
+    [executionGraph, graph]
+  )
+  const failedNodes = React.useMemo(() => {
+    if (currentRun?.status !== "failed" || !graph || !matchesCanvas) return []
+    return executions.filter(
+      (item) =>
+        item.run_id === currentRun.id &&
+        item.status === "failed" &&
+        graph.nodes.some((node) => node.id === item.node_id)
+    )
+  }, [currentRun, matchesCanvas, executions, graph])
+  const nodeErrors = React.useMemo(() => {
+    const errors: Record<string, string> = Object.create(null)
+    for (const item of failedNodes)
+      errors[item.node_id] = t("工作流节点执行失败。")
+    if (serverIssue && graph && sameWorkflowContent(graph, serverIssue.graph))
+      errors[serverIssue.id] = t(serverIssue.message)
+    // A fresh blank canvas is an invitation to add a first step.
+    if (
+      !focusNode &&
+      graph?.nodes.length === 1 &&
+      graph.nodes[0].data.type === "start"
+    )
+      return errors
+    return Object.assign(errors, draftErrors)
+  }, [draftErrors, failedNodes, focusNode, graph, serverIssue, t])
   const navigationItems = [
     { view: "overview" as const, label: t("概览"), icon: LayoutDashboardIcon },
     { view: "settings" as const, label: t("设置"), icon: SettingsIcon },
@@ -366,6 +448,7 @@ export function WorkflowDetailWorkspace({
   const discardChanges = () => {
     if (definition) {
       setGraph(definition.graph)
+      setCanvasRevision(definition.revision)
       setCanvasGeneration((current) => current + 1)
     }
     onDiscardAppChanges()
@@ -408,6 +491,33 @@ export function WorkflowDetailWorkspace({
     [notify, t]
   )
 
+  function locateNode(id: string) {
+    setRunDetailsOpen(false)
+    setRunOpen(false)
+    setFocusNode({ id })
+  }
+
+  function checkDraft() {
+    const node = graph?.nodes.find(({ id }) => draftErrors?.[id])
+    if (!node || !draftErrors) return true
+    notify("error", `${node.data.title} · ${draftErrors[node.id]}`)
+    locateNode(node.id)
+    return false
+  }
+
+  function reportDraftError(error: unknown, submitted = graph) {
+    const node = submitted && workflowErrorNode(error, submitted)
+    if (!submitted || !node) return reportError(error)
+    const message =
+      error instanceof Error &&
+      error.message.includes("references non-upstream node")
+        ? "请选择上游节点的变量"
+        : "请检查节点配置"
+    setServerIssue({ graph: submitted, id: node.id, message })
+    notify("error", `${node.data.title} · ${t(message)}`)
+    locateNode(node.id)
+  }
+
   const tokenRef = React.useRef(token)
   const hasToken = Boolean(token)
 
@@ -419,12 +529,14 @@ export function WorkflowDetailWorkspace({
     async (runId: string) => {
       const currentToken = tokenRef.current
       if (!currentToken) return
+      const request = ++executionRequest.current
       const response = await listWorkflowNodeExecutions(
         currentToken,
         workspaceId,
         agent.id,
         runId
       )
+      if (request !== executionRequest.current) return
       setExecutions(response.items)
       setRuntimeStatuses(
         Object.fromEntries(
@@ -508,6 +620,7 @@ export function WorkflowDetailWorkspace({
         agent.id,
         run.id,
         (event) => {
+          if (controller.signal.aborted) return
           applyRunEvent(event)
           if (
             onFailure &&
@@ -541,33 +654,68 @@ export function WorkflowDetailWorkspace({
     const currentToken = tokenRef.current
     if (!hasToken || !currentToken) return
     let active = true
-    Promise.all([
-      getWorkflowDefinition(currentToken, workspaceId, agent.id),
-      listWorkflowVersions(currentToken, workspaceId, agent.id),
-      listWorkflowRuns(currentToken, workspaceId, agent.id, { limit: 1 }),
-    ])
-      .then(([nextDefinition, nextVersions, runs]) => {
+    const report = (error: unknown) => {
+      if (active) reportErrorRef.current(error)
+    }
+    getWorkflowDefinition(currentToken, workspaceId, agent.id)
+      .then((nextDefinition) => {
         if (!active) return
         setDefinition(nextDefinition)
         setGraph(nextDefinition.graph)
-        setVersions(nextVersions.items)
-        const latestRun = runs[0] ?? null
-        setCurrentRun(latestRun)
-        if (latestRun) {
-          void loadExecutionsRef
-            .current(latestRun.id)
-            .catch(reportErrorRef.current)
-          if (!TERMINAL_STATUSES.has(latestRun.status)) {
-            observeRunRef.current(latestRun)
-          }
-        }
+        setCanvasRevision(nextDefinition.revision)
       })
-      .catch((error: unknown) => {
-        if (active) reportErrorRef.current(error)
-      })
+      .catch(report)
       .finally(() => {
         if (active) setIsLoading(false)
       })
+    return () => {
+      active = false
+    }
+  }, [agent.id, hasToken, workspaceId, loadAttempt])
+
+  // An unavailable history should not prevent editing the workflow.
+  React.useEffect(() => {
+    const currentToken = tokenRef.current
+    if (!hasToken || !currentToken) return
+    let active = true
+    listWorkflowVersions(currentToken, workspaceId, agent.id)
+      .then(({ items }) => {
+        if (!active) return
+        setVersionLoadFailed(false)
+        // Publishing may have completed while history was loading.
+        setVersions((current) => [
+          ...current.filter((v) => !items.some((item) => item.id === v.id)),
+          ...items,
+        ])
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        setVersionLoadFailed(true)
+        reportErrorRef.current(error)
+      })
+    return () => {
+      active = false
+    }
+  }, [agent.id, hasToken, workspaceId, versionAttempt])
+
+  React.useEffect(() => {
+    const currentToken = tokenRef.current
+    if (!hasToken || !currentToken) return
+    let active = true
+    const report = (error: unknown) => {
+      if (active) reportErrorRef.current(error)
+    }
+    listWorkflowRuns(currentToken, workspaceId, agent.id, { limit: 1 })
+      .then(([latestRun]) => {
+        if (!active || !latestRun || runAbortRef.current) return
+        setCurrentRun(latestRun)
+        void loadExecutionsRef.current(latestRun.id).catch(report)
+        if (!TERMINAL_STATUSES.has(latestRun.status)) {
+          setRunVersionNumber(latestRun.version_number ?? null)
+          observeRunRef.current(latestRun)
+        }
+      })
+      .catch(report)
     return () => {
       active = false
       runAbortRef.current?.abort()
@@ -575,7 +723,7 @@ export function WorkflowDetailWorkspace({
   }, [agent.id, hasToken, workspaceId])
 
   async function saveDraft() {
-    if (!definition || !graph || !agent.can_edit) return definition
+    if (isSaving || !definition || !graph || !agent.can_edit) return null
     setIsSaving(true)
     try {
       const updated = await updateWorkflowDefinition(
@@ -586,11 +734,23 @@ export function WorkflowDetailWorkspace({
         graph
       )
       setDefinition(updated)
+      const latest = latestGraph.current
+      if (
+        latest &&
+        latest !== graph &&
+        workflowGraphSignature(latest) !== workflowGraphSignature(graph)
+      ) {
+        // Advance the saved baseline, never replace edits made during the request.
+        notify("success", t("已保存先前的修改，最新更改仍待保存"))
+        return null
+      }
       setGraph(updated.graph)
+      setCanvasRevision(updated.revision)
+      setServerIssue(null)
       notify("success", t("工作流已保存"))
       return updated
     } catch (error) {
-      reportError(error)
+      reportDraftError(error)
       return null
     } finally {
       setIsSaving(false)
@@ -610,43 +770,54 @@ export function WorkflowDetailWorkspace({
   }
 
   async function handlePublish() {
-    if (!canManagePublishing || isPublishing) return
+    if (!canManagePublishing || isSaving || isPublishing || !checkDraft())
+      return
     setIsPublishing(true)
+    let submitted = definition
     try {
-      if (isDirty && !(await saveDraft())) return
-      const version = await publishWorkflow(token, workspaceId, agent.id)
-      const nextVersions = await listWorkflowVersions(
+      if (isDirty) submitted = await saveDraft()
+      if (!submitted) return
+      const version = await publishWorkflow(
         token,
         workspaceId,
-        agent.id
+        agent.id,
+        submitted.revision
       )
-      setVersions(nextVersions.items)
+      setServerIssue(null)
+      setVersions((current) => [
+        version,
+        ...current.filter((item) => item.id !== version.id),
+      ])
       notify(
         "success",
         t("工作流版本 v{version} 已发布", { version: version.version_number })
       )
     } catch (error) {
-      reportError(error)
+      reportDraftError(error, submitted?.graph)
     } finally {
       setIsPublishing(false)
     }
   }
 
-  async function handleRun(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const question = runQuestion.trim()
+  async function handleRun(input: string) {
+    if (runInputDisabled || !definition) return
+    const question = input.trim()
     if (!question) {
       setRunQuestionInvalid(true)
       return
     }
     setRunQuestionInvalid(false)
     if (!runTarget) return
-    if (runTarget.source === "draft" && isAppDirty) return
+    if (runTarget.source === "draft" && (isAppDirty || !checkDraft())) return
     followOutput()
     setIsRunning(true)
+    let submitted = definition
     try {
-      if (runTarget.source === "draft" && isDirty && !(await saveDraft()))
-        return
+      if (runTarget.source === "draft" && isDirty) {
+        const saved = await saveDraft()
+        if (!saved) return
+        submitted = saved
+      }
       const uploaded =
         form.interactionConfig.file_upload && runFiles.length
           ? await uploadWorkflowFiles(token, workspaceId, agent.id, runFiles)
@@ -658,9 +829,12 @@ export function WorkflowDetailWorkspace({
         question,
         runTarget.source,
         runTarget.versionNumber,
-        uploaded.map((item) => item.id)
+        uploaded.map((item) => item.id),
+        runTarget.source === "draft" ? submitted.revision : undefined
       )
       setCurrentRun(run)
+      if (runTarget.source === "draft") setServerIssue(null)
+      executionRequest.current++
       setExecutions([])
       setRunDetailsOpen(false)
       setRuntimeStatuses({})
@@ -672,11 +846,13 @@ export function WorkflowDetailWorkspace({
         t(
           runTarget.source === "published"
             ? "工作流运行已开始"
-            : "工作流调试已开始"
+            : "工作流试运行已开始"
         )
       )
     } catch (error) {
-      reportError(error)
+      if (runTarget.source === "draft")
+        reportDraftError(error, submitted?.graph)
+      else reportError(error)
     } finally {
       setIsRunning(false)
     }
@@ -746,9 +922,13 @@ export function WorkflowDetailWorkspace({
         currentRun.id
       )
       setCurrentRun(run)
+      executionRequest.current++
       setExecutions([])
       setRuntimeStatuses({})
-      observeRun(run, () => setCurrentRun(previous))
+      observeRun(run, () => {
+        setCurrentRun(previous)
+        void loadExecutions(previous.id).catch(reportError)
+      })
     } catch (error) {
       reportError(error)
     } finally {
@@ -797,7 +977,8 @@ export function WorkflowDetailWorkspace({
   function openRunDialog(
     versionNumber: number | null = agent.can_edit
       ? null
-      : latestPublishedVersion || null
+      : latestPublishedVersion || null,
+    viewingResult = false
   ) {
     if (!graph) return
     const target = selectWorkflowRunTarget(
@@ -805,10 +986,12 @@ export function WorkflowDetailWorkspace({
       versions,
       versionNumber
     )
-    if (!target) return
+    if (!target && !viewingResult) return
+    if (runVersionNumber !== versionNumber) {
+      setRunQuestion("")
+      setRunFiles([])
+    }
     setRunVersionNumber(versionNumber)
-    setRunQuestion("")
-    setRunFiles([])
     setRunQuestionInvalid(false)
     setRunDetailsOpen(false)
     setRunExpanded(false)
@@ -819,15 +1002,24 @@ export function WorkflowDetailWorkspace({
     if (
       !agent.can_edit ||
       !definition ||
+      isRestoring ||
+      isSaving ||
       !(await confirmAction({
-        description: t("将版本 v{version} 恢复为当前草稿？", {
-          version: version.version_number,
-        }),
+        description: t(
+          isDirty
+            ? "恢复版本 v{version} 将替换当前草稿，未保存的画布更改会丢失。"
+            : "将版本 v{version} 恢复为当前草稿？",
+          {
+            version: version.version_number,
+          }
+        ),
+        destructive: isDirty,
         confirmLabel: t("恢复"),
       }))
     ) {
       return
     }
+    setIsRestoring(true)
     try {
       const restored = await restoreWorkflowVersion(
         token,
@@ -838,11 +1030,14 @@ export function WorkflowDetailWorkspace({
       )
       setDefinition(restored)
       setGraph(restored.graph)
+      setCanvasRevision(restored.revision)
       setCanvasGeneration((current) => current + 1)
       setHistoryOpen(false)
       notify("success", t("工作流版本已恢复"))
     } catch (error) {
       reportError(error)
+    } finally {
+      setIsRestoring(false)
     }
   }
 
@@ -862,6 +1057,7 @@ export function WorkflowDetailWorkspace({
   }
 
   async function changeSettingsOpen(open: boolean) {
+    if (isSavingApp) return
     if (
       !open &&
       isAppDirty &&
@@ -878,6 +1074,25 @@ export function WorkflowDetailWorkspace({
   }
 
   if (isLoading || !definition || !graph) {
+    if (!isLoading) {
+      return (
+        <div
+          role="alert"
+          className="flex min-h-[60vh] flex-col items-center justify-center gap-3 text-sm text-muted-foreground"
+        >
+          {t("工作流加载失败")}
+          <Button
+            variant="outline"
+            onClick={() => {
+              setIsLoading(true)
+              setLoadAttempt((n) => n + 1)
+            }}
+          >
+            {t("重试")}
+          </Button>
+        </div>
+      )
+    }
     return (
       <div className="flex min-h-[60vh] items-center justify-center gap-2 text-sm text-muted-foreground">
         <LoaderCircleIcon className="size-4 animate-spin" />
@@ -1014,7 +1229,7 @@ export function WorkflowDetailWorkspace({
           <Button
             type="button"
             variant="outline"
-            aria-label={agent.can_edit ? t("调试运行") : t("运行已发布版本")}
+            aria-label={agent.can_edit ? t("试运行") : t("运行已发布版本")}
             disabled={
               agent.status !== "active" ||
               isRunning ||
@@ -1030,39 +1245,35 @@ export function WorkflowDetailWorkspace({
           >
             <PlayIcon />
             <span className="hidden sm:inline">
-              {agent.can_edit ? t("调试运行") : t("运行已发布版本")}
+              {agent.can_edit ? t("试运行") : t("运行已发布版本")}
             </span>
-          </Button>
-        ) : null}
-        {agent.published && agent.status === "active" ? (
-          <Button variant="outline" asChild>
-            <Link
-              href={`/app/automations?create=1&app_id=${agent.id}`}
-              aria-label={t("创建自动化")}
-            >
-              <AutomationIcon />
-              <span className="hidden sm:inline">{t("创建自动化")}</span>
-            </Link>
           </Button>
         ) : null}
         {canManagePublishing ? (
           <DisabledButtonHint
             className="max-sm:hidden"
             reason={
-              isPublishing
-                ? t("发布中")
-                : agent.status !== "active"
-                  ? t("已停用")
-                  : isAppDirty
-                    ? t("请先保存更改后再发布。")
-                    : undefined
+              isSaving
+                ? t("保存中")
+                : isPublishing
+                  ? t("发布中")
+                  : agent.status !== "active"
+                    ? t("已停用")
+                    : isAppDirty
+                      ? t("请先保存更改后再发布。")
+                      : undefined
             }
           >
             <Button
               type="button"
               aria-label={t(isPublishing ? "发布中" : "发布版本")}
               aria-busy={isPublishing}
-              disabled={isPublishing || agent.status !== "active" || isAppDirty}
+              disabled={
+                isSaving ||
+                isPublishing ||
+                agent.status !== "active" ||
+                isAppDirty
+              }
               onClick={() => void handlePublish()}
             >
               {isPublishing ? (
@@ -1116,7 +1327,10 @@ export function WorkflowDetailWorkspace({
                 <DropdownMenuItem
                   className="sm:hidden"
                   disabled={
-                    isPublishing || agent.status !== "active" || isAppDirty
+                    isSaving ||
+                    isPublishing ||
+                    agent.status !== "active" ||
+                    isAppDirty
                   }
                   onSelect={() => void handlePublish()}
                 >
@@ -1164,17 +1378,21 @@ export function WorkflowDetailWorkspace({
                 {runStatusLabel(currentRun, t)}
               </Badge>
               <span className="text-muted-foreground">
-                {t("已执行 {count} 个节点", { count: currentRun.step_count })}
-              </span>
-              <span className="text-muted-foreground">
-                {t("令牌 {count}", { count: currentRun.token_usage })}
+                {currentRun.source === "published" &&
+                currentRun.version_number != null
+                  ? t("已发布版本 v{version}", {
+                      version: currentRun.version_number,
+                    })
+                  : t(previousDraft ? "上次运行结果" : "当前草稿")}
               </span>
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
                 className="ml-auto"
-                onClick={() => setRunOpen(true)}
+                onClick={() =>
+                  openRunDialog(currentRun.version_number ?? null, true)
+                }
               >
                 {t("查看运行结果")}
               </Button>
@@ -1186,17 +1404,22 @@ export function WorkflowDetailWorkspace({
                 key={`${definition.id}:${canvasGeneration}`}
                 agent={agent}
                 graph={graph}
-                graphRevision={definition.revision}
+                graphRevision={canvasRevision}
+                nodeErrors={nodeErrors}
+                focusNode={focusNode}
                 models={models}
                 knowledgeBases={knowledgeBases}
                 mcpServers={mcpServers}
                 tools={tools}
+                isToolsLoading={isToolsLoading}
+                toolsError={toolsError}
+                onRetryTools={onRetryTools}
                 skills={skills}
                 agents={agents}
-                runtimeStatuses={runtimeStatuses}
+                runtimeStatuses={
+                  matchesCanvas ? runtimeStatuses : EMPTY_RUNTIME_STATUSES
+                }
                 readOnly={!agent.can_edit}
-                form={form}
-                setForm={setForm}
                 onAddNodeReady={handleAddNodeReady}
                 onChange={setGraph}
                 t={t}
@@ -1215,7 +1438,10 @@ export function WorkflowDetailWorkspace({
                 >
                   <form
                     className="flex min-h-0 flex-1 flex-col"
-                    onSubmit={(event) => void handleRun(event)}
+                    onSubmit={(event) => {
+                      event.preventDefault()
+                      void handleRun(runQuestion)
+                    }}
                   >
                     <header className="flex shrink-0 items-center gap-3 border-b bg-background/95 px-4 py-3">
                       <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-muted/50 shadow-xs">
@@ -1226,7 +1452,11 @@ export function WorkflowDetailWorkspace({
                           {form.name || agent.name}
                         </strong>
                         <span className="block text-[11px] text-muted-foreground">
-                          {agent.can_edit ? t("调试运行") : t("运行已发布版本")}
+                          {shownVersion != null
+                            ? t("已发布版本 v{version}", {
+                                version: shownVersion,
+                              })
+                            : t("当前草稿")}
                         </span>
                       </span>
                       <IconButton
@@ -1262,27 +1492,18 @@ export function WorkflowDetailWorkspace({
                             {form.interactionConfig.prologue}
                           </div>
                         </div>
-                      ) : !currentRun ? (
+                      ) : !runMatchesTarget ? (
                         <div className="flex min-h-full flex-col items-center justify-center px-6 text-center">
                           <span className="flex size-12 items-center justify-center rounded-2xl border bg-background shadow-sm">
                             <WorkflowIcon className="size-5 text-muted-foreground" />
                           </span>
                           <p className="mt-4 max-w-xs text-sm leading-6 text-muted-foreground">
-                            {runTarget?.source === "published"
-                              ? t(
-                                  "问题将作为开始节点的 question 输出注入已发布版本 v{version}。",
-                                  {
-                                    version: runTarget.versionNumber ?? "",
-                                  }
-                                )
-                              : t(
-                                  "问题将作为开始节点的 question 输出注入当前草稿。"
-                                )}
+                            {t("输入一个问题，看看工作流如何回答。")}
                           </p>
                         </div>
                       ) : null}
 
-                      {currentRun ? (
+                      {currentRun && runMatchesTarget ? (
                         <div className="grid gap-4">
                           {currentRunQuestion ? (
                             <div className="ml-auto grid max-w-[85%] justify-items-end gap-1">
@@ -1362,7 +1583,11 @@ export function WorkflowDetailWorkspace({
                               {currentRunOutput ? (
                                 <section className="grid gap-2">
                                   <h3 className="text-xs font-medium text-muted-foreground">
-                                    {t("运行结果")}
+                                    {t(
+                                      previousDraft
+                                        ? "上次运行结果"
+                                        : "运行结果"
+                                    )}
                                   </h3>
                                   <MarkdownContent
                                     content={currentRunOutput}
@@ -1371,28 +1596,95 @@ export function WorkflowDetailWorkspace({
                                 </section>
                               ) : null}
 
-                              {currentRun.last_error &&
-                              currentRun.status !== "awaiting_approval" ? (
-                                <p className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive">
-                                  {workflowErrorMessage(
-                                    currentRun.last_error,
-                                    t
+                              {agent.can_edit ? (
+                                <WorkflowRetrievalSummary
+                                  key={currentRun.id}
+                                  executions={executions.filter(
+                                    (item) => item.run_id === currentRun.id
                                   )}
-                                </p>
-                              ) : currentRun.status !== "succeeded" &&
-                                currentRun.status !== "awaiting_input" ? (
+                                  t={t}
+                                />
+                              ) : null}
+                              {(currentRun.last_error ||
+                                currentRun.status === "failed") &&
+                              currentRun.status !== "awaiting_approval" ? (
+                                <div className="grid gap-1 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">
+                                  {currentRun.last_error
+                                    ? workflowErrorMessage(
+                                        currentRun.last_error,
+                                        t
+                                      )
+                                    : t("工作流运行失败。")}
+                                  {failedNodes.map((item) => (
+                                    <Button
+                                      key={item.id}
+                                      type="button"
+                                      size="sm"
+                                      variant="link"
+                                      className="min-w-0 justify-start px-0 text-destructive"
+                                      onClick={() => locateNode(item.node_id)}
+                                    >
+                                      <span className="truncate">
+                                        {t("定位节点")} ·{" "}
+                                        {workflowExecutionNodeLabel(
+                                          item.node_id,
+                                          item.node_type,
+                                          executionGraph,
+                                          t
+                                        )}
+                                      </span>
+                                    </Button>
+                                  ))}
+                                </div>
+                              ) : isRunActive &&
+                                currentRun.status !== "awaiting_input" &&
+                                currentRun.status !== "awaiting_approval" ? (
                                 <p className="flex items-center gap-2 text-sm text-muted-foreground">
                                   <LoaderCircleIcon className="size-4 animate-spin" />
                                   {runStatusLabel(currentRun, t)}
                                 </p>
                               ) : null}
 
+                              {agent.can_edit &&
+                              runTarget?.source === "draft" &&
+                              currentRunQuestion &&
+                              !runQuestion &&
+                              !runFiles.length &&
+                              (previousDraft ||
+                                currentRun.status === "failed") &&
+                              !isRunActive ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={runInputDisabled}
+                                  onClick={() => {
+                                    if (
+                                      Array.isArray(currentRun.inputs.files) &&
+                                      currentRun.inputs.files.length
+                                    ) {
+                                      setRunQuestion(currentRunQuestion)
+                                      runInputRef.current?.focus()
+                                      notify("error", t("请重新上传文件后再试"))
+                                      return
+                                    }
+                                    setRunQuestion(currentRunQuestion)
+                                    void handleRun(currentRunQuestion)
+                                  }}
+                                >
+                                  <PlayIcon />
+                                  {t("用当前草稿再试")}
+                                </Button>
+                              ) : null}
                               {currentRunOutput || executions.length ? (
-                                <div className="flex items-center justify-end gap-1 border-t pt-2">
+                                <div className="flex flex-wrap items-center justify-end gap-1 border-t pt-2">
                                   {currentRunOutput ? (
                                     currentRun.status === "succeeded" ? (
                                       <RunActionBar
                                         result={currentRunOutput}
+                                        regenerateLabel={t(
+                                          "按上次配置重新生成"
+                                        )}
                                         feedback={currentRun.feedback}
                                         regenerateDisabled={
                                           isRunning || isRunActive
@@ -1475,6 +1767,7 @@ export function WorkflowDetailWorkspace({
                         ) : null}
                         <textarea
                           id="workflow-run-question"
+                          ref={runInputRef}
                           enterKeyHint="send"
                           rows={3}
                           maxLength={4000}
@@ -1534,7 +1827,7 @@ export function WorkflowDetailWorkspace({
                               aria-label={t("添加附件")}
                               title={
                                 runTarget?.source === "draft" && isAppDirty
-                                  ? t("请先保存配置后再调试")
+                                  ? t("请先保存设置再试运行")
                                   : t("添加附件")
                               }
                               disabled={runInputDisabled}
@@ -1568,7 +1861,7 @@ export function WorkflowDetailWorkspace({
                             aria-label={t("发送问题")}
                             title={
                               runTarget?.source === "draft" && isAppDirty
-                                ? t("请先保存配置后再调试")
+                                ? t("请先保存设置再试运行")
                                 : t("发送问题")
                             }
                             disabled={
@@ -1640,7 +1933,12 @@ export function WorkflowDetailWorkspace({
         <DialogContent className="max-h-[calc(100svh-2rem)] max-w-2xl grid-rows-[auto_minmax(0,1fr)] overflow-hidden p-0">
           <DialogHeader className="border-b px-5 py-4">
             <DialogTitle>{t("执行详情")}</DialogTitle>
-            <DialogDescription>{t("节点执行记录")}</DialogDescription>
+            <DialogDescription>
+              {t("节点执行记录")}
+              {currentRun
+                ? ` · ${t("令牌 {count}", { count: currentRun.token_usage })}`
+                : null}
+            </DialogDescription>
           </DialogHeader>
           <div className="min-h-0 overflow-y-auto p-5">
             <div className="overflow-hidden rounded-lg border bg-muted/10">
@@ -1694,6 +1992,29 @@ export function WorkflowDetailWorkspace({
                         <p className="rounded-md bg-destructive/10 px-2.5 py-2 text-xs leading-5 [overflow-wrap:anywhere] break-words whitespace-pre-wrap text-destructive">
                           {workflowErrorMessage(execution.error, t)}
                         </p>
+                        {agent.can_edit &&
+                        workflowErrorMessage(execution.error, t) !==
+                          execution.error ? (
+                          <details className="text-xs text-muted-foreground">
+                            <summary className="cursor-pointer">
+                              {t("技术详情")}
+                            </summary>
+                            <pre className="mt-1 max-h-48 overflow-auto rounded-md bg-muted p-2 [overflow-wrap:anywhere] whitespace-pre-wrap">
+                              {execution.error}
+                            </pre>
+                          </details>
+                        ) : null}
+                        {failedNodes.includes(execution) ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="justify-self-start"
+                            onClick={() => locateNode(execution.node_id)}
+                          >
+                            {t("定位节点")}
+                          </Button>
+                        ) : null}
                       </section>
                     ) : null}
                     <section className="grid gap-1.5">
@@ -1730,7 +2051,12 @@ export function WorkflowDetailWorkspace({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
+      <Dialog
+        open={historyOpen}
+        onOpenChange={(open) => {
+          if (!isRestoring) setHistoryOpen(open)
+        }}
+      >
         <DialogContent className="max-h-[calc(100svh-2rem)] max-w-2xl overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{t("版本历史")}</DialogTitle>
@@ -1739,6 +2065,21 @@ export function WorkflowDetailWorkspace({
             </DialogDescription>
           </DialogHeader>
           <div className="divide-y rounded-md border">
+            {versionLoadFailed ? (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 p-3 text-sm"
+              >
+                {t("版本记录加载失败")}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setVersionAttempt((n) => n + 1)}
+                >
+                  {t("重试")}
+                </Button>
+              </div>
+            ) : null}
             {versions.length ? (
               versions.map((version) => (
                 <div key={version.id} className="flex items-center gap-3 p-3">
@@ -1761,7 +2102,10 @@ export function WorkflowDetailWorkspace({
                     variant="outline"
                     size="sm"
                     disabled={
-                      agent.status !== "active" || isRunning || isRunActive
+                      agent.status !== "active" ||
+                      isRunning ||
+                      isRunActive ||
+                      isRestoring
                     }
                     onClick={() => {
                       setHistoryOpen(false)
@@ -1776,6 +2120,7 @@ export function WorkflowDetailWorkspace({
                       type="button"
                       variant="outline"
                       size="sm"
+                      disabled={isSaving || isRestoring}
                       onClick={() => void handleRestore(version)}
                     >
                       {t("恢复")}
@@ -1783,11 +2128,11 @@ export function WorkflowDetailWorkspace({
                   ) : null}
                 </div>
               ))
-            ) : (
+            ) : !versionLoadFailed ? (
               <p className="p-6 text-center text-sm text-muted-foreground">
                 {t("暂无已发布版本")}
               </p>
-            )}
+            ) : null}
           </div>
         </DialogContent>
       </Dialog>
@@ -1803,18 +2148,53 @@ export function WorkflowDetailWorkspace({
               {t("配置工作流的默认模型；知识库、工具和 Agent 由节点选择。")}
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={onSaveApp}>
-            <AgentConfigFields
-              form={form}
-              setForm={setForm}
-              models={models}
-              knowledgeBases={knowledgeBases}
-              tools={tools}
-              token={token}
-              workspaceId={workspaceId}
-              readOnly={!agent.can_edit}
-              t={t}
-            />
+          <form
+            onSubmit={async (event) => {
+              event.preventDefault()
+              if (await onSaveApp()) setSettingsOpen(false)
+            }}
+          >
+            <Tabs.Root defaultValue="basic">
+              <Tabs.List
+                className="mb-4 grid grid-cols-2 gap-1 rounded-lg bg-muted p-1"
+                aria-label={t("工作流设置")}
+              >
+                {(["basic", "interaction"] as const).map((tab) => (
+                  <Tabs.Trigger
+                    key={tab}
+                    value={tab}
+                    className="cursor-pointer rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs"
+                  >
+                    {t(tab === "basic" ? "基本信息" : "交互设置")}
+                  </Tabs.Trigger>
+                ))}
+              </Tabs.List>
+              <Tabs.Content value="basic">
+                <AgentConfigFields
+                  form={form}
+                  setForm={setForm}
+                  models={models}
+                  knowledgeBases={knowledgeBases}
+                  tools={tools}
+                  token={token}
+                  workspaceId={workspaceId}
+                  readOnly={!agent.can_edit || isSavingApp}
+                  t={t}
+                />
+              </Tabs.Content>
+              <Tabs.Content value="interaction">
+                <InteractionConfigFields
+                  appType="workflow"
+                  value={form.interactionConfig}
+                  onChange={(interactionConfig) =>
+                    setForm((current) => ({ ...current, interactionConfig }))
+                  }
+                  t={t}
+                  idPrefix="workflow-settings"
+                  readOnly={!agent.can_edit || isSavingApp}
+                />
+              </Tabs.Content>
+            </Tabs.Root>
             <DialogFooter className="pt-5">
               <Button
                 type="button"
@@ -1823,7 +2203,10 @@ export function WorkflowDetailWorkspace({
               >
                 {t("关闭")}
               </Button>
-              <Button type="submit" disabled={isSavingApp}>
+              <Button
+                type="submit"
+                disabled={isSavingApp || !form.name.trim() || !form.modelId}
+              >
                 {isSavingApp ? (
                   <LoaderCircleIcon className="animate-spin" />
                 ) : (

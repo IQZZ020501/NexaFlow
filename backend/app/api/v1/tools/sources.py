@@ -13,11 +13,17 @@ from app.api.deps import (
 from app.application.tools import (
     create_mcp_source,
     delete_source,
+    get_source_permission,
     list_sources,
     refresh_source,
     set_source_enabled,
+    set_source_permission,
 )
-from app.schemas.tools.contracts import ToolSourceDetailResponse
+from app.schemas.tools.contracts import (
+    ToolSourceDetailResponse,
+    ToolSourcePermissionResponse,
+    ToolSourcePermissionUpdateRequest,
+)
 from app.schemas.tools.mcp import McpServerCreateRequest
 
 router = APIRouter(
@@ -62,6 +68,43 @@ async def create_workspace_mcp_source(
         context.membership_role,
         settings,
     )
+
+
+@router.get("/{source_id}/permissions/{user_id}")
+async def get_workspace_tool_source_permission(
+    source_id: str,
+    user_id: str,
+    context: Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)],
+    db: Annotated[Any, Depends(get_db)],
+) -> ToolSourcePermissionResponse:
+    return await get_source_permission(
+        db,
+        context.workspace.id,
+        source_id,
+        user_id,
+        context.user,
+        context.membership_role,
+    )
+
+
+@router.put("/{source_id}/permissions/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def set_workspace_tool_source_permission(
+    source_id: str,
+    user_id: str,
+    payload: ToolSourcePermissionUpdateRequest,
+    context: Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)],
+    db: Annotated[Any, Depends(get_db)],
+) -> Response:
+    await set_source_permission(
+        db,
+        context.workspace.id,
+        source_id,
+        user_id,
+        payload,
+        context.user,
+        context.membership_role,
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/{source_id}/refresh", response_model=ToolSourceDetailResponse)

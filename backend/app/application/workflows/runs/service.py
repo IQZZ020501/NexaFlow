@@ -40,6 +40,7 @@ from app.domain.workflows.definitions.service import (
     get_or_create_definition,
     get_workflow_agent,
     prepare_workflow_resources,
+    require_draft_revision,
     validate_workflow_resources,
 )
 from app.domain.workflows.resources import (
@@ -546,6 +547,7 @@ async def prepare_workflow_run(
     graph = version.graph if version is not None else definition.graph
     default_model_id = version.default_model_id if version is not None else agent.model_id
     if version is None:
+        require_draft_revision(definition, payload.expected_revision)
         parsed, tool_snapshots, resource_snapshot, resource_hash = (
             await prepare_workflow_resources(
                 db,

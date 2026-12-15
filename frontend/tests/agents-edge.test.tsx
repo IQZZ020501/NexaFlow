@@ -381,7 +381,6 @@ describe("lib/workflows/graph", () => {
     expect(WORKFLOW_START_FIELDS.map((item) => item.value)).toEqual([
       "question",
       "files",
-      "document",
     ])
   })
 
@@ -467,7 +466,7 @@ describe("lib/workflows/graph", () => {
       is_result: true,
     })
     expect(defaultNodeConfig("document-extract-node")).toEqual({
-      document_list: "{{start.document}}",
+      document_list: "{{start.files}}",
     })
     expect(defaultNodeConfig("variable")).toEqual({
       value: "{{start.question}}",
@@ -498,7 +497,7 @@ describe("lib/workflows/graph", () => {
     expect(defaultNodeConfig("llm").dialogue_number).toBe(1)
     expect(defaultNodeConfig("llm").is_result).toBe(true)
     expect(defaultNodeConfig("end").outputs).toEqual({
-      result: "{{start.question}}",
+      result: "",
     })
     expect(defaultNodeConfig("start")).toEqual({})
     const condition = defaultNodeConfig("condition") as {
@@ -520,7 +519,7 @@ describe("lib/workflows/graph", () => {
     expect(node.id.startsWith("llm-")).toBe(true)
     const defaulted = createWorkflowNode("end", "End", 0)
     expect(defaulted.data.config.outputs).toEqual({
-      result: "{{start.question}}",
+      result: "",
     })
   })
 

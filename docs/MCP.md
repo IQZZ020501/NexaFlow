@@ -2,6 +2,12 @@
 
 MCP 来源支持 Streamable HTTP 与 legacy SSE，通过工作空间工具目录绑定固定 Tool/Version，并使用统一 `tool_invocations` 账本、审批和租约。来源管理仅限创建者，管理员没有读取或管理他人配置的隐式权限；获授权用户按 `view/use` 查看或使用工具，不能转授权或修改配置。整体权限规则见[身份与工作空间](IDENTITY_WORKSPACE.md)。
 
+## 服务授权
+
+在系统管理的「资源授权 → 工具」中，管理员可以为选定成员一次设置自己创建的整个 MCP 服务的「不授权」「查看」或「使用」权限。已有工具权限不同的服务显示「混合权限」，只有主动选择后才会统一。工作空间公共内置工具和个人集成不参与此授权。
+
+来源创建者通过 `GET /api/v1/workspaces/{workspace_id}/tool-sources/{source_id}/permissions/{user_id}` 读取成员权限和当前未归档工具的 `tool_ids`。向同一路径 `PUT` 提交这组 ID 和 `permission`（`none`、`view` 或 `use`），授权和审计记录在同一事务中提交。工具清单变化时返回 409，需重新确认。后续新增工具不会自动继承授权。
+
 ## 连接与网络边界
 
 普通成员创建的来源限公网地址；管理员创建的来源可以采用部署网络策略，但私网或回环访问仍需显式启用 `MCP_ALLOW_PRIVATE_NETWORKS=true`。远程 MCP 支持 HTTP 或 HTTPS，OAuth 令牌端点另有下文的 HTTPS 限制。Bearer 凭据加密保存，响应不返回明文；连接校验 DNS、重定向和代理边界。

@@ -13,6 +13,10 @@ from app.application.tools.management.service import (
     update_policy,
     upsert_permission,
 )
+from app.domain.tools.access.permissions import (
+    get_source_permission,
+    set_source_permission,
+)
 from app.domain.tools.mcp.service import (
     ToolAuthorization,
     ToolCatalogDetail,
@@ -48,6 +52,7 @@ __all__ = [
     "delete_source",
     "evaluate_tool_authorization",
     "get_mcp_server",
+    "get_source_permission",
     "get_tool",
     "get_tool_catalog_detail",
     "has_tool_workspace_access",
@@ -67,6 +72,7 @@ __all__ = [
     "set_mcp_server_enabled",
     "set_mcp_tool_policy",
     "set_source_enabled",
+    "set_source_permission",
     "update_policy",
     "upsert_permission",
     "upsert_tool_permission",

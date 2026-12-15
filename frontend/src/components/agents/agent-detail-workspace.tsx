@@ -12,7 +12,10 @@ import { ConversationTurnWindow } from "./conversation-turn-window"
 
 import type { AccessToken } from "@/lib/api-client"
 import { InlineToolApproval } from "@/components/agents/inline-tool-approval"
-import { AgentToolCallRow } from "@/components/agents/agent-tool-call-row"
+import {
+  AgentToolCallRow,
+  renderProcessSteps,
+} from "@/components/agents/agent-tool-call-row"
 
 import * as React from "react"
 import dynamic from "next/dynamic"
@@ -43,7 +46,6 @@ import {
   UsersIcon,
   WrenchIcon,
 } from "lucide-react"
-import { AutomationIcon } from "@/components/automations/automation-icon"
 import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 
 import { RunActionBar } from "@/components/app/run-action-bar"
@@ -56,11 +58,6 @@ import {
 } from "@/components/agents/agent-prompt-bar"
 import { AgentContextCard } from "@/components/agents/agent-context-card"
 import { AgentFilePicker } from "@/components/agents/agent-file-picker"
-import {
-  WebhookSecretDialog,
-  type WebhookSecretDisclosure,
-} from "@/components/automations/automation-badges"
-import { AutomationFormDialog } from "@/components/automations/automation-form-dialog"
 import {
   AgentReasoningStep,
   useAgentProcessDisclosure,
@@ -197,6 +194,20 @@ export function agentPublicationAction(
   return agent.has_unpublished_changes ? "republish" : "unpublish"
 }
 
+// These fixed success messages repeat the localized action in the row title.
+const completedToolSummaries = new Set([
+  "Active capabilities updated.",
+  "Capability catalog searched.",
+  "Stored Tool result read.",
+  "Original conversation source read.",
+  "Integration Skill loaded.",
+  "Pinned Skill instructions loaded.",
+  "Pinned Skill file read.",
+  "Skill script completed.",
+  "Skill dependencies installed.",
+  "Command dependencies installed.",
+])
+
 /**
  * Converts an agent run event into a localized progress message.
  *
@@ -266,7 +277,8 @@ function processSummary(
   if (event.summary === "Automation change rejected.") return t("已拒绝")
   if (event.summary === "Integration operation completed.")
     return t("操作已完成")
-  if (event.summary === "Stored Tool result read.") return t("已读取工具结果")
+  if (event.status === "succeeded" && completedToolSummaries.has(event.summary))
+    return t("完成")
   return event.status === "failed"
     ? getErrorMessage(new Error(event.summary), t)
     : event.summary
@@ -297,10 +309,12 @@ function ToolEventDetails({
   event,
   run,
   t,
+  defaultOpen,
 }: {
   event: AgentRun["events"][number]
   run: AgentRun
   t: TFunction
+  defaultOpen?: boolean
 }) {
   const isPreparing = event.summary === "agent.preparing_tool_call"
   const toolName = processToolName(event, t)
@@ -325,6 +339,7 @@ function ToolEventDetails({
   return (
     <AgentToolCallRow
       title={toolName}
+      defaultOpen={defaultOpen}
       functionName={event.tool_name}
       sourceName={event.server_name}
       input={event.input}
@@ -333,6 +348,7 @@ function ToolEventDetails({
         <BuiltinToolIcon
           functionName={event.tool_name}
           toolKind={event.tool_kind}
+          provider={event.input?.provider}
           className="size-3.5"
         />
       }
@@ -459,13 +475,14 @@ function ProcessTimelineRows({
   run: AgentRun
   t: TFunction
 }) {
-  return steps.map((event, index) =>
+  return renderProcessSteps(steps, t, (event, index, defaultOpen) =>
     "question" in event ? (
       <AnsweredQuestionStep key={event.id} question={event} t={t} />
     ) : event.type === "tool" ? (
       <ToolEventDetails
         key={`${event.call_id || `${event.turn}-${event.tool_name}`}-${index}`}
         event={event}
+        defaultOpen={defaultOpen}
         run={run}
         t={t}
       />
@@ -1176,10 +1193,6 @@ export function AgentDetailWorkspace({
     "config"
   )
   const [isConfigVisible, setIsConfigVisible] = React.useState(true)
-  const [isAutomationDialogOpen, setIsAutomationDialogOpen] =
-    React.useState(false)
-  const [webhookDisclosure, setWebhookDisclosure] =
-    React.useState<WebhookSecretDisclosure | null>(null)
   const artifactPreview = useAgentArtifactPreview(
     `${workspaceId}:${agent.id}:${activeView}:${runs[0]?.conversation_id ?? ""}`
   )
@@ -1370,17 +1383,6 @@ export function AgentDetailWorkspace({
                 )}
               </Button>
             </>
-          ) : null}
-          {agent.published && agent.status === "active" ? (
-            <Button
-              type="button"
-              variant="outline"
-              aria-label={t("创建自动化")}
-              onClick={() => setIsAutomationDialogOpen(true)}
-            >
-              <AutomationIcon />
-              <span className="hidden sm:inline">{t("创建自动化")}</span>
-            </Button>
           ) : null}
           {agent.can_edit ? (
             <>
@@ -1772,25 +1774,6 @@ export function AgentDetailWorkspace({
           </div>
         </div>
       </div>
-      <AutomationFormDialog
-        open={isAutomationDialogOpen}
-        onOpenChange={setIsAutomationDialogOpen}
-        initialAppId={agent.id}
-        onSaved={(saved) => {
-          if ("webhook_secret" in saved && saved.webhook_secret) {
-            setWebhookDisclosure({
-              name: saved.name,
-              webhookUrl: saved.webhook_url,
-              secret: saved.webhook_secret,
-            })
-          }
-        }}
-      />
-      <WebhookSecretDialog
-        disclosure={webhookDisclosure}
-        onClose={() => setWebhookDisclosure(null)}
-        t={t}
-      />
     </AgentArtifactPreviewContext>
   )
 }

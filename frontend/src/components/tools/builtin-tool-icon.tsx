@@ -1,26 +1,38 @@
-/* eslint-disable @next/next/no-img-element -- tiny local Skill icons do not need image optimization */
+/* eslint-disable @next/next/no-img-element -- tiny local tool icons do not need image optimization */
 import type { ComponentType } from "react"
 import {
   CalendarDaysIcon,
+  CalendarPlusIcon,
   Code2Icon,
   DatabaseIcon,
   FileCodeIcon,
   FilePlus2Icon,
   FileTextIcon,
   GlobeIcon,
+  HistoryIcon,
   ImageIcon,
+  ListIcon,
   ListTodoIcon,
   MailIcon,
+  MessageCircleIcon,
   MessageSquareIcon,
   PackagePlusIcon,
+  PauseIcon,
+  PencilIcon,
+  PlayIcon,
+  PlugIcon,
   PuzzleIcon,
   SearchIcon,
+  SquareTerminalIcon,
   TerminalIcon,
+  ToggleRightIcon,
+  Trash2Icon,
   VideoIcon,
   WrenchIcon,
 } from "lucide-react"
 
 import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
+import { integrationCatalog } from "@/lib/integrations"
 import { cn } from "@/lib/utils"
 
 type IconComponent = ComponentType<{ className?: string }>
@@ -35,7 +47,20 @@ const BUILTIN_TOOL_ICON_PATHS: Record<string, string> = {
 const TOOL_ICONS = {
   search_knowledge: KnowledgeIcon,
   knowledge_retrieval: KnowledgeIcon,
+  activate_tools: ToggleRightIcon,
+  read_conversation_history: HistoryIcon,
+  ask_user: MessageCircleIcon,
+  connect_integration: PlugIcon,
+  view_image: ImageIcon,
   bash: TerminalIcon,
+  network_bash: SquareTerminalIcon,
+  install_dependencies: PackagePlusIcon,
+  create_automation: CalendarPlusIcon,
+  list_automations: ListIcon,
+  update_automation: PencilIcon,
+  pause_automation: PauseIcon,
+  resume_automation: PlayIcon,
+  delete_automation: Trash2Icon,
   generate_image: ImageIcon,
   create_artifact: FilePlus2Icon,
   load_skill: PuzzleIcon,
@@ -87,6 +112,7 @@ function toolIconKey(functionName: string) {
 type BuiltinToolIconProps = {
   functionName?: string | null
   toolKind?: string
+  provider?: unknown
   className?: string
   fallback?: IconComponent
 }
@@ -95,10 +121,22 @@ type BuiltinToolIconProps = {
 export function BuiltinToolIcon({
   functionName,
   toolKind,
+  provider,
   className,
   fallback: Fallback = WrenchIcon,
 }: BuiltinToolIconProps) {
-  const src = functionName ? BUILTIN_TOOL_ICON_PATHS[functionName] : undefined
+  // Streaming calls already have a function name while their kind is still unknown.
+  const integration =
+    functionName === "connect_integration"
+      ? integrationCatalog.find((entry) => entry.provider === provider)
+      : toolKind === "integration" || toolKind === "unknown"
+        ? integrationCatalog.find((entry) =>
+            functionName?.startsWith(`${entry.provider}_`)
+          )
+        : undefined
+  const src =
+    integration?.icon ??
+    (functionName ? BUILTIN_TOOL_ICON_PATHS[functionName] : undefined)
   if (!src) {
     const iconKey =
       toolKind === "knowledge"

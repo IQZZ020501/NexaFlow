@@ -10,12 +10,7 @@ import {
   applyWorkflowEdgeChanges,
   applyWorkflowNodeChanges,
   availableWorkflowNodePosition,
-  canvasPositionLeftOf,
-  draggedCanvasPosition,
-  nonOverlappingCanvasPosition,
   persistedWorkflowViewport,
-  viewportIncludingCanvasX,
-  viewportIncludingCanvasY,
   workflowNodeRects,
 } from "@/lib/workflows/canvas"
 
@@ -49,103 +44,6 @@ describe("workflow canvas", () => {
     const copied = availableWorkflowNodePosition({ x: 700, y: 380 }, nodes)
     expect(nodes.every((other) => Math.abs(copied.x - other.position.x) >= 344)).toBe(true)
   })
-  test("applies pointer movement to a canvas position", () => {
-    expect(
-      draggedCanvasPosition(
-        { x: 100, y: 50 },
-        { x: 10, y: 10 },
-        { x: 40, y: 60 }
-      )
-    ).toEqual({ x: 130, y: 100 })
-  })
-
-  test("places items to the left of an anchor with the card gap", () => {
-    expect(
-      canvasPositionLeftOf(
-        { x: 300, y: 180, width: 256, height: 320 },
-        { width: 200, height: 120 }
-      )
-    ).toEqual({ x: 76, y: 180 })
-    expect(
-      canvasPositionLeftOf(
-        { x: 300, y: 180, width: 256, height: 320 },
-        { width: 200, height: 120 },
-        8
-      )
-    ).toEqual({ x: 92, y: 180 })
-  })
-
-  test("returns the proposed position when it does not overlap", () => {
-    const position = { x: 0, y: 0 }
-    expect(
-      nonOverlappingCanvasPosition(
-        position,
-        { width: 200, height: 120 },
-        [{ x: 400, y: 0, width: 256, height: 320 }]
-      )
-    ).toBe(position)
-  })
-
-  test("shifts overlapping positions to the nearest clear candidate", () => {
-    const position = nonOverlappingCanvasPosition(
-      { x: 16, y: 16 },
-      { width: 400, height: 120 },
-      [{ x: 80, y: 60, width: 256, height: 320 }]
-    )
-    // The candidate above the obstacle is closest to the proposed position
-    // under the x + 2*y distance heuristic.
-    expect(position).toEqual({ x: 16, y: -84 })
-  })
-
-  test("respects a custom gap when placing items", () => {
-    expect(
-      nonOverlappingCanvasPosition(
-        { x: 0, y: 0 },
-        { width: 100, height: 100 },
-        [{ x: 0, y: 100, width: 100, height: 100 }],
-        40
-      )
-    ).toEqual({ x: 0, y: -40 })
-  })
-
-  test("keeps canvas X coordinates within the left padding", () => {
-    const viewport = { x: 100, y: 0, zoom: 1 }
-    // screenX = 10 * 1 + 100 = 110 >= 16: unchanged.
-    expect(viewportIncludingCanvasX(viewport, 10)).toBe(viewport)
-    // screenX = -10 * 1 + 100 = 90 >= 16: unchanged.
-    expect(viewportIncludingCanvasX(viewport, -10)).toBe(viewport)
-    // screenX = -200 * 1 + 100 = -100 < 16: shifted right by 116.
-    expect(viewportIncludingCanvasX(viewport, -200)).toEqual({
-      x: 216,
-      y: 0,
-      zoom: 1,
-    })
-    // Custom padding: screenX = -100 + 100 = 0 < 50: shifted right by 50.
-    expect(viewportIncludingCanvasX(viewport, -100, 50)).toEqual({
-      x: 150,
-      y: 0,
-      zoom: 1,
-    })
-  })
-
-  test("keeps canvas Y coordinates at or below the top padding", () => {
-    const viewport = { x: 0, y: 80, zoom: 1 }
-    // screenY = 100 * 1 + 80 = 180 >= 16: unchanged.
-    expect(viewportIncludingCanvasY(viewport, 100)).toBe(viewport)
-    // screenY = -200 + 80 = -120 < 16: shifted down by 136.
-    expect(viewportIncludingCanvasY(viewport, -200)).toEqual({
-      x: 0,
-      y: 216,
-      zoom: 1,
-    })
-    // Custom padding: screenY = -100 + 80 = -20 < 32: shifted down by 52.
-    expect(viewportIncludingCanvasY(viewport, -100, 32)).toEqual({
-      x: 0,
-      y: 132,
-      zoom: 1,
-    })
-  })
-
   test("derives canvas rects from measured and fallback dimensions", () => {
     const measured = {
       ...node("a"),

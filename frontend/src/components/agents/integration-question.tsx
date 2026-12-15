@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { LoaderCircleIcon, PlugIcon } from "lucide-react"
+import { IntegrationDeviceCode } from "@/components/tools/integration-device-code"
 import {
   authorizationInstructions,
   useIntegrationAuthorization,
@@ -87,7 +88,11 @@ function ConsentCard({
       </h3>
       <p className="text-muted-foreground">
         {t(
-          "如需安装或登录，将打开授权页面。集成会保留在当前工作空间的个人账号下。"
+          provider === "github"
+            ? "如需登录，请使用页面显示的一次性代码。集成会保留在当前工作空间的个人账号下。"
+            : provider === "notion"
+              ? "请使用 Notion 工作区正式成员账号登录。集成会保留在当前工作空间的个人账号下。"
+              : "如需安装或登录，将打开授权页面。集成会保留在当前工作空间的个人账号下。"
         )}
       </p>
       <p className="text-muted-foreground">
@@ -97,9 +102,14 @@ function ConsentCard({
       </p>
       {authorization && (
         <p className="text-muted-foreground">
-          {authorizationInstructions(authorization.phase, t)}
+          {authorizationInstructions(authorization, t)}
         </p>
       )}
+      <IntegrationDeviceCode
+        provider={provider}
+        code={authorization?.user_code}
+        t={t}
+      />
       {error && (
         <p role="alert" className="text-destructive">
           {error}

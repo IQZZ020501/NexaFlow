@@ -40,6 +40,14 @@ export type WorkflowNodeData = Record<string, unknown> & {
   onDelete?: (nodeId: string) => void
   onRename?: (nodeId: string, title: string) => void
   onUpdate?: (data: WorkflowNodeData) => void
+  onAddNext?: (
+    nodeId: string,
+    handle: string | null,
+    anchor: HTMLElement
+  ) => void
+  errorMessage?: string
+  onFocusError?: () => void
+  focusRequest?: { id: string }
   agent?: Agent
   models?: RegisteredModel[]
   knowledgeBases?: KnowledgeBase[]
@@ -327,11 +335,19 @@ export function validateWorkflowDefinition(
 export function publishWorkflow(
   token: AccessToken,
   workspaceId: string,
-  workflowId: string
+  workflowId: string,
+  expectedRevision?: number
 ) {
   return request<WorkflowVersion>(
     workflowPath(workspaceId, `/${workflowId}/publish`),
-    { method: "POST", token }
+    {
+      method: "POST",
+      token,
+      body:
+        expectedRevision === undefined
+          ? undefined
+          : JSON.stringify({ expected_revision: expectedRevision }),
+    }
   )
 }
 
@@ -397,7 +413,8 @@ export function createWorkflowRun(
   question: string,
   source: "draft" | "published" = "draft",
   versionNumber?: number,
-  fileIds: string[] = []
+  fileIds: string[] = [],
+  expectedRevision?: number
 ) {
   return request<WorkflowRun>(
     workflowPath(workspaceId, `/${workflowId}/runs`),
@@ -407,6 +424,9 @@ export function createWorkflowRun(
       body: JSON.stringify({
         question,
         source,
+        ...(source === "draft" && expectedRevision !== undefined
+          ? { expected_revision: expectedRevision }
+          : {}),
         ...(versionNumber ? { version_number: versionNumber } : {}),
         ...(fileIds.length ? { file_ids: fileIds } : {}),
       }),

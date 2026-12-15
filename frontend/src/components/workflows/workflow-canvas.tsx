@@ -6,11 +6,10 @@ import {
   Background,
   BackgroundVariant,
   Controls,
+  ControlButton,
   MiniMap,
   ReactFlow,
   ReactFlowProvider,
-  ViewportPortal,
-  addEdge,
   useReactFlow,
   useStoreApi,
   type AriaLabelConfig,
@@ -19,15 +18,14 @@ import {
   type NodeChange,
   type OnSelectionChangeParams,
 } from "@xyflow/react"
-import { ChevronDownIcon, ChevronUpIcon, FileTextIcon } from "lucide-react"
+import { Redo2Icon, Undo2Icon } from "lucide-react"
 
-import { IconButton } from "@/components/ui/icon-button"
-import { Input } from "@/components/ui/input"
+import { useSession } from "@/contexts/session-context"
+import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import type { TFunction } from "@/i18n"
 import type { Agent } from "@/lib/api/agents"
 import type { AgentSkill } from "@/lib/api/agent-skills"
-import type { AgentFormState } from "@/components/agents/agents-page"
-import { InteractionConfigFields } from "@/components/agents/interaction-config-fields"
 import type { KnowledgeBase } from "@/lib/api/knowledge"
 import type { RegisteredModel } from "@/lib/api/llm"
 import type { McpServer } from "@/lib/api/mcp"
@@ -42,6 +40,7 @@ import type {
 } from "@/lib/api/workflows"
 import {
   WORKFLOW_BASIC_NODE_TYPES,
+  availableWorkflowNodeTitle,
   createWorkflowEdge,
   createWorkflowNode,
   ensureConditionElseIfBranches,
@@ -52,17 +51,24 @@ import {
   applyWorkflowEdgeChanges,
   applyWorkflowNodeChanges,
   availableWorkflowNodePosition,
-  canvasPositionLeftOf,
-  draggedCanvasPosition,
-  nonOverlappingCanvasPosition,
   persistedWorkflowViewport,
-  viewportIncludingCanvasX,
-  viewportIncludingCanvasY,
-  workflowNodeRects,
 } from "@/lib/workflows/canvas"
 
+import { useMediaQuery } from "@/lib/use-media-query"
+import { workflowBranchHandles } from "@/lib/workflows/validation"
+import {
+  applySource,
+  connectWorkflowNodes,
+  insertWorkflowNode,
+  wouldCreateCycle,
+  type InsertionPoint,
+  type SourceChoice,
+} from "@/lib/workflows/connections"
+
+import { useWorkflowHistory } from "./use-workflow-history"
 import { WorkflowNodeCard } from "./workflow-node"
 import { WorkflowEdgeCard } from "./workflow-edge"
+import { WorkflowNodePalette } from "./workflow-node-palette"
 
 const nodeTypes = { workflow: React.memo(WorkflowNodeCard) }
 const edgeTypes = { workflow: React.memo(WorkflowEdgeCard) }
@@ -93,6 +99,18 @@ function usePhoneViewport() {
   return isPhone
 }
 
+function editingOutsideCanvas(target: EventTarget | null) {
+  return Boolean(
+    document.querySelector(
+      '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]'
+    ) ||
+    (target instanceof Element &&
+      target.closest(
+        'input, textarea, select, [contenteditable], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'
+      ))
+  )
+}
+
 type WorkflowCanvasProps = {
   agent: Agent
   graph: WorkflowGraph
@@ -104,12 +122,21 @@ type WorkflowCanvasProps = {
   skills?: AgentSkill[]
   agents: Agent[]
   runtimeStatuses: Record<string, WorkflowNodeExecution["status"]>
+  nodeErrors?: Record<string, string>
+  focusNode?: { id: string } | null
+  isToolsLoading?: boolean
+  toolsError?: string | null
+  onRetryTools?: () => void
   readOnly: boolean
-  form: AgentFormState
-  setForm: React.Dispatch<React.SetStateAction<AgentFormState>>
   onAddNodeReady?: (handler: WorkflowNodeAddHandler | null) => void
   onChange: (graph: WorkflowGraph) => void
   t: TFunction
+}
+
+type ConnectionEdit = Pick<WorkflowGraph, "nodes" | "edges"> & {
+  focusId?: string
+  edgeId?: string
+  choice?: SourceChoice
 }
 
 export type WorkflowNodeAddHandler = (
@@ -120,6 +147,7 @@ export type WorkflowNodeAddHandler = (
 
 function CanvasInner(props: WorkflowCanvasProps) {
   const { screenToFlowPosition, setViewport: setFlowViewport } = useReactFlow()
+  const { notify } = useSession()
   const flowStore = useStoreApi<WorkflowNode, WorkflowEdge>()
   const { onAddNodeReady, t } = props
   const [initialGraph] = React.useState(() =>
@@ -127,7 +155,13 @@ function CanvasInner(props: WorkflowCanvasProps) {
   )
   const [nodes, setNodes] = React.useState<WorkflowNode[]>(initialGraph.nodes)
   const [edges, setEdges] = React.useState<WorkflowEdge[]>(initialGraph.edges)
+  const { canUndo, canRedo, travel, acceptSaved } = useWorkflowHistory(
+    nodes,
+    edges,
+    props.readOnly
+  )
   const isPhone = usePhoneViewport()
+  const touch = useMediaQuery("(hover: none)")
   const startNodeId =
     nodes.find((node) => node.data.type === "start")?.id ?? "start"
   // A viewport saved on desktop while zoomed far out would open a phone on
@@ -141,11 +175,11 @@ function CanvasInner(props: WorkflowCanvasProps) {
   const [selectedEdgeId, setSelectedEdgeId] = React.useState<string | null>(
     null
   )
-  const [infoOpen, setInfoOpen] = React.useState(!isPhone)
-  const [infoPosition, setInfoPosition] = React.useState({ x: 16, y: 16 })
-  const infoCardRef = React.useRef<HTMLDivElement | null>(null)
-  const infoPositionInitializedRef = React.useRef(false)
-  const infoViewportAdjustedRef = React.useRef(false)
+  const [insertion, setInsertion] = React.useState<
+    (InsertionPoint & { anchor: HTMLElement }) | null
+  >(null)
+  const [pending, setPending] = React.useState<ConnectionEdit | null>(null)
+  const [focusRequest, setFocusRequest] = React.useState<{ id: string }>()
   const transientViewportRef = React.useRef<WorkflowGraph["viewport"] | null>(
     null
   )
@@ -172,18 +206,55 @@ function CanvasInner(props: WorkflowCanvasProps) {
       ? props.graph
       : ensureConditionElseIfBranches(props.graph)
     skipInitialChangeRef.current = true
+    acceptSaved(nextGraph)
     setNodes(nextGraph.nodes)
     setEdges(nextGraph.edges)
     setViewport(nextGraph.viewport)
     setSelectedEdgeId(null)
-  }, [props.graph, props.graphRevision, props.readOnly])
+    setInsertion(null)
+    setPending(null)
+  }, [acceptSaved, props.graph, props.graphRevision, props.readOnly])
+
+  const stepHistory = React.useCallback(
+    (direction: "undo" | "redo") => {
+      const next = travel(direction)
+      if (!next) return
+      setNodes(next.nodes)
+      setEdges(next.edges)
+      setSelectedEdgeId(null)
+      setInsertion(null)
+      setPending(null)
+    },
+    [travel]
+  )
+
+  React.useEffect(() => {
+    if (props.readOnly || pending || insertion) return
+    function onKeyDown(event: KeyboardEvent) {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        !(event.ctrlKey || event.metaKey) ||
+        editingOutsideCanvas(event.target)
+      )
+        return
+      const key = event.key.toLowerCase()
+      if (key !== "z" && key !== "y") return
+      event.preventDefault()
+      stepHistory(key === "y" || event.shiftKey ? "redo" : "undo")
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [insertion, pending, props.readOnly, stepHistory])
 
   const addNode = React.useCallback(
     (
       type: WorkflowNodeType,
       position?: { x: number; y: number },
       title = workflowNodeLabel(type, props.t),
-      config?: Record<string, unknown>
+      config?: Record<string, unknown>,
+      copyLabel?: string
     ) => {
       if (props.readOnly) return
       setNodes((current) => {
@@ -194,10 +265,11 @@ function CanvasInner(props: WorkflowCanvasProps) {
           return current
         const node = createWorkflowNode(
           type,
-          title,
+          availableWorkflowNodeTitle(title, current, copyLabel),
           current.length,
           config,
-          startNodeId
+          startNodeId,
+          props.t
         )
         node.position = availableWorkflowNodePosition(
           position ?? node.position,
@@ -210,142 +282,36 @@ function CanvasInner(props: WorkflowCanvasProps) {
   )
 
   const flowPaneRef = React.useRef<HTMLDivElement | null>(null)
-  const infoDragRef = React.useRef<{
-    pointerId: number
-    pointer: { x: number; y: number }
-    position: { x: number; y: number }
-  } | null>(null)
-  const clearInfoCardPosition = React.useCallback(
-    (position: { x: number; y: number }) => {
-      const card = infoCardRef.current
-      if (!card) return position
-      return nonOverlappingCanvasPosition(
-        position,
-        { width: card.offsetWidth, height: card.offsetHeight },
-        workflowNodeRects(nodes)
-      )
+  // Reveal the top of even a tall card without saving this navigation as a draft edit.
+  const revealNode = React.useCallback(
+    (id: string, current: WorkflowNode[]) => {
+      const node = current.find((n) => n.id === id)
+      const pane = flowPaneRef.current
+      if (!node || !pane) return
+      const zoom = Math.max(viewport.zoom, PHONE_MIN_VIEWPORT_ZOOM)
+      const next = {
+        x: (pane.clientWidth - 320 * zoom) / 2 - node.position.x * zoom,
+        y: 40 - node.position.y * zoom,
+        zoom,
+      }
+      transientViewportRef.current = next
+      void setFlowViewport(next)
     },
-    [nodes]
+    [setFlowViewport, viewport.zoom]
   )
-
-  React.useLayoutEffect(() => {
-    if (infoPositionInitializedRef.current) return
-    const card = infoCardRef.current
-    if (!card) return
-    const nodeRects = workflowNodeRects(nodes)
-    const startNode =
-      nodeRects[nodes.findIndex((node) => node.data.type === "start")]
-    if (!startNode) return
-    const next = nonOverlappingCanvasPosition(
-      canvasPositionLeftOf(startNode, {
-        width: card.offsetWidth,
-        height: card.offsetHeight,
-      }),
-      { width: card.offsetWidth, height: card.offsetHeight },
-      nodeRects
-    )
-    infoPositionInitializedRef.current = true
-    setInfoPosition(next)
-  }, [nodes])
-
+  const focusCard = React.useCallback(
+    (id: string) => {
+      setFocusRequest({ id })
+      revealNode(id, nodes)
+    },
+    [nodes, revealNode]
+  )
+  const lastRequest = React.useRef<WorkflowCanvasProps["focusNode"]>(null)
   React.useEffect(() => {
-    if (
-      !infoPositionInitializedRef.current ||
-      infoViewportAdjustedRef.current
-    ) {
-      return
-    }
-    infoViewportAdjustedRef.current = true
-    const top = Math.min(
-      infoPosition.y,
-      ...nodes.map((node) => node.position.y)
-    )
-    const next = viewportIncludingCanvasY(
-      viewportIncludingCanvasX(viewport, infoPosition.x),
-      top
-    )
-    if (next.x === viewport.x && next.y === viewport.y) return
-    transientViewportRef.current = next
-    void setFlowViewport(next)
-  }, [infoPosition.x, infoPosition.y, nodes, setFlowViewport, viewport])
-
-  const moveInfoCardBy = React.useCallback(
-    (x: number, y: number) => {
-      setInfoPosition((current) =>
-        clearInfoCardPosition({ x: current.x + x, y: current.y + y })
-      )
-    },
-    [clearInfoCardPosition]
-  )
-
-  const handleInfoDragStart = React.useCallback(
-    (event: React.PointerEvent<HTMLButtonElement>) => {
-      if (event.button !== 0) return
-      infoDragRef.current = {
-        pointerId: event.pointerId,
-        pointer: screenToFlowPosition({ x: event.clientX, y: event.clientY }),
-        position: infoPosition,
-      }
-      event.currentTarget.setPointerCapture(event.pointerId)
-      event.preventDefault()
-      event.stopPropagation()
-    },
-    [infoPosition, screenToFlowPosition]
-  )
-
-  const handleInfoDragMove = React.useCallback(
-    (event: React.PointerEvent<HTMLButtonElement>) => {
-      const drag = infoDragRef.current
-      if (!drag || drag.pointerId !== event.pointerId) return
-      setInfoPosition(
-        clearInfoCardPosition(
-          draggedCanvasPosition(
-            drag.position,
-            drag.pointer,
-            screenToFlowPosition({ x: event.clientX, y: event.clientY })
-          )
-        )
-      )
-      event.preventDefault()
-      event.stopPropagation()
-    },
-    [clearInfoCardPosition, screenToFlowPosition]
-  )
-
-  const handleInfoDragEnd = React.useCallback(
-    (event: React.PointerEvent<HTMLButtonElement>) => {
-      if (infoDragRef.current?.pointerId !== event.pointerId) return
-      infoDragRef.current = null
-      setInfoPosition((current) => clearInfoCardPosition(current))
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-        event.currentTarget.releasePointerCapture(event.pointerId)
-      }
-      event.stopPropagation()
-    },
-    [clearInfoCardPosition]
-  )
-
-  const handleInfoDragKeyDown = React.useCallback(
-    (event: React.KeyboardEvent<HTMLButtonElement>) => {
-      const distance = event.shiftKey ? 40 : 10
-      const movement = {
-        ArrowUp: [0, -distance],
-        ArrowDown: [0, distance],
-        ArrowLeft: [-distance, 0],
-        ArrowRight: [distance, 0],
-      }[event.key]
-      if (!movement) return
-      event.preventDefault()
-      event.stopPropagation()
-      moveInfoCardBy(movement[0], movement[1])
-    },
-    [moveInfoCardBy]
-  )
-
-  const toggleInfoOpen = React.useCallback(() => {
-    setInfoOpen((current) => !current)
-  }, [])
-
+    if (!props.focusNode || lastRequest.current === props.focusNode) return
+    lastRequest.current = props.focusNode
+    focusCard(props.focusNode.id)
+  }, [focusCard, props.focusNode])
   const addNodeAtCenter = React.useCallback(
     (
       type: WorkflowNodeType,
@@ -397,25 +363,17 @@ function CanvasInner(props: WorkflowCanvasProps) {
 
   const copyNode = React.useCallback(
     (nodeId: string) => {
-      if (props.readOnly) return
       const source = nodes.find((node) => node.id === nodeId)
       if (!source) return
-      const copy = createWorkflowNode(
+      addNode(
         source.data.type,
-        `${source.data.title} ${t("副本")}`,
-        nodes.length
+        { x: source.position.x + 300, y: source.position.y + 80 },
+        source.data.title,
+        source.data.config,
+        t("副本")
       )
-      copy.position = { x: source.position.x + 300, y: source.position.y + 80 }
-      copy.data.config = structuredClone(source.data.config)
-      setNodes((current) => [
-        ...current,
-        {
-          ...copy,
-          position: availableWorkflowNodePosition(copy.position, current),
-        },
-      ])
     },
-    [nodes, props.readOnly, t]
+    [addNode, nodes, t]
   )
 
   const deleteNode = React.useCallback(
@@ -445,31 +403,74 @@ function CanvasInner(props: WorkflowCanvasProps) {
     [props.readOnly, updateNode]
   )
 
+  const openNext = React.useCallback(
+    (source: string, sourceHandle: string | null, anchor: HTMLElement) => {
+      const outgoing = edges.filter(
+        (edge) =>
+          edge.source === source && (edge.sourceHandle ?? null) === sourceHandle
+      )
+      setInsertion({
+        source,
+        sourceHandle,
+        anchor,
+        edgeId: outgoing.length === 1 ? outgoing[0].id : undefined,
+      })
+    },
+    [edges]
+  )
+  // Commit the wires and the input together. Dismissing a choice leaves the graph intact.
+  function commitConnection(next: ConnectionEdit, value?: string) {
+    if (next.choice && value === undefined) {
+      setPending(next)
+      return
+    }
+    setPending(null)
+    setNodes(
+      value === undefined
+        ? next.nodes
+        : next.nodes.map((node) =>
+            node.id === next.choice?.target ? applySource(node, value) : node
+          )
+    )
+    setEdges(next.edges)
+    setSelectedEdgeId(next.edgeId ?? null)
+    if (next.focusId) revealNode(next.focusId, next.nodes)
+  }
+
+  const addConnected: WorkflowNodeAddHandler = (type, title, config) => {
+    if (!insertion || props.readOnly) return
+    const next = insertWorkflowNode(
+      { nodes, edges },
+      insertion,
+      type,
+      t,
+      title,
+      config
+    )
+    if (next) commitConnection(next)
+  }
+
   const renderedNodes = React.useMemo(
     () =>
       nodes.map((node) => ({
         ...node,
         type: "workflow",
+        deletable: !["start", "end"].includes(node.data.type),
         data: {
           ...node.data,
           runtimeStatus: props.runtimeStatuses[node.id],
           readOnly: props.readOnly,
+          onAddNext: props.readOnly ? undefined : openNext,
+          errorMessage: props.nodeErrors?.[node.id],
+          onFocusError: () => focusCard(node.id),
+          focusRequest: focusRequest?.id === node.id ? focusRequest : undefined,
           onCopy: copyNode,
           onDelete: deleteNode,
           onRename: renameNode,
           onUpdate: (nextData: WorkflowNodeData) => {
-            if (node.data.type === "condition") {
-              const nextHandles = new Set(
-                Array.isArray(nextData.config.branch)
-                  ? nextData.config.branch.flatMap((branch) =>
-                      branch &&
-                      typeof branch === "object" &&
-                      typeof (branch as Record<string, unknown>).id === "string"
-                        ? [String((branch as Record<string, unknown>).id)]
-                        : []
-                    )
-                  : []
-              )
+            const handles = workflowBranchHandles(nextData)
+            if (handles?.length && handles.every(Boolean)) {
+              const nextHandles = new Set(handles)
               setEdges((current) =>
                 current.filter(
                   (edge) =>
@@ -478,7 +479,11 @@ function CanvasInner(props: WorkflowCanvasProps) {
                 )
               )
             }
-            updateNode(node.id, (item) => ({ ...item, data: nextData }))
+            // Keep the canvas callbacks and previous graph out of the editable node.
+            updateNode(node.id, (item) => ({
+              ...item,
+              data: { ...item.data, config: nextData.config },
+            }))
           },
           agent: props.agent,
           models: props.models,
@@ -504,6 +509,10 @@ function CanvasInner(props: WorkflowCanvasProps) {
       props.models,
       props.readOnly,
       props.runtimeStatuses,
+      props.nodeErrors,
+      openNext,
+      focusCard,
+      focusRequest,
       props.tools,
       renameNode,
       updateNode,
@@ -516,6 +525,7 @@ function CanvasInner(props: WorkflowCanvasProps) {
         type: "workflow",
         data: {
           deleteLabel: t("删除连线"),
+          touch,
           readOnly: props.readOnly,
           onDelete: deleteEdge,
         },
@@ -526,7 +536,7 @@ function CanvasInner(props: WorkflowCanvasProps) {
           target: edge.target,
         }),
       })),
-    [deleteEdge, edges, selectedEdgeId, t, props.readOnly]
+    [deleteEdge, edges, selectedEdgeId, t, props.readOnly, touch]
   )
   const handleSelectionChange = React.useCallback(
     ({ edges: selectedEdges }: OnSelectionChangeParams) => {
@@ -570,92 +580,6 @@ function CanvasInner(props: WorkflowCanvasProps) {
     }
   }, [t])
 
-  const basicInfoTitle = (
-    <>
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-orange-500/10 text-orange-600 dark:text-orange-400">
-        <FileTextIcon className="size-4" />
-      </span>
-      <span className="min-w-0 flex-1 truncate text-sm font-semibold">
-        {t("基本信息")}
-      </span>
-    </>
-  )
-  const basicInfoToggle = (
-    <IconButton
-      label={infoOpen ? t("收起") : t("展开")}
-      className="size-6"
-      aria-expanded={infoOpen}
-      onClick={toggleInfoOpen}
-    >
-      {infoOpen ? (
-        <ChevronUpIcon className="size-3.5" />
-      ) : (
-        <ChevronDownIcon className="size-3.5" />
-      )}
-    </IconButton>
-  )
-  const basicInfoFields = (
-    <>
-      <label
-        className="grid gap-1.5 text-xs font-medium"
-        htmlFor="basic-info-name"
-      >
-        <span>{t("名称")}</span>
-        <Input
-          id="basic-info-name"
-          className="focus-visible:border-ring focus-visible:ring-0"
-          value={props.form.name}
-          maxLength={120}
-          onChange={(event) =>
-            props.setForm((current) => ({
-              ...current,
-              name: event.target.value,
-            }))
-          }
-        />
-        <span className="text-right text-[10px] text-muted-foreground">
-          {props.form.name.length} / 120
-        </span>
-      </label>
-      <label
-        className="grid gap-1.5 text-xs font-medium"
-        htmlFor="basic-info-description"
-      >
-        <span>{t("描述")}</span>
-        <textarea
-          id="basic-info-description"
-          rows={3}
-          maxLength={500}
-          value={props.form.description}
-          onChange={(event) =>
-            props.setForm((current) => ({
-              ...current,
-              description: event.target.value,
-            }))
-          }
-          className="resize-y rounded-md border bg-background px-2.5 py-2 text-sm leading-5 outline-none focus-visible:border-ring"
-        />
-        <span className="text-right text-[10px] text-muted-foreground">
-          {props.form.description.length} / 500
-        </span>
-      </label>
-      <InteractionConfigFields
-        appType="workflow"
-        value={props.form.interactionConfig}
-        onChange={(interactionConfig) =>
-          props.setForm((current) => ({
-            ...current,
-            interactionConfig,
-          }))
-        }
-        t={t}
-        idPrefix="basic-info"
-        readOnly={props.readOnly}
-        compact
-      />
-    </>
-  )
-
   return (
     <div className="flex min-h-0 flex-1 border-t bg-background">
       <div className="flex min-w-0 flex-1 flex-col lg:min-h-0">
@@ -698,28 +622,24 @@ function CanvasInner(props: WorkflowCanvasProps) {
               )
             }}
             onConnect={(connection: Connection) => {
-              if (
-                props.readOnly ||
-                !connection.source ||
-                !connection.target ||
-                connection.source === connection.target ||
-                edges.some(
-                  (edge) =>
-                    edge.source === connection.source &&
-                    edge.target === connection.target &&
-                    edge.sourceHandle === connection.sourceHandle
-                )
-              ) {
-                return
-              }
+              if (props.readOnly) return
               const edge = createWorkflowEdge(
                 connection.source,
                 connection.target,
                 connection.sourceHandle,
                 connection.targetHandle
               )
-              setEdges((current) => addEdge(edge, current) as WorkflowEdge[])
-              setSelectedEdgeId(edge.id)
+              const next = connectWorkflowNodes({ nodes, edges }, edge, t)
+              if (next) commitConnection({ ...next, edgeId: edge.id })
+              else
+                notify(
+                  "error",
+                  t(
+                    wouldCreateCycle(edges, edge.source, edge.target)
+                      ? "不能连接回上游节点"
+                      : "此出口已连接，可在卡片右侧添加节点"
+                  )
+                )
             }}
             onNodeClick={() => {
               setSelectedEdgeId(null)
@@ -732,6 +652,9 @@ function CanvasInner(props: WorkflowCanvasProps) {
               setSelectedEdgeId(null)
             }}
             onSelectionChange={handleSelectionChange}
+            onBeforeDelete={async () =>
+              !props.readOnly && !editingOutsideCanvas(document.activeElement)
+            }
             deleteKeyCode={props.readOnly ? null : ["Backspace", "Delete"]}
             onMoveEnd={(_event, nextViewport) => {
               const transient = transientViewportRef.current
@@ -764,47 +687,34 @@ function CanvasInner(props: WorkflowCanvasProps) {
               )
             }}
           >
-            {!props.readOnly && !isPhone ? (
-              <ViewportPortal>
-                <div
-                  ref={infoCardRef}
-                  style={{
-                    transform: `translate(${infoPosition.x}px, ${infoPosition.y}px)`,
-                  }}
-                  className="nodrag nopan nowheel pointer-events-auto absolute z-10 w-[25rem] max-w-[calc(100vw-2rem)] rounded-lg border bg-card/95 p-3 shadow-md backdrop-blur select-text"
-                >
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      aria-label={t("拖动基本信息")}
-                      className="flex min-w-0 flex-1 cursor-grab touch-none items-center gap-2 rounded-md text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
-                      onPointerDown={handleInfoDragStart}
-                      onPointerMove={handleInfoDragMove}
-                      onPointerUp={handleInfoDragEnd}
-                      onPointerCancel={handleInfoDragEnd}
-                      onLostPointerCapture={() => {
-                        infoDragRef.current = null
-                      }}
-                      onKeyDown={handleInfoDragKeyDown}
-                    >
-                      {basicInfoTitle}
-                    </button>
-                    {basicInfoToggle}
-                  </div>
-                  {infoOpen ? (
-                    <div className="mt-3 grid max-h-[70vh] gap-4 overflow-y-auto pr-1">
-                      {basicInfoFields}
-                    </div>
-                  ) : null}
-                </div>
-              </ViewportPortal>
-            ) : null}
             <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
             <Controls
               showInteractive={false}
+              orientation="horizontal"
               position="bottom-left"
               className="overflow-hidden rounded-md !border !border-border !shadow-sm [--xy-controls-button-background-color-hover:var(--muted)] [--xy-controls-button-background-color:var(--card)] [--xy-controls-button-border-color:var(--border)] [--xy-controls-button-color-hover:var(--foreground)] [--xy-controls-button-color:var(--card-foreground)] max-sm:!mb-[calc(env(safe-area-inset-bottom)+0.375rem)] max-sm:[&>button]:!w-10"
-            />
+            >
+              {!props.readOnly ? (
+                <>
+                  <ControlButton
+                    title={t("撤销上一步")}
+                    aria-label={t("撤销上一步")}
+                    disabled={!canUndo}
+                    onClick={() => stepHistory("undo")}
+                  >
+                    <Undo2Icon className="!fill-none" />
+                  </ControlButton>
+                  <ControlButton
+                    title={t("重做")}
+                    aria-label={t("重做")}
+                    disabled={!canRedo}
+                    onClick={() => stepHistory("redo")}
+                  >
+                    <Redo2Icon className="!fill-none" />
+                  </ControlButton>
+                </>
+              ) : null}
+            </Controls>
             <MiniMap
               pannable
               zoomable
@@ -813,18 +723,58 @@ function CanvasInner(props: WorkflowCanvasProps) {
               maskColor="color-mix(in oklch, var(--background) 75%, transparent)"
             />
           </ReactFlow>
-          {!props.readOnly && isPhone ? (
-            <div className="absolute inset-x-2 top-2 z-30 rounded-lg border bg-card/95 p-3 shadow-md backdrop-blur">
-              <div className="flex items-center gap-2">
-                {basicInfoTitle}
-                {basicInfoToggle}
-              </div>
-              {infoOpen ? (
-                <div className="mt-3 grid max-h-[45svh] gap-4 overflow-y-auto pr-1">
-                  {basicInfoFields}
+          {!props.readOnly && insertion ? (
+            <WorkflowNodePalette
+              anchor={insertion.anchor}
+              sourceId={insertion.source}
+              targetId={
+                edges.find((edge) => edge.id === insertion.edgeId)?.target
+              }
+              inserting={Boolean(insertion.edgeId)}
+              onClose={() => setInsertion(null)}
+              graph={{ nodes, edges, viewport }}
+              tools={props.tools}
+              agents={props.agents}
+              isToolsLoading={props.isToolsLoading}
+              toolsError={props.toolsError}
+              onRetryTools={props.onRetryTools}
+              onAdd={addConnected}
+              t={t}
+            />
+          ) : null}
+          {!props.readOnly && pending?.choice ? (
+            <Dialog
+              open
+              onOpenChange={(open) => {
+                if (!open) setPending(null)
+              }}
+            >
+              <DialogContent aria-describedby={undefined}>
+                <DialogTitle>
+                  {t("为「{name}」选择来源", { name: pending.choice.title })}
+                </DialogTitle>
+                <div className="grid max-h-[60svh] min-w-0 gap-2 overflow-y-auto">
+                  {pending.choice.options.map(({ label, value }) => (
+                    <Button
+                      type="button"
+                      key={value}
+                      variant="outline"
+                      className="h-auto justify-start text-left break-words whitespace-normal"
+                      onClick={() => commitConnection(pending, value)}
+                    >
+                      {label}
+                    </Button>
+                  ))}
                 </div>
-              ) : null}
-            </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => setPending(null)}
+                >
+                  {t("取消")}
+                </Button>
+              </DialogContent>
+            </Dialog>
           ) : null}
         </div>
       </div>

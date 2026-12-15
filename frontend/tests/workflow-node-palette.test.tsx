@@ -4,8 +4,10 @@ import { describe, expect, test } from "bun:test"
 import { WorkflowNodePalette } from "@/components/workflows/workflow-node-palette"
 import type { Agent } from "@/lib/api/agents"
 import type { ToolDetail } from "@/lib/api/tools"
+import type { WorkflowNodeType } from "@/lib/api/workflows"
+import { createWorkflowNode } from "@/lib/workflows/graph"
 import { translate } from "./helpers/translations"
-import { fireEvent, renderPage, screen } from "./helpers/dom"
+import { fireEvent, renderPage, screen, within } from "./helpers/dom"
 
 const tool: ToolDetail = {
   id: "tool-1",
@@ -63,6 +65,123 @@ const agent: Agent & { current_published_version_id: string | null } = {
 }
 
 describe("WorkflowNodePalette", () => {
+  function openNext(source: WorkflowNodeType, target?: WorkflowNodeType) {
+    const before = createWorkflowNode(source, "A", 0)
+    const after = target ? createWorkflowNode(target, "B", 1) : undefined
+    const nodes = after ? [before, after] : [before]
+    const added: string[] = []
+    renderPage(
+      <WorkflowNodePalette
+        tools={[]}
+        agents={[]}
+        graph={{ nodes, edges: [], viewport: { x: 0, y: 0, zoom: 1 } }}
+        anchor={document.body}
+        sourceId={before.id}
+        targetId={after?.id}
+        inserting={Boolean(after)}
+        onAdd={(type) => added.push(type)}
+        t={(key, values) => translate("zh-Hans", key, values)}
+      />
+    )
+    return added
+  }
+
+  function suggestions() {
+    return within(screen.getByRole("group", { name: "推荐节点" }))
+      .getAllByRole("button")
+      .map((button) => button.textContent)
+  }
+
+  test("suggests the first step once and keeps the rest of the node list available", () => {
+    const added = openNext("start")
+    expect(suggestions()).toEqual(["大语言模型", "知识检索节点"])
+    expect(screen.queryByRole("button", { name: "开始节点" })).toBeNull()
+    expect(screen.getByRole("button", { name: "问题优化" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "问题分类器" })).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "知识检索节点" }))
+    expect(added).toEqual(["knowledge"])
+  })
+
+  test("uses both ends of a wire and never inserts another start or end", () => {
+    openNext("start", "llm")
+    expect(suggestions()[0]).toBe("知识检索节点")
+    expect(
+      screen.queryByRole("button", { name: /开始节点|结束节点/ })
+    ).toBeNull()
+    expect(screen.getByRole("button", { name: "大语言模型" })).toBeTruthy()
+  })
+
+  test("keeps the end out of insertions after generation", () => {
+    openNext("llm", "end")
+    expect(suggestions()).toContain("指定回复")
+    expect(screen.queryByRole("button", { name: /结束节点/ })).toBeNull()
+  })
+
+  test("suggests an end after an answer", () => {
+    const added = openNext("llm")
+    expect(suggestions()[0]).toBe("结束节点")
+    fireEvent.click(screen.getByRole("button", { name: "结束节点" }))
+    expect(added).toEqual(["end"])
+  })
+
+  test.each([
+    ["start", "knowledge", "大语言模型"],
+    ["knowledge", "llm", "多路召回"],
+    ["classifier", "end", "指定回复"],
+    ["condition", "end", "指定回复"],
+    ["document-extract-node", "end", "大语言模型"],
+    ["reply-node", "end", "大语言模型"],
+  ] as const)("ranks nodes between %s and %s", (source, target, first) => {
+    openNext(source, target)
+    expect(suggestions()).toHaveLength(2)
+    expect(suggestions()[0]).toBe(first)
+  })
+
+  test("offers the existing end for another branch, never for a duplicate connection", () => {
+    const step = createWorkflowNode("classifier", "A", 0)
+    const end = createWorkflowNode("end", "B", 1)
+    const edge = { id: "edge", source: step.id, target: end.id }
+    const palette = (sourceHandle?: string) => (
+      <WorkflowNodePalette
+        tools={[]}
+        agents={[]}
+        graph={{
+          nodes: [step, end],
+          edges: [{ ...edge, sourceHandle }],
+          viewport: { x: 0, y: 0, zoom: 1 },
+        }}
+        anchor={document.body}
+        sourceId={step.id}
+        onAdd={() => {}}
+        t={(key, values) => translate("zh-Hans", key, values)}
+      />
+    )
+    const { unmount } = renderPage(palette("match"))
+    expect(screen.getByRole("button", { name: "连接到结束节点" })).toBeTruthy()
+    unmount()
+    step.data.type = "llm"
+    renderPage(palette())
+    expect(screen.queryByRole("button", { name: /结束节点/ })).toBeNull()
+  })
+
+  test("filters all basic nodes and presets by name and restores suggestions on clear", () => {
+    openNext("knowledge")
+    expect(suggestions()[0]).toBe("大语言模型")
+    const search = screen.getByRole("searchbox", { name: "按名称搜索" })
+    fireEvent.change(search, { target: { value: " ai回答 " } })
+    expect(screen.queryByRole("group", { name: "推荐节点" })).toBeNull()
+    expect(screen.getByRole("button", { name: "大语言模型" })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "指定回复" })).toBeNull()
+    fireEvent.change(search, { target: { value: "知识库" } })
+    expect(screen.getByRole("button", { name: "知识检索节点" })).toBeTruthy()
+    fireEvent.change(search, { target: { value: "优化" } })
+    expect(screen.getByRole("button", { name: "问题优化" })).toBeTruthy()
+    fireEvent.change(search, { target: { value: "unmatched" } })
+    expect(screen.getByText("没有匹配的节点")).toBeTruthy()
+    fireEvent.change(search, { target: { value: "" } })
+    expect(suggestions()[0]).toBe("大语言模型")
+  })
+
   test("does not expose an add entry for read-only Workflows", () => {
     renderPage(
       <WorkflowNodePalette
@@ -105,6 +224,7 @@ describe("WorkflowNodePalette", () => {
       />
     )
     fireEvent.click(screen.getByRole("button", { name: "添加节点" }))
+    expect(screen.queryByRole("group", { name: "推荐节点" })).toBeNull()
     expect(screen.queryByRole("button", { name: "Python 代码" })).toBeNull()
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "基础节点",

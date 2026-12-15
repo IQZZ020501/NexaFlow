@@ -1,6 +1,12 @@
 """Personal account authorization and versioned, isolated CLI operations."""
 
-CLI_VERSIONS = {"dida": "0.1.16", "feishu": "1.0.100", "tencent_meeting": "1.1.4"}
+CLI_VERSIONS = {
+    "dida": "0.1.16",
+    "feishu": "1.0.100",
+    "tencent_meeting": "1.1.4",
+    "github": "2.106.1",
+    "notion": "0.23.38",
+}
 CLI_DOMAINS: dict[str, dict[str, tuple[str, ...]]] = {
     "dida": {
         "install": ("registry.npmjs.org",),
@@ -15,6 +21,16 @@ CLI_DOMAINS: dict[str, dict[str, tuple[str, ...]]] = {
         "install": ("registry.npmjs.org",),
         "login": ("work.medialab.qq.com",),
         "invoke": ("work.medialab.qq.com", "api.meeting.qq.com"),
+    },
+    "github": {
+        "install": ("github.com", "release-assets.githubusercontent.com"),
+        "login": ("github.com", "api.github.com"),
+        "invoke": ("api.github.com",),
+    },
+    "notion": {
+        "install": ("registry.npmjs.org",),
+        "login": ("app.notion.com",),
+        "invoke": ("api.notion.com",),
     },
 }
 CLI_REQUIRED = "OpenSandbox is required to install and run integration CLIs."
@@ -64,10 +80,10 @@ async def install_cli(provider, workspace_id, settings):
     await install(provider, workspace_id, settings)
 
 
-async def login_tencent(workspace_id, settings, on_login):
+async def login_cli(provider, workspace_id, settings, on_login):
     from app.adapters.integrations.cli import login
 
-    return await login(workspace_id, settings, on_login)
+    return await login(provider, workspace_id, settings, on_login)
 
 
 async def feishu_authorization(action, credentials):

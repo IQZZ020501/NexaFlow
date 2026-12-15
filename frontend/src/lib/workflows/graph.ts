@@ -82,6 +82,26 @@ export function workflowNodeLabel(type: WorkflowNodeType, t: TFunction) {
   return t(WORKFLOW_NODE_LABELS[type])
 }
 
+/** Pick the first unused title, reserving space for suffixes within the API's 120-character limit. */
+export function availableWorkflowNodeTitle(
+  title: string,
+  nodes: WorkflowNode[],
+  copyLabel?: string
+) {
+  const used = new Set(nodes.map((node) => node.data.title.trim()))
+  const base = Array.from(title.trim())
+  const copy = copyLabel ? ` ${copyLabel}` : ""
+  for (let number = 1; ; number++) {
+    const suffix = number === 1 ? copy : `${copy} ${number}`
+    const name = base
+      .slice(0, 120 - suffix.length)
+      .join("")
+      .trimEnd()
+    const candidate = name + suffix
+    if (!used.has(candidate)) return candidate
+  }
+}
+
 /**
  * Resolves the display label for a workflow execution node.
  *
@@ -134,7 +154,6 @@ export const WORKFLOW_START_FIELDS: Array<{
 }> = [
   { label: "用户问题", value: "question" },
   { label: "上传文件", value: "files" },
-  { label: "文档", value: "document" },
 ]
 
 export type WorkflowNodePreset = {
@@ -142,6 +161,18 @@ export type WorkflowNodePreset = {
   type: WorkflowNodeType
   label: TranslationKey
   config: (t: TFunction, startNodeId?: string) => Record<string, unknown>
+}
+
+export function knowledgePrompt(
+  knowledgeId: string,
+  startId: string,
+  t: TFunction
+) {
+  return [
+    t("请根据以下参考资料回答用户问题。"),
+    `${t("检索结果")}\n{{${knowledgeId}.data}}`,
+    `${t("用户问题")}\n{{${startId}.question}}`,
+  ].join("\n\n")
 }
 
 export const WORKFLOW_NODE_PRESETS: WorkflowNodePreset[] = [
@@ -167,14 +198,15 @@ export const WORKFLOW_NODE_PRESETS: WorkflowNodePreset[] = [
  */
 export function defaultNodeConfig(
   type: WorkflowNodeType,
-  startNodeId = "start"
+  startNodeId = "start",
+  t?: TFunction
 ): Record<string, unknown> {
   const questionReference = `{{${startNodeId}.question}}`
   switch (type) {
     case "start":
       return {}
     case "end":
-      return { outputs: { result: questionReference } }
+      return { outputs: { result: "" } }
     case "llm":
       return {
         prompt: questionReference,
@@ -190,8 +222,16 @@ export function defaultNodeConfig(
       return {
         input: questionReference,
         classes: [
-          { handle: "match", label: "Match", description: "" },
-          { handle: "other", label: "Other", description: "" },
+          {
+            handle: "match",
+            label: t ? t("分类 {number}", { number: 1 }) : "Match",
+            description: "",
+          },
+          {
+            handle: "other",
+            label: t ? t("分类 {number}", { number: 2 }) : "Other",
+            description: "",
+          },
         ],
         default_handle: "default",
       }
@@ -222,7 +262,7 @@ export function defaultNodeConfig(
         is_result: true,
       }
     case "document-extract-node":
-      return { document_list: `{{${startNodeId}.document}}` }
+      return { document_list: `{{${startNodeId}.files}}` }
     case "condition":
       return {
         branch: [
@@ -292,7 +332,8 @@ export function createWorkflowNode(
   title: string,
   index: number,
   config?: Record<string, unknown>,
-  startNodeId = "start"
+  startNodeId = "start",
+  t?: TFunction
 ): WorkflowNode {
   return {
     id: `${type}-${createUuid().slice(0, 8)}`,
@@ -304,7 +345,9 @@ export function createWorkflowNode(
     data: {
       type,
       title,
-      config: structuredClone(config ?? defaultNodeConfig(type, startNodeId)),
+      config: structuredClone(
+        config ?? defaultNodeConfig(type, startNodeId, t)
+      ),
     },
   }
 }
@@ -467,6 +510,17 @@ export function upstreamWorkflowFields(
   nodeId: string,
   fieldsOf: (node: WorkflowNodeData) => string[]
 ): Array<{ id: string; title: string; fields: string[] }> {
+  return upstreamWorkflowNodes(nodes, edges, nodeId).flatMap(({ id, data }) => {
+    const fields = fieldsOf(data)
+    return fields.length ? [{ id, title: data.title, fields }] : []
+  })
+}
+
+export function upstreamWorkflowNodes(
+  nodes: WorkflowNode[],
+  edges: WorkflowEdge[],
+  nodeId: string
+) {
   const byId = new Map(nodes.map((node) => [node.id, node]))
   const incoming = new Map<string, string[]>()
   for (const edge of edges) {
@@ -475,7 +529,7 @@ export function upstreamWorkflowFields(
     incoming.set(edge.target, sources)
   }
   const visited = new Set<string>()
-  const result: Array<{ id: string; title: string; fields: string[] }> = []
+  const result: WorkflowNode[] = []
   const stack = [...(incoming.get(nodeId) ?? [])]
   while (stack.length) {
     const id = stack.pop()
@@ -483,10 +537,7 @@ export function upstreamWorkflowFields(
     visited.add(id)
     const node = byId.get(id)
     if (!node) continue
-    const fields = fieldsOf(node.data)
-    if (fields.length) {
-      result.push({ id, title: node.data.title, fields })
-    }
+    result.push(node)
     stack.push(...(incoming.get(id) ?? []))
   }
   return result

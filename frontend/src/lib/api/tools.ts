@@ -80,6 +80,13 @@ export type ToolPermission = {
   permission: "view" | "use"
 }
 
+type ToolSourceGrant = ToolPermission["permission"] | "none"
+
+export type ToolSourcePermission = {
+  permission: ToolSourceGrant | "mixed"
+  tool_ids: string[]
+}
+
 export type ToolPolicyMode = "approval_required" | "read_only" | "disabled"
 
 /**
@@ -269,6 +276,36 @@ export function deleteToolSource(
     method: "DELETE",
     token,
   })
+}
+
+export function getToolSourcePermission(
+  token: AccessToken,
+  workspaceId: string,
+  sourceId: string,
+  userId: string
+) {
+  return request<ToolSourcePermission>(
+    toolSourcesPath(workspaceId, `/${sourceId}/permissions/${userId}`),
+    { token }
+  )
+}
+
+export function setToolSourcePermission(
+  token: AccessToken,
+  workspaceId: string,
+  sourceId: string,
+  userId: string,
+  permission: ToolSourceGrant,
+  toolIds: string[]
+) {
+  return request<void>(
+    toolSourcesPath(workspaceId, `/${sourceId}/permissions/${userId}`),
+    {
+      method: "PUT",
+      token,
+      body: JSON.stringify({ permission, tool_ids: toolIds }),
+    }
+  )
 }
 
 /**

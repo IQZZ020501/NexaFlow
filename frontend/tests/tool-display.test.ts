@@ -19,6 +19,35 @@ const translated = (language: Language) =>
   ((key, values) => translate(language, key, values)) as TFunction
 
 describe("tool display helpers", () => {
+  test("localizes tool and skill activity without changing catalog names", () => {
+    for (const language of ["zh-Hans", "zh-Hant", "en"] as const) {
+      const t = translated(language)
+      for (const [tool_name, key] of [
+        ["activate_tools", "启用工具"],
+        ["search_tools", "搜索工具"],
+        ["read_tool_result", "读取工具结果"],
+        ["read_conversation_history", "读取历史对话"],
+        ["load_skill", "加载技能"],
+        ["read_skill_file", "读取技能文件"],
+        ["run_skill_script", "运行技能脚本"],
+        ["install_skill_dependencies", "安装技能依赖"],
+      ] as const) {
+        expect(toolActivityName({ tool_name, tool_label: tool_name }, t)).toBe(
+          t(key)
+        )
+      }
+      expect(t("读取工具结果 × {count}", { count: 6 })).toBe(
+        `${t("读取工具结果")} × 6`
+      )
+    }
+    const tool = {
+      function_name: "run_skill_script",
+      display_name: "Skill script",
+      description: "",
+    }
+    expect(toolDisplayName(tool, t)).toBe(tool.display_name)
+  })
+
   test("localizes automation operations and stale approvals", () => {
     for (const language of ["zh-Hans", "zh-Hant", "en"] as const) {
       const t = translated(language)

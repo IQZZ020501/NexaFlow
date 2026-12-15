@@ -1,4 +1,4 @@
-"""One isolated install, Tencent login or business call in a dedicated CLI guest."""
+"""One isolated install, device login or business call in a dedicated CLI guest."""
 
 import base64
 import json
@@ -18,10 +18,13 @@ from pathlib import Path
 from urllib.parse import unquote
 
 if __package__:
-    from . import cli_install
+    from . import cli_install, github_cli, notion_cli, notion_commands
     from .process_limits import ProcessBudget
 else:
     import cli_install
+    import github_cli
+    import notion_cli
+    import notion_commands
     from process_limits import ProcessBudget
 
 
@@ -29,6 +32,16 @@ _LOGIN = re.compile(
     rb"https://meeting\.tencent\.com/marketplace/tencentmeeting-cli-auth\.html\?code="
     rb"[A-Za-z0-9_~+.=%-]{1,4096}(?=[\s\x1b])"
 )
+_LOGIN_COMMANDS = {
+    "tencent_meeting": ["auth", "login", "--no-browser"],
+    "github": github_cli.LOGIN,
+    "notion": ["login", "--no-browser"],
+}
+_LOGIN_PROMPTS = {
+    "tencent_meeting": _LOGIN,
+    "github": github_cli.USER_CODE,
+    "notion": notion_cli.USER_CODE,
+}
 _PROFILE_FILES = {"config/config.json", "config/.machine_id", "data/master.key"}
 _MAX_PROFILE = 128 * 1024
 _MAX_OUTPUT = 2 * 1024 * 1024
@@ -87,6 +100,12 @@ def _validate_argv(provider, argv):
         or sum(len(arg.encode()) for arg in argv) > 160 * 1024
     ):
         raise ValueError
+    if provider == "github":
+        github_cli.validate(argv)
+        return
+    if provider == "notion":
+        notion_commands.validate(argv)
+        return
     if provider == "feishu":
         if (
             argv[0] != "api"
@@ -218,6 +237,12 @@ def _environment(provider, home, credentials, login):
                 _write(home / name, base64.b64decode(value, validate=True))
             _read_profile(home)
         return env
+    if provider == "github":
+        github_cli.configure(env, home)
+    elif provider == "notion":
+        notion_cli.configure(env, home)
+    if login:
+        return env
     token = credentials["access_token"]
     if (
         not isinstance(token, str)
@@ -226,7 +251,11 @@ def _environment(provider, home, credentials, login):
         or re.search(r"\s|\0", token)
     ):
         raise ValueError
-    if provider == "dida":
+    if provider == "github":
+        env["GH_TOKEN"] = token
+    elif provider == "notion":
+        env["NOTION_API_TOKEN"] = token
+    elif provider == "dida":
         directory = home / ".config" / "dida-cli"
         directory.mkdir(parents=True, mode=0o700)
         _write(directory / "config.json", json.dumps({"access_token": token}).encode())
@@ -262,7 +291,7 @@ class _OutputLimit(ValueError):
     pass
 
 
-def _collect(process, deadline, login, home, tasks):
+def _collect(process, deadline, login_provider, home, tasks):
     stdout, stderr = bytearray(), bytearray()
     sent = False
     next_check = 0
@@ -283,23 +312,28 @@ def _collect(process, deadline, login, home, tasks):
                 key.data.extend(data)
                 if len(stderr) > _MAX_DIAGNOSTIC:
                     raise ValueError
-                if len(stdout) > (_MAX_DIAGNOSTIC if login else _MAX_OUTPUT):
+                if len(stdout) > (_MAX_DIAGNOSTIC if login_provider else _MAX_OUTPUT):
                     raise _OutputLimit
-                if login and not sent:
-                    match = _LOGIN.search(key.data if data else key.data + b"\n")
+                if login_provider and not sent:
+                    pattern = _LOGIN_PROMPTS[login_provider]
+                    match = pattern.search(key.data if data else key.data + b"\n")
                     if match:
+                        prompt = match[1] if match.lastindex else match[0]
                         print(
-                            "CLI_LOGIN " + match.group().decode("ascii") + " CLI_END",
+                            "CLI_LOGIN " + prompt.decode("ascii") + " CLI_END",
                             flush=True,
                         )
                         sent = True
     _check_storage(home)
-    if login and not sent:
+    if login_provider and not sent:
         raise ValueError
     return bytes(stdout), bytes(stderr)
 
 
 def _unauthorized(provider, diagnostic):
+    if provider == "github":
+        # Only gh's HTTP status identifies an expired credential.
+        return False
     if provider == "dida":
         return "DIDA API 错误 401:".encode() in diagnostic or bool(
             re.search(
@@ -317,6 +351,24 @@ def _unauthorized(provider, diagnostic):
 
 
 def _invocation_error(provider, stdout, stderr):
+    if provider == "notion":
+        return notion_cli.http_error(stderr)
+    if provider == "github":
+        error = github_cli.http_error(stderr)
+        if error:
+            return error
+    if provider == "tencent_meeting":
+        # tmeet 1.1.4 prints plain login errors and wraps the API error JSON
+        # in a status line on stderr even with --format=json.
+        if stderr.strip() in (
+            b"Error: user config is empty, please use 'tmeet auth login'",
+            b"Error: user identity expired, please use 'tmeet auth login'",
+        ):
+            return {"unauthorized": True}
+        if b"request failed, http status:" in stderr:
+            _, marker, body = stderr.partition(b", business err: ")
+            if marker:
+                stderr = body.rsplit(b", trace:", 1)[0]
     # lark-cli 1.0.100 writes a typed error envelope to stderr. Raw API
     # errors can instead arrive on stdout, even with a zero exit status.
     # Never propagate free text, troubleshooting URLs or arbitrary fields.
@@ -335,6 +387,8 @@ def _invocation_error(provider, stdout, stderr):
         if not isinstance(detail, dict):
             detail = {}
         code = detail.get("code") or value.get("code")
+        if provider == "tencent_meeting":
+            code = detail.get("new_error_code") or detail.get("error_code") or code
         kind, subtype = detail.get("type"), detail.get("subtype")
         result = {}
         if type(code) is int and 0 < code < 1_000_000_000:
@@ -364,6 +418,9 @@ def _invocation_error(provider, stdout, stderr):
                     **result,
                     "failure": "timeout" if subtype == "timeout" else "network",
                 }
+        elif provider == "tencent_meeting" and code is not None:
+            if code in (190303, 200190303):
+                return {**result, "unauthorized": True}
         elif _unauthorized(provider, stream):
             return {**result, "unauthorized": True}
         return {**result, "failure": "provider"}
@@ -410,14 +467,39 @@ def _payload(stdout, mode, credentials):
     return payload
 
 
+def _run(argv, home, env, deadline, tasks, failed, login_provider=None):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    with subprocess.Popen(
+        argv,
+        cwd=home,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+        umask=0o077,
+        preexec_fn=lambda: _limits(math.ceil(remaining), tasks),  # noqa: PLW1509 - single-threaded guest
+    ) as process:
+        failed["started"] = True
+        try:
+            stdout, stderr = _collect(process, deadline, login_provider, home, tasks)
+        finally:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait(timeout=2)
+    return process.returncode, stdout, stderr
+
+
 def execute(request, seconds):
-    """The response file is private. Only a validated Tencent login URL may stream."""
+    """Only a validated platform login prompt may stream outside the private result."""
     failed = {"ok": False, "started": False, "unauthorized": False}
     try:
         provider, action = request["provider"], request["action"]
         login = action == "login"
         if action not in {"install", "invoke", "login"} or (
-            login and provider != "tencent_meeting"
+            login and provider not in _LOGIN_COMMANDS
         ):
             raise ValueError
         if not 0.1 <= seconds <= (330 if login else 120):
@@ -459,7 +541,7 @@ def execute(request, seconds):
             ):
                 raise ValueError
             if login:
-                argv = ["auth", "login", "--no-browser"]
+                argv = _LOGIN_COMMANDS[provider]
             else:
                 argv = request["argv"]
                 _validate_argv(provider, argv)
@@ -468,36 +550,35 @@ def execute(request, seconds):
             credentials = request.get("credentials", {})
             env = _environment(provider, home, credentials, login)
             tasks = ProcessBudget(64)
-            if time.monotonic() >= deadline:
-                raise TimeoutError
-            with subprocess.Popen(
+            code, stdout, stderr = _run(
                 [*prefix, *argv],
-                cwd=home,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                start_new_session=True,
-                umask=0o077,
-                preexec_fn=lambda: _limits(math.ceil(seconds), tasks),  # noqa: PLW1509 - single-threaded guest
-            ) as process:
-                failed["started"] = True
-                try:
-                    stdout, stderr = _collect(process, deadline, login, home, tasks)
-                finally:
-                    with suppress(ProcessLookupError):
-                        os.killpg(process.pid, signal.SIGKILL)
-                    process.wait(timeout=2)
-            if process.returncode and not login:
+                home,
+                env,
+                deadline,
+                tasks,
+                failed,
+                provider if login else None,
+            )
+            if code and not login:
                 failed.update(_invocation_error(provider, stdout, stderr))
             response = {"ok": True}
             if provider == "tencent_meeting" and not login:
                 profile = _read_profile(home)
                 if profile != credentials["profile"]:
                     response["profile"] = failed["profile"] = profile
-            if process.returncode and not (mode == "batch" and process.returncode == 1):
+            if code and not (mode == "batch" and code == 1):
                 return failed
             if login:
+                if provider == "github":
+                    return github_cli.login_result(home)
+                if provider == "notion":
+                    # Poll in the original private home, under the same deadline.
+                    code, _, _ = _run(
+                        [*prefix, "login", "poll"], home, env, deadline, tasks, failed
+                    )
+                    if code:
+                        return failed
+                    return notion_cli.login_result(home)
                 return {"ok": True, "profile": _read_profile(home)}
             try:
                 payload = _payload(stdout, mode, credentials)

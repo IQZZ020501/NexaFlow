@@ -9,7 +9,7 @@ from datetime import UTC, timedelta
 from fastapi import HTTPException
 
 from app.domain.tools.catalog.service import canonical_definition_hash
-from app.domain.tools.integrations import tencent_login
+from app.domain.tools.integrations import cli_login
 from app.domain.tools.integrations.catalog import OPERATIONS, PROVIDERS
 from app.domain.tools.integrations.feishu_catalog import FEISHU_CATALOG_REVISION
 from app.domain.tools.integrations.redirects import browser_redirect_uri
@@ -56,7 +56,7 @@ def _application_matches(provider, connection):
     # Zero means this authorization is independent of a configured application.
     # Retired manually configured Feishu/Dida grants must authorize again.
     if provider == "tencent_meeting":
-        return connection.application_revision == tencent_login.PROFILE_REVISION
+        return connection.application_revision == cli_login.TENCENT_PROFILE_REVISION
     return connection.application_revision == 0
 
 
@@ -200,7 +200,7 @@ async def begin(db, workspace_id, actor, provider, settings, *, browser_origin=N
     await _archive_source(db, connection)
     connection.generation += 1
     connection.application_revision = (
-        tencent_login.PROFILE_REVISION if provider == "tencent_meeting" else 0
+        cli_login.TENCENT_PROFILE_REVISION if provider == "tencent_meeting" else 0
     )
     connection.secrets_ciphertext = ""
     connection.refreshable = False
@@ -240,7 +240,7 @@ async def begin(db, workspace_id, actor, provider, settings, *, browser_origin=N
         raise HTTPException(503, str(exc)) from exc
     if provider == "feishu":
         return await _start_feishu(db, attempt, state, settings)
-    if provider == "tencent_meeting":
+    if provider in cli_login.PROVIDERS:
         current = await repository.connection_by_id(db, connection.id, lock=True)
         pending = await repository.authorization(db, attempt.state_hash, lock=True)
         if not current or current.generation != attempt.generation or not pending:
@@ -252,9 +252,9 @@ async def begin(db, workspace_id, actor, provider, settings, *, browser_origin=N
         pending.expires_at = utc_now() + timedelta(seconds=345)
         await repository.save_authorization(db, pending)
         await db.commit()
-        url = await tencent_login.start(workspace_id, pending, settings, seal)
+        prompt = await cli_login.start(provider, workspace_id, pending, settings, seal)
         return {
-            "authorization_url": url,
+            **prompt,
             "state": state,
             "mode": "device",
             "poll_seconds": 5,
@@ -508,7 +508,7 @@ async def complete(db, workspace_id, actor, provider, payload, settings):
         and attempt.status in {"pending", "processing"}
     ):
         return await status(db, workspace_id, actor.id, provider)
-    if provider == "tencent_meeting":
+    if provider in cli_login.PROVIDERS:
         if attempt.status == "pending":
             return await status(db, workspace_id, actor.id, provider)
         if attempt.status != "ready" or not attempt.secrets_ciphertext:

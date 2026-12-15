@@ -3,6 +3,7 @@ import type {
   User,
   UserPasswordResetResponse,
 } from "@/lib/api/auth"
+import type { IntegrationProvider } from "@/lib/api/integrations"
 
 export type { MeResponse, User, UserPasswordResetResponse } from "@/lib/api/auth"
 
@@ -868,7 +869,7 @@ export type NetworkPolicy = {
   package_domains: { python: string[]; node: string[] }
   deployment_egress: string[]
   integration_domains: Record<
-    "dida" | "feishu" | "tencent_meeting",
+    IntegrationProvider,
     { install: string[]; invoke: string[]; login?: string[]; invoke_lark?: string[] }
   >
 }

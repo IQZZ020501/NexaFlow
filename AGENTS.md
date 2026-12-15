@@ -332,7 +332,7 @@ not trigger unrelated cleanup.
   selected upstream field. Linux enforces `RLIMIT_AS`/`RLIMIT_CPU`, Darwin
   restricts syntax to a non-amplifying subset, and Windows fails closed via a
   Job Object memory limit.
-- Personal Dida, Feishu and Tencent Meeting integrations require OpenSandbox
+- Personal Dida, Feishu, Tencent Meeting, GitHub and Notion integrations require OpenSandbox
   for installation, catalog updates and business calls. Use isolated, single-use
   guests with fixed commands and per-action network domains. Only a credential-free
   install can populate the private, verified CLI cache shared by version and
@@ -677,7 +677,7 @@ examples.
   knowledge.knowledge_domain_coverage,
   knowledge.knowledge_api_coverage, tools.tools, tools.unit, tools.shell_unit,
   tools.integrations, tools.integration_providers, tools.cli, tools.feishu,
-  tools.dida, tools.tencent_meeting, artifacts.conversations, identity.identity,
+  tools.dida, tools.github, tools.notion, tools.tencent_meeting, artifacts.conversations, identity.identity,
   identity.enterprise_identity, identity.email, identity.smtp,
   platform.workspaces, platform.unit, platform.workspace_admin_coverage,
   platform.teams, platform.system_governance, platform.resource_folders,

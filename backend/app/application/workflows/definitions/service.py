@@ -152,6 +152,8 @@ async def publish_workflow_definition(
     agent_id: str,
     actor: User,
     workspace_role: str | None,
+    *,
+    expected_revision: int | None = None,
 ) -> WorkflowVersionResponse:
     agent = await get_workflow_agent(db, workspace_id, agent_id)
     require_agent_edit(agent, actor)
@@ -162,7 +164,9 @@ async def publish_workflow_definition(
         )
     await get_or_create_definition(db, agent, actor, workspace_role)
     return version_to_response(
-        await publish_definition(db, agent, actor, workspace_role)
+        await publish_definition(
+            db, agent, actor, workspace_role, expected_revision=expected_revision
+        )
     )
 
 

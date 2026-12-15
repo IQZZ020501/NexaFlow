@@ -467,6 +467,9 @@ button.bui-reasoning-trigger:hover {
 .bui-prompt-actions > button[aria-haspopup="menu"]:hover {
   background: var(--bui-hover);
 }
+.bui-prompt-actions > button[aria-haspopup="menu"][data-variant="destructive"] {
+  color: var(--destructive);
+}
 .bui-prompt-actions > button:not([aria-haspopup="menu"]) {
   width: 28px;
   height: 28px;

@@ -65,7 +65,10 @@ import {
   AgentPromptInput,
 } from "@/components/agents/agent-prompt-bar"
 import { AgentContextCard } from "@/components/agents/agent-context-card"
-import { AgentToolCallRow } from "@/components/agents/agent-tool-call-row"
+import {
+  AgentToolCallRow,
+  renderProcessSteps,
+} from "@/components/agents/agent-tool-call-row"
 import { InlineToolApproval } from "@/components/agents/inline-tool-approval"
 import { AgentSuggestedQuestions } from "@/components/agents/agent-suggested-questions"
 import { AgentFilePicker } from "@/components/agents/agent-file-picker"
@@ -197,11 +200,13 @@ function PublicToolEventRow({
   title,
   detail,
   statusIcon,
+  defaultOpen,
 }: {
   event: ExternalAgentProgressEvent
   title: string
   detail: string | null
   statusIcon: React.ReactNode
+  defaultOpen?: boolean
 }) {
   const { t } = useLanguage()
   const isPreparing = event.stage === "preparing"
@@ -213,11 +218,13 @@ function PublicToolEventRow({
       input={event.input}
       detail={detail}
       statusIcon={statusIcon}
+      defaultOpen={defaultOpen}
       expandable={hasPublicToolDetails(event)}
       icon={
         <BuiltinToolIcon
           functionName={event.tool_name}
           toolKind={event.type === "knowledge" ? "knowledge" : event.tool_kind}
+          provider={event.input?.provider}
           className="size-3.5"
         />
       }
@@ -557,7 +564,7 @@ function PublicExecutionProcess({
           <span className="flex-1">{t("执行过程")}</span>
         </summary>
         <div className="mt-2 space-y-0.5">
-          {steps.map((event) => {
+          {renderProcessSteps(steps, t, (event, _, defaultOpen) => {
             if ("question" in event)
               return (
                 <AnsweredQuestionStep key={event.id} question={event} t={t} />
@@ -567,6 +574,7 @@ function PublicExecutionProcess({
               <PublicToolEventRow
                 key={event.id}
                 event={event}
+                defaultOpen={defaultOpen}
                 title={title(event)}
                 detail={eventDetail}
                 statusIcon={statusIcon(event)}
@@ -2868,7 +2876,9 @@ export function PublicAgentChat({
                             key={run.id}
                             run={run}
                             toolCalls={
-                              toolCallsByRun[run.id] ?? EMPTY_TOOL_CALLS
+                              run.status === "cancelled"
+                                ? EMPTY_TOOL_CALLS
+                                : (toolCallsByRun[run.id] ?? EMPTY_TOOL_CALLS)
                             }
                             resolvingCallId={
                               resolvingCallId?.startsWith(`${run.id}:`)

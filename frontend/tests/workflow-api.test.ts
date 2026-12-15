@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import {
   createWorkflowRun,
   observeWorkflowRun,
+  publishWorkflow,
   resolveWorkflowToolApproval,
   uploadWorkflowFiles,
   updateWorkflowDefinition,
@@ -91,7 +92,7 @@ describe("workflow API", () => {
     })
   }
 
-  test("saves drafts with an optimistic revision", async () => {
+  test("checks the editor revision when saving, publishing or running a draft", async () => {
     let body = ""
     let url = ""
     globalThis.fetch = (async (
@@ -111,6 +112,39 @@ describe("workflow API", () => {
 
     expect(url).toContain("/workflows/workflow-1/definition")
     expect(JSON.parse(body).expected_revision).toBe(7)
+
+    await publishWorkflow("token", "ws-1", "workflow-1", 8)
+    expect(JSON.parse(body)).toEqual({ expected_revision: 8 })
+    await createWorkflowRun(
+      "token",
+      "ws-1",
+      "workflow-1",
+      "Hi",
+      "draft",
+      undefined,
+      [],
+      8
+    )
+    expect(JSON.parse(body)).toEqual({
+      question: "Hi",
+      source: "draft",
+      expected_revision: 8,
+    })
+    await createWorkflowRun(
+      "token",
+      "ws-1",
+      "workflow-1",
+      "Hi",
+      "published",
+      3,
+      [],
+      8
+    )
+    expect(JSON.parse(body)).toEqual({
+      question: "Hi",
+      source: "published",
+      version_number: 3,
+    })
   })
 
   test("sends legacy graphs and consumes the server-normalized Tool graph", async () => {

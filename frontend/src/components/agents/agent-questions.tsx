@@ -1,13 +1,10 @@
 "use client"
 
 import * as React from "react"
-import {
-  CircleCheckIcon,
-  LoaderCircleIcon,
-  MessageCircleIcon,
-} from "lucide-react"
+import { CircleCheckIcon, LoaderCircleIcon } from "lucide-react"
 import { IntegrationQuestion } from "./integration-question"
 import { AgentToolCallRow } from "./agent-tool-call-row"
+import { BuiltinToolIcon } from "@/components/tools/builtin-tool-icon"
 import { Button } from "@/components/ui/button"
 import type { TFunction } from "@/i18n"
 import {
@@ -179,7 +176,13 @@ export function AnsweredQuestionStep({
           ? answer
           : t("已回答 · {answer}", { answer: answer.replace(/\s+/g, " ") })
       }
-      icon={<MessageCircleIcon className="size-3.5" />}
+      icon={
+        <BuiltinToolIcon
+          functionName={provider ? "connect_integration" : "ask_user"}
+          provider={provider}
+          className="size-3.5"
+        />
+      }
       statusIcon={<CircleCheckIcon className="size-3.5" aria-hidden="true" />}
     >
       {() => (

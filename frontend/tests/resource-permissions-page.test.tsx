@@ -52,14 +52,19 @@ test("keeps the workspace card aligned with the resource card", async () => {
 
   renderPage(<ResourcePermissionsPage type="knowledge" />)
 
-  const card = (await screen.findByText("工作空间")).closest(
+  const workspace = (await screen.findByText("工作空间")).closest(
     '[data-slot="card"]'
   )
-  expect(card?.className).toContain("lg:top-0")
-  expect(card?.className).not.toContain("lg:top-20")
+  const resources = screen.getByText("知识库").closest('[data-slot="card"]')
+  const grid = resources?.parentElement
+  expect(grid?.contains(workspace)).toBe(true)
+  expect(grid?.classList.contains("lg:h-full")).toBe(true)
+  expect(grid?.classList.contains("lg:grid-rows-1")).toBe(true)
+  expect(workspace?.classList.contains("lg:h-full")).toBe(true)
+  expect(resources?.classList.contains("lg:min-h-0")).toBe(true)
 })
 
-test("owns desktop scrolling inside the system content pane", async () => {
+test("scrolls members and resources independently under their controls", async () => {
   session.selectedWorkspaceId = "ws-1"
   const member = { user: session.me.user, role: "admin" }
 
@@ -74,11 +79,20 @@ test("owns desktop scrolling inside the system content pane", async () => {
 
   renderPage(<ResourcePermissionsPage type="tools" />)
 
-  const scrollRegion = (await screen.findByText("工具")).closest("div.w-full")
-  expect(scrollRegion).toBeTruthy()
-  expect(scrollRegion?.className).toContain("lg:h-full")
-  expect(scrollRegion?.className).toContain("lg:min-h-0")
-  expect(scrollRegion?.className).toContain("lg:overflow-y-auto")
+  const empty = await screen.findByText("暂无可授权的工具")
+  const memberList = screen
+    .getByText(session.me.user.username)
+    .closest(".overflow-y-auto")
+  const resourceList = empty.closest('[data-slot="card-content"]')
+  expect(memberList?.classList.contains("lg:flex-1")).toBe(true)
+  expect(memberList?.contains(screen.getByPlaceholderText("搜索成员"))).toBe(
+    false
+  )
+  expect(resourceList?.classList.contains("lg:overflow-y-auto")).toBe(true)
+  expect(resourceList?.contains(screen.getByText("工具"))).toBe(false)
+  expect(
+    screen.getByText("权限").parentElement?.classList.contains("lg:sticky")
+  ).toBe(true)
 })
 
 test("keeps the permission cards mounted while data loads", async () => {
@@ -409,6 +423,176 @@ test("apps tab grants and revokes agent permissions", async () => {
   )
 })
 
+const mcpTool = {
+  id: "map",
+  kind: "mcp",
+  source: { id: "source-1", name: "Tavily" },
+  function_name: "tavily_map",
+  display_name: "Tavily Map",
+  description: "Map a website",
+  status: "active",
+  created_by_user_id: "u-1",
+  can_manage: true,
+}
+const targetMember = {
+  user: { ...session.me.user, id: "u-2", username: "member", name: "Member" },
+  role: "member",
+}
+const sourcePermissions =
+  "/api/v1/workspaces/ws-1/tool-sources/source-1/permissions/u-2"
+
+test("shows one row per MCP service and applies a single change to all its tools", async () => {
+  session.selectedWorkspaceId = "ws-1"
+  const reads: string[] = []
+  const writes: unknown[] = []
+  withFetch((url, init) => {
+    const { pathname } = new URL(url, "http://localhost")
+    if (pathname.endsWith("/tools")) {
+      return jsonResponse([
+        mcpTool,
+        { ...mcpTool, id: "crawl", display_name: "Tavily Crawl" },
+        { ...mcpTool, id: "personal", kind: "integration" },
+        { ...mcpTool, id: "public", kind: "builtin", created_by_user_id: null },
+      ])
+    }
+    if (pathname.endsWith("/members")) {
+      return jsonResponse([
+        targetMember,
+        { user: session.me.user, role: "admin" },
+      ])
+    }
+    if (init?.method === "PUT") {
+      writes.push([pathname, JSON.parse(String(init.body))])
+      return new Response(null, { status: 204 })
+    }
+    reads.push(pathname)
+    return jsonResponse({ permission: "mixed", tool_ids: ["map", "crawl"] })
+  })
+
+  renderPage(<ResourcePermissionsPage type="tools" />)
+  expect(await screen.findByText("Tavily")).toBeTruthy()
+  expect(screen.getByText("2 个工具")).toBeTruthy()
+  expect(screen.queryByText(/Tavily Map|Tavily Crawl|Map a website/)).toBeNull()
+  expect(screen.getByText("混合权限")).toBeTruthy()
+  expect(screen.getAllByRole("radio")).toHaveLength(3)
+  expect(screen.queryByRole("radio", { checked: true })).toBeNull()
+  expect(reads).toEqual([sourcePermissions])
+  expect(writes).toEqual([])
+
+  fireEvent.click(screen.getByRole("radio", { name: "使用" }))
+  await waitFor(() => expect(screen.queryByText("混合权限")).toBeNull())
+  expect(
+    screen.getByRole("radio", { name: "使用", checked: true })
+  ).toBeTruthy()
+  fireEvent.click(screen.getByRole("radio", { name: "不授权" }))
+  await screen.findByRole("radio", { name: "不授权", checked: true })
+  expect(writes).toEqual([
+    [sourcePermissions, { permission: "use", tool_ids: ["map", "crawl"] }],
+    [sourcePermissions, { permission: "none", tool_ids: ["map", "crawl"] }],
+  ])
+
+  fireEvent.click(screen.getByText(session.me.user.username))
+  const owned = await screen.findByRole("radio", {
+    name: "使用",
+    checked: true,
+  })
+  expect((owned as HTMLInputElement).disabled).toBe(true)
+  expect(reads).toEqual([sourcePermissions])
+})
+
+test("reloads a changed service without silently retrying the grant", async () => {
+  session.selectedWorkspaceId = "ws-1"
+  let changes = 0
+  withFetch((url, init) => {
+    const { pathname } = new URL(url, "http://localhost")
+    if (pathname.endsWith("/tools")) {
+      return jsonResponse(
+        changes ? [mcpTool, { ...mcpTool, id: "new" }] : [mcpTool]
+      )
+    }
+    if (pathname.endsWith("/members")) {
+      return jsonResponse([{ ...targetMember, role: "admin" }])
+    }
+    if (pathname !== sourcePermissions) throw new Error(url)
+    if (init?.method === "PUT") {
+      changes++
+      return jsonResponse({ detail: "Catalog changed" }, 409)
+    }
+    return jsonResponse(
+      changes
+        ? { permission: "mixed", tool_ids: ["map", "new"] }
+        : { permission: "use", tool_ids: ["map"] }
+    )
+  })
+
+  renderPage(<ResourcePermissionsPage type="tools" />)
+  await screen.findByRole("radio", { name: "使用", checked: true })
+  fireEvent.click(screen.getByRole("radio", { name: "查看" }))
+  expect(await screen.findByText("混合权限")).toBeTruthy()
+  expect(screen.getByText("2 个工具")).toBeTruthy()
+  expect(changes).toBe(1)
+})
+
+test("a late service update never changes another member's selection", async () => {
+  session.selectedWorkspaceId = "ws-1"
+  let finish: (response: Response) => void
+  const pending = new Promise<Response>((resolve) => {
+    finish = resolve
+  })
+  withFetch((url, init) => {
+    const { pathname } = new URL(url, "http://localhost")
+    if (pathname.endsWith("/tools")) return jsonResponse([mcpTool])
+    if (pathname.endsWith("/members")) {
+      return jsonResponse([
+        targetMember,
+        {
+          user: { ...targetMember.user, id: "u-3", name: "Other" },
+          role: "member",
+        },
+      ])
+    }
+    if (pathname === sourcePermissions) {
+      return init?.method === "PUT"
+        ? pending
+        : jsonResponse({ permission: "none", tool_ids: ["map"] })
+    }
+    if (pathname.endsWith("/permissions/u-3")) {
+      return jsonResponse({ permission: "view", tool_ids: ["map"] })
+    }
+    throw new Error(url)
+  })
+
+  renderPage(<ResourcePermissionsPage type="tools" />)
+  fireEvent.click(await screen.findByRole("radio", { name: "使用" }))
+  fireEvent.click(screen.getByText("Other"))
+  await screen.findByRole("radio", { name: "查看", checked: true })
+  await act(async () => finish(new Response(null, { status: 204 })))
+  expect(
+    screen.getByRole("radio", { name: "查看", checked: true })
+  ).toBeTruthy()
+})
+
+test("removing a member does not remove their services from the table", async () => {
+  session.selectedWorkspaceId = "ws-1"
+  withFetch((url) => {
+    const { pathname } = new URL(url, "http://localhost")
+    if (pathname.endsWith("/tools")) return jsonResponse([mcpTool])
+    if (pathname.endsWith("/members")) return jsonResponse([targetMember])
+    if (pathname === sourcePermissions) {
+      return jsonResponse({ detail: "Workspace member not found." }, 404)
+    }
+    throw new Error(url)
+  })
+
+  renderPage(<ResourcePermissionsPage type="tools" />)
+  expect(await screen.findByText("暂无成员")).toBeTruthy()
+  expect(screen.getByText("Tavily")).toBeTruthy()
+  expect(screen.getByText("1 个工具")).toBeTruthy()
+  for (const radio of screen.getAllByRole("radio")) {
+    expect((radio as HTMLInputElement).disabled).toBe(true)
+  }
+})
+
 test("tools tab maps tool rows and updates use-level permissions", async () => {
   session.selectedWorkspaceId = "ws-1"
   const calls: string[] = []
@@ -420,6 +604,7 @@ test("tools tab maps tool rows and updates use-level permissions", async () => {
       return jsonResponse([
         {
           id: "tool-1",
+          kind: "builtin",
           function_name: "tool_one",
           display_name: "Tool One",
           description: "A tool",
@@ -468,6 +653,7 @@ test("tools tab hides tools whose grants the actor cannot manage", async () => {
       return jsonResponse([
         {
           id: "tool-1",
+          kind: "builtin",
           function_name: "tool_one",
           display_name: "Tool One",
           description: "A tool",
