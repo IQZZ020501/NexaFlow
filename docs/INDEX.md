@@ -32,7 +32,7 @@
 | [对话文件](PROJECT_FILES.md) | 文件夹/ZIP 导入、个人项目、工作文件、版本与交付 |
 | [自动化与任务通知](AUTOMATIONS.md) | 定时与 Webhook、版本冻结、持久派发和个人通知 |
 | [身份与工作空间](IDENTITY_WORKSPACE.md) | 登录会话、租户、团队、资源权限与账号删除 |
-| [第三方应用集成](INTEGRATIONS.md) | 滴答清单、飞书/Lark 和腾讯会议的安装、授权与工具范围 |
+| [第三方应用集成](INTEGRATIONS.md) | 滴答清单、飞书/Lark、腾讯会议、GitHub 和 Notion 的安装、授权与工具范围 |
 | [MCP](MCP.md) | HTTP/SSE 接入、OAuth、持久远端任务和副作用边界 |
 | [模型供应商](model-providers.md) | 供应商目录、适配路径和单次输出预算 |
 | [企业身份](ENTERPRISE_IDENTITY.md) | 飞书、钉钉、企业微信登录配置 |

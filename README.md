@@ -27,26 +27,26 @@ Agent 根据任务按需调用知识检索、MCP 和技能（Skills），支持�
 
 | 能力 | 说明 |
 | --- | --- |
-| Agent 对话 | 流式回答、长期记忆、上下文压缩、运行中追加任务、工具审批与断线后恢复。 |
-| 可视化工作流 | 在画布中组合模型、知识检索、条件、表单、变量、工具和 Agent 节点，支持调试、发布版本与节点执行记录。 |
+| Agent 对话 | 流式回答、长期记忆、上下文压缩、运行中追加任务、交互式追问与看图、工具审批、有界并发排队与断线后恢复。 |
+| 可视化工作流 | 提供 5 种开箱模板、悬停引导插入与自动连线、可视化变量选择和修订号校验；在画布中组合模型、知识检索、条件、表单、变量、工具和 Agent 节点，支持调试、错误定位与发布版本。 |
 | 知识库与 RAG | 文档和 QA 表导入、Markdown 预览、层级分段、向量与 BM25 混合检索、可选重排、来源引用和检索评测。 |
 | 模型接入 | 对接 OpenAI、Anthropic、Gemini、DeepSeek、百炼、Kimi、Ollama、vLLM 等供应商或兼容服务；个人模型与工作空间共享模型分别管理。 |
-| MCP 与应用集成 | 接入 Streamable HTTP / SSE MCP 服务。在 OpenSandbox 中按需安装滴答清单、飞书、腾讯会议、GitHub 和 Notion CLI，按个人账号授权，工具调用统一记录并遵循审批策略。 |
+| MCP 与应用集成 | 接入 Streamable HTTP / SSE MCP 服务，支持 OAuth、持久远端任务与按服务整组授权；在 OpenSandbox 中按需安装滴答清单、飞书、腾讯会议、GitHub 和 Notion CLI，按个人账号授权，工具调用统一记录并遵循审批策略。 |
 | 技能 | 导入 `SKILL.md` 或 ZIP 技能包，按需加载指令、参考资料及 Python / JavaScript 脚本，固定版本绑定，依赖安装逐次审批。 |
 | 对话文件 | 直接上传文件、文件夹或 ZIP，跨消息继续处理；通过文档、PDF、表格和演示文稿指南生成或修改文件，右侧预览与聊天并行。 |
-| 自动化与通知 | 已发布 Agent / 工作流支持单次、每日、每周和 Webhook 触发；查看执行结果、接收通知并处理审批或表单。 |
+| 自动化与通知 | 已发布 Agent / 工作流支持单次、每日、每周和 Webhook 触发，也可在 Agent 对话中直接创建与管理；支持查看执行结果、接收通知并处理审批或表单。 |
 | 应用发布 | 草稿调试与不可变发布版本分离，提供访问页面、应用专属 API Key 和接口文档。 |
-| 团队协作 | 多工作空间、团队与资源授权，个人对话项目、审计、企业登录和消息中心；支持简体中文、繁体中文、英文与外观设置。 |
+| 团队协作 | 多工作空间、团队与资源授权，个人对话项目、审计、用户名/邮箱与企业登录、安全中心和消息中心；支持简体中文、繁体中文、英文与外观设置。 |
 
 ## 快速开始
 
 使用 Docker Compose 单机部署，服务器需要 Docker Engine 和 Docker Compose v2.23.1+，无需安装 Python 或 Node.js。需要修改源码时使用[本地开发](#本地开发)。
 
-> **当前镜像版本**　根 Compose 的应用与执行镜像仍固定为 `v0.1.0-alpha.5`。集成 CLI 等新功能需要包含当前源码的配套应用与执行镜像，仅执行 `pull` 无法启用尚未发布的修改。详见[部署说明](docs/DEPLOYMENT.md#单机安装)。
+> **镜像与版本说明**：安装请优先从 [Releases](https://github.com/IQZZ020501/NexaFlow/releases) 下载最新发行版（当前最新为 `v0.1.0-alpha.8`）附件中的 `docker-compose.yml` 与 `SHA256SUMS`。仓库根 `docker-compose.yml` 仅保留 `v0.1.0-alpha.5` 兼容模板；`v0.1.0-alpha.8` 之后合入主线的新功能（如 GitHub / Notion 集成、新版工作流编辑器、MCP 按服务整组授权）需等待后续发行版或通过[本地开发](#本地开发)体验。详见[部署说明](docs/DEPLOYMENT.md#单机安装)。
 
 ### 1. 修改配置
 
-从 [Releases](https://github.com/IQZZ020501/NexaFlow/releases) 下载对应版本的 `docker-compose.yml`，或使用[仓库根配置](docker-compose.yml)。首次安装将文件放入一个空目录；已有安装继续沿用原目录和数据。部署不依赖源码或 `.env`，OpenSandbox 配置已内置。
+从 [Releases](https://github.com/IQZZ020501/NexaFlow/releases) 下载目标发行版的 `docker-compose.yml`（仓库根[兼容模板](docker-compose.yml)仍指向旧版镜像）。首次安装将文件放入一个空目录；已有安装继续沿用原目录和数据。部署不依赖源码或 `.env`，OpenSandbox 配置已内置。
 
 先编辑文件顶部 `x-settings`：
 
@@ -54,7 +54,7 @@ Agent 根据任务按需调用知识检索、MCP 和技能（Skills），支持�
 | --- | --- |
 | `postgres-password` | 数据库强密码 |
 | `admin-password` | 初始管理员密码，首次登录后修改 |
-| `managed-user-password` | 当前旧镜像需要填写的独立随机密码；新源码已不读取该配置 |
+| `managed-user-password` | 仅旧版 `v0.1.0-alpha.5` 镜像需要填写的独立随机密码；新发行版镜像已忽略该配置 |
 | `sandbox-api-key` | 必填。自行生成独立随机密钥，用于业务服务访问 OpenSandbox，无需申请 |
 | `public-app-url` | 用户实际访问的网站地址，如 `http://你的服务器IP:8080`，不带 `/api` 等路径 |
 | `web-port` | `宿主端口:容器端口`，默认 `8080:3000`；按需修改左侧端口，并同步网站地址 |
@@ -83,7 +83,7 @@ docker compose logs -f opensandbox api frontend worker agent-worker
 
 单机部署有 8 个常驻服务，包括 OpenSandbox 控制面。一次性 `migrate` 和 3 个镜像预拉取服务以 `Exited (0)` 结束是正常状态。后台 `worker` 内含唯一的 Beat，保持单实例。增加对话并发时扩容 `agent-worker`，见[部署说明](docs/DEPLOYMENT.md)。
 
-后续发行镜像统一使用 `nexaflow-app`、`nexaflow-postgres`、`nexaflow-sandbox`，采用 `名称:版本号@sha256:摘要`，支持 AMD64 / ARM64。发布流程生成配套 Compose 和 `SHA256SUMS`，当前配置继续引用已发布的兼容地址。取得附件后、填写凭据前，可用 `sha256sum --check SHA256SUMS` 核对文件；流程见[镜像命名与发布](docs/DEPLOYMENT.md#镜像命名与发布)。
+从 `v0.1.0-alpha.7` 起，发行镜像统一使用 `nexaflow-app`、`nexaflow-postgres`、`nexaflow-sandbox`，采用 `名称:版本号@sha256:摘要`，支持 AMD64 / ARM64，并随 Release 提供配套 `docker-compose.yml` 与 `SHA256SUMS`（仓库根模板暂保留旧兼容地址）。取得附件后、填写凭据前，可用 `sha256sum --check SHA256SUMS` 核对文件；流程见[镜像命名与发布](docs/DEPLOYMENT.md#镜像命名与发布)。
 
 升级前备份 Compose、PostgreSQL 和上传目录，等待在途任务结束，保留原密码、网址和 `deploy/data`，再按发行说明更新并执行 `pull` / `up -d --wait`。从旧合并 `app` 拓扑升级时，先按[迁移说明](docs/DEPLOYMENT.md#单机安装)移除旧容器，避免两套 Worker 同时运行。
 
@@ -95,14 +95,14 @@ docker compose logs -f opensandbox api frontend worker agent-worker
 2. **按需准备知识与工具**：上传知识文档，等待索引完成；接入 MCP、安装集成或导入技能，并设置使用权限。普通对话无需预先配置知识库或工具。
 3. **创建并调试**：创建 Agent，选择模型、填写提示词并关联所需能力；需要固定步骤时创建工作流，在画布中连接节点。
 4. **处理与交付文件**：在对话中上传文件、文件夹或 ZIP，连续处理和修改。生成文件可直接下载，支持的格式可在右侧预览。
-5. **发布与自动运行**：从应用概览获取访问链接和 API 文档；需要定期执行时，为已发布版本创建自动化，配置时间或 Webhook，并在消息中心查看通知。
+5. **发布与自动运行**：从应用概览获取访问链接和 API 文档；需要定期执行时，在「自动化」页或直接通过 Agent 对话为已发布版本创建自动化，配置时间或 Webhook，并在消息中心查看通知。
 
 ## 使用边界
 
 - **知识库格式**：DOCX、MD、MARKDOWN、PDF、TXT、PPTX、XLSX、XLS、HTML、CSV、JSON、XML、ZIP。PDF 只提取已有文本层，不做 OCR。QA 导入需主动选择，支持带问题 / 答案表头的 XLSX 与 UTF-8、UTF-16、GB18030 CSV。
 - **文件保存与预览**：单个生成文件最多 5 MiB，关联持久对话的文件随对话保留，独立工具测试生成的文件保留 24 小时；下载链接有效期为 24 小时。支持 HTML、PDF、DOCX、XLSX、PPTX 预览，旧版 DOC / XLS / PPT 仅下载，复杂排版以原生应用打开的效果为准。
 - **应用访问**：已发布应用的访问页面仍要求登录并具有相应工作空间权限；外部系统使用应用专属 API Key。个人模型及私人连接的配置管理权限不会随应用共享而转移。
-- **执行隔离**　bash、技能脚本、办公文件处理和集成 CLI 通过 OpenSandbox 运行。执行容器按需创建，沙箱不可用时不会回退到业务宿主机。
+- **执行隔离**：bash、技能脚本、办公文件处理和集成 CLI 通过 OpenSandbox 运行。执行容器按需创建，沙箱不可用时不会回退到业务宿主机。
 - **系统时间**：界面、通知和定时任务使用中国标准时间（`Asia/Shanghai`），内部时间戳及截止时间使用 UTC。
 
 ## 本地开发
@@ -153,14 +153,17 @@ NexaFlow/
 | 业务服务部署、配置与数据存储 | [部署说明](docs/DEPLOYMENT.md) |
 | 独立执行主机、镜像与网络策略 | [OpenSandbox 部署](deploy/opensandbox/README.md) |
 | Agent 运行、持久化与恢复 | [Agent 运行时](docs/AGENTS_RUNTIME.md) |
+| 并发准入、排队、幂等与重试 | [运行可靠性](docs/RUN_RELIABILITY.md) |
 | 定时任务、Webhook 与个人通知 | [自动化](docs/AUTOMATIONS.md) |
 | 文件上传、连续修改与个人项目 | [对话文件](docs/PROJECT_FILES.md) |
 | 知识导入、检索与评测 | [知识库](docs/KNOWLEDGE.md) |
 | 工作流节点与执行语义 | [工作流说明](docs/WORKFLOWS.md) |
 | 技能包格式、授权与脚本执行 | [技能](docs/SKILLS.md) |
+| MCP 接入、OAuth 与服务授权 | [MCP 接入](docs/MCP.md) |
 | 第三方应用账号与工具 | [集成配置](docs/INTEGRATIONS.md) |
 | 模型供应商与适配方式 | [模型接入矩阵](docs/model-providers.md) |
 | 飞书、钉钉、企业微信登录 | [企业身份接入](docs/ENTERPRISE_IDENTITY.md) |
+| 认证、工作空间与接口约定 | [HTTP API 与契约](docs/API.md) |
 | 前端路由、交互与文件预览 | [前端模块](docs/FRONTEND.md) |
 
 ## 测试
@@ -216,31 +219,37 @@ bun run build
 
 ## 界面截图
 
-以下截图拍摄于 **2026-10-16**，展示当时版本的桌面界面，使用本地演示数据。示例会话与文件内容用于展示交互，未调用真实模型；不包含真实业务数据或 API Key。
+以下截图拍摄于 **2026-12-15**，展示当前桌面界面，使用本地演示数据与示例会话，不包含真实业务凭据或 API Key。
 
 ### Agent 构建与调试
 
-配置模型、提示词、知识库、工具和技能，并在同一页面查看对话与工具执行过程。
+配置对话模型、生图模型、系统提示词、知识库和工具，并在右侧实时预览调试。
 
-![Agent 构建与调试：左侧配置，右侧展示示例对话和文件卡片](docs/assets/agent-builder.png)
+![Agent 构建与调试：左侧模型与提示词配置，右侧实时调试预览](docs/assets/agent-builder.png)
 
 ### 对话中的文件预览
 
-点击文件卡片后，右侧显示预览，左侧仍可继续输入。下图展示 HTML 简报；PDF、Word、Excel 和 PPTX 共用文件预览面板。
+点击对话生成的文件卡片后，右侧无遮挡显示预览，左侧仍可继续提问。下图展示 HTML 产品简报；PDF、Word、Excel 和 PPTX 共用文件预览面板。
 
-![文件侧栏预览：左侧继续聊天，右侧查看产品发布简报](docs/assets/agent-file-preview.png)
+![文件侧栏预览：左侧继续聊天，右侧查看 NexaFlow 产品简报](docs/assets/agent-file-preview.png)
+
+### 可视化工作流
+
+在画布上编排开始节点、条件分支、变量赋值、模型调用、多路召回与回复节点，支持悬停插节点、可视化变量引用、试运行与发布版本。
+
+![可视化工作流：多分支条件分流、多路召回与模型节点编排](docs/assets/workflow-canvas.png)
 
 ### 知识库文档管理
 
-集中查看文档、分段数量和向量化状态，并进入后台任务、检索评测与设置。
+集中查看文档列表、分段数量与向量化进度，并进入后台任务、检索评测与设置。
 
 ![知识库文档管理：文档列表、向量化进度和文档操作](docs/assets/knowledge-base-documents.png)
 
-### 技能与工具
+### 工具、技能与集成
 
-工具页管理技能与 MCP。当前源码中的内置指南支持读取、生成和修改 Word、PDF、Excel、PPTX，也可导入工作空间技能包；截图中的入口布局为拍摄时版本。
+工具页统一管理办公文件技能、Streamable HTTP / SSE MCP 服务以及第三方集成。下图展示滴答清单、飞书、腾讯会议、GitHub 和 Notion 官方 CLI 集成入口。
 
-![工具目录：内置文件处理技能与工作空间技能入口](docs/assets/tools-skills.png)
+![工具集成目录：滴答清单、飞书、腾讯会议、GitHub 与 Notion 集成](docs/assets/tools-skills.png)
 
 ### 模型供应商
 
@@ -250,12 +259,12 @@ bun run build
 
 ### 应用发布与 API
 
-在应用概览中获取访问链接、打开接口文档并管理独立 API Key。截图中的地址仅为本地演示地址。
+在应用概览中获取公开访问链接、打开接口文档并管理应用专属 API Key。截图中的地址仅为本地演示地址。
 
 ![应用发布：公开访问链接、API 地址和密钥管理入口](docs/assets/application-publishing.png)
 
-### 工作空间管理
+### 工作空间与系统管理
 
-按团队或业务场景划分工作空间，管理成员、资源授权和审计，并从系统管理入口配置企业登录、邮件与会话安全。
+按团队或业务场景划分工作空间，管理成员、资源授权、审计日志、安全中心、企业登录与工作空间治理。
 
-![系统管理：工作空间列表及管理导航](docs/assets/workspace-management.png)
+![系统管理：工作空间列表及系统管理侧栏导航](docs/assets/workspace-management.png)
