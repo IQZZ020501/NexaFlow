@@ -43,3 +43,12 @@ def aware(value: datetime) -> datetime:
     from datetime import UTC
 
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value
+
+
+def resumed_execution_deadline(
+    deadline: datetime, paused_at: datetime, resumed_at: datetime, access_source: str
+) -> datetime:
+    """Interactive waits preserve the remaining budget. Automations keep wall time."""
+    if access_source == "automation":
+        return aware(deadline)
+    return aware(deadline) + (resumed_at - aware(paused_at))

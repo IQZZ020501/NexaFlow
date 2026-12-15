@@ -59,6 +59,7 @@ from app.domain.agents.models import (
     AGENT_RUN_RUNNING_STATUSES,
     AGENT_RUN_SUCCEEDED_STATUS,
     AGENT_RUN_UNIFIED_RUNNING_STATUS,
+    AGENT_TOOL_UNCERTAIN_ERROR,
 )
 from app.domain.agents.runtime import (
     AgentExecutionPaused,
@@ -492,6 +493,32 @@ async def _pause_agent_run_for_tool(
 
 
 
+async def _finalize_failed_agent_run(
+    db: AsyncSession,
+    run_id: str,
+    worker_task_id: str,
+    process_events: list[dict[str, Any]],
+    error: str,
+) -> bool:
+    finished_at = utc_now()
+    finalized = await agent_repository.finalize_agent_run(
+        db,
+        run_id,
+        worker_task_id,
+        status=AGENT_RUN_FAILED_STATUS,
+        result="",
+        events=_completed_process_events(process_events),
+        last_error=error,
+        finished_at=finished_at,
+    )
+    if finalized:
+        # A sibling call may still be waiting for approval or execution.
+        await tool_repository.settle_exhausted_agent_tool_invocations(
+            db, [run_id], finished_at, failure_message=error
+        )
+    return finalized
+
+
 async def _execute_claimed_agent_run(
     run_id: str,
     worker_task_id: str,
@@ -887,6 +914,10 @@ async def _execute_claimed_agent_run(
                     session=session,
                     execution_deadline_at=run_deadline,
                 )
+        except AgentToolUncertain:
+            # The invocation may have taken effect. Preserve its ledger entry
+            # and fail this Run without re-approval or an automatic retry.
+            raise AgentRunnerError(AGENT_TOOL_UNCERTAIN_ERROR) from None
         except TimeoutError as exc:
             raise AgentRunnerError("Agent run timed out.") from exc
         suggested_questions: list[str] = []
@@ -984,7 +1015,7 @@ async def _execute_claimed_agent_run(
         return RUN_BUSY
     except QuestionPaused:
         return RUN_AWAITING_INPUT
-    except (AgentExecutionPaused, AgentToolUncertain) as exc:
+    except AgentExecutionPaused as exc:
         paused, requeued = await _pause_agent_run_for_tool(
             run.id,
             worker_task_id,
@@ -1009,15 +1040,8 @@ async def _execute_claimed_agent_run(
             workspace_id=run.workspace_id,
         )
         async with get_session_factory()() as db:
-            finalized = await agent_repository.finalize_agent_run(
-                db,
-                run.id,
-                worker_task_id,
-                status=AGENT_RUN_FAILED_STATUS,
-                result="",
-                events=_completed_process_events(process_events),
-                last_error=error,
-                finished_at=utc_now(),
+            finalized = await _finalize_failed_agent_run(
+                db, run.id, worker_task_id, process_events, error
             )
             await db.commit()
         try:
@@ -1117,15 +1141,8 @@ async def _fail_unhandled_claimed_run(
                 _upsert_process_event(
                     process_events, row.event.get("event", {}), sequence=row.id
                 )
-        finalized = await agent_repository.finalize_agent_run(
-            db,
-            run_id,
-            worker_task_id,
-            status=AGENT_RUN_FAILED_STATUS,
-            result="",
-            events=_completed_process_events(process_events),
-            last_error=error,
-            finished_at=utc_now(),
+        finalized = await _finalize_failed_agent_run(
+            db, run_id, worker_task_id, process_events, error
         )
         if finalized:
             record_system_log(

@@ -29,7 +29,7 @@ import {
   mergeAgentQuestion,
   questionSteps,
 } from "@/lib/agent-questions"
-import { isStaleRunSnapshot } from "@/lib/run-state"
+import { isStaleRunSnapshot, isTerminalRunStatus } from "@/lib/run-state"
 import {
   applyToolDecision,
   mergeToolCallApprovals,
@@ -431,6 +431,7 @@ function PublicExecutionProcess({
   }, [progress])
   const steps = questionSteps(timeline, run.progress, run.questions, completed)
   const runCancelled = run.status === "cancelled"
+  const terminal = completed || isTerminalRunStatus(run.status)
   const hasToolCalls = React.Children.count(children) > 0
 
   function effectiveStatus(event: ExternalAgentProgressEvent) {
@@ -442,8 +443,9 @@ function PublicExecutionProcess({
       (event.type === "answer" || event.status === "running")
     )
       return "failed"
-    if (event.status !== "running" || !runCancelled) return event.status
-    return "failed"
+    if (event.status === "running" && run.status === "succeeded")
+      return "succeeded"
+    return event.status
   }
 
   function title(event: ExternalAgentProgressEvent) {
@@ -473,6 +475,8 @@ function PublicExecutionProcess({
       return t(
         effectiveStatus(event) === "succeeded" ? "回答已生成" : "正在生成回答"
       )
+    if (terminal && event.status === "running")
+      return t(effectiveStatus(event) === "succeeded" ? "已完成分析" : "已停止")
     if (event.stage === "preparing") return t("正在准备工具调用")
     if (event.stage === "running") return t("正在分析问题")
     if (event.stage === "reviewing") return t("正在整理工具结果")
@@ -523,17 +527,10 @@ function PublicExecutionProcess({
   }
 
   const empty = steps.length === 0 && !hasToolCalls
-  if (
-    empty &&
-    (completed ||
-      runCancelled ||
-      run.status === "succeeded" ||
-      run.status === "failed")
-  )
-    return null
+  if (empty && terminal) return null
 
   const waitLabel =
-    !completed && run.waiting
+    !terminal && run.waiting
       ? runWaitingLabel(run.waiting, t)
       : empty && run.status === "queued"
         ? t("等待执行")
@@ -1026,7 +1023,9 @@ export function mergePublicRunEvent(
   }
   if (event.type === "approval_required") {
     return runs.map((run) =>
-      run.id === runId ? { ...run, status: "awaiting_approval" } : run
+      run.id === runId && !isTerminalRunStatus(run.status)
+        ? { ...run, status: "awaiting_approval" }
+        : run
     )
   }
   if (event.type === "session_input") {
@@ -1319,7 +1318,14 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
           <div className="rounded-2xl rounded-tl-md border bg-background p-3 shadow-xs sm:p-4">
             <PublicExecutionProcess run={run} progress={visibleCurrentProgress}>
               {unrenderedPublicToolCalls(run.progress, toolCalls).map((call) =>
-                ["awaiting_approval", "uncertain"].includes(call.status) ? (
+                call.status === "uncertain" ? (
+                  <p
+                    key={agentCallKey(call)}
+                    className="text-sm text-destructive"
+                  >
+                    {t("工具执行结果无法确认，请先核对外部服务的结果。")}
+                  </p>
+                ) : call.status === "awaiting_approval" ? (
                   <InlineToolApproval
                     key={agentCallKey(call)}
                     runId={run.id}
@@ -2876,7 +2882,7 @@ export function PublicAgentChat({
                             key={run.id}
                             run={run}
                             toolCalls={
-                              run.status === "cancelled"
+                              isTerminalRunStatus(run.status)
                                 ? EMPTY_TOOL_CALLS
                                 : (toolCallsByRun[run.id] ?? EMPTY_TOOL_CALLS)
                             }

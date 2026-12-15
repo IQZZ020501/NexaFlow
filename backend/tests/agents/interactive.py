@@ -27,6 +27,7 @@ from app.application.automations import (
 )
 from app.bootstrap.runs import dispatch_waiting_runs
 from app.domain.agents.approval import can_manage_automations
+from app.domain.agents.models import AGENT_CHAT_WAIT_ERROR, AgentRunState
 from app.entities.defaults import new_id, utc_now
 from app.infra.db.repositories.agents import repository
 from app.infra.db.repositories.tools import repository as tool_repository
@@ -652,6 +653,61 @@ def _questions(client, base, owner, stranger):
     )
 
 
+def _expired_waits(client, base, owner):
+    """A late decision cannot resume a Run between maintenance sweeps."""
+
+    async def backdate(identity):
+        async with get_session_factory()() as db:
+            state = await db.get(AgentRunState, identity)
+            assert state is not None
+            state.updated_at -= timedelta(minutes=31)
+            await db.commit()
+
+    for name, arguments, expected in (
+        ("ask_user", {"question": "Audience?"}, "awaiting_input"),
+        (
+            "create_automation",
+            {
+                "name": "Reminder",
+                "trigger_type": "once",
+                "delay_minutes": 3,
+                "prompt": "Reminder",
+            },
+            "awaiting_approval",
+        ),
+    ):
+        response = client.post(
+            f"{base}/runs",
+            headers=owner,
+            json={"goal": name, "approval_mode": "always_ask"},
+        )
+        response.raise_for_status()
+        identity = response.json()["id"]
+        url = f"{base}/runs/{identity}"
+        provider = StreamingProvider([_call(name, arguments)], [[]])
+        assert _drive(identity, provider) == expected
+        asyncio.run(backdate(identity))
+        if name == "ask_user":
+            (question,) = client.get(url, headers=owner).json()["questions"]
+            result = client.post(
+                f"{url}/answers",
+                headers=owner,
+                json={"question_id": question["id"], "answer": "Team"},
+            )
+        else:
+            (call,) = client.get(f"{url}/tool-calls", headers=owner).json()
+            result = client.post(
+                f"{url}/tool-calls/{call['turn']}:{call['call_id']}/approve",
+                headers=owner,
+            )
+        assert result.status_code == 409, result.text
+        run = asyncio.run(_current(identity))
+        assert run is not None
+        assert run.status == "failed" and run.last_error == AGENT_CHAT_WAIT_ERROR
+        (call,) = client.get(f"{url}/tool-calls", headers=owner).json()
+        assert call["status"] == "failed"
+
+
 def _cancel_question(client, base, owner):
     response = client.post(f"{base}/runs", headers=owner, json={"goal": "Make a deck"})
     identity = response.json()["id"]
@@ -1185,6 +1241,7 @@ def assert_interactive_tools():
         _questions(client, base, owner, stranger)
         _questions(client, "/api/v1/public/agents/" + agent["id"], owner, stranger)
         _cancel_question(client, base, owner)
+        _expired_waits(client, base, owner)
         assert enqueue.await_count == 4
         _images(client, base, owner, native=True)
         _images(client, "/api/v1/public/agents/" + agent["id"], owner, native=True)

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import (
@@ -37,6 +37,11 @@ AGENT_RUN_UNIFIED_RUNNING_STATUS = "running_v2"
 AGENT_RUN_UNIFIED_AWAITING_APPROVAL_STATUS = "awaiting_approval_v2"
 AGENT_RUN_UNIFIED_AWAITING_INPUT_STATUS = "awaiting_input_v2"
 AGENT_RUN_UNIFIED_AWAITING_CHILD_STATUS = "awaiting_child_v2"
+AGENT_CHAT_WAIT_LIMIT = timedelta(minutes=30)
+AGENT_CHAT_WAIT_ERROR = "Agent run timed out waiting for approval or input."
+AGENT_TOOL_UNCERTAIN_ERROR = (
+    "Tool outcome is uncertain. Check the external service before retrying."
+)
 AGENT_RUN_LEGACY_CLAIMABLE_STATUSES = (
     AGENT_RUN_QUEUED_STATUS,
     AGENT_RUN_RUNNING_STATUS,

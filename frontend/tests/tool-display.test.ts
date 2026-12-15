@@ -36,8 +36,9 @@ describe("tool display helpers", () => {
           t(key)
         )
       }
-      expect(t("读取工具结果 × {count}", { count: 6 })).toBe(
-        `${t("读取工具结果")} × 6`
+      const tool = toolActivityName({ tool_name: "github_list_pulls" }, t)
+      expect(t("{tool} × {count}", { tool, count: 4 })).toBe(
+        `${t("查看 GitHub PR 列表")} × 4`
       )
     }
     const tool = {

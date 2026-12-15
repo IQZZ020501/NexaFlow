@@ -2,7 +2,7 @@
 import hashlib
 import json
 from dataclasses import fields
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, case, delete, exists, func, or_, select, update
@@ -10,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.domain.agents.models import (
+    AGENT_CHAT_WAIT_ERROR,
+    AGENT_CHAT_WAIT_LIMIT,
     AGENT_RUN_ACTIVE_STATUSES,
     AGENT_RUN_AWAITING_APPROVAL_STATUS,
     AGENT_RUN_AWAITING_APPROVAL_STATUSES,
@@ -30,6 +32,7 @@ from app.domain.agents.models import (
     AGENT_RUN_UNIFIED_CLAIMABLE_STATUSES,
     AGENT_RUN_UNIFIED_QUEUED_STATUS,
     AGENT_RUN_UNIFIED_RUNNING_STATUS,
+    AGENT_TOOL_UNCERTAIN_ERROR,
     Agent,
     AgentApiCredential,
     AgentKnowledgeBase,
@@ -40,9 +43,10 @@ from app.domain.agents.models import (
     AgentRunState,
     agent_run_storage_statuses,
 )
+from app.domain.applications.admission import resumed_execution_deadline
 from app.domain.platform.models import ResourcePermission as ResourcePermissionORM
 from app.domain.tools.models import ToolInvocation
-from app.domain.workflows.models import WorkflowNodeExecution
+from app.domain.workflows.models import WorkflowNodeExecution, WorkflowRunDetail
 from app.entities.agents import Agent as AgentEntity
 from app.entities.agents import AgentApiCredential as AgentApiCredentialEntity
 from app.entities.agents import (
@@ -218,6 +222,63 @@ async def requeue_owned_agent_run(
     return bool(updated.rowcount)
 
 
+async def expire_agent_chat_waits(
+    db: AsyncSession, now: datetime, *, run_id: str | None = None
+) -> dict[str, str]:
+    """Lock RunState before calls, just like approval, answer and cancellation."""
+    from app.infra.db.repositories.execution import sessions
+    from app.infra.db.repositories.tools import repository as tools
+
+    waiting = (*AGENT_RUN_AWAITING_APPROVAL_STATUSES, *AGENT_RUN_AWAITING_INPUT_STATUSES)
+    # Old workers paused an already dispatched, unconfirmed call as an approval.
+    uncertain = exists().where(
+        ToolInvocation.run_id == AgentRunState.run_id,
+        ToolInvocation.status == "uncertain",
+    )
+    query = select(AgentRunState.run_id).where(
+        AgentRunState.access_source.in_(("console", "public")),
+        AgentRunState.status.in_(waiting),
+        ~exists().where(WorkflowRunDetail.run_id == AgentRunState.run_id),
+        or_(AgentRunState.updated_at <= now - AGENT_CHAT_WAIT_LIMIT, uncertain),
+    )
+    if run_id is not None:
+        query = query.where(AgentRunState.run_id == run_id)
+    candidates = (
+        query.order_by(AgentRunState.updated_at, AgentRunState.run_id)
+        .limit(200)
+        .with_for_update(skip_locked=run_id is None)
+    )
+    rows = await db.execute(
+        update(AgentRunState)
+        .where(AgentRunState.run_id.in_(candidates))
+        .values(
+            status=AGENT_RUN_FAILED_STATUS,
+            state_version=AgentRunState.state_version + 1,
+            last_error=case(
+                (uncertain, AGENT_TOOL_UNCERTAIN_ERROR), else_=AGENT_CHAT_WAIT_ERROR
+            ),
+            worker_task_id=None,
+            lease_expires_at=None,
+            wait_reason=None,
+            queue_deadline_at=None,
+            next_attempt_at=None,
+            finished_at=now,
+            updated_at=now,
+        )
+        .returning(AgentRunState.run_id, AgentRunState.last_error)
+    )
+    expired = {identity: error for identity, error in rows}
+    if not expired:
+        return {}
+    for message in set(expired.values()):
+        ids = [key for key, error in expired.items() if error == message]
+        await tools.settle_exhausted_agent_tool_invocations(
+            db, ids, now, failure_message=message
+        )
+    await sessions.close_runs(db, list(expired))
+    return expired
+
+
 async def _resumed_execution_deadline(
     db: AsyncSession,
     run_id: str,
@@ -240,16 +301,9 @@ async def _resumed_execution_deadline(
     ).first()
     if paused is None or paused.execution_deadline_at is None:
         return None
-    paused_at = paused.updated_at
-    deadline = paused.execution_deadline_at
-    if paused_at.tzinfo is None:
-        paused_at = paused_at.replace(tzinfo=UTC)
-    if deadline.tzinfo is None:
-        deadline = deadline.replace(tzinfo=UTC)
-    if paused.access_source == "automation":
-        # Background automation waits do not extend the run's original deadline.
-        return deadline
-    return deadline + (resumed_at - paused_at)
+    return resumed_execution_deadline(
+        paused.execution_deadline_at, paused.updated_at, resumed_at, paused.access_source
+    )
 
 
 async def queue_agent_run(

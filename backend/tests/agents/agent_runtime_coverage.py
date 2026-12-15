@@ -54,6 +54,8 @@ from app.application.agents.tools import builder as agent_tools
 from app.application.tools.runtime.adapters import mcp as tool_adapters
 from app.domain.agents.models import (
     AGENT_RUN_UNIFIED_RUNNING_STATUS,
+    AGENT_TOOL_UNCERTAIN_ERROR,
+    AgentRunState,
     agent_run_display_status,
 )
 from app.domain.agents.runtime import (
@@ -68,6 +70,7 @@ from app.domain.agents.runtime import (
 )
 from app.domain.agents.runtime import executor as executor_module
 from app.domain.agents.runtime import graph as graph_module
+from app.domain.agents.runtime.state import PendingToolCall
 from app.domain.agents.runtime.usage import (
     add_compaction_usage,
     empty_usage,
@@ -3418,7 +3421,7 @@ async def assert_approval_paths(
             )
         except HTTPException as exc:
             assert exc.status_code == 409
-            assert "Uncertain" in exc.detail
+            assert exc.detail == AGENT_TOOL_UNCERTAIN_ERROR
         else:
             raise AssertionError("Uncertain canonical invocation was approved.")
 
@@ -4036,6 +4039,12 @@ async def assert_durable_execution_paths(
         assert legacy_call is None
 
         async with get_session_factory()() as db:
+            # The user waited longer than the remaining execution budget, but
+            # answered within the chat limit. The tool still has time to run.
+            state = await db.get(AgentRunState, run.id)
+            assert state is not None
+            state.updated_at = utc_now() - timedelta(minutes=20)
+            state.execution_deadline_at = state.updated_at + timedelta(minutes=1)
             call.policy_snapshot = {
                 **call.policy_snapshot,
                 "deadline_at": (utc_now() - timedelta(seconds=1)).isoformat(),
@@ -4269,6 +4278,19 @@ async def assert_durable_execution_paths(
     run.knowledge_base_ids = []
     async with get_session_factory()() as db:
         await agent_repository.save_agent_run(db, run)
+        await agent_repository.create_agent_tool_call(
+            db,
+            AgentToolCall(
+                workspace_id=workspace_id,
+                run_id=run.id,
+                turn=1,
+                call_id="call-timeout-sibling",
+                tool_name="mcp_lookup",
+                tool_kind="mcp",
+                status="awaiting_approval",
+                approval_required=True,
+            ),
+        )
         await db.commit()
     outcome = await agent_executor.run_durable_agent_run(
         run.id,
@@ -4278,12 +4300,17 @@ async def assert_durable_execution_paths(
     assert outcome == agent_executor.RUN_FINISHED
     async with get_session_factory()() as db:
         current = await agent_repository.get_agent_run_by_id(db, run.id)
+        sibling = await agent_repository.get_agent_tool_call(
+            db, run.id, 1, "call-timeout-sibling"
+        )
         log_rows = await db.execute(
             text("SELECT details FROM system_logs WHERE event = 'agent.execution_failed'")
         )
         logs = log_rows.fetchall()
     assert current is not None and current.status == "failed"
     assert current.last_error == "Agent run timed out."
+    assert sibling is not None and sibling.status == "failed"
+    assert sibling.last_error == current.last_error
     assert any("agent_run_id" in (row[0] or {}) for row in logs)
 
     # -- record_system_log failure inside the error path (871-872) --
@@ -5341,7 +5368,7 @@ async def assert_ledger_db_paths(
     assert stored is not None and stored.status == "uncertain"
 
 
-def pending_call(call_id: str, name: str = "mcp_lookup") -> dict[str, str]:
+def pending_call(call_id: str, name: str = "mcp_lookup") -> PendingToolCall:
     return {"id": call_id, "name": name, "arguments": "{}"}
 
 
@@ -5619,8 +5646,40 @@ async def assert_agent_tool_runtime_paths(
     finally:
         atr.execute_tool_invocation = original_execute
 
-    # 157: at depth 0 the approval_required error pauses the run
     run.depth = 0
+
+    for code, message in (
+        ("tool_deadline_exceeded", "Tool invocation deadline expired."),
+        ("tool_resource_wait_expired", "Waiting for execution resources timed out."),
+    ):
+
+        async def expired_execute(*_args, **_kwargs):
+            return ToolRuntimeResult(
+                ok=False,
+                data=None,
+                summary=message,
+                error_code=code,
+                error_message=message,
+                outcome="confirmed",
+                usage={},
+            )
+
+        atr.execute_tool_invocation = expired_execute
+        try:
+            await runtime.before(
+                1,
+                pending_call("call-expired", snapshot.function_name),
+                {"model_requires_approval": "false"},
+                {"topic": "x"},
+            )
+        except AgentRunnerError as exc:
+            assert str(exc) == message
+        else:
+            raise AssertionError("Confirmed deadline was returned to the model.")
+        finally:
+            atr.execute_tool_invocation = original_execute
+
+    # At depth 0 the approval_required error still pauses the run.
     atr.execute_tool_invocation = approval_execute
     try:
         try:

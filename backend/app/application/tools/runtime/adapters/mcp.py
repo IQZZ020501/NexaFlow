@@ -56,7 +56,12 @@ class McpToolAdapter:
                 ok=False,
                 data=None,
                 summary="MCP Tool request failed.",
-                error_code="mcp_request_failed",
+                error_code=(
+                    "tool_deadline_exceeded"
+                    if isinstance(exc.__cause__, TimeoutError)
+                    and context.origin == "agent"
+                    else "mcp_request_failed"
+                ),
                 error_message=message,
                 outcome="uncertain" if uncertain else "confirmed",
                 usage={},

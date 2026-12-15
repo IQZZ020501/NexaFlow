@@ -7,21 +7,24 @@ import { BuiltinToolIcon } from "@/components/tools/builtin-tool-icon"
 import type { TFunction } from "@/i18n"
 import type { AgentQuestion, AgentRunEvent } from "@/lib/api/agents"
 import type { ExternalAgentProgressEvent } from "@/lib/api/public-agents"
-import { toolInputSummary } from "@/lib/tool-display"
+import {
+  commandFailure,
+  toolActivityName,
+  toolInputSummary,
+} from "@/lib/tool-display"
 import { cn } from "@/lib/utils"
 
 type ProcessStep = AgentQuestion | AgentRunEvent | ExternalAgentProgressEvent
 
-function isCompletedRead(step: ProcessStep) {
-  return (
-    "type" in step &&
-    step.type === "tool" &&
-    step.tool_name === "read_tool_result" &&
-    step.status === "succeeded"
-  )
+function completedTool(step: ProcessStep, t: TFunction) {
+  if (!("type" in step) || step.status !== "succeeded" || !step.tool_name)
+    return
+  if (step.type === "knowledge")
+    return { ...step, tool_kind: "knowledge" as const }
+  if (step.type === "tool" && !commandFailure(step, t)) return step
 }
 
-/** Fold only adjacent successful reads. Keep errors and live calls visible. */
+/** Fold adjacent successes by tool identity, since different tools can share a label. */
 export function renderProcessSteps<T extends ProcessStep>(
   steps: T[],
   t: TFunction,
@@ -31,29 +34,46 @@ export function renderProcessSteps<T extends ProcessStep>(
   for (let index = 0; index < steps.length;) {
     const start = index
     const first = steps[index++]
-    if (isCompletedRead(first)) {
-      while (index < steps.length && isCompletedRead(steps[index])) index++
+    const tool = completedTool(first, t)
+    while (tool && index < steps.length) {
+      const next = completedTool(steps[index], t)
+      if (
+        !next ||
+        next.tool_name !== tool.tool_name ||
+        next.tool_kind !== tool.tool_kind ||
+        next.server_name !== tool.server_name ||
+        (tool.tool_name === "connect_integration" &&
+          next.input?.provider !== tool.input?.provider)
+      )
+        break
+      index++
     }
-    if (index === start + 1) {
+    if (!tool || index === start + 1) {
       rows.push(renderStep(first, start, false))
       continue
     }
-    const reads = steps.slice(start, index)
+    const calls = steps.slice(start, index)
     rows.push(
       <AgentToolCallRow
-        key={`reads-${"id" in first ? first.id : first.call_id}-${start}`}
-        title={t("读取工具结果 × {count}", { count: reads.length })}
+        key={`tools-${"id" in tool ? tool.id : tool.call_id}-${start}`}
+        title={t("{tool} × {count}", {
+          tool: toolActivityName(tool, t),
+          count: calls.length,
+        })}
+        sourceName={tool.server_name}
         detail={t("完成")}
         icon={
           <BuiltinToolIcon
-            functionName="read_tool_result"
+            functionName={tool.tool_name}
+            toolKind={tool.tool_kind}
+            provider={tool.input?.provider}
             className="size-3.5"
           />
         }
         statusIcon={<CircleCheckIcon className="size-3.5 shrink-0" />}
       >
         {() =>
-          reads.map((step, offset) => renderStep(step, start + offset, true))
+          calls.map((step, offset) => renderStep(step, start + offset, true))
         }
       </AgentToolCallRow>
     )

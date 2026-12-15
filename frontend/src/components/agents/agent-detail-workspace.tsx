@@ -6,6 +6,7 @@ import {
 } from "./agent-questions"
 import { pendingQuestion as awaitingQuestion, questionSteps } from "@/lib/agent-questions"
 import { agentCallKey, agentProcessKey } from "@/lib/agent-process-stream"
+import { isTerminalRunStatus } from "@/lib/run-state"
 import { RunWaitingNotice } from "./run-waiting-notice"
 
 import { ConversationTurnWindow } from "./conversation-turn-window"
@@ -239,6 +240,13 @@ function processSummary(
   }
   if (event.summary === "agent.response_truncated")
     return t("回答被截断，已重新尝试")
+  if (
+    event.type === "thought" &&
+    event.status === "running" &&
+    event.summary !== "agent.answer_ready" &&
+    isTerminalRunStatus(run.status)
+  )
+    return t(run.status === "succeeded" ? "已完成分析" : "已停止")
   const failure = commandFailure(event, t)
   if (failure) return failure
   if (event.summary === "agent.analyzing") return t("正在分析问题")
@@ -248,7 +256,9 @@ function processSummary(
     return t("正在准备工具调用")
   if (event.summary === "agent.tools_selected") return t("已完成分析")
   if (event.summary === "agent.waiting_execution_resources")
-    return executionWaitSummary(event.output, t)
+    return isTerminalRunStatus(run.status)
+      ? t("已停止")
+      : executionWaitSummary(event.output, t)
   if (event.summary === "agent.tool_running")
     return t("正在调用 {name}", { name: processToolName(event, t) })
   if (event.summary === "agent.answer_ready" && run.status === "failed")
@@ -436,7 +446,7 @@ export function splitAgentRunTimeline(run: AgentRun) {
 
 function visibleProcessTimeline(
   timeline: ReturnType<typeof processTimeline>,
-  inlineCallIds: Set<string>
+  inlineCallStates: Map<string, AgentToolCall["status"]>
 ) {
   return timeline.filter(
     ({ event }) =>
@@ -448,7 +458,12 @@ function visibleProcessTimeline(
       ].includes(event.summary) &&
       !(
         event.summary === "agent.preparing_tool_call" &&
-        inlineCallIds.has(agentCallKey(event))
+        inlineCallStates.has(agentCallKey(event))
+      ) &&
+      !(
+        event.type === "tool" &&
+        event.status === "running" &&
+        inlineCallStates.get(agentCallKey(event)) === "uncertain"
       )
   )
 }
@@ -623,8 +638,9 @@ const RunExchange = React.memo(function RunExchange({
       )
       .map(({ input }) => input.input_id)
   )
-  const inlineCallIds = new Set(
-    toolCalls
+  const terminal = isTerminalRunStatus(run.status)
+  const inlineCallStates = new Map(
+    (terminal ? EMPTY_TOOL_CALLS : toolCalls)
       .filter((call) =>
         [
           "pending",
@@ -634,25 +650,27 @@ const RunExchange = React.memo(function RunExchange({
           "uncertain",
         ].includes(call.status)
       )
-      .map(agentCallKey)
+      .map((call) => [agentCallKey(call), call.status] as const)
   )
-  const visibleTimeline = visibleProcessTimeline(timeline, inlineCallIds)
-  const runCancelled = run.status === "cancelled"
-  const inlineToolCalls = runCancelled
-    ? []
+  const visibleTimeline = visibleProcessTimeline(timeline, inlineCallStates)
+  const inlineToolCalls = terminal
+    ? EMPTY_TOOL_CALLS
     : unrenderedAgentToolCalls(
         // Approval receipts can remain stale after a follow-up starts. A tool
         // rendered in an earlier answer must not reappear in the current one.
-        visibleProcessTimeline(timelineSegments.flat(), inlineCallIds),
+        visibleProcessTimeline(timelineSegments.flat(), inlineCallStates),
         toolCalls
       )
   const steps = processSteps(visibleTimeline, run)
   const hasProcess = steps.length > 0 || inlineToolCalls.length > 0
+  const hasUncertainToolCall = inlineToolCalls.some(
+    (call) => call.status === "uncertain"
+  )
   const hasActiveCompaction = visibleTimeline.some(
     ({ event }) => event.type === "compaction" && event.status === "running"
   )
   const hasActiveToolCall =
-    !runCancelled &&
+    !terminal &&
     (inlineToolCalls.length > 0 ||
       visibleTimeline.some(
         ({ event }) => event.type === "tool" && event.status === "running"
@@ -672,7 +690,11 @@ const RunExchange = React.memo(function RunExchange({
     (event) => event.summary === "agent.answer_ready"
   )?.created_at
   const inlineToolSteps = inlineToolCalls.map((call) =>
-    ["awaiting_approval", "uncertain"].includes(call.status) ? (
+    call.status === "uncertain" ? (
+      <p key={agentCallKey(call)} className="text-sm text-destructive">
+        {t("工具执行结果无法确认，请先核对外部服务的结果。")}
+      </p>
+    ) : call.status === "awaiting_approval" ? (
       <InlineToolApproval
         key={agentCallKey(call)}
         runId={run.id}
@@ -773,7 +795,7 @@ const RunExchange = React.memo(function RunExchange({
                   <BotIcon className="size-4" />
                 </span>
                 <div className="min-w-0 flex-1 rounded-2xl rounded-tl-md border bg-background p-4 shadow-xs">
-                  {visibleProcessTimeline(completedTimeline, inlineCallIds)
+                  {visibleProcessTimeline(completedTimeline, inlineCallStates)
                     .length > 0 ? (
                     <details className="agent-beautiful bui-process group mb-4 text-sm">
                       <summary className="bui-process-summary">
@@ -783,7 +805,7 @@ const RunExchange = React.memo(function RunExchange({
                       <div className="mt-2 space-y-0.5">
                         <ProcessTimelineRows
                           steps={processSteps(
-                            visibleProcessTimeline(completedTimeline, inlineCallIds),
+                            visibleProcessTimeline(completedTimeline, inlineCallStates),
                             run,
                             true
                           )}
@@ -848,7 +870,9 @@ const RunExchange = React.memo(function RunExchange({
               <div className="mb-3 space-y-1.5">{inlineToolSteps}</div>
             ) : null}
 
-            <RunWaitingNotice waiting={run.waiting} />
+            {!terminal && !hasUncertainToolCall && (
+              <RunWaitingNotice waiting={run.waiting} />
+            )}
             <AgentQuestions run={run} onAnswer={onAnswer} t={t} inConsole />
             {run.status === "failed" ? (
               <p className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
@@ -866,7 +890,9 @@ const RunExchange = React.memo(function RunExchange({
                 className="text-sm leading-6"
               />
             ) : run.status === "failed" ||
-              run.status === "awaiting_input" ? null : hasActiveCompaction &&
+              run.status === "succeeded" ||
+              run.status === "awaiting_input" ||
+              hasUncertainToolCall ? null : hasActiveCompaction &&
               run.status === "running" ? (
               isProcessOpen ? null : (
                 <p className="text-sm text-muted-foreground">

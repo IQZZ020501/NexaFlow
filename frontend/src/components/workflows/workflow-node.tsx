@@ -617,7 +617,7 @@ function JsonEditor({
       ) : null}
       <textarea
         id={id}
-        className="min-h-28 min-w-0 resize-y rounded-md border bg-background p-2 font-mono text-xs leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-destructive"
+        className="nopan nowheel min-h-28 min-w-0 resize-y rounded-md border bg-background p-2 font-mono text-xs leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-destructive"
         value={view.text}
         readOnly={readOnly}
         aria-invalid={current?.invalid}
@@ -971,7 +971,7 @@ function TextEditor({
           id === `${nodeId}-reply-content` ||
           undefined
         }
-        className="w-full min-w-0 resize-y rounded-md border bg-background px-2.5 py-2 text-sm leading-5 font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="nopan nowheel w-full min-w-0 resize-y rounded-md border bg-background px-2.5 py-2 text-sm leading-5 font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring"
         value={view.text}
         readOnly={readOnly}
         onBlur={(event) => {
@@ -1755,7 +1755,7 @@ function ToolArgumentsFields({
   )
 
   return (
-    <fieldset className="grid max-h-72 gap-2.5 overflow-y-auto pr-1">
+    <fieldset className="nopan nowheel grid max-h-72 gap-2.5 overflow-y-auto overscroll-contain pr-1">
       <legend className="text-xs font-medium">{t("工具参数")}</legend>
       {propertyEntries.map(([name, propertyValue]) => {
         const property =

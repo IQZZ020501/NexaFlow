@@ -264,6 +264,18 @@ function ndjsonResponse(events: unknown[]): Response {
   return new Response(body, { status: 200 })
 }
 
+// Finish the initial observer while the Run is still paused. The response
+// after the user's decision belongs to the resumed observer.
+function pausedApprovalResponse(id = "run-1") {
+  return ndjsonResponse([
+    {
+      type: "complete",
+      sequence: 1,
+      run: run({ id, status: "awaiting_approval", result: "" }),
+    },
+  ])
+}
+
 function workflowProfile() {
   return {
     id: "wf-1",
@@ -1737,6 +1749,51 @@ describe("PublicAgentChat", () => {
     expect(screen.getByText("page-5")).toBeTruthy()
   })
 
+  test("keeps matching tool names on different MCP servers separate", async () => {
+    const query = (id: string, server_name: string) =>
+      toolEvent(id, "succeeded", {
+        tool_kind: "mcp",
+        tool_name: "query",
+        tool_label: "Query",
+        server_name,
+        output: `result-${id}`,
+      })
+    const progress = [query("1", "A"), query("2", "A"), query("3", "B")]
+    fetchHandler = agentFetchHandler({
+      history: { items: [run({ progress })] },
+    })
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    fireEvent.click(await screen.findByText("执行过程"))
+    const group = screen.getByText("Query × 2").closest("button")!
+    expect(within(group).getByText("@ A")).toBeTruthy()
+    expect(screen.getByText("@ B")).toBeTruthy()
+    fireEvent.click(group)
+    expect(screen.getByText("result-2")).toBeTruthy()
+    expect(screen.queryByText("result-3")).toBeNull()
+  })
+
+  test("keeps failed commands visible between successful commands", async () => {
+    const progress = [0, 7, 0, 0].map((exit_code, index) =>
+      toolEvent(`command-${index}`, "succeeded", {
+        tool_kind: "builtin",
+        tool_name: "bash",
+        output: { exit_code },
+      })
+    )
+    fetchHandler = agentFetchHandler({
+      history: { items: [run({ progress })] },
+    })
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    fireEvent.click(await screen.findByText("执行过程"))
+    expect(screen.getAllByText("运行命令")).toHaveLength(2)
+    expect(screen.getByText("命令失败，退出码 7")).toBeTruthy()
+    expect(screen.getByText("运行命令 × 2")).toBeTruthy()
+  })
+
   test("localizes integration errors in both the tool row and expanded output", async () => {
     const output =
       "The integration platform rejected the request. (code 99991672)"
@@ -2196,6 +2253,7 @@ describe("PublicAgentChat", () => {
     fetchHandler = agentFetchHandler(
       {
         conversations: { items: [conversation("conv-1", "会议周报")] },
+        streamResponses: [() => new Response(new ReadableStream())],
         history: {
           items: [run({ status: "awaiting_approval", result: "" })],
           total: 1,
@@ -3104,15 +3162,18 @@ describe("PublicAgentChat", () => {
     expect(process.open).toBe(false)
     expect(screen.queryByText(/让我想想/)).toBeNull()
     fireEvent.click(screen.getByText("执行过程"))
-    const reasoningStep = screen.getByRole("button", { name: "正在分析问题" })
+    const reasoningStep = screen.getByRole("button", { name: "已完成分析" })
     expect(reasoningStep.getAttribute("aria-expanded")).toBe("false")
     fireEvent.click(reasoningStep)
     expect(screen.getByText(/让我想想/)).toBeTruthy()
-    expect(screen.getAllByText("正在分析问题").length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByText("正在分析问题")).toBeNull()
     expect(screen.getByText("正在整理工具结果")).toBeTruthy()
-    expect(screen.getByText("已完成分析")).toBeTruthy()
+    expect(screen.getAllByText("已完成分析")).toHaveLength(3)
     expect(screen.queryByText("正在准备工具调用")).toBeNull()
-    expect(screen.getAllByText("运行中").length).toBeGreaterThanOrEqual(2)
+    expect(screen.queryAllByText("运行中")).toHaveLength(0)
+    expect(
+      process.querySelectorAll(".animate-spin, .bui-thinking-busy")
+    ).toHaveLength(0)
     expect(screen.getByText("已检索 2 个知识片段")).toBeTruthy()
     expect(screen.getByText("已检索 0 个知识片段")).toBeTruthy()
     expect(screen.getByText("Search")).toBeTruthy()
@@ -3126,8 +3187,8 @@ describe("PublicAgentChat", () => {
     expect(screen.getByText("调用失败")).toBeTruthy()
     expect(screen.getByText("DB Query")).toBeTruthy()
     expect(screen.getByText("工具")).toBeTruthy()
-    expect(screen.getByText("正在生成回答")).toBeTruthy()
-    expect(screen.getByText("回答已生成")).toBeTruthy()
+    expect(screen.queryByText("正在生成回答")).toBeNull()
+    expect(screen.getAllByText("回答已生成")).toHaveLength(2)
     expect(screen.getByText("什么是 NexaFlow？")).toBeTruthy()
     expect(
       (screen.getByLabelText("请输入问题") as HTMLTextAreaElement).value
@@ -3630,73 +3691,89 @@ describe("PublicAgentChat", () => {
     await waitFor(() => expect(screen.getByText("运行已取消")).toBeTruthy())
   })
 
-  test("continues an uncertain image call without offering approval or retrying", async () => {
-    const requests: string[] = []
-    let continued = false
-    fetchHandler = agentFetchHandler(
-      {
-        conversations: { items: [conversation("conv-1", "生图任务")] },
-        history: () =>
-          jsonResponse({
-            items: [
-              run({
-                status: continued ? "succeeded" : "awaiting_approval",
-                result: continued ? "已继续处理" : "",
-              }),
-            ],
-            total: 1,
-            offset: 0,
-            limit: 200,
-          }),
-        toolCalls: () =>
-          jsonResponse([
-            {
-              ...TOOL_CALL,
-              tool_name: "generate_image",
-              tool_kind: "builtin",
-              server_name: "",
-              status: "uncertain",
-              last_error: "Tool invocation deadline expired.",
-            },
-          ]),
-        resolveRun: () => {
-          continued = true
-          return jsonResponse(run({ status: "running", result: "" }))
-        },
-        streamResponses: [
-          () =>
-            ndjsonResponse([
-              {
-                type: "complete",
-                sequence: 1,
-                run: run({ status: "succeeded", result: "已继续处理" }),
-              },
-            ]),
-        ],
+  test("ends an uncertain image approval on failure while retaining its details", async () => {
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    const image = {
+      ...TOOL_CALL,
+      tool_kind: "builtin",
+      tool_name: "generate_image",
+      server_name: "",
+      status: "uncertain",
+    } satisfies AgentToolCall
+    const progress = [
+      toolEvent(image.call_id, "running", {
+        tool_name: image.tool_name,
+        tool_kind: image.tool_kind,
+        input: { filename: "sample.png" },
+      }),
+    ]
+    fetchHandler = agentFetchHandler({
+      history: {
+        items: [run({ status: "awaiting_approval", result: "", progress })],
       },
-      requests
+      streamResponses: [
+        () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                stream = controller
+              },
+            })
+          ),
+      ],
+      toolCalls: () => jsonResponse([image]),
+    })
+    const { container } = renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
     )
+    await screen.findByText("工具执行结果无法确认，请先核对外部服务的结果。")
+    const event = {
+      type: "error",
+      sequence: 1,
+      run: run({
+        status: "failed",
+        error:
+          "Tool outcome is uncertain. Check the external service before retrying.",
+        result: "",
+        waiting: { reason: "worker" },
+        progress,
+      }),
+    }
+    stream.enqueue(new TextEncoder().encode(`${JSON.stringify(event)}\n`))
+    stream.close()
+    await screen.findByLabelText("发送问题")
+    expect(
+      screen.getByText("工具执行结果无法确认，请先核对外部服务的结果。")
+    ).toBeTruthy()
+    expect(screen.queryAllByText(/不重试并继续|等待执行/)).toHaveLength(0)
+    expect(container.querySelectorAll(".animate-spin")).toHaveLength(0)
+    fireEvent.click(screen.getByText("图片生成"))
+    expect(screen.getByText(/sample\.png/)).toBeTruthy()
+  })
+
+  test("shows a read-only notice for an old uncertain image approval", async () => {
+    fetchHandler = agentFetchHandler({
+      history: {
+        items: [run({ status: "awaiting_approval", result: "" })],
+      },
+      toolCalls: () =>
+        jsonResponse([
+          {
+            ...TOOL_CALL,
+            tool_name: "generate_image",
+            tool_kind: "builtin",
+            server_name: "",
+            status: "uncertain",
+            last_error: "Tool invocation deadline expired.",
+          },
+        ]),
+      streamResponses: [() => pausedApprovalResponse()],
+    })
     renderPage(
       <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
     )
-    await screen.findByText("工具执行结果不确定")
-    expect(screen.queryByRole("button", { name: "批准并执行" })).toBeNull()
-    expect(screen.getByText("等待核对结果")).toBeTruthy()
-    expect(
-      screen.getByText("工具执行已超时，请先核对外部服务的结果。")
-    ).toBeTruthy()
-    expect(
-      screen.getByText(
-        "调用可能已在外部服务执行，请先核对结果。选择“不重试并继续”可继续对话。"
-      )
-    ).toBeTruthy()
-    fireEvent.click(screen.getByRole("button", { name: "不重试并继续" }))
-    await screen.findByText("已继续处理")
-    expect(
-      requests.filter((request) => request.endsWith("/reject"))
-    ).toHaveLength(1)
-    expect(requests.some((request) => request.endsWith("/approve"))).toBe(false)
-    expect(screen.queryByText("工具执行结果不确定")).toBeNull()
+    await screen.findByText("工具执行结果无法确认，请先核对外部服务的结果。")
+    expect(screen.queryAllByText(/拒绝|批准并执行|不重试并继续/)).toHaveLength(0)
   })
 
   test("replaces running image progress when its ledger outcome becomes uncertain", () => {
@@ -3719,22 +3796,13 @@ describe("PublicAgentChat", () => {
   test("refreshes a stale approval after the server reports an uncertain outcome", async () => {
     const requests: string[] = []
     let conflicted = false
-    let continued = false
     fetchHandler = agentFetchHandler(
       {
         conversations: { items: [conversation("conv-1", "生图任务")] },
-        history: () =>
-          jsonResponse({
-            items: [
-              run({
-                status: continued ? "succeeded" : "awaiting_approval",
-                result: continued ? "完成" : "",
-              }),
-            ],
-            total: 1,
-            offset: 0,
-            limit: 200,
-          }),
+        streamResponses: [() => pausedApprovalResponse()],
+        history: {
+          items: [run({ status: "awaiting_approval", result: "" })],
+        },
         toolCalls: () =>
           jsonResponse([
             {
@@ -3743,15 +3811,11 @@ describe("PublicAgentChat", () => {
             },
           ]),
         resolveRun: () => {
-          if (conflicted) {
-            continued = true
-            return jsonResponse(run({ status: "running", result: "" }))
-          }
           conflicted = true
           return jsonResponse(
             {
               detail:
-                "Uncertain tool calls cannot be retried through approval; verify the external state and reject the retry to continue.",
+                "Tool outcome is uncertain. Check the external service before retrying.",
             },
             409
           )
@@ -3765,21 +3829,16 @@ describe("PublicAgentChat", () => {
     fireEvent.click(await screen.findByRole("button", { name: "批准并执行" }))
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        "此调用可能已执行，无法通过批准操作重试。请核对结果后选择“不重试并继续”。"
+        "工具执行结果无法确认，请先核对外部服务的结果。"
       )
     )
-    await screen.findByText("工具执行结果不确定")
-    expect(screen.queryByRole("button", { name: "批准并执行" })).toBeNull()
-    expect(screen.getByRole("button", { name: "不重试并继续" })).toBeTruthy()
+    await waitFor(() =>
+      expect(screen.queryAllByText(/拒绝|批准并执行|不重试并继续/)).toHaveLength(0)
+    )
     expect(
       requests.filter((request) => request.endsWith("/approve"))
     ).toHaveLength(1)
-    fireEvent.click(screen.getByRole("button", { name: "不重试并继续" }))
-    await screen.findByText("完成")
-    expect(screen.queryByRole("alert")).toBeNull()
-    expect(
-      requests.filter((request) => request.endsWith("/reject"))
-    ).toHaveLength(1)
+    expect(requests.some((request) => request.endsWith("/reject"))).toBe(false)
   })
 
   test("approves a tool call and resumes observing the run", async () => {
@@ -4526,6 +4585,7 @@ describe("PublicAgentChat", () => {
               run: run({ status: "awaiting_approval", result: "" }),
             },
           ]),
+        () => new Response(new ReadableStream()),
       ],
       toolCalls: () => jsonResponse([TOOL_CALL]),
       resolveRun: () => jsonResponse({ detail: "拒绝失败" }, 500),
@@ -4559,18 +4619,7 @@ describe("PublicAgentChat", () => {
       resolveRun: () =>
         jsonResponse(run({ id: "run-paused", status: "running", result: "" })),
       streamResponses: [
-        () =>
-          ndjsonResponse([
-            {
-              type: "complete",
-              sequence: 1,
-              run: run({
-                id: "run-paused",
-                status: "awaiting_approval",
-                result: "",
-              }),
-            },
-          ]),
+        () => pausedApprovalResponse("run-paused"),
         () => new Response("", { status: 403 }),
       ],
     })
@@ -4604,6 +4653,7 @@ describe("PublicAgentChat", () => {
       resolveRun: () =>
         jsonResponse(run({ id: "run-paused", status: "running", result: "" })),
       streamResponses: [
+        () => pausedApprovalResponse("run-paused"),
         () =>
           ndjsonResponse([
             {
@@ -4651,6 +4701,7 @@ describe("PublicAgentChat", () => {
       resolveRun: () =>
         jsonResponse(run({ id: "run-paused", status: "running", result: "" })),
       streamResponses: [
+        () => pausedApprovalResponse("run-paused"),
         () =>
           ndjsonResponse([
             {

@@ -1019,45 +1019,59 @@ async def assert_tool_error_returns_to_model() -> None:
     assert result.events[0]["status"] == "failed"
 
 
-async def assert_tool_timeout_returns_to_model() -> None:
+async def assert_tool_timeout_stops_the_run() -> None:
     async def execute(_arguments: str) -> AgentToolResult:
         await asyncio.Event().wait()
         return AgentToolResult(content="unreachable", summary="unreachable")
 
-    original_timeout = agent_graph_module.TOOL_RESPONSE_TIMEOUT_SECONDS
-    agent_graph_module.TOOL_RESPONSE_TIMEOUT_SECONDS = 0.01
-    try:
-        result = await run_agent(
-            SequenceProvider(
-                [
-                    ModelCompletion(
-                        content="",
-                        tool_calls=(ModelToolCall("call-1", "slow_tool", "{}"),),
-                        finish_reason="tool_calls",
-                    ),
-                    ModelCompletion(
-                        content="Recovered after timeout.",
-                        tool_calls=(),
-                        finish_reason="stop",
-                    ),
-                ]
-            ),  # type: ignore[arg-type]
-            [{"role": "user", "content": "Run it"}],
-            [
-                create_agent_tool(
-                    name="slow_tool",
-                    description="Slow tool",
-                    parameters={"type": "object"},
-                    execute=execute,
-                )
-            ],
+    async def timed_out_command(*_args) -> AgentToolResult:
+        return AgentToolResult(
+            content="partial", summary="Command exited with status 124.",
+            output={"exit_code": 124, "timed_out": True, "stdout": "partial"},
         )
-    finally:
-        agent_graph_module.TOOL_RESPONSE_TIMEOUT_SECONDS = original_timeout
 
-    assert result.content == "Recovered after timeout."
-    assert result.events[0]["status"] == "failed"
-    assert result.events[0]["summary"] == "Tool execution timed out."
+    for name, before in (("slow_tool", None), ("bash", timed_out_command)):
+        provider = StreamingProvider(
+            [
+                ModelCompletion(
+                    content="",
+                    tool_calls=(ModelToolCall("call-1", name, "{}"),),
+                    finish_reason="tool_calls",
+                ),
+                ModelCompletion(content="Unexpected retry.", tool_calls=(), finish_reason="stop"),
+            ],
+            [[], []],
+        )
+        events = []
+
+        async def record(event):
+            if event["type"] == "process" and event["event"]["type"] == "tool":
+                events.append(event["event"])
+
+        try:
+            await run_agent(
+                provider,  # type: ignore[arg-type]
+                [{"role": "user", "content": "Run it"}],
+                [
+                    create_agent_tool(
+                        name=name,
+                        description="Slow tool",
+                        parameters={"type": "object"},
+                        execute=execute,
+                    )
+                ],
+                tool_timeout_seconds=0.01,
+                before_tool_call=before,
+                on_event=record,
+            )
+        except AgentRunnerError as exc:
+            assert str(exc) == "Tool invocation deadline expired."
+        else:
+            raise AssertionError("A timed out tool returned control to the model.")
+        assert len(provider.requests) == 1
+        assert events[-1]["status"] == "failed"
+        if name == "bash":
+            assert events[-1]["output"]["stdout"] == "partial"
 
 
 async def assert_knowledge_source_failure_is_attributed() -> None:
@@ -1748,6 +1762,25 @@ async def assert_parallel_policy_is_enforced() -> None:
     else:
         raise AssertionError("parallel pause was not propagated")
     assert completed_siblings == ["call-1"]
+
+    async def timeout_second_call(turn, call, metadata, arguments):
+        if call["id"] == "call-1":
+            raise AgentRunnerError("Tool invocation deadline expired.")
+        return await pause_first_call(turn, call, metadata, arguments)
+
+    try:
+        await run_agent(
+            SequenceProvider(  # type: ignore[arg-type]
+                [ModelCompletion(content="", tool_calls=calls, finish_reason="tool_calls")]
+            ),
+            [{"role": "user", "content": "Run it"}],
+            [tool],
+            before_tool_call=timeout_second_call,
+        )
+    except AgentRunnerError as exc:
+        assert str(exc) == "Tool invocation deadline expired."
+    else:
+        raise AssertionError("A sibling approval masked a terminal tool failure.")
 
 
 async def assert_runtime_budgets_are_enforced() -> None:
@@ -3957,7 +3990,7 @@ def main() -> None:
     asyncio.run(assert_invalid_tool_call_ids_are_not_executed())
     asyncio.run(assert_checkpoint_reuses_durable_tool_result())
     asyncio.run(assert_tool_error_returns_to_model())
-    asyncio.run(assert_tool_timeout_returns_to_model())
+    asyncio.run(assert_tool_timeout_stops_the_run())
     asyncio.run(assert_knowledge_source_failure_is_attributed())
     asyncio.run(assert_knowledge_tool_uses_shared_retrieval_trace())
     asyncio.run(assert_final_turn_removes_tools())
@@ -4887,7 +4920,16 @@ def main() -> None:
             )
             mcp_transport_failure = False
             assert uncertain_approval.status_code == 200, uncertain_approval.text
-            assert uncertain_approval.json()["status"] == "awaiting_approval"
+            assert uncertain_approval.json()["status"] == "failed"
+            assert uncertain_approval.json()["last_error"] == (
+                "Tool outcome is uncertain. Check the external service before retrying."
+            )
+            assert any(
+                event.get("call_id") == "call-mcp"
+                and event["status"] == "failed"
+                and event["summary"] == uncertain_approval.json()["last_error"]
+                for event in uncertain_approval.json()["events"]
+            )
             uncertain_calls = client.get(
                 agents_url(
                     workspace_id,
@@ -4912,8 +4954,7 @@ def main() -> None:
                 ),
                 headers=auth_headers(admin_token),
             )
-            assert no_retry.status_code == 200, no_retry.text
-            assert no_retry.json()["status"] == "succeeded"
+            assert no_retry.status_code == 409, no_retry.text
             assert len(mcp_calls) == 4
 
             # Members who can run the agent must carry its MCP tools too;

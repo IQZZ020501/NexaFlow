@@ -505,7 +505,20 @@ describe("API error localization", () => {
       "工具執行已逾時，請先核對外部服務的結果。",
       "The tool call timed out. Check the result in the external service first.",
     ],
+    [
+      "Waiting for execution resources timed out.",
+      "任务排队等待已超时",
+      "任務排隊等待已逾時",
+      "The task queue wait timed out.",
+    ],
+    [
+      "Agent run timed out waiting for approval or input.",
+      "等待审批或回答超时，本次任务已结束。",
+      "等待審批或回答逾時，本次任務已結束。",
+      "The run ended because it timed out waiting for approval or input.",
+    ],
     ...[
+      "Tool outcome is uncertain. Check the external service before retrying.",
       "Tool invocation outcome is uncertain after worker recovery.",
       "Tool invocation outcome is uncertain after dispatch.",
     ].map((message) => [
@@ -514,7 +527,7 @@ describe("API error localization", () => {
       "工具執行結果無法確認，請先核對外部服務的結果。",
       "The tool outcome could not be confirmed. Check the result in the external service first.",
     ]),
-  ])("localizes uncertain tool outcomes: %s", (message, hans, hant, en) => {
+  ])("localizes tool outcomes and timeouts: %s", (message, hans, hant, en) => {
     for (const [language, expected] of [
       ["zh-Hans", hans],
       ["zh-Hant", hant],

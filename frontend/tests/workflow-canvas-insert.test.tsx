@@ -140,6 +140,33 @@ function mountCanvas(graph: WorkflowGraph) {
   return changes
 }
 
+test("multiline node editors keep native wheel scrolling while the canvas still zooms", async () => {
+  const graph = createWorkflowTemplate("qa", t)!
+  graph.nodes.push(
+    createWorkflowNode("variable", "Guide", 3, {
+      value: Array.from({ length: 30 }, (_, i) => `Step ${i + 1}`),
+    })
+  )
+  mountCanvas(graph)
+  const value = await screen.findByLabelText("变量值")
+  const prompt = screen.getByLabelText("提示词")
+  function wheel(target: Element) {
+    const event = new WheelEvent("wheel", {
+      bubbles: true,
+      cancelable: true,
+      deltaY: 100,
+    })
+    // happy-dom omits the pointer coordinates React Flow uses to center zoom.
+    Object.assign(event, { clientX: 50, clientY: 50 })
+    return fireEvent(target, event)
+  }
+
+  // A cancelled wheel event would prevent the browser from scrolling the text.
+  expect(wheel(value)).toBe(true)
+  expect(wheel(prompt)).toBe(true)
+  expect(wheel(screen.getByText("Guide"))).toBe(false)
+})
+
 test("adding steps from the Start card persists the new nodes, wires and answer together", async () => {
   const graph = createWorkflowTemplate("qa", t)!
   graph.nodes = graph.nodes.slice(0, 1)

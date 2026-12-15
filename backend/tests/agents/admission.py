@@ -10,7 +10,7 @@ import tests.support  # noqa: F401
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.domain.agents.models import AgentRunState
+from app.domain.agents.models import AGENT_CHAT_WAIT_ERROR, AgentRunState
 from app.domain.applications.admission import AdmissionLimits, RunQueueFull
 from app.domain.governance.models import ModelUsageReservation
 from app.domain.workflows.runtime.engine import (
@@ -19,13 +19,93 @@ from app.domain.workflows.runtime.engine import (
     WorkflowEngine,
     WorkflowEngineState,
 )
+from app.entities.agents import AgentToolCall
 from app.entities.defaults import utc_now
 from app.entities.runs import AgentRun
+from app.entities.workflows import WorkflowRunDetail
 from app.infra.db.base import Base
+from app.infra.db.repositories.agents import repository as agents
 from app.infra.db.repositories.governance import tokens
 from app.infra.db.repositories.runs import admission, leases, runs
+from app.infra.db.repositories.workflows import repository as workflows
 from app.infra.models.admission import ModelRunScope, model_run_scope
 from app.ports.llm import ModelAdmissionBusy, ModelProviderError
+
+
+async def check_chat_wait_expiry(factory):
+    now = utc_now()
+    cutoff = now - timedelta(minutes=30)
+    async with factory() as db:
+
+        async def waiting(status, since=cutoff, source="console"):
+            run = await runs.create_agent_run(
+                db,
+                AgentRun(
+                    workspace_id="test",
+                    agent_id="agent",
+                    requested_by_user_id="owner",
+                    configuration_source="draft"
+                    if status.endswith("_v2")
+                    else "legacy",
+                    status=status,
+                    access_source=source,
+                    updated_at=since,
+                ),
+            )
+            return run.id
+
+        approval = await waiting("awaiting_approval")
+        question = await waiting("awaiting_input_v2")
+        recent = await waiting("awaiting_approval_v2", cutoff + timedelta(seconds=1))
+        scheduled = await waiting("awaiting_input_v2", source="automation")
+        form = await waiting("awaiting_input_v2")
+        await workflows.create_run_detail(
+            db, WorkflowRunDetail(workspace_id="test", run_id=form)
+        )
+        active = await waiting("running_v2")
+        cancelled = await waiting("cancelled")
+        for run_id, name, status in (
+            (approval, "write", "awaiting_approval"),
+            (question, "ask_user", "pending"),
+        ):
+            await agents.create_agent_tool_call(
+                db,
+                AgentToolCall(
+                    workspace_id="test",
+                    run_id=run_id,
+                    call_id=name,
+                    tool_name=name,
+                    status=status,
+                ),
+            )
+        await db.commit()
+
+        assert set(await leases.expire_agent_chat_waits(db, now)) == {
+            approval,
+            question,
+        }
+        await db.commit()
+        assert not await leases.expire_agent_chat_waits(db, now)
+        for run_id in (approval, question):
+            run = await runs.get_agent_run_by_id(db, run_id)
+            assert run is not None
+            assert run.status == "failed" and run.finished_at is not None
+            assert run.last_error == AGENT_CHAT_WAIT_ERROR
+            (call,) = await agents.list_agent_tool_calls(db, run_id)
+            assert call.status == "failed" and call.last_error == AGENT_CHAT_WAIT_ERROR
+        assert not await leases.queue_agent_run(db, approval)
+        assert not await leases.queue_agent_run_from_input(db, question, {})
+        assert await leases.queue_agent_run(db, recent)
+        assert not await leases.expire_agent_chat_waits(db, now + timedelta(days=1))
+        for run_id, status in (
+            (recent, "queued_v2"),
+            (scheduled, "awaiting_input_v2"),
+            (form, "awaiting_input_v2"),
+            (active, "running_v2"),
+            (cancelled, "cancelled"),
+        ):
+            run = await runs.get_agent_run_by_id(db, run_id)
+            assert run is not None and run.status == status
 
 
 async def check():
@@ -290,6 +370,7 @@ async def check():
                 )
                 await db.commit()
             await check_workflow_resume()
+            await check_chat_wait_expiry(factory)
             print("RUN_ADMISSION_OK")
         finally:
             await engine.dispose()

@@ -1793,6 +1793,8 @@ export const en = {
   "确定删除 Agent“{name}”吗？": 'Delete Agent "{name}"?',
   "Agent 已删除": "Agent deleted",
   "Agent 回答超时": "Agent response timed out",
+  "等待审批或回答超时，本次任务已结束。":
+    "The run ended because it timed out waiting for approval or input.",
   "Agent 回答失败": "Agent response failed",
   "部分文件未交付，已生成的文件仍可下载。":
     "Some files were not delivered. Generated files are still available to download.",
@@ -1848,7 +1850,7 @@ export const en = {
   运行命令: "Run command",
   搜索工具: "Search tools",
   读取工具结果: "Read tool result",
-  "读取工具结果 × {count}": "Read tool result × {count}",
+  "{tool} × {count}": "{tool} × {count}",
   读取历史对话: "Read conversation history",
   加载技能: "Load skill",
   读取技能文件: "Read skill file",

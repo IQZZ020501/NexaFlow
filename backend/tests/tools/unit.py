@@ -1199,7 +1199,7 @@ def test_mcp_adapter_marks_only_sent_writes_uncertain() -> None:
             patch.object(mcp_adapter, "call_mcp_tool", AsyncMock(side_effect=failure)),
         ):
             return await adapter.invoke(
-                snapshot, {}, SimpleNamespace(idempotency_key="idem")
+                snapshot, {}, SimpleNamespace(idempotency_key="idem", origin="agent")
             )
 
     sent = asyncio.run(
@@ -1219,6 +1219,12 @@ def test_mcp_adapter_marks_only_sent_writes_uncertain() -> None:
     assert asyncio.run(
         invoke(McpClientError("MCP server request failed."), "external_read")
     ).outcome == "confirmed"
+    timed_out = McpClientError("MCP server request failed.")
+    timed_out.__cause__ = TimeoutError()
+    read = asyncio.run(invoke(timed_out, "external_read"))
+    assert read.error_code == "tool_deadline_exceeded" and read.outcome == "confirmed"
+    write = asyncio.run(invoke(timed_out, "external_write"))
+    assert write.error_code == "tool_deadline_exceeded" and write.outcome == "uncertain"
     try:
         asyncio.run(invoke(McpServerBusy("busy"), "external_write"))
     except ToolAdapterBusy:
@@ -1269,6 +1275,58 @@ def test_execution_tools_preserve_uncertain_outcomes() -> None:
                 SimpleNamespace(execution_spec=spec), arguments, SimpleNamespace(origin="workflow")
             ))
         assert not result.ok and result.outcome == "uncertain", spec
+
+
+def test_agent_tools_preserve_deadlines() -> None:
+    from contextlib import nullcontext
+    from datetime import timedelta
+    from unittest.mock import Mock
+
+    from tests.support import settings
+
+    from app.application.agent_skills import dependencies, scripts
+    from app.application.tools.runtime.adapters import builtin, integration, shell
+    from app.entities.defaults import utc_now
+
+    adapter = builtin.BuiltinToolAdapter(settings())
+    for module, function, name in (
+        (shell, "execute_shell", "shell"),
+        (scripts, "execute_skill_script", "skill_script"),
+        (dependencies, "execute_skill_dependency_install", "skill_dependency_install"),
+    ):
+        snapshot = Mock(execution_spec={"builtin": name})
+        with patch.object(module, function, AsyncMock(side_effect=TimeoutError())):
+            try:
+                asyncio.run(adapter.invoke(snapshot, {}, Mock(origin="agent")))
+            except TimeoutError:
+                pass
+            else:
+                raise AssertionError(f"{name} hid a deadline from the tool runtime")
+
+    adapter = integration.IntegrationToolAdapter(SimpleNamespace(execution_enabled=True))
+    snapshot = SimpleNamespace(execution_spec={
+        "provider": "github", "operation": "list_pulls",
+        "cli_version": integration.CLI_VERSIONS["github"],
+        "connection_id": "connection", "generation": 1,
+    }, effect="external_read")
+    context = SimpleNamespace(
+        origin="agent", workspace_id="workspace", execution_user_id="user",
+        ownership_lost=None, deadline_at=utc_now() + timedelta(minutes=1),
+        idempotency_key="key",
+    )
+    with (
+        patch.object(integration, "get_session_factory", return_value=nullcontext),
+        patch.object(integration, "credentials", AsyncMock(return_value={})),
+        patch.object(integration, "call_integration", AsyncMock(side_effect=TimeoutError())),
+    ):
+        read = asyncio.run(adapter.invoke(snapshot, {}, context))
+        assert read.error_code == "tool_deadline_exceeded" and read.outcome == "confirmed"
+        snapshot.effect = "external_write"
+        write = asyncio.run(adapter.invoke(snapshot, {}, context))
+        assert write.error_code == "tool_deadline_exceeded" and write.outcome == "uncertain"
+        context.deadline_at = utc_now() - timedelta(seconds=1)
+        expired = asyncio.run(adapter.invoke(snapshot, {}, context))
+        assert expired.error_code == "tool_deadline_exceeded" and expired.outcome == "confirmed"
 
 
 def test_mcp_transport_keeps_complete_bounded_results() -> None:
@@ -1591,6 +1649,7 @@ def main() -> None:
     test_mcp_error_unwrapping_policy_and_presubmit_auth()
     test_skill_runtime_capacity_requeues_instead_of_failing()
     test_execution_tools_preserve_uncertain_outcomes()
+    test_agent_tools_preserve_deadlines()
     print("TOOLS_UNIT_OK")
 
 

@@ -42,7 +42,11 @@ from app.domain.agents.approval import (
     normalize_agent_approval_mode,
 )
 from app.domain.agents.models import (
+    AGENT_RUN_ACTIVE_STATUSES,
+    AGENT_RUN_AWAITING_APPROVAL_STATUSES,
+    AGENT_RUN_AWAITING_INPUT_STATUSES,
     AGENT_RUN_SUCCEEDED_STATUS,
+    AGENT_TOOL_UNCERTAIN_ERROR,
     agent_run_generation,
     queued_agent_run_status,
 )
@@ -55,6 +59,7 @@ from app.domain.agents.service import (
     get_agent,
     get_agent_model,
 )
+from app.domain.applications.admission import aware, resumed_execution_deadline
 from app.domain.applications.runtime import runtime_protocol
 from app.domain.audit.services import record_audit_log
 from app.domain.tools.access.bindings import (
@@ -84,8 +89,9 @@ from app.infra.agents.live_stream import (
 from app.infra.config.settings import Settings
 from app.infra.db.repositories.agents import repository as agent_repository
 from app.infra.db.repositories.knowledge import repository as knowledge_repository
+from app.infra.db.repositories.runs.leases import expire_agent_chat_waits
 from app.infra.db.repositories.tools import repository as tool_repository
-from app.infra.db.session import get_session_factory
+from app.infra.db.session import database_now, get_session_factory
 from app.infra.execution.profile import execution_profile, sandbox_resource_profile
 from app.ports.tools import ToolRuntimeResult
 from app.schemas.agent_skills.contracts import AgentSkillDefinition
@@ -966,6 +972,19 @@ def _approval_call_id(invocation: Any) -> str:
     return invocation.invocation_id.partition(":")[2]
 
 
+async def require_open_chat_wait(db: AsyncSession, run: AgentRun) -> None:
+    """Enforce the same cutoff between sweeps, before recording a decision."""
+    if run.access_source not in {"console", "public"} or run.status not in (
+        *AGENT_RUN_AWAITING_APPROVAL_STATUSES,
+        *AGENT_RUN_AWAITING_INPUT_STATUSES,
+    ):
+        return
+    expired = await expire_agent_chat_waits(db, await database_now(db), run_id=run.id)
+    if expired:
+        await db.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, expired[run.id])
+
+
 async def resolve_agent_run_tool_approval(
     db: AsyncSession,
     run: AgentRun,
@@ -976,6 +995,12 @@ async def resolve_agent_run_tool_approval(
     approve: bool,
 ) -> AgentRun:
     """Resolve a pending tool call approval for an already-authorized run."""
+    # Serialize against cancellation and expiry before touching the invocation.
+    current = await agent_repository.get_agent_run_by_id(db, run.id, for_update=True)
+    if current is None:
+        raise HTTPException(404, "Agent run not found.")
+    run = current
+    await require_open_chat_wait(db, run)
     if run.configuration_source in {"draft", "published"}:
         if run.access_source == "api":
             raise HTTPException(
@@ -1023,11 +1048,21 @@ async def resolve_agent_run_tool_approval(
             and invocation.status in {"approved", "running", "succeeded", "failed"}
         ):
             return await agent_repository.refresh_agent_run(db, run)
-        if invocation.status in {"succeeded", "failed", "running"}:
+        if run.status not in AGENT_RUN_ACTIVE_STATUSES or invocation.status in {
+            "succeeded",
+            "failed",
+            "running",
+        }:
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
                 "Agent tool call is no longer awaiting approval.",
             )
+        if (
+            invocation.status == "uncertain"
+            and invocation.origin == "agent"
+            and run.access_source in {"console", "public"}
+        ):
+            raise HTTPException(409, AGENT_TOOL_UNCERTAIN_ERROR)
         if approve and invocation.status == "uncertain":
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
@@ -1051,9 +1086,14 @@ async def resolve_agent_run_tool_approval(
         approval_deadline = now + timedelta(seconds=approval_timeout_seconds)
         run_deadline = run.execution_deadline_at
         if run_deadline is not None:
-            if run_deadline.tzinfo is None:
-                run_deadline = run_deadline.replace(tzinfo=now.tzinfo)
-            approval_deadline = min(approval_deadline, run_deadline)
+            if (
+                invocation.origin == "agent"
+                and run.status in AGENT_RUN_AWAITING_APPROVAL_STATUSES
+            ):
+                run_deadline = resumed_execution_deadline(
+                    run_deadline, run.updated_at, now, run.access_source
+                )
+            approval_deadline = min(approval_deadline, aware(run_deadline))
         changed = await tool_repository.resolve_tool_invocation_approval(
             db,
             run.workspace_id,
@@ -1122,16 +1162,17 @@ async def resolve_agent_run_tool_approval(
         and call.status in {"approved", "running", "succeeded", "failed"}
     ):
         return await agent_repository.refresh_agent_run(db, run)
-    if call.status in {"succeeded", "failed", "running"}:
+    if run.status not in AGENT_RUN_ACTIVE_STATUSES or call.status in {
+        "succeeded",
+        "failed",
+        "running",
+    }:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "Agent tool call is no longer awaiting approval.",
         )
-    if approve and call.status == "uncertain":
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "Uncertain tool calls cannot be retried through approval; verify the external state and reject the retry to continue.",
-        )
+    if call.status == "uncertain":
+        raise HTTPException(409, AGENT_TOOL_UNCERTAIN_ERROR)
     now = utc_now()
     if approve:
         if call.status == "rejected":

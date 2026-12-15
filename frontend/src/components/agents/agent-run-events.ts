@@ -1,6 +1,6 @@
 import { compareLiveStreamIds } from "@/lib/api/agents"
 import { hasOlderQuestions, mergeAgentQuestion } from "@/lib/agent-questions"
-import { isStaleRunSnapshot } from "@/lib/run-state"
+import { isStaleRunSnapshot, isTerminalRunStatus } from "@/lib/run-state"
 import { mergeRunWaiting } from "@/lib/run-waiting"
 import { sessionInputsAfterAnswerHandoff } from "@/lib/agent-session-handoff"
 import {
@@ -390,7 +390,7 @@ export function mergeAgentRunStreamEvent(
   }
   if (streamEvent.type === "approval_required") {
     return runs.map((run) =>
-      run.id === runId
+      run.id === runId && !isTerminalRunStatus(run.status)
         ? {
             ...run,
             status: "awaiting_approval" as const,
@@ -401,7 +401,7 @@ export function mergeAgentRunStreamEvent(
   }
   if (streamEvent.type === "approval_resolved") {
     return runs.map((run) =>
-      run.id === runId
+      run.id === runId && !isTerminalRunStatus(run.status)
         ? { ...run, status: "queued" as const, last_error: null }
         : run
     )

@@ -1816,6 +1816,40 @@ describe("AgentDetailWorkspace preview", () => {
     expect(screen.queryByText("page-1")).toBeNull()
   })
 
+  test("groups GitHub calls per connection and keeps each input and result", async () => {
+    const pulls = (id: number, connection = "a"): AgentRunEvent => ({
+      type: "tool",
+      turn: 1,
+      call_id: `pulls-${id}`,
+      tool_name: `github_list_pulls_${connection.repeat(32)}`,
+      tool_label: "",
+      tool_kind: "integration",
+      server_name: "",
+      status: "succeeded",
+      summary: "Integration operation completed.",
+      input: { repo: `owner/repo-${id}` },
+      output: `result-${id}`,
+      duration_ms: 10,
+    })
+    const run = makeRun({
+      events: [pulls(1), pulls(2), pulls(3), pulls(4), pulls(5, "b")],
+    })
+    renderPage(<Harness activeView="settings" runs={[run]} />)
+    fireEvent.click(await screen.findByText("执行过程"))
+    const group = screen.getByText("查看 GitHub PR 列表 × 4").closest("button")!
+    expect(
+      group.querySelector('img[src="/integration-icons/github.svg"]')
+    ).toBeTruthy()
+    expect(screen.getAllByText("查看 GitHub PR 列表")).toHaveLength(1)
+    expect(screen.queryByText("result-1")).toBeNull()
+    fireEvent.click(group)
+    for (const id of [1, 2, 3, 4]) {
+      expect(screen.getByText(new RegExp(`owner/repo-${id}`))).toBeTruthy()
+      expect(screen.getByText(`result-${id}`)).toBeTruthy()
+    }
+    expect(screen.queryByText("result-5")).toBeNull()
+  })
+
   test("localizes integration errors in both the tool row and expanded output", async () => {
     const output =
       "The integration platform rejected the request. (code 99991672)"
@@ -2023,22 +2057,84 @@ describe("AgentDetailWorkspace preview", () => {
     expect(calls[1]).toEqual(["run-1", "call-1", "reject"])
   })
 
-  test("renders an uncertain approval with its error", () => {
-    const run = makeRun({ status: "awaiting_approval", result: "", events: [] })
-    renderPage(
+  test.each(["succeeded", "failed", "cancelled"] as const)(
+    "hides stale approvals and waits after a run has %s",
+    async (status) => {
+      const run = makeRun({
+        status,
+        result: "",
+        waiting: { reason: "worker" },
+        questions: [
+          { id: "q", question: "Still waiting?", options: [], answer: null },
+        ],
+        last_error:
+          status === "failed"
+            ? "Agent run timed out waiting for approval or input."
+            : null,
+      })
+      const { container } = renderPage(
+        <Harness
+          activeView="settings"
+          runs={[run]}
+          toolCallsByRun={{
+            "run-1": [
+              makeToolCall(),
+              makeToolCall({ call_id: "image", status: "uncertain" }),
+              makeToolCall({ call_id: "late", status: "running" }),
+            ],
+          }}
+        />
+      )
+      await screen.findByText(run.goal)
+      expect(
+        screen.queryAllByText(
+          /批准并执行|不重试并继续|Still waiting|等待执行|正在生成回答/
+        )
+      ).toHaveLength(0)
+      expect(container.querySelectorAll(".animate-spin")).toHaveLength(0)
+      if (status === "failed")
+        expect(
+          screen.getByText("等待审批或回答超时，本次任务已结束。")
+        ).toBeTruthy()
+    }
+  )
+
+  test("replaces an uncertain call's running state with a read-only notice", async () => {
+    const call = makeToolCall({ status: "uncertain" })
+    const run = makeRun({
+      status: "awaiting_approval",
+      result: "",
+      events: [
+        {
+          ...call,
+          type: "tool",
+          status: "running",
+          summary: "agent.tool_running",
+          tool_label: "",
+          input: call.arguments,
+          output: null,
+          duration_ms: 0,
+        },
+      ],
+    })
+    const { container } = renderPage(
       <Harness
         activeView="settings"
         runs={[run]}
-        toolCallsByRun={{
-          "run-1": [
-            makeToolCall({ status: "uncertain", last_error: "retry failed" }),
-          ],
-        }}
+        toolCallsByRun={{ "run-1": [call] }}
       />
     )
-    expect(screen.getByText("工具执行结果不确定")).toBeTruthy()
-    expect(screen.getByText("不重试并继续")).toBeTruthy()
-    expect(screen.getByText("请求失败")).toBeTruthy()
+    const notice = "工具执行结果无法确认，请先核对外部服务的结果。"
+    expect(screen.getByText(notice)).toBeTruthy()
+    expect(container.querySelectorAll(".animate-spin")).toHaveLength(0)
+    expect(screen.queryAllByText(/拒绝|批准并执行|不重试并继续/)).toHaveLength(0)
+    const details = container.querySelector("details")!
+    await act(async () => {
+      details.open = false
+      details.dispatchEvent(new Event("toggle", { bubbles: true }))
+    })
+    expect(screen.getByText(notice).closest("details")).toBeNull()
+    expect(screen.queryByText("等待工具调用确认")).toBeNull()
   })
 
   test("renders pending tool calls as running events", () => {
