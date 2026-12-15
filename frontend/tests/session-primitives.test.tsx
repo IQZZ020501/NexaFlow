@@ -7,9 +7,9 @@
  * The SessionProvider is exercised with the real provider (no module mock):
  * refresh / me / workspaces / teams all go through the stubbed fetch.
  */
-import { beforeEach, describe, expect, jest, mock, spyOn, test } from "bun:test"
+import { beforeEach, describe, expect, mock, test } from "bun:test"
 import { act } from "@testing-library/react"
-import { useLayoutEffect, type WheelEventHandler as ReactWheelEventHandler } from "react"
+import { StrictMode, useLayoutEffect, type WheelEventHandler as ReactWheelEventHandler } from "react"
 
 import { SessionGate } from "@/components/app/session-gate"
 import { TopLoadingBar, TopProgress } from "@/components/app/top-progress"
@@ -1214,62 +1214,42 @@ describe("LanguageProvider", () => {
 // ---------------------------------------------------------------------------
 
 describe("TopLoadingBar / TopProgress", () => {
-  test("TopLoadingBar renders the progress width", () => {
+  test("TopLoadingBar scales the same indicator as loading advances", () => {
     const { container, rerender } = render(<TopLoadingBar progress={35} />)
-    const bar = container.querySelector("div[style]") as HTMLElement | null
-    expect(bar?.style.width).toBe("35%")
-    expect(container.querySelector(".top-loading-bar-indicator")).toBeTruthy()
+    const bar = container.firstElementChild as HTMLElement
+    expect(bar.style.transform).toBe("scaleX(0.35)")
     rerender(<TopLoadingBar progress={100} />)
-    expect((container.querySelector("div[style]") as HTMLElement).style.width).toBe("100%")
+    expect(bar.style.transform).toBe("scaleX(1)")
   })
 
-  test("TopProgress animates on navigation and completes", () => {
-    // Drive frames and timers explicitly so parallel CI load cannot delay completion.
-    const frames: FrameRequestCallback[] = []
-    jest.useFakeTimers()
-    const clock = spyOn(performance, "now").mockReturnValue(0)
-    const requestFrame = spyOn(globalThis, "requestAnimationFrame").mockImplementation(
-      (callback) => {
-        frames.push(callback)
-        return frames.length
-      }
-    )
-    const cancelFrame = spyOn(globalThis, "cancelAnimationFrame").mockImplementation(() => {})
-    let unmount: (() => void) | undefined
+  test("TopProgress skips the initial render and disappears after the animation", () => {
+    const { container, rerender } = render(<TopProgress />, { wrapper: StrictMode })
+    expect(container.firstChild).toBeNull()
 
-    try {
-      navPathname = "/app/dashboard"
-      const view = render(<TopProgress />)
-      unmount = view.unmount
-      const { container, rerender } = view
-      expect(container.firstChild).toBeNull()
+    navPathname = "/app/agents"
+    rerender(<TopProgress />)
+    const bar = container.firstElementChild!
+    expect(bar.getAttribute("aria-hidden")).toBe("true")
+    rerender(<TopProgress />)
+    expect(container.firstElementChild).toBe(bar)
 
-      navPathname = "/app/agents"
-      rerender(<TopProgress />)
-      const bar = container.querySelector("div[style]") as HTMLElement
-      expect(bar.style.width).toBe("0%")
+    fireEvent.animationEnd(bar)
+    expect(container.firstChild).toBeNull()
+    rerender(<TopProgress />)
+    expect(container.firstChild).toBeNull()
+  })
 
-      act(() => frames.shift()?.(125))
-      expect(Number.parseFloat(bar.style.width)).toBeGreaterThan(0)
-      expect(Number.parseFloat(bar.style.width)).toBeLessThan(90)
-      act(() => frames.shift()?.(250))
-      expect(bar.style.width).toBe("90%")
-
-      act(() => jest.advanceTimersByTime(119))
-      expect(bar.style.width).toBe("90%")
-      act(() => jest.advanceTimersByTime(1))
-      expect(bar.style.width).toBe("100%")
-      act(() => jest.advanceTimersByTime(179))
-      expect(container.firstChild).not.toBeNull()
-      act(() => jest.advanceTimersByTime(1))
-      expect(container.firstChild).toBeNull()
-    } finally {
-      unmount?.()
-      cancelFrame.mockRestore()
-      requestFrame.mockRestore()
-      clock.mockRestore()
-      jest.useRealTimers()
-    }
+  test("rapid navigation restarts the animation without leaving a second bar", () => {
+    const { container, rerender } = render(<TopProgress />)
+    navPathname = "/app/agents"
+    rerender(<TopProgress />)
+    const first = container.firstElementChild!
+    navPathname = "/app/dashboard"
+    rerender(<TopProgress />)
+    expect(first.isConnected).toBe(false)
+    expect(container.childElementCount).toBe(1)
+    fireEvent.animationEnd(container.firstElementChild!)
+    expect(container.firstChild).toBeNull()
   })
 })
 
