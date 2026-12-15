@@ -1848,7 +1848,7 @@ export const en = {
   运行命令: "Run command",
   搜索工具: "Search tools",
   读取工具结果: "Read tool result",
-  "读取工具结果 × {count}": "Read tool result × {count}",
+  "{tool} × {count}": "{tool} × {count}",
   读取历史对话: "Read conversation history",
   加载技能: "Load skill",
   读取技能文件: "Read skill file",

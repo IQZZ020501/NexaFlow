@@ -1737,6 +1737,51 @@ describe("PublicAgentChat", () => {
     expect(screen.getByText("page-5")).toBeTruthy()
   })
 
+  test("keeps matching tool names on different MCP servers separate", async () => {
+    const query = (id: string, server_name: string) =>
+      toolEvent(id, "succeeded", {
+        tool_kind: "mcp",
+        tool_name: "query",
+        tool_label: "Query",
+        server_name,
+        output: `result-${id}`,
+      })
+    const progress = [query("1", "A"), query("2", "A"), query("3", "B")]
+    fetchHandler = agentFetchHandler({
+      history: { items: [run({ progress })] },
+    })
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    fireEvent.click(await screen.findByText("执行过程"))
+    const group = screen.getByText("Query × 2").closest("button")!
+    expect(within(group).getByText("@ A")).toBeTruthy()
+    expect(screen.getByText("@ B")).toBeTruthy()
+    fireEvent.click(group)
+    expect(screen.getByText("result-2")).toBeTruthy()
+    expect(screen.queryByText("result-3")).toBeNull()
+  })
+
+  test("keeps failed commands visible between successful commands", async () => {
+    const progress = [0, 7, 0, 0].map((exit_code, index) =>
+      toolEvent(`command-${index}`, "succeeded", {
+        tool_kind: "builtin",
+        tool_name: "bash",
+        output: { exit_code },
+      })
+    )
+    fetchHandler = agentFetchHandler({
+      history: { items: [run({ progress })] },
+    })
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    fireEvent.click(await screen.findByText("执行过程"))
+    expect(screen.getAllByText("运行命令")).toHaveLength(2)
+    expect(screen.getByText("命令失败，退出码 7")).toBeTruthy()
+    expect(screen.getByText("运行命令 × 2")).toBeTruthy()
+  })
+
   test("localizes integration errors in both the tool row and expanded output", async () => {
     const output =
       "The integration platform rejected the request. (code 99991672)"

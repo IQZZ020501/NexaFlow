@@ -1816,6 +1816,40 @@ describe("AgentDetailWorkspace preview", () => {
     expect(screen.queryByText("page-1")).toBeNull()
   })
 
+  test("groups GitHub calls per connection and keeps each input and result", async () => {
+    const pulls = (id: number, connection = "a"): AgentRunEvent => ({
+      type: "tool",
+      turn: 1,
+      call_id: `pulls-${id}`,
+      tool_name: `github_list_pulls_${connection.repeat(32)}`,
+      tool_label: "",
+      tool_kind: "integration",
+      server_name: "",
+      status: "succeeded",
+      summary: "Integration operation completed.",
+      input: { repo: `owner/repo-${id}` },
+      output: `result-${id}`,
+      duration_ms: 10,
+    })
+    const run = makeRun({
+      events: [pulls(1), pulls(2), pulls(3), pulls(4), pulls(5, "b")],
+    })
+    renderPage(<Harness activeView="settings" runs={[run]} />)
+    fireEvent.click(await screen.findByText("执行过程"))
+    const group = screen.getByText("查看 GitHub PR 列表 × 4").closest("button")!
+    expect(
+      group.querySelector('img[src="/integration-icons/github.svg"]')
+    ).toBeTruthy()
+    expect(screen.getAllByText("查看 GitHub PR 列表")).toHaveLength(1)
+    expect(screen.queryByText("result-1")).toBeNull()
+    fireEvent.click(group)
+    for (const id of [1, 2, 3, 4]) {
+      expect(screen.getByText(new RegExp(`owner/repo-${id}`))).toBeTruthy()
+      expect(screen.getByText(`result-${id}`)).toBeTruthy()
+    }
+    expect(screen.queryByText("result-5")).toBeNull()
+  })
+
   test("localizes integration errors in both the tool row and expanded output", async () => {
     const output =
       "The integration platform rejected the request. (code 99991672)"
