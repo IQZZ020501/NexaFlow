@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.agents.runs.service import (
     enqueue_prepared_agent_run,
     get_agent_run_entity,
+    require_open_chat_wait,
 )
 from app.application.agents.tools.builder import session_inputs_to_response
 from app.application.agents.tools.integrations import answer_integration
@@ -29,6 +30,7 @@ async def append_session_input(
     db: AsyncSession, run: AgentRun, payload: AgentSessionInputRequest
 ) -> AgentSessionInputResponse:
     await require_writable_conversation(db, run)
+    await require_open_chat_wait(db, run)
     try:
         stored = await enqueue_session_input(
             db,
@@ -110,6 +112,7 @@ async def answer_question(
         or previous.get("answer") is not None
     ):
         raise HTTPException(409, "This question is no longer awaiting an answer.")
+    await require_open_chat_wait(db, current)
     if previous.get("integration"):
         await answer_integration(db, current, actor_id, previous, payload.answer, settings)
     if not await repository.answer_agent_question(

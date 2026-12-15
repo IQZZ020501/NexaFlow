@@ -91,6 +91,8 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
     "此调用可能已执行，无法通过批准操作重试。请核对结果后选择“不重试并继续”。",
   "Tool invocation deadline expired.":
     "工具执行已超时，请先核对外部服务的结果。",
+  "Tool outcome is uncertain. Check the external service before retrying.":
+    "工具执行结果无法确认，请先核对外部服务的结果。",
   "Tool invocation outcome is uncertain after worker recovery.":
     "工具执行结果无法确认，请先核对外部服务的结果。",
   "Tool invocation outcome is uncertain after dispatch.":
@@ -339,6 +341,8 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "AWS session token requires access key credentials.":
     "请同时填写 AWS 访问密钥 ID 和访问密钥",
   "Agent run timed out.": "Agent 回答超时",
+  "Agent run timed out waiting for approval or input.":
+    "等待审批或回答超时，本次任务已结束。",
   "Agent execution deadline exceeded.": "Agent 回答超时",
   "Agent model response timed out.": "Agent 回答超时",
   "Agent execution failed.": "Agent 回答失败",
@@ -389,6 +393,7 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Skill runtime is busy.": "执行资源暂时不可用，请稍后重试",
   "MCP server host is busy.": "执行资源暂时不可用，请稍后重试",
   "Waiting for execution resources.": "执行资源暂时不可用，请稍后重试",
+  "Waiting for execution resources timed out.": "任务排队等待已超时",
   "OpenSandbox is not configured; local execution is disabled.":
     "代码执行沙箱未启用，当前环境不支持命令或脚本执行",
   "OpenSandbox execution is unavailable or failed.":

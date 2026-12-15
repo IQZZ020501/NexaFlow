@@ -45,6 +45,8 @@ uv run python scripts/harness_load.py \
 
 新 Run 使用版本化能力快照和 `agents-v2`。历史快照仍可能由 `agents-legacy` 投递，旧 Tool ledger 的兼容实现集中在 `application/agents/runs/legacy_tool_ledger.py`，继续读写同一 ToolInvocation 表。退役前需要在部署现场按 `agent_run_states.worker_generation` 检查所有非终态 Run，并确认 broker 中没有旧队列的就绪或未确认投递。历史快照里的 `plan` 和 `grounding_*` 仍可读取。
 
+- 控制台和公开 Agent 对话每次等待审批或用户回答的上限为 30 分钟。到期后提交决定会返回 HTTP 409，本轮标记为失败。主动停止仍记为取消。Workflow 表单和自动化任务沿用各自的等待规则。
+- 后台 Worker 每分钟检查一次，每批最多处理 200 条等待中的对话。旧版本因工具结果不确定而暂停的对话无需等满 30 分钟。处理时保留 `uncertain` 调用记录，结束本轮并释放对话占用。项目可以在所有对话结束后解散，历史对话仍可查看。
 - Console 和公开聊天读取历史后，继续观察原来的 queued/running/awaiting_approval Run。恢复观察不创建新 Run，也不执行新的工具调用。
 - 流层遇到过期 Worker 租约，发送 `recovering` 快照并继续观察；只有数据库已保存的成功、失败或取消状态才结束流。Beat 和既有租约机制负责恢复执行。
 - 审批 HTTP 响应可能晚于同一 Run 的完成事件。Console/公开聊天的快照合并拒绝把已保存终态降回运行中，避免最终回答被迟到的审批响应覆盖；持续审批流回归覆盖此竞态。

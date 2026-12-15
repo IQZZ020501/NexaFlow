@@ -1793,6 +1793,8 @@ export const en = {
   "确定删除 Agent“{name}”吗？": 'Delete Agent "{name}"?',
   "Agent 已删除": "Agent deleted",
   "Agent 回答超时": "Agent response timed out",
+  "等待审批或回答超时，本次任务已结束。":
+    "The run ended because it timed out waiting for approval or input.",
   "Agent 回答失败": "Agent response failed",
   "部分文件未交付，已生成的文件仍可下载。":
     "Some files were not delivered. Generated files are still available to download.",

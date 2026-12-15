@@ -25,7 +25,8 @@ from app.infra.db.repositories.email.delivery import (
 from app.infra.db.repositories.governance.model_limits import prune_model_minute_usage
 from app.infra.db.repositories.identity.enterprise import delete_expired_login_states
 from app.infra.db.repositories.identity.users import delete_expired_refresh_sessions
-from app.infra.db.session import get_session_factory
+from app.infra.db.repositories.runs.leases import expire_agent_chat_waits
+from app.infra.db.session import database_now, get_session_factory
 from app.infra.observability.errors import log_error
 from app.infra.observability.logger import get_logger
 from app.infra.queue.celery import celery_app
@@ -121,6 +122,12 @@ def _run_automations(settings: Settings) -> None:
     run_task_async(run_automation_maintenance(settings))
 
 
+async def _expire_agent_chat_waits() -> None:
+    async with get_session_factory()() as db:
+        await expire_agent_chat_waits(db, await database_now(db))
+        await db.commit()
+
+
 async def _prune_expired_credentials() -> None:
     now = utc_now()
     async with get_session_factory()() as db:
@@ -142,6 +149,7 @@ FREQUENT_MAINTENANCE_STEPS: tuple[MaintenanceStep, ...] = (
     ("run_automations", _run_automations),
 )
 MINUTELY_MAINTENANCE_STEPS: tuple[MaintenanceStep, ...] = (
+    ("expire_agent_chat_waits", lambda _settings: run_task_async(_expire_agent_chat_waits())),
     ("prune_expired_credentials", lambda _settings: run_task_async(_prune_expired_credentials())),
     ("reclaim_execution_sessions", _reclaim_execution_sessions),
     ("cleanup_expired_artifacts", _cleanup_expired_artifacts),

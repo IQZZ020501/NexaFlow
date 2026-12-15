@@ -490,6 +490,8 @@ async def settle_exhausted_agent_tool_invocations(
     db: AsyncSession,
     run_ids: list[str],
     now: datetime,
+    *,
+    failure_message: str | None = None,
 ) -> int:
     if not run_ids:
         return 0
@@ -515,8 +517,12 @@ async def settle_exhausted_agent_tool_invocations(
         invocation.status = status
         invocation.outcome = outcome
         invocation.result_summary = summary
-        invocation.error_code = "agent_run_retry_exhausted"
-        invocation.error_message = message
+        invocation.error_code = (
+            "agent_run_failed" if failure_message else "agent_run_retry_exhausted"
+        )
+        invocation.error_message = (
+            message if outcome == "uncertain" else failure_message or message
+        )
         invocation.worker_task_id = None
         invocation.lease_expires_at = None
         invocation.finished_at = now

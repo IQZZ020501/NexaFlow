@@ -39,6 +39,7 @@ from app.domain.agents.runtime.tools import (
     AgentExecutionPaused,
     AgentToolBusy,
     AgentToolResult,
+    AgentToolUncertain,
     agent_tool_metadata,
     is_parallel_safe,
     tool_failed,
@@ -806,10 +807,9 @@ async def execute_tool_call(
 ) -> tuple[AgentToolResult, dict[str, Any]]:
     input_value = prepared.arguments or {}
     result = prepared.blocked_result
+    timed_out = False
     started_at = time.perf_counter()
     if result is None:
-        if prepared.tool is None:
-            raise RuntimeError("Prepared tool is missing.")
         if runtime_context is not None and runtime_context.session is not None:
             result = await runtime_context.session.capabilities.extensions.before_tool(
                 prepared.call["name"], input_value
@@ -825,18 +825,9 @@ async def execute_tool_call(
                 prepared.metadata,
                 input_value,
             )
-        if result is not None:
-            event = callback.tool_event(
-                turn=turn,
-                tool_name=prepared.call["name"],
-                call_id=prepared.call["id"],
-                metadata=prepared.metadata,
-                input_value=input_value,
-                result=result,
-            )
-            event["duration_ms"] = round((time.perf_counter() - started_at) * 1000)
-            await callback.process(event)
-            return result, event
+    if result is None:
+        if prepared.tool is None:
+            raise RuntimeError("Prepared tool is missing.")
         await callback.process(
             callback.tool_event(
                 turn=turn,
@@ -863,6 +854,7 @@ async def execute_tool_call(
                 )
             )
         except TimeoutError:
+            timed_out = True
             result = AgentToolResult(
                 content="Tool execution timed out.",
                 summary="Tool execution timed out.",
@@ -922,6 +914,16 @@ async def execute_tool_call(
     )
     event["duration_ms"] = round((time.perf_counter() - started_at) * 1000)
     await callback.process(event)
+    # Preserve the failed step and partial command output, but never ask the
+    # model to recover by repeating a timed-out or possibly dispatched call.
+    if result.outcome_uncertain:
+        raise AgentToolUncertain(prepared.call["id"], "Tool outcome is uncertain.")
+    if timed_out or (
+        prepared.call["name"] in {"bash", "network_bash"}
+        and isinstance(result.output, dict)
+        and result.output.get("timed_out") is True
+    ):
+        raise AgentRunnerError("Tool invocation deadline expired.")
     return result, event
 
 
@@ -1064,6 +1066,10 @@ async def tool_node(
             ),
             return_exceptions=True,
         )
+        # A sibling's approval or capacity wait must not mask a terminal failure.
+        for result in group_results:
+            if isinstance(result, (AgentToolUncertain, AgentRunnerError)):
+                raise result
         for result in group_results:
             if isinstance(result, BaseException):
                 raise result

@@ -83,13 +83,9 @@ class BuiltinToolAdapter:
                 return _failure("shell_failed", str(exc)[:1000], uncertain=True)
             except HTTPException as exc:
                 return _failure("shell_failed", str(exc.detail)[:1000])
-            except (
-                ValueError,
-                WorkflowSandboxError,
-                ExecutionError,
-                OSError,
-                TimeoutError,
-            ) as exc:
+            except (ValueError, WorkflowSandboxError, ExecutionError, OSError) as exc:
+                if isinstance(exc, TimeoutError) and context.origin == "agent":
+                    raise
                 return _failure("shell_failed", str(exc)[:1000])
         if builtin == "image_generation":
             from app.application.tools.runtime.adapters.image_generation import (
@@ -123,7 +119,9 @@ class BuiltinToolAdapter:
                 return _failure("skill_script_failed", str(exc)[:1000], uncertain=True)
             except HTTPException as exc:
                 return _failure("skill_script_failed", str(exc.detail)[:1000])
-            except (ValueError, WorkflowSandboxError, ExecutionError, OSError, TimeoutError) as exc:
+            except (ValueError, WorkflowSandboxError, ExecutionError, OSError) as exc:
+                if isinstance(exc, TimeoutError) and context.origin == "agent":
+                    raise
                 return _failure("skill_script_failed", str(exc)[:1000])
         if builtin in {"skill_dependency_install", "install_dependencies"}:
             from app.application.agent_skills.dependencies import (
@@ -148,7 +146,9 @@ class BuiltinToolAdapter:
                 return _failure(
                     "skill_dependency_install_failed", str(exc.detail)[:1000]
                 )
-            except (ValueError, WorkflowSandboxError, ExecutionError, OSError, TimeoutError) as exc:
+            except (ValueError, WorkflowSandboxError, ExecutionError, OSError) as exc:
+                if isinstance(exc, TimeoutError) and context.origin == "agent":
+                    raise
                 return _failure("skill_dependency_install_failed", str(exc)[:1000])
         if builtin in {"artifact", "python_artifact", "skill"}:
             failure_code = {

@@ -3815,6 +3815,7 @@ describe("AgentsPage run flows", () => {
       status: "succeeded",
       result: "Query executed",
     })
+    const completed = Promise.withResolvers<Response>()
     let toolCallStatus = "awaiting_approval"
     let approveBody: string | null = null
     await renderDetail({
@@ -3843,8 +3844,7 @@ describe("AgentsPage run flows", () => {
           method: "GET",
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-1/stream`,
           exact: false,
-          respond: () =>
-            ndjson([{ type: "complete", sequence: 5, run: resolvedRun }]),
+          respond: () => completed.promise,
         },
         {
           method: "POST",
@@ -3872,6 +3872,11 @@ describe("AgentsPage run flows", () => {
       ).toBe(true)
     )
     expect(approveBody ?? "").toBe("")
+    completed.resolve(
+      ndjson([{ type: "complete", sequence: 5, run: resolvedRun }])
+    )
+    await screen.findByText("Query executed")
+    expect(screen.queryByText("工具调用需要确认")).toBeNull()
   })
 
   test("rejects a tool call decision", async () => {
@@ -3919,18 +3924,7 @@ describe("AgentsPage run flows", () => {
           method: "GET",
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-1/stream`,
           exact: false,
-          respond: () =>
-            ndjson([
-              {
-                type: "complete",
-                sequence: 5,
-                run: makeRun({
-                  status: "failed",
-                  last_error: "rejected",
-                  result: "",
-                }),
-              },
-            ]),
+          respond: () => new Response(new ReadableStream()),
         },
         {
           method: "POST",
@@ -4415,14 +4409,7 @@ describe("AgentsPage run flows", () => {
           method: "GET",
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-1/stream`,
           exact: false,
-          respond: () =>
-            ndjson([
-              {
-                type: "complete",
-                sequence: 1,
-                run: makeRun({ status: "succeeded", result: "" }),
-              },
-            ]),
+          respond: () => new Response(new ReadableStream()),
         },
         {
           method: "POST",
@@ -4491,14 +4478,7 @@ describe("AgentsPage run flows", () => {
           method: "GET",
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-1/stream`,
           exact: false,
-          respond: () =>
-            ndjson([
-              {
-                type: "complete",
-                sequence: 1,
-                run: makeRun({ status: "succeeded", result: "" }),
-              },
-            ]),
+          respond: () => new Response(new ReadableStream()),
         },
         {
           method: "POST",

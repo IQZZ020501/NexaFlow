@@ -18,6 +18,7 @@ from app.domain.agents.approval import (
     model_decides_mcp_approval,
     run_agent_approval_mode,
 )
+from app.domain.agents.models import AGENT_TOOL_UNCERTAIN_ERROR
 from app.domain.agents.runtime import (
     AgentExecutionPaused,
     AgentRunnerError,
@@ -188,7 +189,7 @@ class UnifiedAgentToolRuntime:
                 "Tool call requires user approval.",
             )
 
-        async def started() -> None:
+        async def report_step(result: AgentToolResult | None = None) -> None:
             if self.on_event is not None:
                 await self.on_event(
                     {
@@ -199,6 +200,7 @@ class UnifiedAgentToolRuntime:
                             call_id=call["id"],
                             metadata=metadata,
                             input_value=arguments,
+                            result=result,
                         ),
                     }
                 )
@@ -218,19 +220,28 @@ class UnifiedAgentToolRuntime:
                 f"{self.worker_task_id}:{invocation_id}",
                 run_worker_task_id=self.worker_task_id,
                 lease_lost=self.lease_lost,
-                on_started=started if self.on_event is not None else None,
+                on_started=report_step if self.on_event is not None else None,
                 on_log=command_log if self.on_event and call["name"] in {"bash", "network_bash"} else None,
             )
         except ToolInvocationBusy as exc:
             raise AgentToolBusy(call["id"], str(exc), exc.resource_wait) from exc
         mapped = tool_runtime_result_to_agent_result(result)
         if mapped.outcome_uncertain:
+            await report_step(
+                AgentToolResult(
+                    content=AGENT_TOOL_UNCERTAIN_ERROR,
+                    summary=AGENT_TOOL_UNCERTAIN_ERROR,
+                    is_error=True,
+                )
+            )
             if self.run.depth == 1:
                 raise AgentRunnerError("Nested Agent Tool outcome is uncertain.")
-            raise AgentToolUncertain(
-                invocation_id,
-                result.error_message or result.summary or "Tool outcome is uncertain.",
-            )
+            raise AgentToolUncertain(invocation_id, AGENT_TOOL_UNCERTAIN_ERROR)
+        if result.error_code in {"tool_deadline_exceeded", "tool_resource_wait_expired"}:
+            await report_step(mapped)
+            if result.error_code == "tool_resource_wait_expired":
+                raise AgentRunnerError("Waiting for execution resources timed out.")
+            raise AgentRunnerError("Tool invocation deadline expired.")
         if (
             snapshot.kind == "integration"
             and result.error_code == "integration_unavailable"

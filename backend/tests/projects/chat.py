@@ -29,8 +29,15 @@ from app.application.tools.runtime.service import (
     execute_tool_invocation,
     queue_tool_invocation,
 )
-from app.domain.tools.runtime import tool_snapshot_from_payload
+from app.domain.agents.models import AGENT_TOOL_UNCERTAIN_ERROR
+from app.domain.tools.runtime import (
+    build_tool_snapshot,
+    tool_arguments_hash,
+    tool_snapshot_from_payload,
+    tool_snapshot_payload,
+)
 from app.entities.defaults import new_id, utc_now
+from app.entities.tools import ToolInvocation
 from app.infra.db.repositories.agents import repository as runs
 from app.infra.db.repositories.projects import repository
 from app.infra.db.repositories.tools import repository as tools
@@ -41,6 +48,67 @@ from app.ports.tools import ToolInvocationContext
 async def stored_run(run_id):
     async with get_session_factory()() as db:
         return await runs.get_agent_run_by_id(db, run_id)
+
+
+async def pause_after_image_timeout(run):
+    # Older workers paused for approval after the image request had been sent.
+    async with get_session_factory()() as db:
+        tool = await tools.get_tool_by_function_name(
+            db, run.workspace_id, "generate_image"
+        )
+        assert tool and tool.current_version_id
+        source = await tools.get_tool_source(db, run.workspace_id, tool.source_id)
+        version = await tools.get_tool_version(
+            db, run.workspace_id, tool.current_version_id
+        )
+        policy = await tools.get_tool_policy(db, run.workspace_id, tool.id)
+        assert source and version and policy
+        snapshot = build_tool_snapshot(
+            tool, source, version, policy, run.execution_user_id
+        )
+        arguments = {"prompt": "Project illustration"}
+        invocation = await tools.create_or_get_tool_invocation(
+            db,
+            ToolInvocation(
+                workspace_id=run.workspace_id,
+                origin="agent",
+                root_run_id=run.id,
+                run_id=run.id,
+                invocation_id="1:image",
+                execution_user_id=run.execution_user_id,
+                access_source=run.access_source,
+                tool_id=tool.id,
+                tool_version_id=tool.current_version_id,
+                policy_snapshot={"tool_snapshot": tool_snapshot_payload(snapshot)},
+                arguments=arguments,
+                arguments_hash=tool_arguments_hash(arguments),
+                idempotency_key=f"image:{run.id}",
+                status="uncertain",
+                outcome="uncertain",
+                attempts=1,
+                error_code="tool_deadline_exceeded",
+                error_message="Tool invocation deadline expired.",
+                finished_at=utc_now(),
+            ),
+        )
+        assert invocation.error_message
+        assert await runs.pause_agent_run(
+            db, run.id, "worker", invocation.error_message
+        )
+        await db.commit()
+        return invocation
+
+
+async def recover_image_timeout(run, invocation):
+    from app.tasks.maintenance.jobs import _expire_agent_chat_waits
+
+    await _expire_agent_chat_waits()
+    failed = await stored_run(run.id)
+    assert failed is not None
+    assert failed.status == "failed" and failed.finished_at is not None
+    assert failed.last_error == AGENT_TOOL_UNCERTAIN_ERROR
+    async with get_session_factory()() as db:
+        assert await tools.get_tool_invocation_by_id(db, invocation.id) == invocation
 
 
 async def approved_install(run, package, digest, *, expected=None):
@@ -512,9 +580,21 @@ def main():
             headers=other_headers,
             json={"project_id": foreign["id"]},
         )
+        paused = start(c1)
+        assert paused is not None
+        invocation = asyncio.run(pause_after_image_timeout(paused))
+        waiting = asyncio.run(stored_run(paused.id))
+        assert waiting and waiting.status == "awaiting_approval_v2"
+        call("delete", path, expected=409)
+        asyncio.run(recover_image_timeout(paused, invocation))
         call("delete", path, expected=204)
         assert call("get", "/projects")["items"] == []
-        assert call("get", "/conversations")["items"][0].get("project_id") is None
+        conversations = call("get", "/conversations")
+        assert conversations
+        history = conversations["items"][0]
+        assert history["conversation_id"] == c1 and history.get("project_id") is None
+        failed = call("get", f"/runs/{paused.id}")
+        assert failed and failed["status"] == "failed"
         assert asyncio.run(sources(run))[f"{pid}/notes/a.txt"] == b"original source"
         call("get", path + "/files", expected=404)
         # Deleting the published application also removes project source trees.

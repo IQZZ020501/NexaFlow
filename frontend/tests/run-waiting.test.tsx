@@ -65,6 +65,30 @@ test("late wait events cannot revive terminal runs", () => {
   }
 })
 
+test("late approval events cannot revive terminal runs", () => {
+  const approval = {
+    type: "approval_required",
+    sequence: 1,
+    call_id: "call-1",
+    reason: "Pending approval",
+  } as const
+  for (const status of ["cancelled", "succeeded", "failed"] as const) {
+    const run = { id: "run-1", status } as AgentRun
+    const publicRun = { id: "run-1", status } as ExternalAgentRun
+    expect(mergeAgentRunStreamEvent([run], run.id, approval)[0]).toBe(run)
+    expect(
+      mergeAgentRunStreamEvent([run], run.id, {
+        ...approval,
+        type: "approval_resolved",
+        decision: "approved",
+      })[0]
+    ).toBe(run)
+    expect(
+      mergePublicRunEvent([publicRun], run.id, approval, "pending")[0]
+    ).toBe(publicRun)
+  }
+})
+
 test("renders the waiting reason and removes it when execution resumes", () => {
   const view = renderPage(<RunWaitingNotice waiting={waiting.waiting} />)
   expect(screen.getByRole("status").textContent).toBe("等待模型调用名额")

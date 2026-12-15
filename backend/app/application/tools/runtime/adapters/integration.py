@@ -53,7 +53,7 @@ class IntegrationToolAdapter:
                 raise IntegrationProviderError("Tool execution ownership was lost.")
             remaining = (context.deadline_at - utc_now()).total_seconds()
             if remaining <= 0:
-                raise IntegrationProviderError("Integration operation timed out.")
+                raise TimeoutError("Integration operation timed out.")
             async with asyncio.timeout(remaining):
                 dispatched = True
 
@@ -166,6 +166,8 @@ class IntegrationToolAdapter:
                 error_code=(
                     "integration_unavailable"
                     if isinstance(exc, IntegrationProviderError) and exc.unauthorized
+                    else "tool_deadline_exceeded"
+                    if isinstance(exc, TimeoutError) and context.origin == "agent"
                     else "integration_failed"
                 ),
                 error_message=message,
