@@ -1156,12 +1156,12 @@ describe("KnowledgeBasePage list view", () => {
     expect(container.firstChild).toBeNull()
   })
 
-  test("renders upload flow when an upload step is active with edit permission", async () => {
+  test("keeps the list hidden while an upload route resolves its knowledge base", async () => {
     routeParams.id = KB_ID
+    const pending = Promise.withResolvers<Response>()
     fetchHandler = (url) => {
       if (url.includes("/models")) return jsonResponse(models)
-      if (url.includes("/knowledge-bases?"))
-        return jsonResponse([makeKnowledgeBase()])
+      if (url.includes("/knowledge-bases?")) return pending.promise
       if (url.includes("/documents")) return jsonResponse([])
       return jsonResponse([])
     }
@@ -1171,9 +1171,10 @@ describe("KnowledgeBasePage list view", () => {
       </KnowledgeUploadStateProvider>
     )
 
-    await waitFor(() => {
-      expect(screen.getByText("选择导入文件")).toBeTruthy()
-    })
+    expect(screen.queryAllByText("新建知识库")).toHaveLength(0)
+    expect(screen.getByRole("status")).toBeTruthy()
+    pending.resolve(jsonResponse([makeKnowledgeBase()]))
+    expect(await screen.findByText("选择导入文件")).toBeTruthy()
   })
 
   test("redirects away when an upload step is active without edit permission", async () => {
@@ -1224,6 +1225,54 @@ function renderDetailPage(
 }
 
 describe("KnowledgeBasePage documents tab", () => {
+  test("keeps the list hidden while resolving a direct link beyond the first page", async () => {
+    routeParams.id = KB_ID
+    const pending = Promise.withResolvers<Response>()
+    let requested = false
+    fetchHandler = (url) => {
+      if (url.includes("/models")) return jsonResponse(models)
+      if (url.includes("/knowledge-bases?")) {
+        return jsonResponse([makeKnowledgeBase({ id: "other", name: "Other" })])
+      }
+      if (url.endsWith(`/knowledge-bases/${KB_ID}`)) {
+        requested = true
+        return pending.promise
+      }
+      return jsonResponse([])
+    }
+    renderPage(<KnowledgeBasePage initialDetailTab="settings" />)
+    expect(screen.queryAllByText("新建知识库")).toHaveLength(0)
+    await waitFor(() => expect(requested).toBe(true))
+    expect(screen.getByRole("status")).toBeTruthy()
+    expect(screen.queryByText("Other")).toBeNull()
+    expect(replaces).toHaveLength(0)
+    pending.resolve(jsonResponse(makeKnowledgeBase()))
+    expect(await screen.findByText("Alpha docs")).toBeTruthy()
+    expect(screen.queryAllByText("新建知识库")).toHaveLength(0)
+  })
+
+  test("offers a way back if the linked knowledge base cannot be loaded", async () => {
+    routeParams.id = KB_ID
+    fetchHandler = (url) =>
+      url.endsWith(`/knowledge-bases/${KB_ID}`)
+        ? jsonResponse({ detail: "Not found" }, 404)
+        : jsonResponse([])
+    renderPage(<KnowledgeBasePage />)
+    expect(await screen.findByRole("alert")).toBeTruthy()
+    expect(screen.queryAllByText("新建知识库")).toHaveLength(0)
+    fireEvent.click(screen.getByRole("button", { name: "返回" }))
+    expect(pushes).toContain("/app/knowledge")
+  })
+
+  test("a detail route without a workspace does not wait indefinitely", () => {
+    routeParams.id = KB_ID
+    ;(session as { selectedWorkspaceId: string | null }).selectedWorkspaceId =
+      null
+    renderPage(<KnowledgeBasePage />)
+    expect(screen.getByText("当前没有可用工作空间")).toBeTruthy()
+    expect(screen.queryAllByText("新建知识库")).toHaveLength(0)
+  })
+
   test.each([
     ["向量化未成功的文档", "unsuccessful"],
     ["向量化全部文档", "all"],

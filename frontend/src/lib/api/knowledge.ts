@@ -312,6 +312,18 @@ export function listKnowledgeBases(
   )
 }
 
+/** Fetch a directly linked knowledge base outside the current list page. */
+export function getKnowledgeBase(
+  token: AccessToken,
+  workspaceId: string,
+  knowledgeBaseId: string
+) {
+  return request<KnowledgeBase>(
+    `/api/v1/workspaces/${workspaceId}/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}`,
+    { token }
+  )
+}
+
 /**
  * Creates a knowledge base in a workspace.
  *

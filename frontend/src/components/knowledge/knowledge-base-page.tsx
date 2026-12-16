@@ -37,6 +37,7 @@ import type { AppNotification } from "@/lib/notifications"
 import { useSession } from "@/contexts/session-context"
 import { useLanguage } from "@/contexts/language-provider"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
+import { DetailLoading } from "@/components/app/detail-loading"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
 import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 import { CARD_BATCH_SIZE, useInfiniteScroll } from "@/lib/use-infinite-scroll"
@@ -84,6 +85,7 @@ import {
   indexKnowledgeDocuments,
   listKnowledgeBasePermissions,
   listKnowledgeBases,
+  getKnowledgeBase,
   getKnowledgeDocumentPage,
   getKnowledgeDocumentOptions,
   getKnowledgeTaskPage,
@@ -488,7 +490,7 @@ function KnowledgeBasePageContent({
 }) {
   const router = useRouter()
   const params = useParams<{ id?: string }>()
-  const activeKnowledgeBaseId = params.id ?? null
+  const selectedKnowledgeBaseId = params.id ?? null
   const { language, t } = useLanguage()
   const isPhoneListLayout = useMediaQuery(PHONE_LIST_QUERY)
   const resourceFolders = useResourceFolders("knowledge")
@@ -498,6 +500,8 @@ function KnowledgeBasePageContent({
   const [knowledgeBases, setKnowledgeBases] = React.useState<
     KnowledgeBaseListItem[]
   >([])
+  const [linkedBase, setLinkedBase] = React.useState<KnowledgeBase | null>(null)
+  const [detailError, setDetailError] = React.useState<string | null>(null)
   const [knowledgeBasesHasMore, setKnowledgeBasesHasMore] = React.useState(true)
   const [isKnowledgeBasesLoadingMore, setIsKnowledgeBasesLoadingMore] =
     React.useState(false)
@@ -609,9 +613,11 @@ function KnowledgeBasePageContent({
   const selectAllDocumentsRef = React.useRef<HTMLInputElement>(null)
   const selectAllKnowledgeTasksRef = React.useRef<HTMLInputElement>(null)
 
-  const selectedKnowledgeBaseId = activeKnowledgeBaseId
+  const matchingBase =
+    knowledgeBases.find((item) => item.id === selectedKnowledgeBaseId) ??
+    (linkedBase?.id === selectedKnowledgeBaseId ? linkedBase : null)
   const selectedKnowledgeBase =
-    knowledgeBases.find((item) => item.id === selectedKnowledgeBaseId) ?? null
+    matchingBase?.workspace_id === selectedWorkspaceId ? matchingBase : null
   const canEditDocuments = selectedKnowledgeBase?.permission === "edit"
   const selectedEmbeddingModel =
     registeredModels.find(
@@ -752,7 +758,9 @@ function KnowledgeBasePageContent({
     const request = ++knowledgeBasesRequestRef.current
     knowledgeBasesOffsetRef.current = 0
     setIsKnowledgeBasesLoadingMore(false)
+    setDetailError(null)
     if (!selectedWorkspaceId) {
+      setLinkedBase(null)
       setKnowledgeBases([])
       setRegisteredModels([])
       knowledgeBasesLoadingRef.current = false
@@ -774,22 +782,35 @@ function KnowledgeBasePageContent({
       const visible = knowledgeBases.filter(
         (item) => !deletedKnowledgeBaseIds.current.has(item.id)
       )
+      const linked =
+        selectedKnowledgeBaseId &&
+        !visible.some((item) => item.id === selectedKnowledgeBaseId)
+          ? await getKnowledgeBase(
+              token,
+              selectedWorkspaceId,
+              selectedKnowledgeBaseId
+            )
+          : null
+      if (request !== knowledgeBasesRequestRef.current) return
+      setLinkedBase(linked)
       knowledgeBasesOffsetRef.current = visible.length
       setKnowledgeBases(visible)
       setKnowledgeBasesHasMore(knowledgeBases.length === CARD_BATCH_SIZE)
       setRegisteredModels(models)
     } catch (error) {
       if (request !== knowledgeBasesRequestRef.current) return
+      setLinkedBase(null)
       setKnowledgeBases([])
       setRegisteredModels([])
-      reportError(error)
+      if (selectedKnowledgeBaseId) setDetailError(getErrorMessage(error, t))
+      else reportError(error)
     } finally {
       if (request === knowledgeBasesRequestRef.current) {
         knowledgeBasesLoadingRef.current = false
         setIsLoading(false)
       }
     }
-  }, [reportError, selectedWorkspaceId, token])
+  }, [reportError, selectedKnowledgeBaseId, selectedWorkspaceId, t, token])
 
   const loadMoreKnowledgeBases = React.useCallback(async () => {
     if (!selectedWorkspaceId) {
@@ -973,18 +994,6 @@ function KnowledgeBasePageContent({
     }
   }, [loadKnowledgeBases])
 
-  const previousActiveKnowledgeBaseId = React.useRef(activeKnowledgeBaseId)
-  React.useEffect(() => {
-    // Refresh list stats only when returning from a knowledge base detail view.
-    if (
-      previousActiveKnowledgeBaseId.current !== null &&
-      activeKnowledgeBaseId === null
-    ) {
-      void loadKnowledgeBases()
-    }
-    previousActiveKnowledgeBaseId.current = activeKnowledgeBaseId
-  }, [activeKnowledgeBaseId, loadKnowledgeBases])
-
   React.useEffect(() => {
     if (
       uploadStep &&
@@ -1018,7 +1027,7 @@ function KnowledgeBasePageContent({
   React.useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setActiveDetailTab(initialDetailTab)
-  }, [activeKnowledgeBaseId, initialDetailTab])
+  }, [selectedKnowledgeBaseId, initialDetailTab])
 
   React.useEffect(() => {
     // Reset selection and paging when the resource scope changes.
@@ -1174,6 +1183,9 @@ function KnowledgeBasePageContent({
   }
 
   function updateKnowledgeBaseInList(knowledgeBase: KnowledgeBase) {
+    setLinkedBase((current) =>
+      current?.id === knowledgeBase.id ? knowledgeBase : current
+    )
     setKnowledgeBases((current) =>
       current.map((item) =>
         item.id === knowledgeBase.id ? { ...item, ...knowledgeBase } : item
@@ -1978,6 +1990,23 @@ function KnowledgeBasePageContent({
           ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
+    )
+  }
+
+  if (selectedKnowledgeBaseId && !selectedKnowledgeBase) {
+    const error = selectedWorkspaceId ? detailError : t("当前没有可用工作空间")
+    if (!error) return <DetailLoading />
+
+    return (
+      <div className="flex min-h-[calc(100svh-6.5rem)] flex-col items-center justify-center gap-4">
+        <p role="alert" className="text-sm text-muted-foreground">
+          {error}
+        </p>
+        <Button variant="outline" onClick={closeKnowledgeBase}>
+          <ArrowLeftIcon />
+          {t("返回")}
+        </Button>
+      </div>
     )
   }
 
