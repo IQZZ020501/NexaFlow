@@ -30,7 +30,7 @@ import {
   listAuditLogsPage,
   listWorkspaceAuditLogsPage,
   listTeamMembers,
-  listWorkspaceMembers,
+  listAllWorkspaceMembers,
   listTeams,
   listUsers,
   removeTeamMember,
@@ -219,6 +219,8 @@ function SystemPageContent({
     isGlobalAdmin: false,
   })
   const [users, setUsers] = React.useState<User[]>([])
+  const [usersError, setUsersError] = React.useState<string | null>(null)
+  const [membersError, setMembersError] = React.useState<string | null>(null)
   const [hasLoadedUsers, setHasLoadedUsers] = React.useState(false)
   const [workspaceMembers, setWorkspaceMembers] = React.useState<
     WorkspaceMember[]
@@ -233,6 +235,7 @@ function SystemPageContent({
   const [teamMemberCandidates, setTeamMemberCandidates] = React.useState<
     WorkspaceMember[]
   >([])
+  const [auditError, setAuditError] = React.useState<string | null>(null)
   const [auditLogs, setAuditLogs] = React.useState<AuditLog[]>([])
   const [auditSearch, setAuditSearch] = React.useState("")
   const [debouncedAuditSearch, setDebouncedAuditSearch] = React.useState("")
@@ -427,9 +430,10 @@ function SystemPageContent({
 
     try {
       setUsers(await listUsers(token))
+      setUsersError(null)
     } catch (error) {
       setUsers([])
-      reportError(error)
+      setUsersError(reportError(error))
     } finally {
       setHasLoadedUsers(true)
       setIsUsersLoading(false)
@@ -443,14 +447,15 @@ function SystemPageContent({
       setIsWorkspaceMembersLoading(true)
 
       try {
-        const members = await listWorkspaceMembers(token, workspaceId)
+        const members = await listAllWorkspaceMembers(token, workspaceId)
         if (requestId === workspaceMembersRequestId.current) {
           setWorkspaceMembers(members)
+          setMembersError(null)
         }
       } catch (error) {
         if (requestId === workspaceMembersRequestId.current) {
           setWorkspaceMembers([])
-          reportError(error)
+          setMembersError(reportError(error))
         }
       } finally {
         if (requestId === workspaceMembersRequestId.current) {
@@ -473,7 +478,7 @@ function SystemPageContent({
       try {
         const [members, candidates] = await Promise.all([
           listTeamMembers(token, team.workspace_id, team.id),
-          listWorkspaceMembers(token, team.workspace_id),
+          listAllWorkspaceMembers(token, team.workspace_id),
         ])
         if (requestId === teamMembersRequestId.current) {
           setTeamMembers(members)
@@ -521,13 +526,16 @@ function SystemPageContent({
           ? await listWorkspaceAuditLogsPage(token, selectedWorkspaceId, filters)
           : { items: [], total: 0 }
       if (requestId !== auditRequestId.current) return
+      setAuditError(null)
       setAuditLogs(page.items)
       setAuditTotal(page.total)
       setAuditHasMore(offset + page.items.length < page.total)
     } catch (error) {
       if (requestId !== auditRequestId.current) return
       setAuditLogs([])
-      reportError(error)
+      setAuditTotal(0)
+      setAuditHasMore(false)
+      setAuditError(reportError(error))
     } finally {
       if (requestId === auditRequestId.current) {
         setLoadedAuditKey(requestKey)
@@ -631,7 +639,7 @@ function SystemPageContent({
       setIsTeamAdminCandidatesLoading(true)
 
       try {
-        const members = await listWorkspaceMembers(token, workspaceId)
+        const members = await listAllWorkspaceMembers(token, workspaceId)
         if (requestId === teamAdminCandidatesRequestId.current) {
           setTeamAdminCandidates(members)
         }
@@ -1584,6 +1592,7 @@ function SystemPageContent({
       if (anyRoleChanged) {
         try {
           setUsers(await listUsers(token))
+      setUsersError(null)
         } catch {
           // Ignore follow-up refresh failures and keep original error surfaced.
         }
@@ -1698,6 +1707,16 @@ function SystemPageContent({
       users={users}
       filteredUsers={filteredUsers}
       isUsersLoading={!hasLoadedUsers}
+      userListError={
+        me.user.is_global_admin
+          ? usersError
+          : workspaceMembersWorkspaceId === selectedWorkspaceId ? membersError : null
+      }
+      isRetryingUsers={me.user.is_global_admin ? isUsersLoading : isWorkspaceMembersLoading}
+      onRetryUsers={() => {
+        if (me.user.is_global_admin) void loadUsers()
+        else if (selectedWorkspaceId) void loadWorkspaceMembers(selectedWorkspaceId)
+      }}
       userSearch={userSearch}
       setUserSearch={setUserSearch}
       userStatusFilter={userStatusFilter}
@@ -1726,6 +1745,7 @@ function SystemPageContent({
         workspaceMembersWorkspaceId !== selectedWorkspaceId
       }
       auditLogs={hasLoadedAuditLogs ? auditLogs : []}
+      auditError={hasLoadedAuditLogs ? auditError : null}
       isAuditLoading={isAuditLoading || !hasLoadedAuditLogs}
       hasLoadedAuditLogs={hasLoadedAuditLogs}
       auditSearch={auditSearch}

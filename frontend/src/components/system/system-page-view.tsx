@@ -18,6 +18,9 @@ import type {
   Workspace,
   WorkspaceMember,
 } from "@/lib/api/system"
+import { Button } from "@/components/ui/button"
+import { useMediaQuery } from "@/lib/use-media-query"
+import { navigateTabs } from "@/lib/tab-navigation"
 import { cn } from "@/lib/utils"
 import { managementAccess, type SystemTab, type SystemTabChange } from "./system-navigation"
 import { SystemPanel } from "./system-panel"
@@ -108,6 +111,9 @@ type SystemPageViewProps = {
   users: User[]
   filteredUsers: User[]
   isUsersLoading: boolean
+  userListError: string | null
+  isRetryingUsers: boolean
+  onRetryUsers: () => void
   userSearch: string
   setUserSearch: React.Dispatch<React.SetStateAction<string>>
   userStatusFilter: UserStatusFilter
@@ -126,6 +132,7 @@ type SystemPageViewProps = {
   workspaceMembers: WorkspaceMember[]
   isWorkspaceMembersLoading: boolean
   auditLogs: AuditLog[]
+  auditError: string | null
   isAuditLoading: boolean
   hasLoadedAuditLogs?: boolean
   auditSearch?: string
@@ -244,6 +251,9 @@ export function SystemPageView({
   users,
   filteredUsers,
   isUsersLoading,
+  userListError,
+  isRetryingUsers,
+  onRetryUsers,
   userSearch,
   setUserSearch,
   userStatusFilter,
@@ -262,6 +272,7 @@ export function SystemPageView({
   workspaceMembers,
   isWorkspaceMembersLoading,
   auditLogs,
+  auditError,
   isAuditLoading,
   hasLoadedAuditLogs,
   auditSearch = "",
@@ -351,6 +362,13 @@ export function SystemPageView({
     me.user.teams.filter((team) => team.role === "admin").map((team) => team.id),
     workspaces.filter((workspace) => workspace.status === "active").map((workspace) => workspace.id),
   ])
+  const createTeamTrigger = React.useRef<HTMLButtonElement>(null)
+  const verticalTabs = useMediaQuery("(min-width: 1024px)")
+  const activePrimary = systemTabs.find((tab) => tab.key === activeSystemTab)
+  const activeLabel =
+    activePrimary?.label ??
+    managementTabs.find((tab) => tab.key === activeSystemTab)?.label ??
+    t("资源授权")
   const navRef = React.useRef<HTMLDivElement | null>(null)
   const [memoryPageState, setMemoryPageState] =
     React.useState<UserMemoryPageState | null>(null)
@@ -392,19 +410,16 @@ export function SystemPageView({
         href={`/system/${key}`}
         id={`system-tab-${key}`}
         role={primary ? "tab" : undefined}
+        tabIndex={
+          primary ? (key === (activePrimary ?? systemTabs[0]).key ? 0 : -1) : undefined
+        }
         aria-selected={primary ? active : undefined}
         aria-current={!primary && active ? "page" : undefined}
-        aria-controls={`system-panel-${key}`}
+        aria-controls={active ? `system-panel-${key}` : undefined}
         className={cn(
-          "flex min-w-32 items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground motion-reduce:transition-none max-sm:min-h-11 max-sm:snap-start lg:min-w-0",
+          "flex min-w-32 items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-reduce:transition-none max-sm:min-h-11 max-sm:snap-start lg:min-w-0",
           active && "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background"
         )}
-        onKeyDown={(event) => {
-          if (primary && event.key === " ") {
-            event.preventDefault()
-            onSystemTabChange(key)
-          }
-        }}
         onClick={(event) => {
           if (
             event.defaultPrevented ||
@@ -429,11 +444,17 @@ export function SystemPageView({
       <aside className="min-w-0 lg:sticky lg:top-20 lg:h-full lg:self-start">
         <div
           ref={navRef}
-          role="tablist"
-          aria-label={t("系统管理")}
           className="flex gap-1 overflow-x-auto overscroll-x-contain rounded-lg border bg-background p-1 shadow-sm max-sm:snap-x max-sm:snap-mandatory max-sm:scroll-p-1 lg:h-full lg:flex-col lg:overflow-visible"
         >
-          {systemTabs.map((tab) => renderTab(tab, true))}
+          <div
+            role="tablist"
+            aria-orientation={verticalTabs ? "vertical" : "horizontal"}
+            aria-label={t("系统管理")}
+            className="flex shrink-0 gap-1 lg:flex-col"
+            onKeyDown={navigateTabs}
+          >
+            {systemTabs.map((tab) => renderTab(tab, true))}
+          </div>
           {access.security ? <div className="my-1 border-t" /> : null}
           {canManageSelectedWorkspace(me, selectedWorkspaceId) ? (
             <ResourcePermissionNavGroup
@@ -450,6 +471,9 @@ export function SystemPageView({
       </aside>
 
       <div className="min-w-0 lg:h-full lg:min-h-0 lg:overflow-hidden">
+        {!["security-center", "email", "memories"].includes(activeSystemTab) && (
+          <h1 className="sr-only">{t("系统管理")} · {activeLabel}</h1>
+        )}
         <React.Fragment key={panelScope}>
           <SystemPanel id="operations" activeTab={activeSystemTab} component={OperationsPanel} />
           <SystemPanel id="security-center" activeTab={activeSystemTab} component={SecurityCenter} />
@@ -497,6 +521,7 @@ export function SystemPageView({
 
         {activeSystemTab === "teams" ? (
           <TeamsPanel
+            createTeamTrigger={createTeamTrigger}
             selectedWorkspace={selectedWorkspace}
             teams={teams}
             isTeamsLoading={isTeamsLoading}
@@ -522,7 +547,21 @@ export function SystemPageView({
           />
         ) : null}
 
-        {activeSystemTab === "users" && me.user.is_global_admin ? (
+        {activeSystemTab === "users" && userListError ? (
+          <div
+            role="tabpanel"
+            id="system-panel-users"
+            aria-labelledby="system-tab-users"
+            className="flex flex-col items-center gap-3 rounded-xl border bg-background p-6"
+          >
+            <p role="alert" className="text-sm text-destructive">{userListError}</p>
+            <Button variant="outline" onClick={onRetryUsers} disabled={isRetryingUsers}>
+              {t("重试")}
+            </Button>
+          </div>
+        ) : null}
+
+        {activeSystemTab === "users" && !userListError && me.user.is_global_admin ? (
           <GlobalUsersPanel
             me={me}
             users={users}
@@ -547,6 +586,7 @@ export function SystemPageView({
         ) : null}
 
         {activeSystemTab === "users" &&
+        !userListError &&
         !me.user.is_global_admin &&
         canManageWorkspace ? (
           <WorkspaceUsersPanel
@@ -568,6 +608,7 @@ export function SystemPageView({
         {activeSystemTab === "audit" && (me.user.is_global_admin || canManageWorkspace) ? (
           <AuditPanel
             auditLogs={auditLogs}
+            auditError={auditError}
             isAuditLoading={isAuditLoading}
             hasLoadedAuditLogs={hasLoadedAuditLogs}
             locale={locale}
@@ -656,6 +697,7 @@ export function SystemPageView({
         handleCreateWorkspace={handleCreateWorkspace}
       />
       <CreateTeamDialog
+        createTeamTrigger={createTeamTrigger}
         isTeamDialogOpen={isTeamDialogOpen}
         setIsTeamDialogOpen={setIsTeamDialogOpen}
         teamWorkspace={teamWorkspace}

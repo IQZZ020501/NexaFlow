@@ -185,7 +185,7 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 describe("audit tab", () => {
-  test("shows the empty state and reports loading failures", async () => {
+  test("distinguishes loading failures from an empty audit log and retries the page", async () => {
     const notifications = withNotifySpy()
     handler = routeHandler([
       {
@@ -201,7 +201,13 @@ describe("audit tab", () => {
     await waitFor(() =>
       expect(notifications).toContainEqual(["error", "服务暂时不可用，请稍后重试"])
     )
-    expect(await screen.findByText("暂无审计日志")).toBeTruthy()
+    expect(screen.queryByText("暂无审计日志")).toBeNull()
+    expect(screen.getByRole("alert").textContent).toContain("服务暂时不可用")
+    handler = routeHandler([
+      { path: "/api/v1/admin/audit-logs", handle: () => jsonResponse([auditLog]) },
+    ])
+    fireEvent.click(screen.getByRole("button", { name: "重试" }))
+    expect(await screen.findByText("New Space")).toBeTruthy()
   })
 
   test("renders audit rows and filters by action with the debounced search", async () => {
@@ -342,7 +348,8 @@ describe("audit tab", () => {
     await waitFor(() =>
       expect(notifications).toContainEqual(["error", "服务暂时不可用，请稍后重试"])
     )
-    expect(await screen.findByText("暂无审计日志")).toBeTruthy()
+    expect(screen.queryByText("暂无审计日志")).toBeNull()
+    expect(screen.getByRole("alert").textContent).toContain("服务暂时不可用")
     expect(screen.queryByLabelText("保留策略")).toBeNull()
   })
 

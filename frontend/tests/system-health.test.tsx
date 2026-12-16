@@ -156,10 +156,11 @@ describe("system health", () => {
     expect(
       within(navigation).getByRole("tab", { name: "记忆" }).getAttribute("href")
     ).toBe("/system/memories")
-    const sidebar = navigation.parentElement
+    const scrollContainer = navigation.parentElement
+    const sidebar = scrollContainer?.parentElement
     const layout = sidebar?.parentElement
     const content = document.getElementById("system-panel-operations")
-    if (!sidebar || !layout || !content) {
+    if (!scrollContainer || !sidebar || !layout || !content) {
       throw new Error("Missing constrained system layout")
     }
 
@@ -171,7 +172,7 @@ describe("system health", () => {
     expect(layout.classList.contains("lg:min-h-0")).toBe(true)
     expect(sidebar.classList.contains("lg:sticky")).toBe(true)
     expect(sidebar.classList.contains("lg:h-full")).toBe(true)
-    expect(navigation.classList.contains("lg:h-full")).toBe(true)
+    expect(scrollContainer.classList.contains("lg:h-full")).toBe(true)
     expect(content.classList.contains("lg:h-full")).toBe(true)
     expect(content.classList.contains("lg:min-h-0")).toBe(true)
     expect(content.classList.contains("lg:overflow-y-auto")).toBe(true)

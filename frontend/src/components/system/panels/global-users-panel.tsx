@@ -141,7 +141,7 @@ export function GlobalUsersPanel({
             </div>
           ) : users.length ? (
             <div className="flex min-w-0 flex-col gap-3 lg:min-h-0 lg:flex-1 lg:overflow-hidden">
-              <div className="grid shrink-0 gap-2 lg:grid-cols-[minmax(220px,1fr)_150px_170px_190px]">
+              <div className="grid shrink-0 gap-2 lg:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_150px_170px_190px]">
                 <div className="relative">
                   <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
@@ -269,9 +269,8 @@ export function GlobalUsersPanel({
                   </li>
                 )}
                 </ul>
-              ) : null}
-
-              <div className="hidden min-w-0 overflow-auto rounded-lg border bg-background md:block lg:min-h-0 lg:flex-1">
+              ) : (
+              <div className="min-w-0 overflow-auto rounded-lg border bg-background lg:min-h-0 lg:flex-1">
                 <div
                   role="table"
                   aria-label={t("用户列表")}
@@ -402,6 +401,7 @@ export function GlobalUsersPanel({
                   ) : null}
                 </div>
               </div>
+              )}
             </div>
           ) : (
             <div className="flex min-h-28 items-center justify-center rounded-lg border border-dashed bg-muted/20">
