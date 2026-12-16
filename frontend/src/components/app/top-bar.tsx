@@ -240,9 +240,12 @@ export function TopBar() {
                   type="button"
                   variant={isActive ? "secondary" : "ghost"}
                   asChild
-                  className="h-10 min-w-28 px-4 text-sm has-data-[icon=inline-start]:pl-2"
+                  className="h-10 min-w-28 px-4 text-sm transition-colors active:not-aria-[haspopup]:translate-y-0 has-data-[icon=inline-start]:pl-2 motion-reduce:transition-none"
                 >
-                  <Link href={item.href}>
+                  <Link
+                    href={item.href}
+                    aria-current={isActive ? "page" : undefined}
+                  >
                     <Icon data-icon="inline-start" />
                     {item.label}
                   </Link>

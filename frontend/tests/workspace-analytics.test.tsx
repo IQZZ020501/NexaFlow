@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test"
 
 import { TopBar } from "@/components/app/top-bar"
+import { LanguageProvider } from "@/contexts/language-provider"
 import {
   WorkspaceAnalyticsPage,
   formatTrendValue,
@@ -23,6 +24,7 @@ import {
   mockNextLink,
   mockNextNavigation,
   mockUseSession,
+  render,
   renderPage,
   screen,
   waitFor,
@@ -50,10 +52,11 @@ const sessionState = session as unknown as {
 }
 
 mockUseSession(session)
-mockNextNavigation({
+const navigation = {
   pathname: "/system/analytics",
-  replace: (href) => replaceCalls.push(href),
-})
+  replace: (href: string) => replaceCalls.push(href),
+}
+mockNextNavigation(navigation)
 mockNextImage()
 mockNextLink()
 mock.module("@/contexts/theme-provider", () => ({
@@ -291,6 +294,7 @@ function restoreGlobalAdminSession() {
 }
 
 beforeEach(() => {
+  navigation.pathname = "/system/analytics"
   handler = () => jsonResponse(analytics)
   requests = []
   replaceCalls.length = 0
@@ -549,6 +553,21 @@ describe("workspace analytics", () => {
     const link = screen.getByRole("link", { name: "数据大屏" })
     expect(link.getAttribute("href")).toBe("/system/analytics")
     expect(link.closest("nav")).toBeTruthy()
+  })
+
+  test("keeps the same primary links without press offsets as the current feature changes", async () => {
+    const { rerender } = render(<TopBar />, { wrapper: LanguageProvider })
+    const nav = await screen.findByRole("navigation", { name: "主导航" })
+    const links = within(nav).getAllByRole("link")
+    expect(links).toHaveLength(6)
+    for (const link of links) {
+      navigation.pathname = link.getAttribute("href")!
+      rerender(<TopBar />)
+      expect(nav.querySelector('[aria-current="page"]')).toBe(link)
+      expect(link.className).not.toContain("translate-y-px")
+      expect(link.className).not.toContain("transition-all")
+      expect(nav.querySelector(".animate-spin")).toBeNull()
+    }
   })
 
   test("shows system management in an ordinary user's avatar menu", async () => {
