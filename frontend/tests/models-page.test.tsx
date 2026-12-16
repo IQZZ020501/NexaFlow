@@ -135,6 +135,50 @@ beforeEach(() => {
 })
 
 describe("LlmPage", () => {
+  test("searches beyond the first two batches before showing an empty result", async () => {
+    const offsets: number[] = []
+    const previousFetch = globalThis.fetch
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(String(input), "https://nexaflow.example")
+      if (!url.pathname.endsWith("/models")) return previousFetch(input, init)
+      const offset = Number(url.searchParams.get("offset"))
+      offsets.push(offset)
+      return jsonResponse(
+        offset < 100
+          ? Array.from({ length: 50 }, (_, index) =>
+              model({ id: String(offset + index), name: `Model ${offset + index}` })
+            )
+          : [model({ name: "Target" })]
+      )
+    }) as typeof fetch
+    renderPage(<LlmPage />)
+    await screen.findByText("Model 0")
+    fireEvent.change(screen.getByPlaceholderText("搜索模型、供应商或 API URL..."), {
+      target: { value: "Target" },
+    })
+    expect(screen.queryAllByText("没有匹配的模型")).toHaveLength(0)
+    await screen.findByText("Target")
+    expect(offsets).toEqual([0, 50, 100])
+  })
+
+  test("keeps a failed list distinct from an empty catalog until retry", async () => {
+    let calls = 0
+    const previousFetch = globalThis.fetch
+    globalThis.fetch = (async (input, init) => {
+      if (String(input).includes("/models?") && ++calls === 1)
+        return jsonResponse({ detail: "Unavailable" }, 503)
+      return previousFetch(input, init)
+    }) as typeof fetch
+    renderPage(<LlmPage />)
+    await waitFor(() => expect(calls).toBe(1))
+    expect(screen.queryAllByText("还没有模型")).toHaveLength(0)
+    const alert = await screen.findByRole("alert")
+    fireEvent.click(within(alert).getByRole("button", { name: "重试" }))
+    await screen.findByText("Alpha")
+    expect(screen.queryAllByRole("alert")).toHaveLength(0)
+    expect(calls).toBe(2)
+  })
+
   test("members can add personal models and only manage their own cards", async () => {
     session.me.user.is_global_admin = false
     session.me.memberships[0].role = "member"

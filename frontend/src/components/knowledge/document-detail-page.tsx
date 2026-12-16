@@ -9,10 +9,11 @@ import { useParams, useRouter } from "next/navigation"
 import type { AppNotification } from "@/lib/notifications"
 import { useSession } from "@/contexts/session-context"
 import { useLanguage } from "@/contexts/language-provider"
+import { DetailLoading } from "@/components/app/detail-loading"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
-  listKnowledgeBases,
+  getKnowledgeBase,
   listKnowledgeDocumentChunks,
   getKnowledgeDocument,
   listKnowledgeTasks,
@@ -52,11 +53,25 @@ const PROCESSING_TASK_STATUSES: Record<string, true> = {
   running: true,
 }
 
+function isProcessing(doc: KnowledgeDocument | null, tasks: KnowledgeTask[]) {
+  return Boolean(
+    PROCESSING_DOCUMENT_STATUSES[doc?.status ?? ""] ||
+    tasks.some((task) => PROCESSING_TASK_STATUSES[task.status])
+  )
+}
+
+function missingAsNull(error: unknown) {
+  if (error instanceof ApiError && error.status === 404) return null
+  throw error
+}
+
 /**
  * Renders the document detail page for the authenticated session.
  */
 export function DocumentDetailPage() {
-  const { getToken, isAuthenticated, selectedWorkspaceId, notify } = useSession()
+  const { getToken, isAuthenticated, selectedWorkspaceId, notify } =
+    useSession()
+  const { id, docId } = useParams<{ id: string; docId: string }>()
   const token = isAuthenticated ? getToken : null
 
   if (!token) {
@@ -65,6 +80,9 @@ export function DocumentDetailPage() {
 
   return (
     <DocumentDetailPageContent
+      key={JSON.stringify([selectedWorkspaceId, id, docId])}
+      knowledgeBaseId={id}
+      documentId={docId}
       token={token}
       selectedWorkspaceId={selectedWorkspaceId}
       notify={notify}
@@ -79,23 +97,23 @@ export function DocumentDetailPage() {
  * @returns The document detail page content.
  */
 function DocumentDetailPageContent({
+  knowledgeBaseId,
+  documentId,
   token,
   selectedWorkspaceId,
   notify,
 }: {
+  knowledgeBaseId: string
+  documentId: string
   token: AccessToken
   selectedWorkspaceId: string | null
   notify: (kind: AppNotification["kind"], message: string) => void
 }) {
   const router = useRouter()
-  const params = useParams<{ id: string; docId: string }>()
-  const knowledgeBaseId = params.id
-  const documentId = params.docId
   const { language, t } = useLanguage()
   const locale = languageLocales[language]
-  const [knowledgeBase, setKnowledgeBase] = React.useState<KnowledgeBase | null>(
-    null
-  )
+  const [knowledgeBase, setKnowledgeBase] =
+    React.useState<KnowledgeBase | null>(null)
   const [document, setDocument] = React.useState<KnowledgeDocument | null>(null)
   const [chunks, setChunks] = React.useState<KnowledgeDocumentChunk[]>([])
   const [tasks, setTasks] = React.useState<KnowledgeTask[]>([])
@@ -103,85 +121,89 @@ function DocumentDetailPageContent({
     null
   )
   const [isLoading, setIsLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
 
-  const load = React.useCallback(async (silent = false) => {
-    if (!selectedWorkspaceId) {
-      return
-    }
-
-    if (!silent) {
-      setIsLoading(true)
-    }
-    try {
-      const [
-        bases,
-        loadedDocument,
-        documentChunks,
-        documentTasks,
-        documentMarkdown,
-      ] = await Promise.all([
-        listKnowledgeBases(token, selectedWorkspaceId),
-        getKnowledgeDocument(
-          token, selectedWorkspaceId, knowledgeBaseId, documentId
-        ),
-        listKnowledgeDocumentChunks(
-          token,
-          selectedWorkspaceId,
-          knowledgeBaseId,
-          documentId
-        ),
-        listKnowledgeTasks(
-          token,
-          selectedWorkspaceId,
-          knowledgeBaseId,
-          documentId
-        ),
-        loadKnowledgeDocumentMarkdown(
-          token,
-          selectedWorkspaceId,
-          knowledgeBaseId,
-          documentId
-        ).catch((error: unknown) => {
-          if (error instanceof ApiError && error.status === 404) {
-            return null
-          }
-          throw error
-        }),
-      ])
-      setKnowledgeBase(
-        bases.find((base) => base.id === knowledgeBaseId) ?? null
-      )
-      setDocument(loadedDocument)
-      setChunks(documentChunks)
-      setTasks(documentTasks)
-      setMarkdownContent(documentMarkdown)
-    } catch (error) {
-      notify("error", getErrorMessage(error, t))
-    } finally {
-      if (!silent) {
+  const pending = React.useRef(false)
+  const load = React.useCallback(
+    async (silent = false) => {
+      if (!selectedWorkspaceId) {
+        setLoadError(t("请选择工作空间"))
         setIsLoading(false)
+        return
       }
-    }
-  }, [
-    documentId,
-    knowledgeBaseId,
-    notify,
-    selectedWorkspaceId,
-    t,
-    token,
-  ])
+      if (pending.current) return
+      pending.current = true
+      if (!silent) {
+        setIsLoading(true)
+        setLoadError(null)
+      }
+      const args = [
+        token,
+        selectedWorkspaceId,
+        knowledgeBaseId,
+        documentId,
+      ] as const
+      const readContent = () =>
+        Promise.all([
+          listKnowledgeDocumentChunks(...args),
+          loadKnowledgeDocumentMarkdown(...args).catch(missingAsNull),
+        ])
+      try {
+        const [base, loadedDocument, taskResult, contentResult] =
+          await Promise.allSettled([
+            silent
+              ? null
+              : getKnowledgeBase(
+                  token,
+                  selectedWorkspaceId,
+                  knowledgeBaseId
+                ).catch(missingAsNull),
+            getKnowledgeDocument(...args).catch(missingAsNull),
+            listKnowledgeTasks(...args),
+            silent ? null : readContent(),
+          ])
+        if (
+          (loadedDocument.status === "fulfilled" && !loadedDocument.value) ||
+          (!silent && base.status === "fulfilled" && !base.value)
+        ) {
+          setDocument(null)
+          setTasks([])
+          return
+        }
+        if (base.status === "rejected") throw base.reason
+        if (loadedDocument.status === "rejected") throw loadedDocument.reason
+        if (taskResult.status === "rejected") throw taskResult.reason
+        if (contentResult.status === "rejected") throw contentResult.reason
+        // Chunks and Markdown can be large. Refresh them once when processing finishes.
+        const content =
+          contentResult.value ??
+          (isProcessing(loadedDocument.value, taskResult.value)
+            ? null
+            : await readContent())
+        if (base.value) setKnowledgeBase(base.value)
+        setDocument(loadedDocument.value)
+        setTasks(taskResult.value)
+        if (content) {
+          setChunks(content[0])
+          setMarkdownContent(content[1])
+        }
+      } catch (error) {
+        if (silent) notify("error", getErrorMessage(error, t))
+        else setLoadError(getErrorMessage(error, t))
+      } finally {
+        pending.current = false
+        if (!silent) setIsLoading(false)
+      }
+    },
+    [documentId, knowledgeBaseId, notify, selectedWorkspaceId, t, token]
+  )
 
   React.useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load()
   }, [load])
 
-  const hasProcessingTasks = tasks.some((task) =>
-    PROCESSING_TASK_STATUSES[task.status]
-  )
-  const isDocumentProcessing =
-    PROCESSING_DOCUMENT_STATUSES[document?.status ?? ""] ||
-    hasProcessingTasks
+  const isDocumentProcessing = isProcessing(document, tasks)
 
   React.useEffect(() => {
     if (!isDocumentProcessing) {
@@ -201,34 +223,39 @@ function DocumentDetailPageContent({
     }
   }, [isDocumentProcessing, load])
 
-  if (isLoading) {
-    return (
-      <main className="flex min-h-[calc(100svh-6.5rem)] items-center justify-center bg-background">
-        <LoaderCircleIcon className="animate-spin text-muted-foreground" />
-      </main>
-    )
-  }
+  if (isLoading) return <DetailLoading />
 
-  if (!knowledgeBase || !document) {
+  if (loadError || !knowledgeBase || !document) {
     return (
-      <main className="flex min-h-[calc(100svh-6.5rem)] items-center justify-center bg-background p-6">
+      <section className="flex min-h-[calc(100svh-6.5rem)] items-center justify-center bg-background p-6">
         <div className="flex w-full max-w-sm flex-col items-center gap-4 rounded-lg border bg-background p-6 text-center">
           <span className="flex size-10 items-center justify-center rounded-lg bg-muted">
             <FileTextIcon className="size-5 text-muted-foreground" />
           </span>
-          <p className="text-sm text-muted-foreground">
-            {t("文档不存在或已被删除")}
+          <p role="alert" className="text-sm text-muted-foreground">
+            {loadError ?? t("文档不存在或已被删除")}
           </p>
+          {loadError && selectedWorkspaceId ? (
+            <Button type="button" onClick={() => void load()}>
+              {t("重试")}
+            </Button>
+          ) : null}
           <Button
             type="button"
             variant="outline"
-            onClick={() => router.push(`/app/knowledge/${knowledgeBaseId}`)}
+            onClick={() =>
+              router.push(
+                selectedWorkspaceId
+                  ? `/app/knowledge/${knowledgeBaseId}`
+                  : "/app/knowledge"
+              )
+            }
           >
             <ArrowLeftIcon data-icon="inline-start" />
             {t("返回知识库")}
           </Button>
         </div>
-      </main>
+      </section>
     )
   }
 
@@ -240,7 +267,7 @@ function DocumentDetailPageContent({
   const hasChunkAssets = chunks.some((chunk) => chunk.images.length > 0)
 
   return (
-    <main className="min-h-[calc(100svh-6.5rem)] bg-background">
+    <section className="min-h-[calc(100svh-6.5rem)] bg-background">
       <div className="border-b px-4 py-4 lg:px-8">
         <div className="flex flex-col gap-3">
           <div className="flex min-w-0 items-center gap-2 text-sm">
@@ -275,7 +302,7 @@ function DocumentDetailPageContent({
             <div className="flex min-w-0 flex-col gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <h1
-                  className="truncate text-xl font-semibold max-sm:whitespace-normal max-sm:break-words"
+                  className="truncate text-xl font-semibold max-sm:break-words max-sm:whitespace-normal"
                   title={document.filename}
                 >
                   {document.filename}
@@ -330,7 +357,7 @@ function DocumentDetailPageContent({
           <section className="overflow-hidden rounded-lg border bg-background">
             <MarkdownContent
               content={markdownContent}
-              className="break-words px-5 py-5 text-[15px] leading-7 sm:px-6 sm:py-6"
+              className="px-5 py-5 text-[15px] leading-7 break-words sm:px-6 sm:py-6"
             />
           </section>
         ) : chunks.length ? (
@@ -398,7 +425,6 @@ function DocumentDetailPageContent({
           </section>
         ) : null}
       </div>
-
-    </main>
+    </section>
   )
 }

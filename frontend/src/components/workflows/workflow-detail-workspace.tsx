@@ -1876,7 +1876,7 @@ export function WorkflowDetailWorkspace({
               ) : null}
             </>
           ) : (
-            <main className="min-h-0 flex-1 overflow-y-auto bg-muted/20">
+            <div className="min-h-0 flex-1 overflow-y-auto bg-muted/20">
               {visibleActiveView === "overview" ? (
                 <AgentOverviewPanel
                   key={`${agent.id}:overview`}
@@ -1916,7 +1916,7 @@ export function WorkflowDetailWorkspace({
                   notify={notify}
                 />
               )}
-            </main>
+            </div>
           )}
         </div>
       </div>

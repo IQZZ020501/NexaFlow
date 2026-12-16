@@ -82,7 +82,7 @@ import type {
   RegisteredModel,
 } from "@/lib/api/llm"
 import { languageLocales, type TFunction, type TranslationKey } from "@/i18n"
-import { CARD_BATCH_SIZE, useInfiniteScroll } from "@/lib/use-infinite-scroll"
+import { CARD_BATCH_SIZE, useFilteredCardScroll } from "@/lib/use-infinite-scroll"
 import { cn } from "@/lib/utils"
 
 const MODEL_TYPE_LABELS: Record<string, TranslationKey> = {
@@ -207,7 +207,8 @@ export function LlmPage() {
     ModelProviderCatalog[]
   >([])
   const [models, setModels] = React.useState<RegisteredModel[]>([])
-  const [modelsHasMore, setModelsHasMore] = React.useState(true)
+  const [modelsHasMore, setModelsHasMore] = React.useState(false)
+  const [modelsError, setModelsError] = React.useState<string | null>(null)
   const [isModelsLoadingMore, setIsModelsLoadingMore] = React.useState(false)
   const modelsLoadingRef = React.useRef(false)
   const modelsRequestId = React.useRef(0)
@@ -278,6 +279,9 @@ export function LlmPage() {
 
   const loadModels = React.useCallback(async () => {
     const requestId = ++modelsRequestId.current
+    setModelsError(null)
+    setIsModelsLoadingMore(false)
+    setModelsHasMore(false)
     if (!token) {
       setModels([])
       return
@@ -304,7 +308,7 @@ export function LlmPage() {
     } catch (error) {
       if (requestId !== modelsRequestId.current) return
       setModels([])
-      reportError(error)
+      setModelsError(reportError(error))
     } finally {
       if (requestId === modelsRequestId.current) {
         modelsLoadingRef.current = false
@@ -342,11 +346,12 @@ export function LlmPage() {
       setModels((current) => [...current, ...batch])
       setModelsHasMore(batch.length === CARD_BATCH_SIZE)
     } catch (error) {
-      reportError(error)
+      if (requestId === modelsRequestId.current) reportError(error)
     } finally {
-      if (requestId === modelsRequestId.current)
+      if (requestId === modelsRequestId.current) {
         modelsLoadingRef.current = false
-      setIsModelsLoadingMore(false)
+        setIsModelsLoadingMore(false)
+      }
     }
   }, [
     visibilityFilter,
@@ -358,8 +363,6 @@ export function LlmPage() {
     selectedWorkspaceId,
     token,
   ])
-
-  const modelsListEndRef = useInfiniteScroll(loadMoreModels)
 
   const loadBaseModels = React.useCallback(
     async (provider: string, modelType: string) => {
@@ -499,6 +502,12 @@ export function LlmPage() {
     selectedProvider,
     visibilityFilter,
   ])
+  const modelsListEndRef = useFilteredCardScroll(
+    loadMoreModels,
+    models.length,
+    visibleModels.length,
+    modelsHasMore && !isModelsLoading
+  )
   const movableModelIds = visibleModels
     .filter((model) => model.can_manage)
     .map((model) => model.id)
@@ -879,7 +888,17 @@ export function LlmPage() {
           <section>
             {isModelsLoading ? (
               <PageLoading className="min-h-[280px]" />
-            ) : visibleModels.length > 0 ? (
+            ) : modelsError ? (
+              <div
+                role="alert"
+                className="flex min-h-[280px] flex-col items-center justify-center gap-3 rounded-lg border bg-background p-8 text-center text-sm text-muted-foreground shadow-sm"
+              >
+                <p className="max-w-full [overflow-wrap:anywhere]">{modelsError}</p>
+                <Button type="button" variant="outline" onClick={loadModels}>
+                  {t("重试")}
+                </Button>
+              </div>
+            ) : visibleModels.length > 0 || modelsHasMore ? (
               <div className={resourceCardGridClass}>
                 {visibleModels.map((model) => {
                   const provider = providerCatalog.find(
@@ -1072,15 +1091,20 @@ export function LlmPage() {
               />
             )}
             <div
+              key={models.length}
               ref={modelsListEndRef}
               className="flex min-h-12 items-center justify-center gap-2 py-3 text-sm text-muted-foreground"
             >
-              {isModelsLoadingMore ? (
+              {isModelsLoading ? null : isModelsLoadingMore ? (
                 <>
                   <LoaderCircleIcon className="size-4 animate-spin" />
                   {t("正在加载")}
                 </>
-              ) : models.length > 0 && !modelsHasMore ? (
+              ) : modelsHasMore ? (
+                <Button type="button" variant="ghost" onClick={loadMoreModels}>
+                  {t("加载更多")}
+                </Button>
+              ) : models.length > 0 ? (
                 t("已加载全部")
               ) : null}
             </div>

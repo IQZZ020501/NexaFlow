@@ -1,6 +1,6 @@
 /* @jsxImportSource react */
 import { afterEach, describe, expect, test } from "bun:test"
-import { screen } from "@testing-library/react"
+import { act, fireEvent, screen } from "@testing-library/react"
 
 import { DocumentDetailPage } from "@/components/knowledge/document-detail-page"
 import {
@@ -25,13 +25,91 @@ afterEach(() => {
 })
 
 describe("document detail page", () => {
+  test("loads the base by ID and retries a failed auxiliary request without reporting deletion", async () => {
+    let attempts = 0
+    withFetch((url) => {
+      if (url.endsWith("/knowledge-bases/kb-1"))
+        return jsonResponse({ id: "kb-1", name: "Beyond the first page" })
+      if (url.endsWith("/documents/doc-1"))
+        return jsonResponse({
+          filename: "existing.md",
+          status: "uploaded",
+          size_bytes: 10,
+          created_at: timestamp,
+          updated_at: timestamp,
+        })
+      if (url.includes("/chunks?") && ++attempts === 1)
+        return jsonResponse({}, 500)
+      if (url.endsWith("/content")) return new Response(null, { status: 404 })
+      return jsonResponse([])
+    })
+    renderPage(<DocumentDetailPage />)
+    const retry = await screen.findByRole("button", { name: "重试" })
+    expect(screen.queryByText("文档不存在或已被删除")).toBeNull()
+    fireEvent.click(retry)
+    expect(await screen.findByText("Beyond the first page")).toBeTruthy()
+    expect(screen.getByRole("heading", { name: "existing.md" })).toBeTruthy()
+  })
+
+  test("polls status without overlapping requests or rereading all chunks", async () => {
+    const pending = Promise.withResolvers<Response>()
+    let reads = 0
+    let content = 0
+    let chunks = 0
+    const doc = (status: string) =>
+      jsonResponse({
+        filename: "processing.md",
+        status,
+        size_bytes: 20,
+        created_at: timestamp,
+        updated_at: timestamp,
+      })
+    withFetch((url) => {
+      if (url.endsWith("/knowledge-bases/kb-1"))
+        return jsonResponse({ name: "Docs" })
+      if (url.endsWith("/documents/doc-1")) {
+        reads++
+        if (reads === 2) return pending.promise
+        return doc(reads === 1 ? "parsing" : "parsed")
+      }
+      if (url.includes("/chunks?")) chunks++
+      if (url.endsWith("/content")) {
+        content++
+        return new Response(content === 1 ? "" : "Finished")
+      }
+      return jsonResponse([])
+    })
+    renderPage(<DocumentDetailPage />)
+    await screen.findByText("正在处理中，请稍后刷新")
+    const poll = () => fireEvent(document, new Event("visibilitychange"))
+    poll()
+    poll()
+    expect(reads).toBe(2)
+    await act(async () => {
+      pending.resolve(doc("parsing"))
+    })
+    expect([content, chunks]).toEqual([1, 1])
+    poll()
+    await screen.findByText("Finished")
+    expect([content, chunks]).toEqual([2, 2])
+  })
+
+  test("shows the missing state when the document is gone", async () => {
+    withFetch(() => jsonResponse({}, 404))
+    renderPage(<DocumentDetailPage />)
+    expect(await screen.findByText("文档不存在或已被删除")).toBeTruthy()
+  })
+
   test.each([
-    ["Document text extraction failed.", "文档内容提取失败，请检查文件是否损坏"],
+    [
+      "Document text extraction failed.",
+      "文档内容提取失败，请检查文件是否损坏",
+    ],
     ["Unexpected extractor failure", "请求失败"],
   ])("localizes persisted document errors: %s", async (error, expected) => {
     withFetch((url) => {
-      if (url.endsWith("/knowledge-bases")) {
-        return jsonResponse([{ id: "kb-1", name: "Product docs" }])
+      if (url.endsWith("/knowledge-bases/kb-1")) {
+        return jsonResponse({ id: "kb-1", name: "Product docs" })
       }
       if (url.endsWith("/documents/doc-1")) {
         return jsonResponse({
@@ -62,48 +140,44 @@ describe("document detail page", () => {
 
   test("renders the canonical document content as Markdown", async () => {
     withFetch((url) => {
-      if (url.endsWith("/knowledge-bases")) {
-        return jsonResponse([
-          {
-            id: "kb-1",
-            workspace_id: "ws-1",
-            name: "Product docs",
-            description: "",
-            status: "active",
-            embedding_model_id: null,
-            reranker_model_id: null,
-            created_by_user_id: "u-1",
-            created_at: timestamp,
-            updated_at: timestamp,
-            permission: "edit",
-            document_count: 1,
-            char_count: 32,
-          },
-        ])
+      if (url.endsWith("/knowledge-bases/kb-1")) {
+        return jsonResponse({
+          id: "kb-1",
+          workspace_id: "ws-1",
+          name: "Product docs",
+          description: "",
+          status: "active",
+          embedding_model_id: null,
+          reranker_model_id: null,
+          created_by_user_id: "u-1",
+          created_at: timestamp,
+          updated_at: timestamp,
+          permission: "edit",
+          document_count: 1,
+          char_count: 32,
+        })
       }
       if (url.endsWith("/documents/doc-1")) {
-        return jsonResponse(
-          {
-            id: "doc-1",
-            workspace_id: "ws-1",
-            knowledge_base_id: "kb-1",
-            filename: "guide.docx",
-            content_type:
-              "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            size_bytes: 1024,
-            attachment_id: "attachment-1",
-            meta: {
-              normalized_content_type: "text/markdown",
-            },
-            status: "parsed",
-            is_active: true,
-            chunk_count: 1,
-            last_error: null,
-            created_by_user_id: "u-1",
-            created_at: timestamp,
-            updated_at: timestamp,
+        return jsonResponse({
+          id: "doc-1",
+          workspace_id: "ws-1",
+          knowledge_base_id: "kb-1",
+          filename: "guide.docx",
+          content_type:
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          size_bytes: 1024,
+          attachment_id: "attachment-1",
+          meta: {
+            normalized_content_type: "text/markdown",
           },
-        )
+          status: "parsed",
+          is_active: true,
+          chunk_count: 1,
+          last_error: null,
+          created_by_user_id: "u-1",
+          created_at: timestamp,
+          updated_at: timestamp,
+        })
       }
       if (url.includes("/chunks?")) {
         return jsonResponse([

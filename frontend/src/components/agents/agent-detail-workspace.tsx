@@ -145,6 +145,8 @@ type AgentDetailWorkspaceProps = {
   knowledgeBases: KnowledgeBase[]
   skills?: AgentSkill[]
   tools: ToolSummary[]
+  toolsError?: string | null
+  onRetryTools?: () => void
   runs: AgentRun[]
   toolCallsByRun: Record<string, AgentToolCall[]>
   resolvingCallId: string | null
@@ -1177,6 +1179,8 @@ export function AgentDetailWorkspace({
   knowledgeBases,
   skills = [],
   tools,
+  toolsError,
+  onRetryTools,
   runs,
   toolCallsByRun,
   resolvingCallId,
@@ -1563,7 +1567,7 @@ export function AgentDetailWorkspace({
                   </Button>
                 </nav>
 
-                <main
+                <div
                   className={`flex min-h-0 min-w-0 flex-1 bg-muted/20 ${hasArtifactPreview ? "max-md:h-[70dvh] max-md:flex-none" : ""}`}
                 >
                   <section
@@ -1603,6 +1607,14 @@ export function AgentDetailWorkspace({
                       </div>
                     </div>
                     <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+                      {toolsError ? (
+                        <div role="alert" className="mb-3 text-sm text-destructive">
+                          {t("工具加载失败")} · {toolsError}
+                          <Button type="button" variant="link" onClick={onRetryTools}>
+                            {t("重试")}
+                          </Button>
+                        </div>
+                      ) : null}
                       <form id="agent-settings-form" onSubmit={onSave}>
                         <AgentConfigFields
                           form={form}
@@ -1752,10 +1764,10 @@ export function AgentDetailWorkspace({
                     </div>
                   </section>
                   <AgentArtifactPreviewPanel />
-                </main>
+                </div>
               </>
             ) : (
-              <main className="min-h-0 flex-1 overflow-y-auto bg-muted/20">
+              <div className="min-h-0 flex-1 overflow-y-auto bg-muted/20">
                 {visibleActiveView === "overview" ? (
                   <AgentOverviewPanel
                     key={`${agent.id}:overview`}
@@ -1795,7 +1807,7 @@ export function AgentDetailWorkspace({
                     notify={notify}
                   />
                 )}
-              </main>
+              </div>
             )}
           </div>
         </div>
