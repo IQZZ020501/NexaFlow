@@ -365,6 +365,13 @@ export function TopBar() {
                     <LockIcon />
                     {t("修改密码")}
                   </DropdownMenuItem>
+                  <DropdownMenuItem
+                    className="sm:hidden"
+                    onSelect={() => setIsThemeSettingsOpen(true)}
+                  >
+                    <PaletteIcon />
+                    {t("主题设置")}
+                  </DropdownMenuItem>
                   <DropdownMenuItem asChild>
                     <Link href={systemHref}>
                       <SettingsIcon />
@@ -384,7 +391,7 @@ export function TopBar() {
                     {t("退出登录")}
                   </DropdownMenuItem>
                 </DropdownMenuGroup>
-                {/* Phones have no room for dedicated language/theme buttons. */}
+                {/* Phones keep language choices in the account menu. */}
                 <div className="sm:hidden">
                   <DropdownMenuSeparator />
                   <LanguageMenuItems />
