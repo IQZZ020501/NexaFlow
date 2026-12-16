@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { act } from "@testing-library/react"
 
+import { LanguageProvider } from "@/contexts/language-provider"
 import { SystemGovernancePage } from "@/components/system/system-governance-page"
 import type { MeResponse } from "@/lib/api/auth"
 import type { SystemLog } from "@/lib/api/system"
@@ -28,10 +29,12 @@ const session = makeSession({
     notifications.push([kind, message]),
 })
 mockUseSession(session)
-mockNextNavigation({
-  pathname: "/system/governance",
+const navigation = {
+  pathname: "/",
+  search: "",
   replace: (href: string) => replaced.push(href),
-})
+}
+mockNextNavigation(navigation)
 mockNextLink()
 
 const sessionState = session as unknown as {
@@ -196,6 +199,8 @@ const testWindow = window as typeof window & {
 }
 
 beforeEach(() => {
+  navigation.pathname = "/"
+  navigation.search = ""
   notifications.length = 0
   replaced.length = 0
   sessionState.me = adminMe
@@ -363,6 +368,10 @@ describe("workspace governance settings", () => {
     })
     expect(notifications).toContainEqual(["success", "邀请已创建"])
     expect(screen.getByText("Alice · alice@example.com")).toBeTruthy()
+    fireEvent.click(screen.getByRole("tab", { name: "团队" }))
+    fireEvent.click(screen.getByRole("link", { name: "工作空间治理" }))
+    expect(screen.queryByDisplayValue(expectedUrl)).toBeNull()
+    expect(screen.queryByLabelText("复制链接")).toBeNull()
   })
 
   test("switches invitation kinds, copies the link, and shows a not-configured hint", async () => {
@@ -605,7 +614,7 @@ describe("workspace governance settings", () => {
     })
 
     renderPage(<SystemGovernancePage section="governance" />)
-    const auditLink = await screen.findByRole("link", { name: "审计日志" })
+    const auditLink = await screen.findByRole("tab", { name: "审计日志" })
     expect(auditLink.getAttribute("href")).toBe("/system/audit")
     expect(screen.queryByRole("link", { name: "系统运行" })).toBeNull()
     expect(screen.queryByRole("link", { name: "安全中心" })).toBeNull()
@@ -637,7 +646,7 @@ describe("workspace governance settings", () => {
 
     renderPage(<SystemGovernancePage section="governance" />)
     await waitFor(() => expect(replaced).toContain("/system/teams"))
-    expect(await screen.findByText("暂无可管理工作空间")).toBeTruthy()
+    expect(screen.queryByText("配额策略")).toBeNull()
   })
 
   test("shows team members link and hides audit and governance links for team administrators in security nav", async () => {
@@ -667,13 +676,13 @@ describe("workspace governance settings", () => {
     })
 
     renderPage(<SystemGovernancePage section="security" />)
-    const teamMembersLink = await screen.findByRole("link", { name: "团队成员" })
+    const teamMembersLink = await screen.findByRole("tab", { name: "团队成员" })
     expect(teamMembersLink.getAttribute("href")).toBe("/system/team-members")
     expect(screen.getByRole("link", { name: "会话安全" }).getAttribute("href")).toBe(
       "/system/security"
     )
-    expect(screen.queryByRole("link", { name: "审计日志" })).toBeNull()
-    expect(screen.queryByRole("link", { name: "用户管理" })).toBeNull()
+    expect(screen.queryByRole("tab", { name: "审计日志" })).toBeNull()
+    expect(screen.queryByRole("tab", { name: "用户管理" })).toBeNull()
     expect(screen.queryByRole("link", { name: "工作空间治理" })).toBeNull()
   })
 })
@@ -1149,5 +1158,217 @@ describe("session security panel", () => {
       expect(notifications).toContainEqual(["error", "服务暂时不可用，请稍后重试"])
     )
     expect(screen.getByText(/Chrome\/126/)).toBeTruthy()
+  })
+})
+
+describe("system tab navigation", () => {
+  function respond(url: string) {
+    if (url.endsWith("/inventory")) return jsonResponse(inventory)
+    if (url.endsWith("/governance")) return jsonResponse(governance)
+    if (url.endsWith("/invitations")) return jsonResponse([pendingInvitation])
+    if (url.endsWith("/users")) return jsonResponse([adminMe.user])
+    if (url.endsWith("/sessions")) return jsonResponse(sessions)
+    throw new Error("Unexpected request " + url)
+  }
+
+  function select(name: string) {
+    fireEvent.click(screen.getByRole("link", { name }))
+  }
+
+  test("reserves the inventory grid and shows results without waiting for invitations or users", async () => {
+    const invites = Promise.withResolvers<Response>()
+    const users = Promise.withResolvers<Response>()
+    withFetch((url) => {
+      if (url.endsWith("/invitations")) return invites.promise
+      if (url.endsWith("/users")) return users.promise
+      return respond(url)
+    })
+    renderPage(<SystemGovernancePage section="governance" />)
+    expect(screen.getByText("活跃运行")).toBeTruthy()
+    expect(await screen.findByDisplayValue("100000")).toBeTruthy()
+    expect(screen.getByText("12")).toBeTruthy()
+    await act(async () => invites.resolve(jsonResponse([])))
+    select("会话安全")
+    expect(await screen.findByText(/Chrome\/126/)).toBeTruthy()
+    expect(screen.queryByText("u-1")).toBeNull()
+    await act(async () => users.resolve(jsonResponse([adminMe.user])))
+    expect(screen.getByLabelText("选择用户").textContent).toBe("admin")
+  })
+
+  test("keeps one sidebar, restores confirmed data during refresh and respects browser history", async () => {
+    const refresh = Promise.withResolvers<Response>()
+    let delayed = false
+    withFetch((url) =>
+      delayed ? refresh.promise.then(() => respond(url)) : respond(url)
+    )
+    const view = renderPage(<SystemGovernancePage section="governance" />)
+    const quota = await screen.findByDisplayValue("100000")
+    fireEvent.change(quota, { target: { value: "8888" } })
+    const sidebar = document.querySelector("aside")
+    select("会话安全")
+    expect(window.location.pathname).toBe("/system/security")
+    expect(await screen.findByText(/Chrome\/126/)).toBeTruthy()
+    delayed = true
+    select("工作空间治理")
+    expect(document.querySelector("aside")).toBe(sidebar)
+    expect(screen.getByDisplayValue("100000")).toBeTruthy()
+    expect(screen.getByText("12")).toBeTruthy()
+    expect(screen.getByText("Alice · alice@example.com")).toBeTruthy()
+    expect(
+      screen.getByRole("button", { name: "保存策略" }).matches(":disabled")
+    ).toBe(true)
+    const length = window.history.length
+    select("工作空间治理")
+    expect(window.history.length).toBe(length)
+    fireEvent.click(screen.getByRole("tab", { name: "团队" }))
+    expect(window.location.pathname).toBe("/system/teams")
+    // Back/forward changes the Next.js pathname while retaining the original page.
+    navigation.pathname = "/system/security"
+    view.rerender(
+      <LanguageProvider defaultLanguage="zh-Hans">
+        <SystemGovernancePage section="governance" />
+      </LanguageProvider>
+    )
+    expect(screen.getByText(/Chrome\/126/)).toBeTruthy()
+    expect(
+      screen
+        .getByRole("link", { name: "会话安全" })
+        .getAttribute("aria-current")
+    ).toBe("page")
+    expect(document.querySelector("aside")).toBe(sidebar)
+    expect(
+      screen.getAllByRole("button", { name: "撤销" })[0].matches(":disabled")
+    ).toBe(true)
+    await act(async () => refresh.resolve(jsonResponse([])))
+    expect(
+      screen.getAllByRole("button", { name: "撤销" })[0].matches(":disabled")
+    ).toBe(false)
+  })
+
+  test("clears the governance snapshot before showing a different workspace", async () => {
+    const second = Promise.withResolvers<void>()
+    const workspace = { ...defaultWorkspaces[0], id: "ws-2", name: "Other" }
+    sessionState.workspaces = [...defaultWorkspaces, workspace]
+    withFetch(async (url) => {
+      if (url.includes("/ws-1/")) return respond(url)
+      await second.promise
+      if (url.endsWith("/inventory"))
+        return jsonResponse({
+          ...inventory,
+          workspace_id: "ws-2",
+          members_total: 35,
+        })
+      if (url.endsWith("/governance"))
+        return jsonResponse({
+          ...governance,
+          workspace_id: "ws-2",
+          monthly_token_limit: 200,
+        })
+      return jsonResponse([])
+    })
+    const view = renderPage(<SystemGovernancePage section="governance" />)
+    await screen.findByDisplayValue("100000")
+    fireEvent.click(screen.getByRole("tab", { name: "团队" }))
+    const previous = session.selectedWorkspaceId
+    try {
+      session.selectedWorkspaceId = "ws-2"
+      view.rerender(
+        <LanguageProvider defaultLanguage="zh-Hans">
+          <SystemGovernancePage section="governance" />
+        </LanguageProvider>
+      )
+      select("工作空间治理")
+      expect(screen.queryByText("12")).toBeNull()
+      expect(screen.queryByDisplayValue("100000")).toBeNull()
+      expect(screen.queryByText("Alice · alice@example.com")).toBeNull()
+      await act(async () => second.resolve())
+      expect(screen.getByText("35")).toBeTruthy()
+      expect(screen.getByDisplayValue("200")).toBeTruthy()
+    } finally {
+      session.selectedWorkspaceId = previous
+    }
+  })
+
+  test("keeps a confirmed empty session list while refreshing, then clears it on error", async () => {
+    const failed = Promise.withResolvers<Response>()
+    let first = true
+    withFetch((url) => {
+      if (!url.endsWith("/sessions")) return respond(url)
+      if (!first) return failed.promise
+      first = false
+      return jsonResponse([])
+    })
+    renderPage(<SystemGovernancePage section="security" />)
+    await screen.findByText("暂无会话")
+    fireEvent.click(screen.getByRole("tab", { name: "团队" }))
+    select("会话安全")
+    expect(screen.getByText("暂无会话")).toBeTruthy()
+    await act(async () => failed.resolve(jsonResponse({}, 403)))
+    expect(screen.queryByText("暂无会话")).toBeNull()
+    expect(screen.getByRole("alert").textContent).toBe("请求失败")
+    expect(
+      screen.getByRole("button", { name: "撤销其他会话" }).matches(":disabled")
+    ).toBe(true)
+  })
+
+  test("follows history between resource categories without switching away from the permissions route", async () => {
+    const reads: string[] = []
+    withFetch((url) => {
+      reads.push(url)
+      return jsonResponse([])
+    })
+    navigation.pathname = "/system/permissions"
+    navigation.search = "?type=tools"
+    const view = renderPage(<SystemGovernancePage section="security" />)
+    await waitFor(() =>
+      expect(reads.some((url) => url.includes("/tools"))).toBe(true)
+    )
+    navigation.search = "?type=knowledge"
+    view.rerender(
+      <LanguageProvider defaultLanguage="zh-Hans">
+        <SystemGovernancePage section="security" />
+      </LanguageProvider>
+    )
+    await waitFor(() =>
+      expect(reads.some((url) => url.includes("/knowledge-bases"))).toBe(true)
+    )
+    expect(reads.some((url) => url.includes("/sessions"))).toBe(false)
+  })
+
+  test("does not restore another session's data or accept late responses after leaving", async () => {
+    const late = Promise.withResolvers<Response>()
+    const pending = Promise.withResolvers<Response>()
+    let request = 0
+    withFetch((url) => {
+      if (!url.endsWith("/inventory")) return respond(url)
+      request++
+      if (request === 2) return late.promise
+      if (request > 2) return pending.promise.then((value) => value.clone())
+      return respond(url)
+    })
+    renderPage(<SystemGovernancePage section="governance" />)
+    await screen.findByText("12")
+    fireEvent.click(screen.getByRole("tab", { name: "团队" }))
+    select("工作空间治理")
+    fireEvent.click(screen.getByRole("tab", { name: "团队" }))
+    await act(async () =>
+      late.resolve(jsonResponse({ ...inventory, members_total: 99 }))
+    )
+    select("工作空间治理")
+    expect(screen.getByText("12")).toBeTruthy()
+    const original = session.getToken
+    try {
+      session.getToken = () => "replacement"
+      fireEvent.click(screen.getByRole("tab", { name: "团队" }))
+      select("工作空间治理")
+      expect(screen.queryByText("12")).toBeNull()
+      expect(screen.queryByText("99")).toBeNull()
+      await act(async () =>
+        pending.resolve(jsonResponse({ ...inventory, members_total: 32 }))
+      )
+      expect(screen.getByText("32")).toBeTruthy()
+    } finally {
+      session.getToken = original
+    }
   })
 })

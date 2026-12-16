@@ -1,6 +1,5 @@
 import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
-import Link from "next/link"
 import {
   ActivityIcon,
   KeyRoundIcon,
@@ -20,7 +19,14 @@ import type {
   WorkspaceMember,
 } from "@/lib/api/system"
 import { cn } from "@/lib/utils"
-import type { SystemTab } from "./system-shell"
+import { managementAccess, type SystemTab, type SystemTabChange } from "./system-navigation"
+import { SystemPanel } from "./system-panel"
+import { OperationsPanel } from "./panels/operations-panel"
+import { SecurityPanel } from "./panels/security-panel"
+import { GovernancePanel } from "./panels/governance-panel"
+import { SecurityCenter } from "./security-center"
+import { EnterpriseIdentityPage } from "./enterprise-identity-page"
+import { SmtpSettingsPage } from "./smtp-settings-page"
 import {
   CreateTeamDialog,
   CreateWorkspaceDialog,
@@ -46,7 +52,6 @@ import {
   UserMemoryPage,
   type UserMemoryPageState,
 } from "@/components/agents/agent-memory-page"
-import { getUserRoleKey } from "@/components/system/system-utils"
 import {
   ResourcePermissionNavGroup,
   ResourcePermissionsPage,
@@ -73,11 +78,8 @@ type SystemTabItem = {
 type SystemPageViewProps = {
   activeSystemTab: SystemTab
   systemTabs: SystemTabItem[]
-  onSystemTabChange: (tab: SystemTab) => void
+  onSystemTabChange: SystemTabChange
   resourcePermissionType: ResourcePermissionPageType
-  onResourcePermissionTypeChange: (
-    type: ResourcePermissionPageType
-  ) => void
   me: MeResponse
   workspaces: Workspace[]
   selectedWorkspaceId: string | null
@@ -214,7 +216,6 @@ export function SystemPageView({
   systemTabs,
   onSystemTabChange,
   resourcePermissionType,
-  onResourcePermissionTypeChange,
   me,
   workspaces,
   selectedWorkspaceId,
@@ -334,7 +335,22 @@ export function SystemPageView({
   teamMembersDialogProps,
 }: SystemPageViewProps) {
   const { t } = useLanguage()
-  const hasAdminRole = getUserRoleKey(me.user) !== "member"
+  const access = managementAccess(me)
+  const managementTabs = [
+    { key: "operations", label: t("系统运行"), icon: ActivityIcon },
+    { key: "security-center", label: t("安全中心"), icon: ShieldIcon },
+    { key: "email", label: t("SMTP 邮件"), icon: MailIcon },
+    { key: "identity", label: t("企业登录"), icon: LogInIcon },
+    { key: "governance", label: t("工作空间治理"), icon: ShieldCheckIcon },
+    { key: "security", label: t("会话安全"), icon: KeyRoundIcon },
+  ] as const
+  const panelScope = JSON.stringify([
+    selectedWorkspaceId,
+    me.user.is_global_admin,
+    me.memberships.map(({ workspace_id, role }) => [workspace_id, role]),
+    me.user.teams.filter((team) => team.role === "admin").map((team) => team.id),
+    workspaces.filter((workspace) => workspace.status === "active").map((workspace) => workspace.id),
+  ])
   const navRef = React.useRef<HTMLDivElement | null>(null)
   const [memoryPageState, setMemoryPageState] =
     React.useState<UserMemoryPageState | null>(null)
@@ -345,11 +361,13 @@ export function SystemPageView({
 
   React.useEffect(() => {
     const nav = navRef.current
-    if (!nav || !window.matchMedia("(max-width: 639px)").matches) {
+    if (!nav || !window.matchMedia("(max-width: 1023px)").matches) {
       return
     }
     const active = nav.querySelector<HTMLElement>(
-      '[aria-selected="true"], details[open] > summary'
+      activeSystemTab === "permissions"
+        ? "details[open] > summary"
+        : '[aria-selected="true"], [aria-current="page"]'
     )
     if (!active) {
       return
@@ -360,9 +378,51 @@ export function SystemPageView({
       activeRect.left - navRect.left - (navRect.width - activeRect.width) / 2
     nav.scrollTo({
       left: Math.max(0, nav.scrollLeft + centered),
-      behavior: "smooth",
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "instant"
+        : "smooth",
     })
-  }, [activeSystemTab])
+  }, [activeSystemTab, resourcePermissionType])
+
+  function renderTab({ key, icon: Icon, label }: SystemTabItem, primary: boolean) {
+    const active = activeSystemTab === key
+    return (
+      <a
+        key={key}
+        href={`/system/${key}`}
+        id={`system-tab-${key}`}
+        role={primary ? "tab" : undefined}
+        aria-selected={primary ? active : undefined}
+        aria-current={!primary && active ? "page" : undefined}
+        aria-controls={`system-panel-${key}`}
+        className={cn(
+          "flex min-w-32 items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground motion-reduce:transition-none max-sm:min-h-11 max-sm:snap-start lg:min-w-0",
+          active && "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background"
+        )}
+        onKeyDown={(event) => {
+          if (primary && event.key === " ") {
+            event.preventDefault()
+            onSystemTabChange(key)
+          }
+        }}
+        onClick={(event) => {
+          if (
+            event.defaultPrevented ||
+            event.button !== 0 ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey
+          ) return
+          event.preventDefault()
+          onSystemTabChange(key)
+        }}
+      >
+        <Icon className="size-4 shrink-0" />
+        <span>{label}</span>
+      </a>
+    )
+  }
 
   return (
     <div className="grid min-w-0 gap-4 lg:h-[calc(100svh-9.25rem)] lg:min-h-0 lg:grid-cols-[240px_minmax(0,1fr)]">
@@ -373,33 +433,8 @@ export function SystemPageView({
           aria-label={t("系统管理")}
           className="flex gap-1 overflow-x-auto overscroll-x-contain rounded-lg border bg-background p-1 shadow-sm max-sm:snap-x max-sm:snap-mandatory max-sm:scroll-p-1 lg:h-full lg:flex-col lg:overflow-visible"
         >
-          {systemTabs.map((tab) => {
-            const Icon = tab.icon
-            const isActive = activeSystemTab === tab.key
-
-            return (
-              <button
-                key={tab.key}
-                id={`system-tab-${tab.key}`}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                aria-controls={`system-panel-${tab.key}`}
-                className={cn(
-                  "flex min-w-32 items-center justify-between gap-3 rounded-md px-3 py-1.5 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground max-sm:min-h-11 max-sm:snap-start lg:min-w-0",
-                  isActive &&
-                    "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background"
-                )}
-                onClick={() => onSystemTabChange(tab.key)}
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <Icon className="size-4 shrink-0" />
-                  <span>{tab.label}</span>
-                </span>
-              </button>
-            )
-          })}
-          {hasAdminRole ? <div className="my-1 border-t" /> : null}
+          {systemTabs.map((tab) => renderTab(tab, true))}
+          {access.security ? <div className="my-1 border-t" /> : null}
           {canManageSelectedWorkspace(me, selectedWorkspaceId) ? (
             <ResourcePermissionNavGroup
               activeType={
@@ -407,70 +442,22 @@ export function SystemPageView({
                   ? resourcePermissionType
                   : undefined
               }
-              onSelect={(type) => {
-                onResourcePermissionTypeChange(type)
-                onSystemTabChange("permissions")
-              }}
+              onSelect={(type) => onSystemTabChange("permissions", type)}
             />
           ) : null}
-          {me.user.is_global_admin ? (
-            <Link
-              href="/system/operations"
-              className="flex min-w-32 items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground max-sm:min-h-11 max-sm:snap-start lg:min-w-0"
-            >
-              <ActivityIcon className="size-4 shrink-0" />
-              <span>{t("系统运行")}</span>
-            </Link>
-          ) : null}
-          {me.user.is_global_admin ? (
-            <Link
-              href="/system/security-center"
-              className="flex min-w-32 items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground max-sm:min-h-11 max-sm:snap-start lg:min-w-0"
-            >
-              <ShieldIcon className="size-4 shrink-0" />
-              <span>{t("安全中心")}</span>
-            </Link>
-          ) : null}
-          {me.user.is_global_admin ? (
-            <Link
-              href="/system/email"
-              className="flex min-w-32 items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground max-sm:min-h-11 max-sm:snap-start lg:min-w-0"
-            >
-              <MailIcon className="size-4 shrink-0" />
-              <span>{t("SMTP 邮件")}</span>
-            </Link>
-          ) : null}
-          {me.user.is_global_admin ? (
-            <Link
-              href="/system/identity"
-              className="flex min-w-32 items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground max-sm:min-h-11 max-sm:snap-start lg:min-w-0"
-            >
-              <LogInIcon className="size-4 shrink-0" />
-              <span>{t("企业登录")}</span>
-            </Link>
-          ) : null}
-          {canManageAnyWorkspace(me, selectedWorkspaceId) ? (
-            <Link
-              href="/system/governance"
-              className="flex min-w-32 items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground max-sm:min-h-11 max-sm:snap-start lg:min-w-0"
-            >
-              <ShieldCheckIcon className="size-4 shrink-0" />
-              <span>{t("工作空间治理")}</span>
-            </Link>
-          ) : null}
-          {hasAdminRole ? (
-            <Link
-              href="/system/security"
-              className="flex min-w-32 items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground max-sm:min-h-11 max-sm:snap-start lg:min-w-0"
-            >
-              <KeyRoundIcon className="size-4 shrink-0" />
-              <span>{t("会话安全")}</span>
-            </Link>
-          ) : null}
+          {managementTabs.map((tab) => access[tab.key] && renderTab(tab, false))}
         </div>
       </aside>
 
       <div className="min-w-0 lg:h-full lg:min-h-0 lg:overflow-hidden">
+        <React.Fragment key={panelScope}>
+          <SystemPanel id="operations" activeTab={activeSystemTab} component={OperationsPanel} />
+          <SystemPanel id="security-center" activeTab={activeSystemTab} component={SecurityCenter} />
+          <SystemPanel id="email" activeTab={activeSystemTab} component={SmtpSettingsPage} />
+          <SystemPanel id="identity" activeTab={activeSystemTab} component={EnterpriseIdentityPage} />
+          <SystemPanel id="governance" activeTab={activeSystemTab} component={GovernancePanel} />
+          <SystemPanel id="security" activeTab={activeSystemTab} component={SecurityPanel} />
+        </React.Fragment>
         {activeSystemTab === "memories" ? (
           <div
             id="system-panel-memories"
@@ -684,24 +671,6 @@ export function SystemPageView({
       <WorkspaceMembersDialog {...workspaceMembersDialogProps} />
       <TeamMembersDialog {...teamMembersDialogProps} />
     </div>
-  )
-}
-
-/**
- * Determines whether the current user can manage the selected workspace or any workspace.
- *
- * @param me - The current user's profile and workspace memberships
- * @param workspaceId - The selected workspace identifier, or `null` when no workspace is selected
- * @returns `true` if the user is a global administrator, administers the selected workspace, or administers any workspace, `false` otherwise.
- */
-function canManageAnyWorkspace(me: MeResponse, workspaceId: string | null) {
-  return Boolean(
-    me.user.is_global_admin ||
-      me.memberships.some(
-        (membership) =>
-          membership.workspace_id === workspaceId && membership.role === "admin"
-      ) ||
-      me.memberships.some((membership) => membership.role === "admin")
   )
 }
 

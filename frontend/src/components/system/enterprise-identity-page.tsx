@@ -35,6 +35,7 @@ import {
   type EnterpriseProvider,
 } from "@/lib/api/enterprise-identity"
 import { listAllWorkspaceMembers, type WorkspaceMember } from "@/lib/api/system"
+import { usePanelRequest, type SystemPanelProps } from "./system-panel"
 
 const providers: EnterpriseProvider[] = ["feishu", "dingtalk", "wecom"]
 const providerConsoleUrls: Record<EnterpriseProvider, string> = {
@@ -52,21 +53,26 @@ type ConnectionForm = {
   enabled: boolean
 }
 
-function emptyForm(label: string): ConnectionForm {
-  return {
-    name: label,
-    clientId: "",
-    clientSecret: "",
-    tenantId: "",
-    agentId: "",
-    enabled: true,
-  }
+export type EnterpriseIdentitySnapshot = {
+  workspaceId: string
+  connections: EnterpriseConnection[]
+  identities: EnterpriseIdentity[]
+  members: WorkspaceMember[]
 }
 
-export function EnterpriseIdentityPage() {
+export function EnterpriseIdentityPage({
+  snapshot,
+  onSnapshot,
+}: SystemPanelProps<EnterpriseIdentitySnapshot>) {
   const { t } = useLanguage()
   const session = useSession()
-  const { notify, selectWorkspace, selectedWorkspaceId, getToken, isAuthenticated } = session
+  const {
+    notify,
+    selectWorkspace,
+    selectedWorkspaceId,
+    getToken,
+    isAuthenticated,
+  } = session
   const token = isAuthenticated ? getToken : null
   const workspaces = session.workspaces.filter(
     (item) => item.status === "active"
@@ -76,28 +82,24 @@ export function EnterpriseIdentityPage() {
     workspaces.some((item) => item.id === selectedWorkspaceId)
       ? selectedWorkspaceId
       : workspaces[0]?.id) ?? ""
-  const [connections, setConnections] = React.useState<EnterpriseConnection[]>(
-    []
-  )
-  const [identities, setIdentities] = React.useState<EnterpriseIdentity[]>([])
-  const [members, setMembers] = React.useState<WorkspaceMember[]>([])
-  const [forms, setForms] = React.useState<
-    Record<EnterpriseProvider, ConnectionForm>
-  >({
-    feishu: emptyForm(t("飞书")),
-    dingtalk: emptyForm(t("钉钉")),
-    wecom: emptyForm(t("企业微信")),
-  })
-  const [loading, setLoading] = React.useState(false)
+  const [settings, setSettings] = React.useState(snapshot)
+  const data = settings?.workspaceId === workspaceId ? settings : undefined
+  const [drafts, setDrafts] = React.useState<
+    Partial<Record<EnterpriseProvider, ConnectionForm>>
+  >({})
+  const [loading, setLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState("")
   const [saving, setSaving] = React.useState<EnterpriseProvider | null>(null)
   const [selectedProvider, setSelectedProvider] =
     React.useState<EnterpriseProvider>("feishu")
-  const loadRequestRef = React.useRef(0)
+  const loadRequestRef = usePanelRequest()
+  const busy = loading || saving !== null
 
   async function load() {
     const requestId = ++loadRequestRef.current
     if (!token || !workspaceId) return
     setLoading(true)
+    setLoadError("")
     try {
       const [nextConnections, nextIdentities, nextMembers] = await Promise.all([
         listEnterpriseConnections(token, workspaceId),
@@ -105,43 +107,22 @@ export function EnterpriseIdentityPage() {
         listAllWorkspaceMembers(token, workspaceId),
       ])
       if (requestId !== loadRequestRef.current) return
-      setConnections(nextConnections)
-      setIdentities(nextIdentities)
-      setMembers(nextMembers.filter((item) => item.user.is_active))
-      setForms(
-        Object.fromEntries(
-          providers.map((provider) => {
-            const current = nextConnections.find(
-              (item) => item.provider === provider
-            )
-            return [
-              provider,
-              current
-                ? {
-                    name: current.name,
-                    clientId: current.client_id,
-                    clientSecret: "",
-                    tenantId: current.tenant_id,
-                    agentId: current.agent_id ?? "",
-                    enabled: current.enabled,
-                  }
-                : emptyForm(
-                    t(
-                      provider === "feishu"
-                        ? "飞书"
-                        : provider === "dingtalk"
-                          ? "钉钉"
-                          : "企业微信"
-                    )
-                  ),
-            ]
-          })
-        ) as Record<EnterpriseProvider, ConnectionForm>
-      )
-    } catch (error) {
-      if (requestId === loadRequestRef.current) {
-        notify("error", getErrorMessage(error, t))
+      const next = {
+        workspaceId,
+        connections: nextConnections,
+        identities: nextIdentities,
+        members: nextMembers.filter((item) => item.user.is_active),
       }
+      setSettings(next)
+      setDrafts({})
+      onSnapshot?.(next)
+    } catch (error) {
+      if (requestId !== loadRequestRef.current) return
+      const message = getErrorMessage(error, t)
+      setLoadError(message)
+      setSettings(undefined)
+      onSnapshot?.(undefined)
+      notify("error", message)
     } finally {
       if (requestId === loadRequestRef.current) setLoading(false)
     }
@@ -150,48 +131,77 @@ export function EnterpriseIdentityPage() {
   React.useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load()
-    return () => {
-      loadRequestRef.current += 1
-    }
     // Data reload is intentionally keyed only by authentication and workspace.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, workspaceId])
 
-  function updateForm(
-    provider: EnterpriseProvider,
-    field: keyof ConnectionForm,
-    value: string | boolean
-  ) {
-    setForms((current) => ({
-      ...current,
-      [provider]: { ...current[provider], [field]: value },
+  const provider = selectedProvider
+  const current = data?.connections.find((item) => item.provider === provider)
+  const form = drafts[provider] ?? {
+    name:
+      current?.name ??
+      t(
+        provider === "feishu"
+          ? "飞书"
+          : provider === "dingtalk"
+            ? "钉钉"
+            : "企业微信"
+      ),
+    clientId: current?.client_id ?? "",
+    clientSecret: "",
+    tenantId: current?.tenant_id ?? "",
+    agentId: current?.agent_id ?? "",
+    enabled: current?.enabled ?? true,
+  }
+
+  function updateForm(field: keyof ConnectionForm, value: string | boolean) {
+    setDrafts((previous) => ({
+      ...previous,
+      [provider]: { ...(previous[provider] ?? form), [field]: value },
     }))
   }
 
-  async function save(provider: EnterpriseProvider) {
-    if (!token || !workspaceId) return
+  async function save() {
+    if (!token || !data || busy) return
+    const requestId = loadRequestRef.current
     setSaving(provider)
-    const form = forms[provider]
     try {
-      await saveEnterpriseConnection(token, workspaceId, provider, {
-        name: form.name,
-        ...(provider === "wecom" ? {} : { client_id: form.clientId }),
-        ...(form.clientSecret ? { client_secret: form.clientSecret } : {}),
-        tenant_id: form.tenantId.trim(),
-        ...(form.agentId ? { agent_id: form.agentId } : {}),
-        enabled: form.enabled,
+      const saved = await saveEnterpriseConnection(
+        token,
+        workspaceId,
+        provider,
+        {
+          name: form.name,
+          ...(provider === "wecom" ? {} : { client_id: form.clientId }),
+          ...(form.clientSecret ? { client_secret: form.clientSecret } : {}),
+          tenant_id: form.tenantId.trim(),
+          ...(form.agentId ? { agent_id: form.agentId } : {}),
+          enabled: form.enabled,
+        }
+      )
+      if (requestId !== loadRequestRef.current) return
+      onSnapshot?.({
+        ...data,
+        connections: [
+          ...data.connections.filter((item) => item.provider !== provider),
+          saved,
+        ],
       })
       notify("success", t("企业登录配置已保存"))
       await load()
     } catch (error) {
-      notify("error", getErrorMessage(error, t))
+      if (requestId === loadRequestRef.current) {
+        notify("error", getErrorMessage(error, t))
+      }
     } finally {
       setSaving(null)
     }
   }
 
   async function bind(identity: EnterpriseIdentity, userId: string) {
-    if (!token || !workspaceId) return
+    if (!token || !data || busy) return
+    const requestId = loadRequestRef.current
+    setLoading(true)
     try {
       const updated = await bindEnterpriseIdentity(
         token,
@@ -199,12 +209,22 @@ export function EnterpriseIdentityPage() {
         identity.id,
         userId || null
       )
-      setIdentities((current) =>
-        current.map((item) => (item.id === updated.id ? updated : item))
-      )
+      if (requestId !== loadRequestRef.current) return
+      const next = {
+        ...data,
+        identities: data.identities.map((item) =>
+          item.id === updated.id ? updated : item
+        ),
+      }
+      setSettings(next)
+      onSnapshot?.(next)
       notify("success", t(userId ? "企业身份已绑定" : "企业身份已解除绑定"))
     } catch (error) {
-      notify("error", getErrorMessage(error, t))
+      if (requestId === loadRequestRef.current) {
+        notify("error", getErrorMessage(error, t))
+      }
+    } finally {
+      if (requestId === loadRequestRef.current) setLoading(false)
     }
   }
 
@@ -227,9 +247,6 @@ export function EnterpriseIdentityPage() {
     )
   }
 
-  const provider = selectedProvider
-  const form = forms[provider]
-  const current = connections.find((item) => item.provider === provider)
   const callbackValue = current
     ? provider === "wecom"
       ? new URL(current.callback_url).host
@@ -239,43 +256,65 @@ export function EnterpriseIdentityPage() {
     provider === "wecom" ? "复制授权回调域" : "复制回调地址"
   )
 
+  const header = (
+    <Card>
+      <CardHeader className="flex-row flex-wrap items-end justify-between gap-3">
+        <div>
+          <CardTitle>{t("企业登录")}</CardTitle>
+          <CardDescription>
+            {t(
+              "每个身份源固定连接一个工作空间，权限仍由 NexaFlow 成员关系决定"
+            )}
+          </CardDescription>
+        </div>
+        <div className="flex items-center gap-2">
+          <FilterDropdown
+            className="h-9 w-fit max-w-56"
+            value={workspaceId}
+            onChange={selectWorkspace}
+            ariaLabel={t("选择工作空间")}
+            options={workspaces.map((workspace) => ({
+              value: workspace.id,
+              label: displayWorkspaceName(workspace, t),
+            }))}
+          />
+          <Button
+            variant="outline"
+            size="icon"
+            onClick={() => void load()}
+            disabled={busy}
+            aria-label={t("刷新")}
+            title={t("刷新")}
+          >
+            <RefreshCwIcon className={loading ? "animate-spin" : ""} />
+          </Button>
+        </div>
+      </CardHeader>
+    </Card>
+  )
+
+  if (!data) {
+    return (
+      <div className="grid gap-4 pb-6">
+        {header}
+        <Card>
+          <CardContent className="grid min-h-96 place-items-center text-sm text-muted-foreground">
+            {loadError ? (
+              <p role="alert">{loadError}</p>
+            ) : (
+              <span role="status">{t("正在加载")}</span>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    )
+  }
+
+  const { identities, members } = data
   return (
     <div className="grid gap-4 pb-6">
-      <Card>
-        <CardHeader className="flex-row flex-wrap items-end justify-between gap-3">
-          <div>
-            <CardTitle>{t("企业登录")}</CardTitle>
-            <CardDescription>
-              {t(
-                "每个身份源固定连接一个工作空间，权限仍由 NexaFlow 成员关系决定"
-              )}
-            </CardDescription>
-          </div>
-          <div className="flex items-center gap-2">
-            <FilterDropdown
-              className="h-9 w-fit max-w-56"
-              value={workspaceId}
-              onChange={selectWorkspace}
-              ariaLabel={t("选择工作空间")}
-              options={workspaces.map((workspace) => ({
-                value: workspace.id,
-                label: displayWorkspaceName(workspace, t),
-              }))}
-            />
-            <Button
-              variant="outline"
-              size="icon"
-              onClick={() => void load()}
-              aria-label={t("刷新")}
-              title={t("刷新")}
-            >
-              <RefreshCwIcon className={loading ? "animate-spin" : ""} />
-            </Button>
-          </div>
-        </CardHeader>
-      </Card>
-
-      <Card className="min-w-0">
+      {header}
+      <Card className="min-w-0" aria-busy={busy} inert={busy}>
         <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
           <div>
             <CardTitle>{form.name || t("企业登录")}</CardTitle>
@@ -315,9 +354,7 @@ export function EnterpriseIdentityPage() {
               id={`${provider}-name`}
               value={form.name}
               maxLength={120}
-              onChange={(event) =>
-                updateForm(provider, "name", event.target.value)
-              }
+              onChange={(event) => updateForm("name", event.target.value)}
             />
           </Field>
           {provider !== "wecom" ? (
@@ -329,9 +366,7 @@ export function EnterpriseIdentityPage() {
                 id={`${provider}-client`}
                 value={form.clientId}
                 maxLength={255}
-                onChange={(event) =>
-                  updateForm(provider, "clientId", event.target.value)
-                }
+                onChange={(event) => updateForm("clientId", event.target.value)}
               />
             </Field>
           ) : null}
@@ -351,7 +386,7 @@ export function EnterpriseIdentityPage() {
                   : t("请输入应用密钥")
               }
               onChange={(event) =>
-                updateForm(provider, "clientSecret", event.target.value)
+                updateForm("clientSecret", event.target.value)
               }
             />
             {current?.client_secret_hint ? (
@@ -371,9 +406,7 @@ export function EnterpriseIdentityPage() {
               value={form.tenantId}
               maxLength={255}
               required
-              onChange={(event) =>
-                updateForm(provider, "tenantId", event.target.value)
-              }
+              onChange={(event) => updateForm("tenantId", event.target.value)}
             />
           </Field>
           {provider === "wecom" ? (
@@ -385,9 +418,7 @@ export function EnterpriseIdentityPage() {
                 id="wecom-agent"
                 value={form.agentId}
                 maxLength={255}
-                onChange={(event) =>
-                  updateForm(provider, "agentId", event.target.value)
-                }
+                onChange={(event) => updateForm("agentId", event.target.value)}
               />
             </Field>
           ) : null}
@@ -411,7 +442,7 @@ export function EnterpriseIdentityPage() {
                 type="checkbox"
                 checked={form.enabled}
                 onChange={(event) =>
-                  updateForm(provider, "enabled", event.target.checked)
+                  updateForm("enabled", event.target.checked)
                 }
               />
               {t("启用企业登录")}
@@ -468,8 +499,8 @@ export function EnterpriseIdentityPage() {
           ) : null}
           <Button
             className="md:col-span-2"
-            onClick={() => void save(provider)}
-            disabled={saving !== null}
+            onClick={() => void save()}
+            disabled={busy}
           >
             {saving === provider ? (
               <LoaderCircleIcon className="animate-spin" />
@@ -512,6 +543,7 @@ export function EnterpriseIdentityPage() {
                     </div>
                   </div>
                   <FilterDropdown
+                    disabled={busy}
                     value={identity.user_id ?? ""}
                     onChange={(value) => void bind(identity, value)}
                     ariaLabel={t("绑定 NexaFlow 成员")}

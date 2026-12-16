@@ -36,33 +36,47 @@ import {
 } from "@/lib/api/system"
 import { getErrorMessage } from "@/lib/errors"
 import { integrationCatalog } from "@/lib/integrations"
+import { usePanelRequest, type SystemPanelProps } from "./system-panel"
 
 const MAX_RULES = 256
 
-export function SecurityCenter() {
+export function SecurityCenter({
+  snapshot,
+  onSnapshot,
+}: SystemPanelProps<NetworkPolicy>) {
   const { t } = useLanguage()
   const { getToken, notify } = useSession()
-  const [policy, setPolicy] = React.useState<NetworkPolicy | null>(null)
-  const [rules, setRules] = React.useState<NetworkRule[]>([])
+  const [policy, setPolicy] = React.useState(snapshot)
+  const [rules, setRules] = React.useState(snapshot?.rules ?? [])
   const [error, setError] = React.useState<string>()
   const [busy, setBusy] = React.useState(true)
+  const requestRef = usePanelRequest()
 
-  function apply(next: NetworkPolicy) {
-    setPolicy(next)
-    setRules(next.rules)
-  }
+  const apply = React.useCallback(
+    (next: NetworkPolicy) => {
+      setPolicy(next)
+      setRules(next.rules)
+      onSnapshot?.(next)
+    },
+    [onSnapshot]
+  )
 
   const load = React.useCallback(async () => {
+    const request = ++requestRef.current
     setBusy(true)
     setError(undefined)
     try {
-      apply(await getNetworkPolicy(getToken))
+      const next = await getNetworkPolicy(getToken)
+      if (request === requestRef.current) apply(next)
     } catch (cause) {
+      if (request !== requestRef.current) return
+      setPolicy(undefined)
+      onSnapshot?.(undefined)
       setError(getErrorMessage(cause, t))
     } finally {
-      setBusy(false)
+      if (request === requestRef.current) setBusy(false)
     }
-  }, [getToken, t])
+  }, [apply, getToken, onSnapshot, requestRef, t])
 
   React.useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -70,21 +84,23 @@ export function SecurityCenter() {
   }, [load])
 
   async function save() {
-    if (!policy) return
+    if (!policy || busy) return
+    const request = ++requestRef.current
     setBusy(true)
     setError(undefined)
     try {
-      apply(
-        await updateNetworkPolicy(getToken, {
-          revision: policy.revision,
-          rules: rules.map(({ domain, action }) => ({
-            domain: domain.trim().toLowerCase(),
-            action,
-          })),
-        })
-      )
+      const next = await updateNetworkPolicy(getToken, {
+        revision: policy.revision,
+        rules: rules.map(({ domain, action }) => ({
+          domain: domain.trim().toLowerCase(),
+          action,
+        })),
+      })
+      if (request !== requestRef.current) return
+      apply(next)
       notify("success", t("网络策略已保存"))
     } catch (cause) {
+      if (request !== requestRef.current) return
       if (cause instanceof ApiError && cause.status === 409) {
         setError(t("其他管理员已修改策略，请刷新后重试。"))
       } else if (cause instanceof ApiError && cause.status === 422) {
@@ -95,7 +111,7 @@ export function SecurityCenter() {
         setError(getErrorMessage(cause, t))
       }
     } finally {
-      setBusy(false)
+      if (request === requestRef.current) setBusy(false)
     }
   }
 
@@ -157,7 +173,10 @@ export function SecurityCenter() {
                   <DomainRules rules={rules} setRules={setRules} busy={busy} />
                 </>
               ) : busy ? (
-                <p role="status" className="text-muted-foreground">
+                <p
+                  role="status"
+                  className="grid min-h-60 place-items-center text-muted-foreground"
+                >
                   {t("正在加载")}
                 </p>
               ) : null}
