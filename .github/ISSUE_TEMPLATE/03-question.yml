@@ -1,0 +1,11 @@
+name: Questions and feedback
+description: Ask for help, report a documentation issue, or share other feedback.
+labels: [question]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Question or feedback
+      description: Include a link to the relevant page if helpful. Remove sensitive information before posting.
+    validations:
+      required: true

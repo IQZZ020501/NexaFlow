@@ -1,0 +1,30 @@
+name: Bug report
+description: Report something that isn't working as expected.
+labels: [bug]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - Agents and chat
+        - Workflows and automations
+        - Knowledge bases and search
+        - Tools, skills, and integrations
+        - Platform, models, and deployment
+        - Other or unsure
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What went wrong?
+      description: You can include steps to reproduce, expected behavior, screenshots, or logs. Remove sensitive information before posting.
+      placeholder: I uploaded a PDF to a knowledge base. Processing finished, but the preview was blank.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: NexaFlow version (optional)
+      placeholder: Release tag or commit SHA
