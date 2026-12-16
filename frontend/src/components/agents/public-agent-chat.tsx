@@ -2966,7 +2966,7 @@ export function PublicAgentChat({
               </div>
             </div>
           </section>
-          <AgentArtifactPreviewPanel />
+          <AgentArtifactPreviewPanel headerClassName="md:min-h-16 md:pt-[env(safe-area-inset-top)] md:pb-0" />
         </div>
 
         <Dialog open={isHistoryOpen} onOpenChange={setIsHistoryOpen}>
