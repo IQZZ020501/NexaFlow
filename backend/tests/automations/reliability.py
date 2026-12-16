@@ -573,6 +573,134 @@ def test_frozen_config_and_recovery() -> None:
         )
 
 
+def test_published_agent_integration() -> None:
+    """Shared chat and the caller's schedule use the same published binding."""
+    from tests.agents.agents import StreamingProvider
+    from tests.agents.interactive import _call, _current, _drive
+    from tests.support import create_active_user
+    from tests.tools.integrations import saved_snapshot
+
+    from app.domain.tools.integrations import service
+    from app.entities.tools.integrations import IntegrationConnection
+    from app.infra.db.repositories.tools import integrations
+    from app.infra.db.session import get_session_factory
+    from app.ports.llm import ModelCompletion
+
+    async def seed_projects(user_id):
+        connection = IntegrationConnection(
+            workspace_id=workspace_id, user_id=user_id, provider="dida", generation=1
+        )
+        service.accept_tokens(
+            connection, {"access_token": "fixture-" + user_id}, settings()
+        )
+        async with get_session_factory()() as db:
+            await integrations.save_connection(db, connection)
+            await service.install_tools(db, connection)
+            await db.commit()
+        return await saved_snapshot(workspace_id, user_id, connection.source_id)
+
+    async def list_projects(
+        provider, operation, _args, grant, *_, check_connection, **_options
+    ):
+        await check_connection()
+        assert (provider, operation) == ("dida", "list_projects")
+        assert grant["access_token"] == "fixture-" + publisher_id
+        return {"projects": ["Published demo"]}
+
+    with (
+        test_client() as client,
+        patch("app.application.agents.access.service.enqueue_prepared_agent_run"),
+        patch("app.application.automations.service.enqueue_prepared_agent_run"),
+    ):
+        token, workspace_id = activate_admin(client)
+        publisher = auth_headers(token)
+        publisher_id = client.get("/api/v1/auth/me", headers=publisher).json()["user"][
+            "id"
+        ]
+        caller_id, caller_token = create_active_user(client, token, "schedule-owner")
+        caller = auth_headers(caller_token)
+        base = f"/api/v1/workspaces/{workspace_id}"
+        client.post(
+            f"{base}/members",
+            headers=publisher,
+            json={"user_id": caller_id, "role": "member"},
+        ).raise_for_status()
+        read = asyncio.run(seed_projects(publisher_id))
+        personal = asyncio.run(seed_projects(caller_id))
+        assert read.tool_id != personal.tool_id
+        agent = client.post(
+            f"{base}/agents",
+            headers=publisher,
+            json={
+                "name": "Shared projects",
+                "model_id": _seed_model(client, token, workspace_id),
+                "tools": [{"tool_id": read.tool_id, "version_id": read.version_id}],
+            },
+        )
+        agent.raise_for_status()
+        agent_id = agent.json()["id"]
+        url = f"{base}/agents/{agent_id}"
+        client.patch(
+            url, headers=publisher, json={"published": True}
+        ).raise_for_status()
+        client.put(
+            f"{url}/permissions/{caller_id}",
+            headers=publisher,
+            json={"permission": "view"},
+        ).raise_for_status()
+        chat = client.post(
+            f"/api/v1/public/agents/{agent_id}/runs",
+            headers=caller,
+            json={"goal": "List Dida projects", "approval_mode": "ask_risky"},
+        )
+        chat.raise_for_status()
+        job = client.post(
+            f"{base}/automations",
+            headers=caller,
+            json={
+                "name": "My schedule",
+                "target_app_id": agent_id,
+                "trigger_type": "daily",
+                "trigger_config": {"hour": 9, "minute": 0},
+                "input_config": {"mode": "text", "text": "List Dida projects"},
+                "approval_mode": "ask_risky",
+            },
+        )
+        job.raise_for_status()
+        assert job.json()["owner_user_id"] == caller_id
+        execution = client.post(
+            f"{base}/automations/{job.json()['id']}/execute", headers=caller
+        )
+        execution.raise_for_status()
+        for run_id in (chat.json()["id"], execution.json()["run_id"]):
+            run = asyncio.run(_current(run_id))
+            assert (
+                run.consumer_id == caller_id and run.execution_user_id == publisher_id
+            )
+            assert "integrations" not in run.application_snapshot.get(
+                "interactive_tools", {}
+            )
+            model = StreamingProvider(
+                [
+                    _call("activate_tools", {"names": [read.function_name]}),
+                    _call(
+                        read.function_name,
+                        {"arguments": {}, "requires_approval": False},
+                    ),
+                    ModelCompletion("Done", (), "stop"),
+                ],
+                [[], [], []],
+            )
+            with patch(
+                "app.application.tools.runtime.adapters.integration.call_integration",
+                side_effect=list_projects,
+            ) as invoke:
+                assert _drive(run_id, model) == "finished"
+                invoke.assert_awaited_once()
+                assert "Published demo" in str(model.requests[-1])
+
+
 if __name__ == "__main__":
+    test_published_agent_integration()
     test_frozen_config_and_recovery()
     print("AUTOMATIONS_RELIABILITY_OK")

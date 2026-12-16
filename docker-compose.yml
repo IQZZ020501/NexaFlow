@@ -13,6 +13,7 @@ x-settings:
   public-app-url: &public-app-url http://localhost:8080
   web-port: &web-port "8080:3000"
   frontend-proxy-ip: &frontend-proxy-ip "172.30.250.2"
+  api-ip: &api-ip "172.30.250.3"
   frontend-proxy-subnet: &frontend-proxy-subnet "172.30.250.0/29"
   # With an HTTPS reverse proxy, also set public-app-url to the HTTPS origin.
   environment: &environment development
@@ -211,6 +212,8 @@ services:
     networks:
       default:
       frontend-api:
+        # The API starts first. Dynamic allocation could take the frontend's IP.
+        ipv4_address: *api-ip
     volumes:
       - ./deploy/data/uploads:/data/knowledge
     cap_drop:
@@ -252,7 +255,7 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - celery -A app.infra.queue.celery:celery_app inspect --timeout 3 --destination "background@$$(hostname)" ping
+        - celery inspect --timeout 3 --destination "background@$$(hostname)" ping
       interval: 30s
       timeout: 8s
       start_period: 30s
@@ -285,7 +288,7 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - celery -A app.infra.queue.celery:celery_app inspect --timeout 3 --destination "agents@$$(hostname)" ping
+        - celery inspect --timeout 3 --destination "agents@$$(hostname)" ping
       interval: 30s
       timeout: 8s
       start_period: 30s

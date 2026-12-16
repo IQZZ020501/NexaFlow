@@ -42,11 +42,11 @@ Agent 根据任务按需调用知识检索、MCP 和技能（Skills），支持�
 
 使用 Docker Compose 单机部署，服务器需要 Docker Engine 和 Docker Compose v2.23.1+，无需安装 Python 或 Node.js。需要修改源码时使用[本地开发](#本地开发)。
 
-> **镜像与版本说明**：安装请优先从 [Releases](https://github.com/IQZZ020501/NexaFlow/releases) 下载最新发行版（当前最新为 `v0.1.0-alpha.8`）附件中的 `docker-compose.yml` 与 `SHA256SUMS`。仓库根 `docker-compose.yml` 仅保留 `v0.1.0-alpha.5` 兼容模板；`v0.1.0-alpha.8` 之后合入主线的新功能（如 GitHub / Notion 集成、新版工作流编辑器、MCP 按服务整组授权）需等待后续发行版或通过[本地开发](#本地开发)体验。详见[部署说明](docs/DEPLOYMENT.md#单机安装)。
+> **安装请使用 [Releases](https://github.com/IQZZ020501/NexaFlow/releases) 中同一版本的 `docker-compose.yml` 和 `SHA256SUMS`。** 仓库根目录的 [Compose 模板](docker-compose.yml) 保留旧版兼容镜像，直接启动会运行旧版应用。各版本的功能与限制见发行说明。
 
 ### 1. 修改配置
 
-从 [Releases](https://github.com/IQZZ020501/NexaFlow/releases) 下载目标发行版的 `docker-compose.yml`（仓库根[兼容模板](docker-compose.yml)仍指向旧版镜像）。首次安装将文件放入一个空目录；已有安装继续沿用原目录和数据。部署不依赖源码或 `.env`，OpenSandbox 配置已内置。
+首次安装请把两个附件放入空目录，在修改配置前运行 `sha256sum --check SHA256SUMS` 核对文件。升级时保留原目录和数据，按[升级说明](docs/DEPLOYMENT.md#4-日志升级与数据保留)操作。部署不依赖源码或 `.env`，OpenSandbox 配置已内置。
 
 先编辑文件顶部 `x-settings`：
 
@@ -64,7 +64,7 @@ Agent 根据任务按需调用知识检索、MCP 和技能（Skills），支持�
 
 ### 2. 拉取并启动
 
-OpenSandbox 是必选组件。填写凭据后在配置所在目录运行以下命令，Compose 会在控制面通过鉴权检查后启动迁移和业务服务。
+OpenSandbox 是必选组件。Linux 主机首次安装时请先按[部署说明](docs/DEPLOYMENT.md#4-日志升级与数据保留)预建上传目录，确保应用能写入文件。填写凭据后在配置所在目录运行以下命令。
 
 ```bash
 docker compose config --quiet
@@ -83,9 +83,9 @@ docker compose logs -f opensandbox api frontend worker agent-worker
 
 单机部署有 8 个常驻服务，包括 OpenSandbox 控制面。一次性 `migrate` 和 3 个镜像预拉取服务以 `Exited (0)` 结束是正常状态。后台 `worker` 内含唯一的 Beat，保持单实例。增加对话并发时扩容 `agent-worker`，见[部署说明](docs/DEPLOYMENT.md)。
 
-从 `v0.1.0-alpha.7` 起，发行镜像统一使用 `nexaflow-app`、`nexaflow-postgres`、`nexaflow-sandbox`，采用 `名称:版本号@sha256:摘要`，支持 AMD64 / ARM64，并随 Release 提供配套 `docker-compose.yml` 与 `SHA256SUMS`（仓库根模板暂保留旧兼容地址）。取得附件后、填写凭据前，可用 `sha256sum --check SHA256SUMS` 核对文件；流程见[镜像命名与发布](docs/DEPLOYMENT.md#镜像命名与发布)。
+发行镜像 `nexaflow-app`、`nexaflow-postgres` 和 `nexaflow-sandbox` 使用同一版本号，按摘要固定，支持 AMD64 / ARM64。详见[镜像命名与发布](docs/DEPLOYMENT.md#镜像命名与发布)。
 
-升级前备份 Compose、PostgreSQL 和上传目录，等待在途任务结束，保留原密码、网址和 `deploy/data`，再按发行说明更新并执行 `pull` / `up -d --wait`。从旧合并 `app` 拓扑升级时，先按[迁移说明](docs/DEPLOYMENT.md#单机安装)移除旧容器，避免两套 Worker 同时运行。
+升级前暂停新任务，等待在途任务结束，备份原配置和数据。将原密码、站点及网络设置迁入新版发行附件，保留 `deploy/data` 的挂载路径，再执行 `pull` 和 `up -d --wait`。从旧合并 `app` 拓扑升级时，先按[迁移说明](docs/DEPLOYMENT.md#单机安装)移除旧容器，避免两套 Worker 同时运行。
 
 按外部模型 API、少量知识数据估算，小规模完整使用可从 4 vCPU / 8 GB、最多 2 台沙箱起步；这是未经过满载验收的容量建议，更多档位见[资源容量](docs/DEPLOYMENT.md#资源容量)。
 
@@ -101,7 +101,7 @@ docker compose logs -f opensandbox api frontend worker agent-worker
 
 - **知识库格式**：DOCX、MD、MARKDOWN、PDF、TXT、PPTX、XLSX、XLS、HTML、CSV、JSON、XML、ZIP。PDF 只提取已有文本层，不做 OCR。QA 导入需主动选择，支持带问题 / 答案表头的 XLSX 与 UTF-8、UTF-16、GB18030 CSV。
 - **文件保存与预览**：单个生成文件最多 5 MiB，关联持久对话的文件随对话保留，独立工具测试生成的文件保留 24 小时；下载链接有效期为 24 小时。支持 HTML、PDF、DOCX、XLSX、PPTX 预览，旧版 DOC / XLS / PPT 仅下载，复杂排版以原生应用打开的效果为准。
-- **应用访问**：已发布应用的访问页面仍要求登录并具有相应工作空间权限；外部系统使用应用专属 API Key。个人模型及私人连接的配置管理权限不会随应用共享而转移。
+- **应用访问**：访问已发布应用需要登录并具有相应权限，外部系统使用应用专属 API Key。分享页和自动化使用发布版本绑定的个人集成时，操作的是发布者的账号。分享前请核对[账号和操作范围](docs/INTEGRATIONS.md)，移除不适合共享的绑定。
 - **执行隔离**：bash、技能脚本、办公文件处理和集成 CLI 通过 OpenSandbox 运行。执行容器按需创建，沙箱不可用时不会回退到业务宿主机。
 - **系统时间**：界面、通知和定时任务使用中国标准时间（`Asia/Shanghai`），内部时间戳及截止时间使用 UTC。
 

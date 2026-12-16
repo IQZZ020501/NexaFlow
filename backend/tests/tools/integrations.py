@@ -666,6 +666,12 @@ def main():
             assert complete(authorization).status_code == 409
         assert client.get(root, headers=owner).json()[0]["status"] == "disconnected"
 
+        async def wait_for_login():
+            # The in-memory SQLite sessions share one connection. Polling from
+            # another session can roll back the login task's uncommitted grant.
+            async with asyncio.timeout(3):
+                await asyncio.gather(*service.cli_login._pending)
+
         cancelled = threading.Event()
 
         async def pending_login(provider, workspace, settings, on_login):
@@ -686,7 +692,8 @@ def main():
                 client.delete(root + "/tencent_meeting", headers=owner).status_code
                 == 200
             )
-            assert cancelled.wait(3), "a cancelled login must release its guest"
+            client.portal.call(wait_for_login)
+            assert cancelled.is_set(), "a cancelled login must release its guest"
             assert complete(abandoned, "tencent_meeting").status_code == 400
 
         # Tencent's official device authorization opens the platform login page;
@@ -699,19 +706,16 @@ def main():
 
         approved.set()
 
-        async def await_profile(device, private_value):
-            for _ in range(100):
-                async with get_session_factory()() as db:
-                    attempt = await connections.authorization(
-                        db, hashlib.sha256(device["state"].encode()).hexdigest()
-                    )
-                    if attempt.status == "ready":
-                        assert private_value not in attempt.secrets_ciphertext
-                        return
-                await asyncio.sleep(0.02)
-            raise AssertionError("Missing native login result")
+        async def assert_profile(device, private_value):
+            await wait_for_login()
+            async with get_session_factory()() as db:
+                attempt = await connections.authorization(
+                    db, hashlib.sha256(device["state"].encode()).hexdigest()
+                )
+                assert attempt.status == "ready", "Missing native login result"
+                assert private_value not in attempt.secrets_ciphertext
 
-        asyncio.run(await_profile(device, "private-tmeet-profile"))
+        client.portal.call(assert_profile, device, "private-tmeet-profile")
         # Simulate an account installed before the expanded catalog was released.
         legacy_operations = deepcopy(OPERATIONS["tencent_meeting"][:2])
         legacy_operations[0]["description"] = "Legacy meeting list contract."
@@ -838,7 +842,7 @@ def main():
             assert complete(device, "github", other).status_code == 400
             assert complete(device, "github").json()["status"] == "disconnected"
             github_approved.set()
-            asyncio.run(await_profile(device, "test_github_grant"))
+            client.portal.call(assert_profile, device, "test_github_grant")
             installed = complete(device, "github").json()
             assert installed["status"] == "connected"
             assert "ABCD-1234" not in str(installed)
@@ -881,7 +885,7 @@ def main():
             assert device["authorization_url"] == (
                 "https://app.notion.com/workers/cli-login?verificationCode=ABC-DEF"
             )
-            asyncio.run(await_profile(device, "test_notion_grant"))
+            client.portal.call(assert_profile, device, "test_notion_grant")
             assert complete(device, "github").status_code == 400
             assert complete(device, "notion", other).status_code == 400
             installed = complete(device, "notion").json()
