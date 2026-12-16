@@ -36,6 +36,7 @@ import {
 } from "@/components/knowledge/status-badges"
 import { TopLoadingBar } from "@/components/app/top-progress"
 import { DetailLoading } from "@/components/app/detail-loading"
+import { PageLoading } from "@/components/app/page-loading"
 import { feedbackConfirmationLabel } from "@/components/app/run-action-bar"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
@@ -2102,7 +2103,7 @@ export function AgentsPage({
         </Button>
         </div>
       </div>
-      {isAgentListBusy ? <TopLoadingBar progress={35} /> : null}
+      {isAgentListBusy && agents.length > 0 ? <TopLoadingBar /> : null}
 
       <ResourceFolderLayout
         sidebar={
@@ -2162,8 +2163,9 @@ export function AgentsPage({
         </div>
 
         <div aria-busy={isAgentListBusy} className="flex flex-col gap-4">
-          {isAgentListBusy && agents.length === 0 ? null : agents.length ===
-            0 ? (
+          {isAgentListBusy && agents.length === 0 ? (
+            <PageLoading />
+          ) : agents.length === 0 ? (
             <div className="mx-auto flex min-h-[320px] max-w-xl flex-col items-center justify-center gap-4 p-6 text-center">
               <span className="flex size-14 items-center justify-center rounded-lg bg-muted">
                 <BotIcon className="size-5 text-muted-foreground" />

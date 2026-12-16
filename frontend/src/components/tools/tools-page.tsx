@@ -19,6 +19,7 @@ import {
 
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
+import { PageLoading } from "@/components/app/page-loading"
 import { MarkdownContent } from "@/components/knowledge/markdown-content"
 import {
   ResourceBulkMoveBar,
@@ -207,7 +208,9 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
   const [search, setSearch] = React.useState("")
   const [toolSortKey, setToolSortKey] =
     React.useState<ToolSortKey>("updated_at")
-  const [isLoading, setIsLoading] = React.useState(false)
+  const [isLoading, setIsLoading] = React.useState(
+    Boolean(token && selectedWorkspaceId)
+  )
   const [error, setError] = React.useState<string | null>(null)
   const [busyId, setBusyId] = React.useState<string | null>(null)
   const [mcpDialogOpen, setMcpDialogOpen] = React.useState(false)
@@ -911,10 +914,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
         ) : null}
 
         {isLoading ? (
-          <div className="flex min-h-72 items-center justify-center gap-2 rounded-xl border text-sm text-muted-foreground">
-            <LoaderCircleIcon className="size-4 animate-spin" />
-            {t("正在加载工具")}
-          </div>
+          <PageLoading className="rounded-xl border" label={t("正在加载工具")} />
         ) : error ? (
           <div className="flex min-h-72 flex-col items-center justify-center gap-3 rounded-xl border border-dashed bg-muted/20 p-6 text-center">
             <p className="font-medium">{t("工具加载失败")}</p>

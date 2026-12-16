@@ -39,6 +39,7 @@ import { useLanguage } from "@/contexts/language-provider"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { DetailLoading } from "@/components/app/detail-loading"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
+import { PageLoading } from "@/components/app/page-loading"
 import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 import { CARD_BATCH_SIZE, useInfiniteScroll } from "@/lib/use-infinite-scroll"
 import { Button } from "@/components/ui/button"
@@ -573,7 +574,7 @@ function KnowledgeBasePageContent({
   )
   const [permissionForm, setPermissionForm] =
     React.useState<KnowledgeBasePermissionForm | null>(null)
-  const [isLoading, setIsLoading] = React.useState(false)
+  const [isLoading, setIsLoading] = React.useState(Boolean(selectedWorkspaceId))
   const [isDocumentLoading, setIsDocumentLoading] = React.useState(false)
   const [isKnowledgeTaskLoading, setIsKnowledgeTaskLoading] =
     React.useState(false)
@@ -3663,9 +3664,7 @@ function KnowledgeBasePageContent({
           </div>
 
           {isLoading ? (
-            <div className="flex min-h-[220px] items-center justify-center rounded-lg border bg-background shadow-sm">
-              <LoaderCircleIcon className="animate-spin text-muted-foreground" />
-            </div>
+            <PageLoading className="min-h-[220px] rounded-lg border bg-background shadow-sm" />
           ) : knowledgeBases.length ? (
             <>
               {filteredKnowledgeBases.length ? (

@@ -29,6 +29,7 @@ import {
   SystemPagination,
   type SystemPageSize,
 } from "@/components/system/pagination-footer"
+import { PageLoading } from "@/components/app/page-loading"
 import { TopLoadingBar } from "@/components/app/top-progress"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -223,7 +224,7 @@ function AutomationsWorkspace() {
 
   return (
     <div className="flex min-h-full flex-col">
-      {isLoading ? <TopLoadingBar /> : null}
+      {isLoading && items.length > 0 ? <TopLoadingBar /> : null}
       <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6">
         <header className="flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-0 space-y-1">
@@ -269,7 +270,9 @@ function AutomationsWorkspace() {
           </div>
         ) : null}
 
-        {!isLoading && items.length === 0 ? (
+        {isLoading && items.length === 0 ? (
+          <PageLoading />
+        ) : items.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed bg-muted/20 px-6 py-16 text-center">
             <AutomationIcon className="mb-3 size-10 text-muted-foreground" />
             <h2 className="text-base font-medium">{t("暂无自动化")}</h2>

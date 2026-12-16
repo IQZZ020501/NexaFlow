@@ -20,6 +20,7 @@ import { useLanguage } from "@/contexts/language-provider"
 import { useSession } from "@/contexts/session-context"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
+import { PageLoading } from "@/components/app/page-loading"
 import {
   ResourceBulkMoveBar,
   toggleResourceSelection,
@@ -228,7 +229,9 @@ export function LlmPage() {
   const [isBatchMoveOpen, setIsBatchMoveOpen] = React.useState(false)
   const [modelForm, setModelForm] = React.useState<ModelForm>(EMPTY_MODEL_FORM)
   const [isCatalogLoading, setIsCatalogLoading] = React.useState(false)
-  const [isModelsLoading, setIsModelsLoading] = React.useState(false)
+  const [isModelsLoading, setIsModelsLoading] = React.useState(
+    Boolean(token && selectedWorkspaceId)
+  )
   const [isBaseModelsLoading, setIsBaseModelsLoading] = React.useState(false)
   const [isCredentialFieldsLoading, setIsCredentialFieldsLoading] =
     React.useState(false)
@@ -879,7 +882,7 @@ export function LlmPage() {
                   onChange={(value) => setModelSortKey(value as ModelSortKey)}
                 />
                 {isCatalogLoading ? (
-                  <LoaderCircleIcon className="size-4 animate-spin self-center text-muted-foreground max-sm:self-start" />
+                  <LoaderCircleIcon className="size-4 animate-spin self-center text-muted-foreground motion-reduce:animate-none max-sm:self-start" />
                 ) : null}
               </div>
               <ResourceBulkMoveBar
@@ -895,9 +898,7 @@ export function LlmPage() {
 
           <section>
             {isModelsLoading ? (
-              <div className="flex min-h-[280px] items-center justify-center">
-                <LoaderCircleIcon className="animate-spin text-muted-foreground" />
-              </div>
+              <PageLoading className="min-h-[280px]" />
             ) : visibleModels.length > 0 ? (
               <div className={resourceCardGridClass}>
                 {visibleModels.map((model) => {

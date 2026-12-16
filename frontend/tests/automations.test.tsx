@@ -299,6 +299,33 @@ describe("Automations UI", () => {
     expect(executions).toBe(1)
   })
 
+  test("shows a loading status on first load and keeps results during refresh", async () => {
+    const initial = Promise.withResolvers<Response>()
+    const refresh = Promise.withResolvers<Response>()
+    let requests = 0
+    withFetch(() => (++requests === 1 ? initial.promise : refresh.promise))
+    renderPage(<AutomationsPage />)
+    expect(screen.getByRole("status").textContent).toContain("正在加载")
+    expect(screen.queryByText("暂无自动化")).toBeNull()
+    initial.resolve(
+      jsonResponse({
+        items: [sampleAutomation()],
+        total: 1,
+        limit: 50,
+        offset: 0,
+      })
+    )
+    await screen.findByText("每日日报机器人")
+    expect(screen.queryByRole("status")).toBeNull()
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }))
+    await waitFor(() => expect(requests).toBe(2))
+    expect(screen.getByText("每日日报机器人")).toBeTruthy()
+    expect(screen.queryByRole("status")).toBeNull()
+    refresh.resolve(jsonResponse({ items: [], total: 0, limit: 50, offset: 0 }))
+    await screen.findByText("暂无自动化")
+  })
+
   test("keeps the refresh button named when its text is hidden", async () => {
     withFetch(() => jsonResponse({ items: [], total: 0, limit: 50, offset: 0 }))
     renderPage(<AutomationsPage />)

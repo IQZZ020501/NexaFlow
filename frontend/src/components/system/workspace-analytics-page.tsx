@@ -6,7 +6,6 @@ import {
   BarChart3Icon,
   Building2Icon,
   ChevronDownIcon,
-  LoaderCircleIcon,
   RefreshCwIcon,
   TriangleAlertIcon,
 } from "lucide-react"
@@ -18,6 +17,7 @@ import {
   YAxis,
 } from "recharts"
 
+import { PageLoading } from "@/components/app/page-loading"
 import { Button } from "@/components/ui/button"
 import {
   Card,
@@ -356,7 +356,7 @@ export function WorkspaceAnalyticsPage() {
   )
   const [data, setData] = React.useState<WorkspaceAnalytics | null>(null)
   const [error, setError] = React.useState<string | null>(null)
-  const [loading, setLoading] = React.useState(false)
+  const [loading, setLoading] = React.useState(Boolean(token))
   const [reloadKey, setReloadKey] = React.useState(0)
   const cacheRef = React.useRef<
     Map<string, { data: WorkspaceAnalytics; cachedAt: number }>
@@ -537,12 +537,8 @@ export function WorkspaceAnalyticsPage() {
         </Card>
       ) : loading && !data ? (
         <Card className="rounded-xl py-16 shadow-xs">
-          <CardContent className="flex items-center justify-center text-sm text-muted-foreground">
-            <LoaderCircleIcon
-              aria-hidden="true"
-              className="mr-2 size-4 animate-spin"
-            />
-            {t("正在加载")}
+          <CardContent>
+            <PageLoading className="min-h-0" />
           </CardContent>
         </Card>
       ) : error && !data ? (

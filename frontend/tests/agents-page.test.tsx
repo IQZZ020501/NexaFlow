@@ -822,6 +822,29 @@ describe("AgentsPage list view", () => {
     expect(screen.queryByText("Research Assistant")).toBeNull()
   })
 
+  test("shows a loading status below the filters until the first apps arrive", async () => {
+    const pending = Promise.withResolvers<Response>()
+    routes = [
+      {
+        method: "GET",
+        pathname: `/api/v1/workspaces/${WS}/agents`,
+        exact: true,
+        respond: () => pending.promise,
+      },
+      ...baseRoutes([]),
+    ]
+    renderPage(<AgentsPage />)
+    const status = screen.getByRole("status")
+    expect(status.textContent).toContain("正在加载")
+    expect(status.querySelector(".animate-spin")).toBeTruthy()
+    expect(screen.getByPlaceholderText("搜索应用...")).toBeTruthy()
+    expect(screen.queryByText("还没有应用")).toBeNull()
+
+    pending.resolve(jsonResponse([makeAgent({ name: "First app" })]))
+    await screen.findByText("First app")
+    expect(status.isConnected).toBe(false)
+  })
+
   test("shows the empty state with a create entry point", async () => {
     routes = baseRoutes([])
     renderPage(<AgentsPage />)
