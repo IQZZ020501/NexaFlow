@@ -146,14 +146,18 @@ export function getPublicWorkflowProfile(
  *
  * @param workflowId - The identifier of the workflow to initialize
  * @param token - The access token for the workflow
+ * @param initialProfile - Profile returned when resolving the public application
  * @returns The workflow profile and its conversations
  */
 export async function initializePublicWorkflow(
   workflowId: string,
-  token: AccessToken
+  token: AccessToken,
+  initialProfile?: PublicWorkflowProfile
 ) {
   const [profile, conversations] = await Promise.all([
-    getPublicWorkflowProfile(workflowId, token),
+    initialProfile?.id === workflowId
+      ? initialProfile
+      : getPublicWorkflowProfile(workflowId, token),
     listPublicWorkflowConversations(workflowId, token),
   ])
   return { profile, conversations }

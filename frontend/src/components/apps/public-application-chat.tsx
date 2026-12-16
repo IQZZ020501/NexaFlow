@@ -15,8 +15,16 @@ import {
   getPublicAgentProfile,
   type PublicAgentProfile,
 } from "@/lib/api/public-agents"
-import { getPublicWorkflowProfile } from "@/lib/api/public-workflows"
+import {
+  getPublicWorkflowProfile,
+  type PublicWorkflowProfile,
+} from "@/lib/api/public-workflows"
 import { publicChatUrl } from "@/lib/api/public-chat-projects"
+
+type ChatResolution =
+  | { key: string; kind: "agent"; profile: PublicAgentProfile }
+  | { key: string; kind: "workflow"; profile: PublicWorkflowProfile }
+  | { key: string; kind: "missing" | "error" }
 
 /**
  * Loads and renders the public chat for an agent or workflow application.
@@ -35,19 +43,15 @@ export function PublicApplicationChat({
 }) {
   const router = useRouter()
   const { t } = useLanguage()
-  const { getToken, isAuthenticated, isSessionRestored } =
-    useSession()
+  const { getToken, isAuthenticated, isSessionRestored } = useSession()
   const token = isAuthenticated ? getToken : null
   const requestKey = `${applicationId}:${initialProjectId ?? ""}`
   const [attempt, setAttempt] = React.useState(0)
-  const [resolution, setResolution] = React.useState<{
-    key: string
-    kind: "agent" | "workflow" | "missing" | "error"
-    profile: PublicAgentProfile | null
-  } | null>(null)
-  const resolved = resolution?.key === `${requestKey}:${attempt}` ? resolution : null
-  const kind = resolved?.kind ?? null
-  const agentProfile = resolved?.profile ?? null
+  const [resolution, setResolution] = React.useState<ChatResolution | null>(
+    null
+  )
+  const resolved =
+    resolution?.key === `${requestKey}:${attempt}` ? resolution : null
   const resolvedKeyRef = React.useRef<string | null>(null)
 
   React.useEffect(() => {
@@ -81,18 +85,22 @@ export function PublicApplicationChat({
       .catch((error: unknown) => {
         if (!(error instanceof ApiError) || error.status !== 404) throw error
         if (initialProjectId) throw error
-        return getPublicWorkflowProfile(applicationId, token).then(() => {
-          if (!active) return
-          resolvedKeyRef.current = activeKey
-          setResolution({ key: activeKey, kind: "workflow", profile: null })
-        })
+        return getPublicWorkflowProfile(applicationId, token).then(
+          (profile) => {
+            if (!active) return
+            resolvedKeyRef.current = activeKey
+            setResolution({ key: activeKey, kind: "workflow", profile })
+          }
+        )
       })
       .catch((error: unknown) => {
         if (!active) return
         setResolution({
           key: activeKey,
-          kind: error instanceof ApiError && error.status === 404 ? "missing" : "error",
-          profile: null,
+          kind:
+            error instanceof ApiError && error.status === 404
+              ? "missing"
+              : "error",
         })
       })
     return () => {
@@ -100,7 +108,7 @@ export function PublicApplicationChat({
     }
   }, [applicationId, attempt, initialProjectId, requestKey, token])
 
-  if (kind === "agent") {
+  if (resolved?.kind === "agent") {
     return (
       <>
         <PublicAgentChat
@@ -108,17 +116,19 @@ export function PublicApplicationChat({
           agentId={applicationId}
           initialConversationId={initialConversationId}
           initialProjectId={initialProjectId}
-          initialProfile={agentProfile}
+          initialProfile={resolved.profile}
         />
         <SessionOperationNotification />
       </>
     )
   }
-  if (kind === "workflow") {
+  if (resolved?.kind === "workflow") {
     return (
       <>
         <PublicWorkflowChat
+          key={applicationId}
           workflowId={applicationId}
+          initialProfile={resolved.profile}
           initialConversationId={initialConversationId}
         />
         <SessionOperationNotification />
@@ -127,9 +137,9 @@ export function PublicApplicationChat({
   }
   return (
     <main className="flex min-h-dvh items-center justify-center p-6 text-sm text-muted-foreground">
-      {kind === "missing" ? (
+      {resolved?.kind === "missing" ? (
         t("未发布")
-      ) : kind === "error" ? (
+      ) : resolved?.kind === "error" ? (
         <span className="flex flex-col items-center gap-3">
           {t("应用加载失败")}
           <Button

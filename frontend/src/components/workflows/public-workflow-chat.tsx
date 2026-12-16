@@ -491,9 +491,11 @@ function ConversationHistory({
 export function PublicWorkflowChat({
   workflowId,
   initialConversationId = null,
+  initialProfile,
 }: {
   workflowId: string
   initialConversationId?: string | null
+  initialProfile?: PublicWorkflowProfile
 }) {
   const { language, t } = useLanguage()
   const [confirm, confirmDialog] = useConfirmDialog()
@@ -514,7 +516,9 @@ export function PublicWorkflowChat({
   const [composerGeneration, setComposerGeneration] = React.useState(0)
   const [files, setFiles] = React.useState<File[]>([])
   const [loading, setLoading] = React.useState(true)
-  const [runsLoading, setRunsLoading] = React.useState(false)
+  const [runsLoading, setRunsLoading] = React.useState(
+    Boolean(initialConversationId)
+  )
   const [running, setRunning] = React.useState(false)
   const [cancelling, setCancelling] = React.useState(false)
   const [regeneratingRunId, setRegeneratingRunId] = React.useState<
@@ -550,21 +554,18 @@ export function PublicWorkflowChat({
   React.useEffect(() => {
     if (!isSessionRestored || !token) return
     let active = true
-    initializePublicWorkflow(workflowId, token)
+    initializePublicWorkflow(workflowId, token, initialProfile)
       .then(({ profile: nextProfile, conversations: nextConversations }) => {
         if (!active) return
         setProfile(nextProfile)
         setConversations(nextConversations.items)
-        const nextId = initialConversationId
-        setRunsLoading(Boolean(nextId))
-        setConversationId(nextId)
       })
       .catch(() => active && setError(t("此工作流未发布或不可访问。")))
       .finally(() => active && setLoading(false))
     return () => {
       active = false
     }
-  }, [initialConversationId, isSessionRestored, t, token, workflowId])
+  }, [initialProfile, isSessionRestored, t, token, workflowId])
 
   React.useEffect(() => {
     if (!token || !conversationId) return
@@ -619,6 +620,8 @@ export function PublicWorkflowChat({
   }, [conversationId, t, token, workflowId])
 
   function selectConversation(nextId: string | null) {
+    setHistoryOpen(false)
+    if (nextId && nextId === conversationId) return
     setComposerGeneration((current) => current + 1)
     streamRef.current?.abort()
     streamRef.current = null
@@ -629,7 +632,6 @@ export function PublicWorkflowChat({
     setRunsLoading(Boolean(nextId))
     setConversationId(nextId)
     setError(null)
-    setHistoryOpen(false)
     window.history.replaceState(
       null,
       "",
@@ -720,7 +722,18 @@ export function PublicWorkflowChat({
   async function handleRun(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const nextQuestion = question.trim()
-    if (!token || !profile || running || !nextQuestion) return
+    if (
+      !token ||
+      !profile ||
+      composerDisabled ||
+      streamRef.current ||
+      !nextQuestion
+    ) {
+      return
+    }
+    // Switching conversations must invalidate uploads and creation as well as the stream.
+    const controller = new AbortController()
+    streamRef.current = controller
     followOutput()
     setRunning(true)
     setError(null)
@@ -728,6 +741,7 @@ export function PublicWorkflowChat({
       const uploaded = files.length
         ? await uploadPublicWorkflowFiles(workflowId, token, files)
         : []
+      if (controller.signal.aborted) return
       const run = await createPublicWorkflowRun(
         workflowId,
         token,
@@ -735,6 +749,7 @@ export function PublicWorkflowChat({
         conversationId,
         uploaded.map((item) => item.id)
       )
+      if (controller.signal.aborted) return
       setQuestion("")
       const nextConversationId = run.conversation_id
       setConversationId(nextConversationId)
@@ -745,33 +760,27 @@ export function PublicWorkflowChat({
         `/chat/${workflowId}?conversation_id=${encodeURIComponent(nextConversationId)}`
       )
       if (!["succeeded", "failed", "cancelled"].includes(run.status)) {
-        streamRef.current?.abort()
-        const controller = new AbortController()
-        streamRef.current = controller
-        try {
-          await observePublicWorkflowRun(
-            workflowId,
-            token,
-            run.id,
-            (streamEvent) => {
-              if (streamRef.current !== controller) return
-              setRuns((current) => updateRun(current, run.id, streamEvent))
-              if (
-                streamEvent.type === "complete" &&
-                streamEvent.run.status === "succeeded" &&
-                profile.interaction_config.tts_type === "BROWSER"
-              ) {
-                speakBrowserText(
-                  workflowSpeechText(streamEvent.run.outputs),
-                  language
-                )
-              }
-            },
-            controller.signal
-          )
-        } finally {
-          if (streamRef.current === controller) streamRef.current = null
-        }
+        await observePublicWorkflowRun(
+          workflowId,
+          token,
+          run.id,
+          (streamEvent) => {
+            if (streamRef.current !== controller) return
+            setRuns((current) => updateRun(current, run.id, streamEvent))
+            if (
+              streamEvent.type === "complete" &&
+              streamEvent.run.status === "succeeded" &&
+              profile.interaction_config.tts_type === "BROWSER"
+            ) {
+              speakBrowserText(
+                workflowSpeechText(streamEvent.run.outputs),
+                language
+              )
+            }
+          },
+          controller.signal
+        )
+        if (controller.signal.aborted) return
       } else if (
         run.status === "succeeded" &&
         profile.interaction_config.tts_type === "BROWSER"
@@ -779,14 +788,22 @@ export function PublicWorkflowChat({
         speakBrowserText(workflowSpeechText(run.outputs), language)
       }
       setFiles([])
-      const refreshed = await initializePublicWorkflow(workflowId, token)
-      setConversations(refreshed.conversations.items)
+      const refreshed = await listPublicWorkflowConversations(workflowId, token)
+      if (!controller.signal.aborted) {
+        setConversations(refreshed.items)
+      }
     } catch (reason) {
-      if (!(reason instanceof DOMException && reason.name === "AbortError")) {
+      if (
+        !controller.signal.aborted &&
+        !(reason instanceof DOMException && reason.name === "AbortError")
+      ) {
         setError(getErrorMessage(reason, t))
       }
     } finally {
-      setRunning(false)
+      if (streamRef.current === controller) {
+        streamRef.current = null
+        setRunning(false)
+      }
     }
   }
 
@@ -984,8 +1001,8 @@ export function PublicWorkflowChat({
         },
         controller.signal
       )
-      const refreshed = await initializePublicWorkflow(workflowId, token)
-      setConversations(refreshed.conversations.items)
+      const refreshed = await listPublicWorkflowConversations(workflowId, token)
+      setConversations(refreshed.items)
     } catch (reason) {
       if (!(reason instanceof DOMException && reason.name === "AbortError")) {
         setError(getErrorMessage(reason, t))
