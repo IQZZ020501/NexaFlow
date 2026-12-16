@@ -31,6 +31,7 @@ from app.application.workspaces.service import (
     create_workspace_user,
     delete_workspace_permanently,
     get_workspace_for_user,
+    list_member_resource_permissions,
     list_workspace_members,
     list_workspaces,
     remove_workspace_member,
@@ -57,6 +58,7 @@ from app.schemas.workspaces.contracts import (
     WorkspaceCreateRequest,
     WorkspaceCreateResponse,
     WorkspaceMemberCreateRequest,
+    WorkspaceMemberPermissionQuery,
     WorkspaceMemberResponse,
     WorkspaceMemberUpdateRequest,
     WorkspaceResponse,
@@ -287,6 +289,19 @@ async def list_members(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[WorkspaceMemberResponse]:
     return await list_workspace_members(db, context.workspace, limit, offset)
+
+
+@router.post("/{workspace_id}/members/{user_id}/resource-permissions/query")
+async def query_member_resource_permissions(
+    user_id: str,
+    payload: WorkspaceMemberPermissionQuery,
+    context: Annotated[WorkspaceContext, Depends(require_workspace_path_role({"admin"}))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, str | None]:
+    """Return the member's grants on caller-owned resources, null for no explicit grant."""
+    return await list_member_resource_permissions(
+        db, context.workspace.id, context.user.id, user_id, payload
+    )
 
 
 @router.post(

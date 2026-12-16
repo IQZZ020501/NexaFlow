@@ -15,6 +15,7 @@ import {
 import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 import { StatusBadge } from "@/components/knowledge/status-badges"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import {
   Card,
   CardContent,
@@ -28,14 +29,12 @@ import { useLanguage } from "@/contexts/language-provider"
 import { useSession } from "@/contexts/session-context"
 import {
   grantAgentPermission,
-  listAgentPermissions,
   listAllAgents,
   revokeAgentPermission,
   type Agent,
 } from "@/lib/api/agents"
 import {
-  listKnowledgeBasePermissions,
-  listKnowledgeBases,
+  listAllKnowledgeBases,
   revokeKnowledgeBasePermission,
   upsertKnowledgeBasePermission,
   type KnowledgeBaseListItem,
@@ -49,7 +48,11 @@ import {
   setToolSourcePermission,
   type ToolSummary,
 } from "@/lib/api/tools"
-import { listAllWorkspaceMembers, type WorkspaceMember } from "@/lib/api/system"
+import {
+  listAllWorkspaceMembers,
+  listMemberResourcePermissions,
+  type WorkspaceMember,
+} from "@/lib/api/system"
 import { displayWorkspaceName, getMembershipRole } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
 import { ApiError } from "@/lib/api-client"
@@ -181,10 +184,14 @@ function rowsForTools(items: ToolSummary[], t: TFunction): ResourceRow[] {
   })
 }
 
-function isPermissionLocked(resource: ResourceRow, member: WorkspaceMember) {
+function isPermissionLocked(
+  resource: ResourceRow,
+  member: WorkspaceMember,
+  type: ResourcePermissionPageType
+) {
   return (
     resource.ownerId === member.user.id ||
-    (!resource.toolSource && member.role === "admin")
+    (type === "tools" && !resource.toolSource && member.role === "admin")
   )
 }
 
@@ -219,6 +226,7 @@ export function ResourcePermissionsPage({
   // refetch every table.
   const { notify, getToken, isAuthenticated } = session
   const token = isAuthenticated ? getToken : null
+  const actorId = session.me?.user.id
   const router = useRouter()
   const config = PAGE_CONFIG[type]
   const ResourceIcon = config.icon
@@ -239,6 +247,9 @@ export function ResourcePermissionsPage({
     null
   )
   const [error, setError] = React.useState<string | null>(null)
+  const [permissionError, setPermissionError] = React.useState<string | null>(
+    null
+  )
   const [loadedCatalog, setLoadedCatalog] = React.useState<{
     scope: string
     requestId: number
@@ -273,7 +284,7 @@ export function ResourcePermissionsPage({
     (session.me.user.is_global_admin ||
       getMembershipRole(session.me, selectedWorkspace.id) === "admin")
   )
-  const resourceScope = JSON.stringify([token, selectedWorkspace?.id, type])
+  const resourceScope = JSON.stringify([actorId, selectedWorkspace?.id, type])
   const hasLoadedResources = loadedCatalog?.scope === resourceScope
 
   React.useEffect(() => {
@@ -304,9 +315,9 @@ export function ResourcePermissionsPage({
         type === "apps"
           ? listAllAgents(token, selectedWorkspace.id).then(rowsForApps)
           : type === "knowledge"
-            ? listKnowledgeBases(token, selectedWorkspace.id, {
-                limit: 200,
-              }).then(rowsForKnowledge)
+            ? listAllKnowledgeBases(token, selectedWorkspace.id).then(
+                rowsForKnowledge
+              )
             : listAllTools(token, selectedWorkspace.id).then((items) =>
                 rowsForTools(items, t)
               ),
@@ -316,7 +327,11 @@ export function ResourcePermissionsPage({
         (member) => member.user.is_active
       )
       if (requestId !== resourcesRequestRef.current) return
-      setResources(nextResources)
+      setResources(
+        type === "tools"
+          ? nextResources
+          : nextResources.filter((resource) => resource.ownerId === actorId)
+      )
       setResourcesType(type)
       setMembers(activeMembers)
       setSelectedMemberId((current) =>
@@ -336,7 +351,7 @@ export function ResourcePermissionsPage({
         setIsLoading(false)
       }
     }
-  }, [canManage, resourceScope, selectedWorkspace, token, t, type])
+  }, [actorId, canManage, resourceScope, selectedWorkspace, token, t, type])
 
   React.useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -377,6 +392,7 @@ export function ResourcePermissionsPage({
     // On tab reactivation the last catalog stays visible during its refresh.
     // Only query grants for the newest completed catalog.
     if (loadedCatalog?.requestId !== resourcesRequestRef.current) return
+    setPermissionError(null)
     if (!token || !selectedWorkspace || !selectedMember) {
       setPermissionByResource({})
       setIsPermissionsLoading(false)
@@ -392,76 +408,85 @@ export function ResourcePermissionsPage({
     try {
       const entries: Array<[string, ResourceGrant]> = []
       const staleIds: string[] = []
-      await Promise.all(
-        resources.map(async (resource) => {
-          try {
-            if (resource.toolSource) {
-              if (isPermissionLocked(resource, selectedMember)) {
-                entries.push([resource.id, { value: "manage" }])
+      if (type === "tools") {
+        await Promise.all(
+          resources.map(async (resource) => {
+            try {
+              if (resource.toolSource) {
+                if (isPermissionLocked(resource, selectedMember, type)) {
+                  entries.push([resource.id, { value: "manage" }])
+                  return
+                }
+                const grant = await getToolSourcePermission(
+                  token,
+                  selectedWorkspace.id,
+                  resource.toolSource.id,
+                  selectedMember.user.id
+                )
+                if (!grant.tool_ids.length) {
+                  staleIds.push(resource.id)
+                  return
+                }
+                entries.push([
+                  resource.id,
+                  {
+                    value:
+                      grant.permission === "use" ? "manage" : grant.permission,
+                    toolIds: grant.tool_ids,
+                  },
+                ])
                 return
               }
-              const grant = await getToolSourcePermission(
+              const permissions = await listAllToolPermissions(
                 token,
                 selectedWorkspace.id,
-                resource.toolSource.id,
-                selectedMember.user.id
+                resource.id
               )
-              if (!grant.tool_ids.length) {
+              const grant = permissions.find(
+                (permission) => permission.user.id === selectedMember.user.id
+              )
+              const value =
+                isPermissionLocked(resource, selectedMember, type) ||
+                grant?.permission === "use"
+                  ? "manage"
+                  : grant
+                    ? "view"
+                    : "none"
+              entries.push([resource.id, { value }])
+            } catch (cause) {
+              if (isMissingMember(cause)) throw cause
+              if (cause instanceof ApiError && cause.status === 404) {
+                // The resource was deleted after the list loaded; drop it
+                // instead of failing the whole permission table.
                 staleIds.push(resource.id)
-                return
+              } else {
+                throw cause
               }
-              entries.push([
-                resource.id,
-                {
-                  value:
-                    grant.permission === "use" ? "manage" : grant.permission,
-                  toolIds: grant.tool_ids,
-                },
-              ])
-              return
             }
-            const permissions =
-              type === "apps"
-                ? await listAgentPermissions(
-                    token!,
-                    selectedWorkspace.id,
-                    resource.id
-                  )
-                : type === "knowledge"
-                  ? await listKnowledgeBasePermissions(
-                      token!,
-                      selectedWorkspace.id,
-                      resource.id
-                    )
-                  : await listAllToolPermissions(
-                      token!,
-                      selectedWorkspace.id,
-                      resource.id
-                    )
-            const grant = permissions.find(
-              (permission) => permission.user.id === selectedMember.user.id
-            )
-            const value =
-              isPermissionLocked(resource, selectedMember) ||
-              (type === "knowledge" && grant?.permission === "edit") ||
-              (type === "tools" && grant?.permission === "use")
-                ? "manage"
-                : grant
-                  ? "view"
-                  : "none"
-            entries.push([resource.id, { value }])
-          } catch (cause) {
-            if (isMissingMember(cause)) throw cause
-            if (cause instanceof ApiError && cause.status === 404) {
-              // The resource was deleted after the list loaded; drop it
-              // instead of failing the whole permission table.
-              staleIds.push(resource.id)
-            } else {
-              throw cause
-            }
+          })
+        )
+      } else {
+        const grants = await listMemberResourcePermissions(
+          token,
+          selectedWorkspace.id,
+          selectedMember.user.id,
+          type === "apps" ? "agent" : "knowledge_base",
+          resources.map((resource) => resource.id)
+        )
+        for (const resource of resources) {
+          const grant = grants[resource.id]
+          if (grant === undefined) {
+            staleIds.push(resource.id)
+            continue
           }
-        })
-      )
+          const value =
+            isPermissionLocked(resource, selectedMember, type) ||
+            grant === "edit"
+              ? "manage"
+              : (grant ?? "none")
+          entries.push([resource.id, { value }])
+        }
+      }
       if (requestId === permissionsRequestRef.current) {
         if (staleIds.length) {
           const stale = new Set(staleIds)
@@ -476,7 +501,7 @@ export function ResourcePermissionsPage({
       if (requestId === permissionsRequestRef.current) {
         setPermissionByResource({})
         if (isMissingMember(cause)) removeMissingMember(selectedMember.user.id)
-        else notify("error", getErrorMessage(cause, t))
+        else setPermissionError(getErrorMessage(cause, t))
       }
     } finally {
       if (requestId === permissionsRequestRef.current) {
@@ -518,7 +543,7 @@ export function ResourcePermissionsPage({
   ) {
     if (!token || !selectedWorkspace || !selectedMember || busyResourceId)
       return
-    if (isPermissionLocked(resource, selectedMember)) return
+    if (isPermissionLocked(resource, selectedMember, type)) return
     if (type === "apps" && value === "manage") return
     const grant = permissionByResource[resource.id]
     if (!grant) return
@@ -624,7 +649,18 @@ export function ResourcePermissionsPage({
       {error && hasLoadedResources ? (
         <Card>
           <CardContent className="py-10 text-center text-sm text-destructive">
-            {error}
+            <p role="alert">{error}</p>
+            <Button
+              type="button"
+              variant="outline"
+              className="mt-3 text-foreground"
+              onClick={() => {
+                setLoadedCatalog(null)
+                void loadResources()
+              }}
+            >
+              {t("重试")}
+            </Button>
           </CardContent>
         </Card>
       ) : (
@@ -659,7 +695,7 @@ export function ResourcePermissionsPage({
                     onChange={(event) => setMemberSearch(event.target.value)}
                     placeholder={t("搜索成员")}
                   />
-                  <div className="mt-2 space-y-1 overflow-y-auto max-lg:max-h-[calc(100svh-26rem)] lg:min-h-16 lg:flex-1 lg:overscroll-contain">
+                  <div className="mt-2 space-y-1 overflow-y-auto max-lg:max-h-[max(8rem,100svh-26rem)] lg:min-h-16 lg:flex-1 lg:overscroll-contain">
                     {!hasLoadedResources ? (
                       <div className="flex min-h-12 items-center justify-center gap-2 text-sm text-muted-foreground">
                         <LoaderCircleIcon className="size-4 animate-spin" />
@@ -722,6 +758,23 @@ export function ResourcePermissionsPage({
                   <LoaderCircleIcon className="size-4 animate-spin" />
                   {t("正在加载")}
                 </div>
+              ) : permissionError ? (
+                <div className="py-10 text-center">
+                  <p role="alert" className="text-sm text-destructive">
+                    {permissionError}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="mt-3"
+                    onClick={() => {
+                      setLoadedPermissionKey(null)
+                      void loadPermissions()
+                    }}
+                  >
+                    {t("重试")}
+                  </Button>
+                </div>
               ) : resources.length ? (
                 resources.map((resource) => {
                   const grant = permissionByResource[resource.id]
@@ -730,7 +783,7 @@ export function ResourcePermissionsPage({
                     grant?.toolIds?.length ?? resource.toolSource?.count
                   const locked =
                     selectedMember &&
-                    isPermissionLocked(resource, selectedMember)
+                    isPermissionLocked(resource, selectedMember, type)
                   const busy = busyResourceId === resource.id
                   return (
                     <div

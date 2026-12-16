@@ -312,6 +312,23 @@ export function listKnowledgeBases(
   )
 }
 
+export async function listAllKnowledgeBases(
+  token: AccessToken,
+  workspaceId: string
+) {
+  const items: KnowledgeBaseListItem[] = []
+  const limit = 200
+  for (let page = 0; page < MAX_LIST_PAGES; page++) {
+    const batch = await listKnowledgeBases(token, workspaceId, {
+      limit,
+      offset: items.length,
+    })
+    items.push(...batch)
+    if (batch.length < limit) return items
+  }
+  throw new Error("The list exceeds the supported page limit.")
+}
+
 /** Fetch a directly linked knowledge base outside the current list page. */
 export function getKnowledgeBase(
   token: AccessToken,

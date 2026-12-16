@@ -38,6 +38,9 @@ from app.infra.db.repositories.identity import users as user_repository
 from app.infra.db.repositories.models import registry as model_registry
 from app.infra.db.repositories.tools import mcp as mcp_repository
 from app.infra.db.repositories.workspaces import repository as workspace_repository
+from app.infra.db.repositories.workspaces import (
+    resource_permissions as permission_repository,
+)
 from app.infra.observability.errors import log_error
 from app.infra.runtime.validation import normalize_name
 from app.schemas.identity.contracts import (
@@ -49,6 +52,7 @@ from app.schemas.identity.contracts import (
 from app.schemas.workspaces.contracts import (
     WorkspaceCreateRequest,
     WorkspaceCreateResponse,
+    WorkspaceMemberPermissionQuery,
     WorkspaceMemberResponse,
     WorkspaceResponse,
     WorkspaceUpdateRequest,
@@ -312,6 +316,20 @@ async def update_workspace(
     return workspace_to_response(workspace)
 
 
+async def list_member_resource_permissions(
+    db: AsyncSession,
+    workspace_id: str,
+    actor_id: str,
+    user_id: str,
+    query: WorkspaceMemberPermissionQuery,
+) -> dict[str, str | None]:
+    if await permission_repository.get_active_workspace_member(db, workspace_id, user_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workspace member not found.")
+    return await permission_repository.list_owned_resource_grants(
+        db, workspace_id, actor_id, user_id, query.resource_type, query.resource_ids
+    )
+
+
 async def list_workspace_members(
     db: AsyncSession,
     workspace: Workspace,
@@ -571,6 +589,7 @@ __all__ = [
     "create_workspace_user",
     "delete_workspace_permanently",
     "get_workspace_for_user",
+    "list_member_resource_permissions",
     "list_workspace_members",
     "list_workspaces",
     "remove_workspace_member",

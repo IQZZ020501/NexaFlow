@@ -252,13 +252,15 @@ describe("other system tabs", () => {
         name: "Saved knowledge base",
         description: "",
         status: "active",
-        created_by_user_id: "another-user",
+        created_by_user_id: session.me.user.id,
       },
     ]
     withFetch((url) => {
       const path = new URL(url, "https://nexaflow.example").pathname
       if (path.endsWith("/members")) {
-        return jsonResponse([{ user: session.me.user, role: "member" }])
+        return jsonResponse([
+          { user: { ...session.me.user, id: "target-user" }, role: "member" },
+        ])
       }
       if (path.endsWith("/knowledge-bases")) {
         resourceRequests += 1
@@ -266,10 +268,10 @@ describe("other system tabs", () => {
           ? jsonResponse(resources)
           : response.promise
       }
-      if (path.endsWith("/permissions")) {
+      if (path.endsWith("/resource-permissions/query")) {
         permissionRequests += 1
         return permissionRequests === 1
-          ? jsonResponse([])
+          ? jsonResponse({ "kb-1": null })
           : permissionResponse.promise
       }
       return jsonResponse([])
@@ -300,7 +302,7 @@ describe("other system tabs", () => {
       (input) => input.disabled
     )
     await act(async () => {
-      permissionResponse.resolve(jsonResponse([]))
+      permissionResponse.resolve(jsonResponse({ "kb-1": null }))
     })
 
     expect(pendingFrames.length).toBeGreaterThan(0)
@@ -423,12 +425,21 @@ describe("other system tabs", () => {
       withFetch((url) => {
         const path = new URL(url, "https://nexaflow.example").pathname
         if (path.endsWith("/members"))
-          return jsonResponse([{ user: session.me.user, role: "member" }])
+          return jsonResponse([
+            { user: { ...session.me.user, id: "target-user" }, role: "member" },
+          ])
+        if (path.endsWith("/resource-permissions/query"))
+          return jsonResponse({ "old-kb": null, "new-kb": null })
         if (path.endsWith("/knowledge-bases")) {
           resourceRequests += 1
           return resourceRequests === 1
             ? jsonResponse([
-                { id: "old-kb", name: "Private old catalog", status: "active" },
+                {
+                  id: "old-kb",
+                  name: "Private old catalog",
+                  status: "active",
+                  created_by_user_id: session.me.user.id,
+                },
               ])
             : response.promise
         }
@@ -463,7 +474,12 @@ describe("other system tabs", () => {
       await act(async () => {
         response.resolve(
           jsonResponse([
-            { id: "new-kb", name: "New catalog", status: "active" },
+            {
+              id: "new-kb",
+              name: "New catalog",
+              status: "active",
+              created_by_user_id: session.me.user.id,
+            },
           ])
         )
       })
