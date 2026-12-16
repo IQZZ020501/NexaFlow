@@ -592,6 +592,19 @@ describe("workspace analytics", () => {
     expect(within(menu).queryByRole("menuitem", { name: "记忆" })).toBeNull()
   })
 
+  test("opens theme settings from the phone account menu", async () => {
+    renderPage(<TopBar />)
+    fireEvent.pointerDown(screen.getByRole("button", { name: "打开用户菜单" }))
+    const menu = await screen.findByRole("menu")
+    const item = within(menu).getByRole("menuitem", { name: "主题设置" })
+    expect(item.classList.contains("sm:hidden")).toBe(true)
+    fireEvent.click(item)
+    expect(await screen.findByRole("dialog", { name: "主题设置" })).toBeTruthy()
+    expect(screen.queryByRole("menu")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }))
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
   test("provides every navigation entry in the compact menu", async () => {
     renderPage(<TopBar />)
     const menuButton = screen.getByRole("button", { name: "主导航" })

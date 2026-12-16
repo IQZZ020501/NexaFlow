@@ -19,6 +19,7 @@ import {
   type PreviewFormat,
 } from "@/lib/agent-artifacts"
 import { ApiError, requestBlob } from "@/lib/api-client"
+import { cn } from "@/lib/utils"
 import { FilePreviewFrame } from "./file-preview-frame"
 import { AgentArtifactPreviewContext } from "./agent-artifact-preview-context"
 import { ArtifactPreviewPane } from "./artifact-preview-pane"
@@ -251,7 +252,11 @@ export function AgentArtifactPreviews({
   )
 }
 
-export function AgentArtifactPreviewPanel() {
+export function AgentArtifactPreviewPanel({
+  headerClassName,
+}: {
+  headerClassName?: string
+}) {
   const { t } = useLanguage()
   const preview = React.useContext(AgentArtifactPreviewContext)
   const selected = preview?.selection?.artifact
@@ -267,7 +272,12 @@ export function AgentArtifactPreviewPanel() {
       label={t("文件预览：{filename}", { filename: selected.filename })}
       onClose={preview.close}
     >
-      <div className="flex shrink-0 items-center gap-2 border-b px-3 py-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
+      <div
+        className={cn(
+          "flex shrink-0 items-center gap-2 border-b px-3 py-2 pt-[max(0.5rem,env(safe-area-inset-top))]",
+          headerClassName
+        )}
+      >
         <h2
           ref={headingRef}
           tabIndex={-1}

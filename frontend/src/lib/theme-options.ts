@@ -41,14 +41,14 @@ export const paletteOptions: Array<{
 }> = [
   { value: "neutral", labelKey: "默认" },
   { value: "anthropic", labelKey: "Anthropic" },
-  { value: "simple", labelKey: "超大字体简易" },
+  { value: "simple", labelKey: "简约" },
   { value: "night", labelKey: "暗夜" },
-  { value: "rose", labelKey: "玫瑰花园" },
+  { value: "rose", labelKey: "玫瑰" },
   { value: "lake", labelKey: "湖光" },
-  { value: "amber", labelKey: "日落霞光" },
-  { value: "forest", labelKey: "森林低语" },
+  { value: "amber", labelKey: "日落" },
+  { value: "forest", labelKey: "森林" },
   { value: "ocean", labelKey: "海风" },
-  { value: "violet", labelKey: "薰衣草草梦" },
+  { value: "violet", labelKey: "薰衣草" },
 ]
 
 export type ThemeFont = "auto" | "sans" | "serif"
