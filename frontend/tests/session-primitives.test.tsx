@@ -12,6 +12,7 @@ import { act } from "@testing-library/react"
 import { StrictMode, useLayoutEffect, type WheelEventHandler as ReactWheelEventHandler } from "react"
 
 import { SessionGate } from "@/components/app/session-gate"
+import { PrimaryNavigation, usePrimaryNavigation } from "@/components/app/primary-navigation"
 import { TopLoadingBar, TopProgress } from "@/components/app/top-progress"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
 import { useNotification } from "@/contexts/notification-context"
@@ -1212,6 +1213,62 @@ describe("LanguageProvider", () => {
 // ---------------------------------------------------------------------------
 // Top progress
 // ---------------------------------------------------------------------------
+
+test("restores a primary history entry after the card list has loaded", async () => {
+  const original = window.scrollTo
+  const scroll = mock(() => {})
+  window.scrollTo = scroll
+  let height = window.innerHeight
+  const root = document.documentElement
+  const descriptor = Object.getOwnPropertyDescriptor(root, "scrollHeight")
+  Object.defineProperty(root, "scrollHeight", { configurable: true, get: () => height })
+  try {
+    const tree = (loaded: boolean) => (
+      <PrimaryNavigation>{loaded ? <div>cards</div> : null}</PrimaryNavigation>
+    )
+    const { rerender } = render(tree(false))
+    navPathname = window.location.pathname
+    const pop = Object.assign(new Event("popstate"), {
+      state: { workspaceScroll: { pathname: navPathname, top: 410 } },
+    })
+    window.dispatchEvent(pop)
+    rerender(tree(false))
+    expect(scroll).not.toHaveBeenCalled()
+    height += 1200
+    rerender(tree(true))
+    await waitFor(() =>
+      expect(scroll).toHaveBeenCalledWith({ top: 410, behavior: "instant" })
+    )
+  } finally {
+    if (descriptor) Object.defineProperty(root, "scrollHeight", descriptor)
+    else Reflect.deleteProperty(root, "scrollHeight")
+    window.scrollTo = original
+  }
+})
+
+test("only resets scroll after an explicit primary destination commits", () => {
+  function LinkFixture() {
+    const beginNavigation = usePrimaryNavigation()
+    return <button onClick={() => beginNavigation("/app/knowledge")}>navigate</button>
+  }
+  const original = window.scrollTo
+  const scroll = mock(() => {})
+  window.scrollTo = scroll
+  try {
+    const tree = () => <PrimaryNavigation><LinkFixture /></PrimaryNavigation>
+    const { rerender } = render(tree())
+    fireEvent.click(screen.getByText("navigate"))
+    expect(scroll).not.toHaveBeenCalled()
+    navPathname = "/app/knowledge"
+    rerender(tree())
+    expect(scroll).toHaveBeenCalledWith({ top: 0, behavior: "instant" })
+    navPathname = "/app/apps"
+    rerender(tree())
+    expect(scroll).toHaveBeenCalledTimes(1)
+  } finally {
+    window.scrollTo = original
+  }
+})
 
 describe("TopLoadingBar / TopProgress", () => {
   test("TopLoadingBar scales the same indicator as loading advances", () => {

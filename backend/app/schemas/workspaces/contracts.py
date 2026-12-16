@@ -1,3 +1,5 @@
+from typing import Annotated, Literal
+
 from pydantic import BaseModel, Field
 
 from app.schemas.identity.contracts import UserResponse
@@ -31,6 +33,13 @@ class WorkspaceUpdateRequest(BaseModel):
 class WorkspaceMemberResponse(BaseModel):
     user: UserResponse
     role: str
+
+
+class WorkspaceMemberPermissionQuery(BaseModel):
+    resource_type: Literal["agent", "knowledge_base"]
+    resource_ids: list[Annotated[str, Field(min_length=1, max_length=36)]] = Field(
+        min_length=1, max_length=200
+    )
 
 
 class WorkspaceMemberCreateRequest(BaseModel):

@@ -1017,6 +1017,29 @@ describe("workspaces tab", () => {
 // ---------------------------------------------------------------------------
 
 describe("teams tab", () => {
+  test("returns focus to create team after Escape and moves between tabs with the keyboard", async () => {
+    handler = routeHandler([
+      { path: "/api/v1/workspaces/ws-1/members", handle: () => jsonResponse(wsMembers) },
+    ])
+    renderPage(<SystemShell activeTab="teams" />)
+    const trigger = await screen.findByRole("button", { name: "新建团队" })
+    fireEvent.click(trigger)
+    fireEvent.keyDown(await screen.findByRole("dialog"), { key: "Escape" })
+    await waitFor(() => expect(document.activeElement === trigger).toBe(true))
+
+    const tab = screen.getByRole("tab", { name: "团队" })
+    expect(tab.tabIndex).toBe(0)
+    fireEvent.keyDown(tab, { key: "Home" })
+    const first = screen.getByRole("tab", { name: "工作空间" })
+    expect(document.activeElement === first).toBe(true)
+    expect(first.getAttribute("aria-selected")).toBe("true")
+    expect(tab.tabIndex).toBe(-1)
+    const vertical = screen.getByRole("tablist").getAttribute("aria-orientation") === "vertical"
+    fireEvent.keyDown(first, { key: vertical ? "ArrowDown" : "ArrowRight" })
+    expect(document.activeElement === tab).toBe(true)
+    expect(tab.tabIndex).toBe(0)
+  })
+
   test("lists teams for the selected workspace", async () => {
     handler = routeHandler([])
     renderPage(<SystemShell activeTab="teams" />)

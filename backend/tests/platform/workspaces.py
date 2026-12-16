@@ -1431,7 +1431,73 @@ def exercise_workspace_analytics() -> None:
         assert invalid_range.status_code == 422, invalid_range.text
 
 
+def exercise_member_resource_permissions() -> None:
+    with test_client() as client:
+        admin_token, workspace_id = activate_admin(client)
+        headers = auth_headers(admin_token)
+        admin_id = client.get("/api/v1/auth/me", headers=headers).json()["user"]["id"]
+        member_id, member_token = create_active_user(client, admin_token, "permissions-member")
+        other_id, other_token = create_active_user(client, admin_token, "permissions-admin")
+        for user_id, role in ((member_id, "member"), (other_id, "admin")):
+            added = client.post(
+                members_url(workspace_id), headers=headers,
+                json={"user_id": user_id, "role": role},
+            )
+            assert added.status_code == 201, added.text
+        other_workspace = client.post(
+            "/api/v1/workspaces", headers=headers,
+            json={"name": "Other", "admin_user_id": other_id},
+        ).json()["workspace"]["id"]
+        foreign = client.post(
+            knowledge_url(other_workspace), headers=headers, json={"name": "Foreign"}
+        ).json()["id"]
+        shared = client.post(
+            knowledge_url(workspace_id), headers=auth_headers(other_token), json={"name": "Shared"}
+        ).json()["id"]
+        shared_access = client.put(
+            knowledge_url(workspace_id, f"/{shared}/permissions/{member_id}"),
+            headers=auth_headers(other_token), json={"permission": "view"},
+        )
+        assert shared_access.status_code == 200, shared_access.text
+        model_id = asyncio.run(seed_member_model(workspace_id, admin_id))
+        endpoint = members_url(workspace_id, f"/{member_id}/resource-permissions/query")
+        for kind, path, fields, permission in (
+            ("agent", f"/api/v1/workspaces/{workspace_id}/agents", {"model_id": model_id}, "view"),
+            ("knowledge_base", knowledge_url(workspace_id), {}, "edit"),
+        ):
+            owned = client.post(
+                path, headers=headers, json={"name": "Owned", **fields}
+            ).json()["id"]
+            granted = client.put(
+                f"{path}/{owned}/permissions/{member_id}", headers=headers,
+                json={"permission": permission},
+            )
+            assert granted.status_code == 200, granted.text
+            query = {"resource_type": kind, "resource_ids": [owned, foreign, shared, "deleted"]}
+            result = client.post(endpoint, headers=headers, json=query)
+            assert result.status_code == 200, result.text
+            assert result.json() == {owned: permission}
+            ungranted = client.post(
+                members_url(workspace_id, f"/{other_id}/resource-permissions/query"),
+                headers=headers, json=query,
+            )
+            assert ungranted.json() == {owned: None}
+            denied = client.post(endpoint, headers=auth_headers(member_token), json=query)
+            assert denied.status_code == 403, denied.text
+        missing = client.post(
+            members_url(workspace_id, "/missing/resource-permissions/query"),
+            headers=headers, json={"resource_type": "agent", "resource_ids": ["a"]},
+        )
+        assert missing.status_code == 404 and missing.json()["detail"] == "Workspace member not found."
+        for kind, ids in (("tool", ["a"]), ("agent", []), ("agent", ["a"] * 201)):
+            invalid = client.post(
+                endpoint, headers=headers, json={"resource_type": kind, "resource_ids": ids}
+            )
+            assert invalid.status_code == 422, invalid.text
+
+
 def main() -> None:
+    exercise_member_resource_permissions()
     exercise_workspace_analytics()
     with test_client() as client:
         admin_token, default_workspace_id = activate_admin(client)

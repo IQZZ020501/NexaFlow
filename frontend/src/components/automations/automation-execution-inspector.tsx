@@ -55,6 +55,7 @@ import type {
 import { formatDateTime, formatTokenCount } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
 import { toolActivityName, toolSourceDisplayName } from "@/lib/tool-display"
+import { navigateTabs } from "@/lib/tab-navigation"
 import { cn } from "@/lib/utils"
 import { workflowNodeLabel } from "@/lib/workflows/graph"
 
@@ -448,13 +449,16 @@ export function AutomationExecutionInspector({
             <div className="flex flex-wrap items-center justify-between gap-2 px-6">
               <div
                 role="tablist"
+                onKeyDown={navigateTabs}
                 aria-label={t("执行详情")}
                 className="-mb-px flex items-center gap-5"
               >
                 <button
                   type="button"
                   role="tab"
+                  aria-controls="execution-panel"
                   aria-selected={subTab === "output"}
+                  tabIndex={subTab === "output" ? 0 : -1}
                   onClick={() => setSubTab("output")}
                   className={cn(
                     "border-b-2 py-2.5 text-xs font-medium transition-colors",
@@ -468,7 +472,9 @@ export function AutomationExecutionInspector({
                 <button
                   type="button"
                   role="tab"
+                  aria-controls="execution-panel"
                   aria-selected={subTab === "process"}
+                  tabIndex={subTab === "process" ? 0 : -1}
                   onClick={() => setSubTab("process")}
                   className={cn(
                     "inline-flex items-center gap-1.5 border-b-2 py-2.5 text-xs font-medium transition-colors",
@@ -494,7 +500,13 @@ export function AutomationExecutionInspector({
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-6 py-5">
+          <div
+            id="execution-panel"
+            role="tabpanel"
+            aria-label={subTab === "output" ? t("结果与产物") : t("执行过程")}
+            tabIndex={0}
+            className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-6 py-5"
+          >
             {detail.missed_count_before > 0 ? (
               <div className="flex items-start gap-2.5 rounded-lg border bg-muted/30 px-3.5 py-2.5 text-xs text-muted-foreground">
                 <InfoIcon className="mt-0.5 size-4 shrink-0 text-foreground" />

@@ -55,7 +55,7 @@ export function MessageCenterProvider({
   const [error, setError] = React.useState<ApiError | Error | null>(null)
   const requestId = React.useRef(0)
 
-  const refresh = React.useCallback(async () => {
+  const loadMessages = React.useCallback(async (signalUpdate: boolean) => {
     if (!token || mustChangePassword) {
       requestId.current += 1
       setMessages([])
@@ -77,7 +77,7 @@ export function MessageCenterProvider({
         setMessages(messagePage.items)
         setUnreadCount(unread.count)
         setNextExpirationAt(unread.next_expiration_at)
-        setRefreshVersion((version) => version + 1)
+        if (signalUpdate) setRefreshVersion((version) => version + 1)
         setError(null)
       }
     } catch (nextError) {
@@ -91,13 +91,16 @@ export function MessageCenterProvider({
     }
   }, [mustChangePassword, selectedWorkspaceId, token])
 
+  const refresh = React.useCallback(() => loadMessages(true), [loadMessages])
+
   React.useEffect(() => {
     if (isSessionLoading) return
     const timer = window.setTimeout(() => {
-      void refresh()
+      // Each page already fetches its own initial data on a session change.
+      void loadMessages(false)
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [isSessionLoading, refresh])
+  }, [isSessionLoading, loadMessages])
 
   React.useEffect(() => {
     if (!nextExpirationAt) return

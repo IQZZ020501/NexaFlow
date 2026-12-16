@@ -3,9 +3,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import select
+import signal
+import socket
 import stat
+import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
 from pathlib import Path
@@ -29,10 +34,12 @@ from scripts.dev import (
     is_managed_opensandbox_url,
     prepare,
     read_env,
+    require_development_ports,
     set_env_value,
     should_forward_log,
     start_stack,
 )
+from scripts.dev_process import stop_group
 
 
 class EnvironmentFileTests(unittest.TestCase):
@@ -422,6 +429,103 @@ class OpenSandboxConfigurationTests(unittest.TestCase):
 class DevelopmentPortTests(unittest.TestCase):
     def test_uses_default_port(self) -> None:
         self.assertEqual(development_port("NEXAFLOW_TEST_UNUSED_PORT", 8000), 8000)
+
+    def test_frontend_detects_ipv4_wildcard_listener(self) -> None:
+        with (
+            socket.create_server(("0.0.0.0", 0)) as server,
+            self.assertRaisesRegex(DevError, "NEXAFLOW_DEV_FRONTEND_PORT"),
+        ):
+            require_development_ports(0, server.getsockname()[1])
+
+    @unittest.skipUnless(socket.has_dualstack_ipv6(), "requires dual-stack IPv6")
+    def test_frontend_detects_next_default_listener(self) -> None:
+        with (
+            socket.create_server(("::", 0), family=socket.AF_INET6, dualstack_ipv6=True) as server,
+            self.assertRaisesRegex(DevError, "NEXAFLOW_DEV_FRONTEND_PORT"),
+        ):
+            require_development_ports(0, server.getsockname()[1])
+
+
+class DevelopmentProcessTests(unittest.TestCase):
+    LISTENER = """
+import os, socket, time
+with socket.create_server(("127.0.0.1", 0)) as server:
+    print(os.getpid(), server.getsockname()[1], flush=True)
+    time.sleep(30)
+"""
+
+    def listener(self, owner: subprocess.Popen[str]) -> tuple[int, int]:
+        self.assertTrue(select.select([owner.stdout], [], [], 5)[0], "listener did not start")
+        pid, port = map(int, owner.stdout.readline().split()[-2:])
+        with self.assertRaises(OSError):
+            socket.create_server(("127.0.0.1", port)).close()
+        return pid, port
+
+    def assert_port_released(self, pid: int, port: int) -> None:
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                with socket.create_server(("127.0.0.1", port)):
+                    return
+            except OSError:
+                time.sleep(0.02)
+        os.kill(pid, signal.SIGKILL)
+        self.fail(f"listener {pid} still holds port {port}")
+
+    def test_killing_supervisor_releases_listener(self) -> None:
+        supervisor = """
+import os, sys, time
+from pathlib import Path
+from scripts.dev import ManagedProcess
+service = ManagedProcess.start("web", [sys.executable, "-c", sys.argv[1]],
+                               cwd=Path.cwd(), env=os.environ.copy())
+time.sleep(30)
+"""
+        with subprocess.Popen(
+            [sys.executable, "-c", supervisor, self.LISTENER],
+            cwd=Path(__file__).parents[1],
+            stdout=subprocess.PIPE,
+            text=True,
+        ) as owner:
+            try:
+                pid, port = self.listener(owner)
+            finally:
+                owner.kill()
+                owner.wait(timeout=5)
+            self.assert_port_released(pid, port)
+
+    def test_exited_launcher_does_not_hide_stubborn_listener(self) -> None:
+        launcher = """
+import os, signal
+if os.fork():
+    os._exit(0)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+"""
+        with subprocess.Popen(
+            [sys.executable, "-c", launcher + self.LISTENER],
+            stdout=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        ) as process:
+            pid, port = self.listener(process)
+            self.assertEqual(process.wait(timeout=5), 0)
+            stop_group(process, timeout=0.1)
+            self.assert_port_released(pid, port)
+
+    def test_uv_exit_stops_all_managed_services(self) -> None:
+        services = [Mock(), Mock(), Mock()]
+        with (
+            patch("scripts.dev.LAUNCHER_PID", -1),
+            patch("scripts.dev.require_development_ports"),
+            patch("scripts.dev.wait_for_http"),
+            patch("scripts.dev.log"),
+            patch("scripts.dev.ManagedProcess.start", side_effect=services),
+        ):
+            self.assertEqual(
+                start_stack({}, sandbox_mode="disabled", api_port=8000, frontend_port=3000), 0
+            )
+        for service in services:
+            service.stop.assert_called_once_with()
 
 
 class DevelopmentLogTests(unittest.TestCase):

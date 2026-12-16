@@ -682,7 +682,7 @@ export function AnnouncementAdminPage() {
                           : t("工作空间公告")}
                     </CardTitle>
                   </div>
-                  <div className="flex w-full items-center gap-2 sm:w-auto">
+                  <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                     <Button
                       type="button"
                       size="sm"

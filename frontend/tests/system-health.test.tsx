@@ -21,15 +21,11 @@ import {
 } from "./helpers/dom"
 
 const notifications: Array<[string, string]> = []
-const pushes: string[] = []
 const session = makeSession({
   notify: (kind: string, message: string) => notifications.push([kind, message]),
 })
 mockUseSession(session)
-mockNextNavigation({
-  pathname: "/system/operations",
-  push: (href: string) => pushes.push(href),
-})
+mockNextNavigation({ pathname: "/system/operations" })
 mockNextLink()
 
 const originalSetInterval = window.setInterval
@@ -57,19 +53,40 @@ function healthCard(label: string) {
   return within(card)
 }
 
+function logPage(message: string) {
+  const response = jsonResponse([
+    {
+      id: message,
+      level: "info",
+      event: "request.completed",
+      message,
+      created_at: health.checked_at,
+    },
+  ])
+  response.headers.set("X-Total-Count", "21")
+  return response
+}
+
 beforeEach(() => {
   notifications.length = 0
-  pushes.length = 0
+  const testWindow = window as typeof window & {
+    happyDOM: { setURL: (url: string) => void }
+  }
+  testWindow.happyDOM.setURL("https://nexaflow.example/system/operations")
   intervalHandler = null
   intervalDelay = 0
   window.setInterval = ((handler: TimerHandler, delay?: number) => {
     if (typeof handler === "function" && delay === 30_000) {
       intervalHandler = () => handler()
       intervalDelay = delay
+      return -30_000
     }
-    return 1
+    return Reflect.apply(originalSetInterval, window, [handler, delay])
   }) as typeof window.setInterval
-  window.clearInterval = (() => undefined) as typeof window.clearInterval
+  window.clearInterval = ((id?: number) => {
+    if (id === -30_000) intervalHandler = null
+    else Reflect.apply(originalClearInterval, window, [id])
+  }) as typeof window.clearInterval
 })
 
 afterEach(() => {
@@ -103,9 +120,6 @@ describe("system health", () => {
     expect(screen.getByText(/最后检查：/)).toBeTruthy()
     expect(screen.getByText(/每 30 秒自动刷新/)).toBeTruthy()
     expect(screen.getByText("资源授权")).toBeTruthy()
-    fireEvent.click(screen.getByText("资源授权"))
-    fireEvent.click(screen.getByRole("button", { name: "工具" }))
-    expect(pushes).toContain("/system/permissions?type=tools")
     expect(intervalDelay).toBe(30_000)
 
     await act(async () => {
@@ -113,6 +127,13 @@ describe("system health", () => {
       await Promise.resolve()
     })
     await waitFor(() => expect(healthRequests).toBe(2))
+
+    setFetch(() => jsonResponse([]))
+    fireEvent.click(screen.getByText("资源授权"))
+    fireEvent.click(screen.getByRole("button", { name: "工具" }))
+    expect(window.location.pathname).toBe("/system/permissions")
+    expect(window.location.search).toBe("?type=tools")
+    expect(intervalHandler).toBeNull()
   })
 
   test("keeps the desktop navigation constrained while only the content scrolls", async () => {
@@ -131,28 +152,103 @@ describe("system health", () => {
     await waitFor(() =>
       expect(healthCard("数据库").getByText("正常")).toBeTruthy()
     )
-    const navigation = screen.getByRole("navigation", { name: "系统管理" })
+    const navigation = screen.getByRole("tablist", { name: "系统管理" })
     expect(
-      within(navigation).getByRole("link", { name: "记忆" }).getAttribute("href")
+      within(navigation).getByRole("tab", { name: "记忆" }).getAttribute("href")
     ).toBe("/system/memories")
-    const sidebar = navigation.parentElement
+    const scrollContainer = navigation.parentElement
+    const sidebar = scrollContainer?.parentElement
     const layout = sidebar?.parentElement
-    const content = screen.getByRole("main")
-    if (!sidebar || !layout) throw new Error("Missing constrained system layout")
+    const content = document.getElementById("system-panel-operations")
+    if (!scrollContainer || !sidebar || !layout || !content) {
+      throw new Error("Missing constrained system layout")
+    }
 
     expect(sidebar.tagName).toBe("ASIDE")
-    expect(content.parentElement).toBe(layout)
+    expect(layout.contains(content)).toBe(true)
     expect(layout.classList.contains("lg:h-[calc(100svh-9.25rem)]")).toBe(
       true
     )
     expect(layout.classList.contains("lg:min-h-0")).toBe(true)
     expect(sidebar.classList.contains("lg:sticky")).toBe(true)
     expect(sidebar.classList.contains("lg:h-full")).toBe(true)
-    expect(navigation.classList.contains("lg:h-full")).toBe(true)
+    expect(scrollContainer.classList.contains("lg:h-full")).toBe(true)
     expect(content.classList.contains("lg:h-full")).toBe(true)
     expect(content.classList.contains("lg:min-h-0")).toBe(true)
     expect(content.classList.contains("lg:overflow-y-auto")).toBe(true)
     expect(content.classList.contains("lg:overscroll-contain")).toBe(true)
+  })
+
+  test("keeps confirmed health, filters and the current log page on return", async () => {
+    const refresh = Promise.withResolvers<Response>()
+    const refreshHealth = Promise.withResolvers<Response>()
+    const requests: string[] = []
+    withFetch((url) => {
+      if (url.endsWith("/health")) return jsonResponse(health)
+      if (url.includes("offset=20")) return logPage("second page")
+      return logPage(
+        url.includes("search=filtered") ? "filtered" : "first page"
+      )
+    })
+    renderPage(<SystemGovernancePage section="operations" />)
+    await screen.findByText("first page")
+    fireEvent.change(screen.getByPlaceholderText("搜索日志"), {
+      target: { value: "filtered" },
+    })
+    await screen.findByText("filtered")
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }))
+    await screen.findByText("second page")
+    fireEvent.click(screen.getByRole("tab", { name: "团队" }))
+    expect(screen.queryByText("second page")).toBeNull()
+
+    setFetch((url) => {
+      if (url.endsWith("/health")) return refreshHealth.promise
+      requests.push(url)
+      return refresh.promise
+    })
+    fireEvent.click(screen.getByRole("link", { name: "系统运行" }))
+    expect(healthCard("Redis").getByText("检查超时")).toBeTruthy()
+    expect(screen.getByDisplayValue("filtered")).toBeTruthy()
+    expect(screen.getByText("second page")).toBeTruthy()
+    expect(
+      screen.getByRole("button", { name: "2" }).getAttribute("aria-current")
+    ).toBe("page")
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toContain("offset=20")
+    expect(requests[0]).toContain("search=filtered")
+    await act(async () => {
+      refresh.resolve(logPage("updated"))
+    })
+    expect(screen.getByText("updated")).toBeTruthy()
+    await act(async () => {
+      refreshHealth.resolve(jsonResponse(health))
+    })
+  })
+
+  test("keeps confirmed empty logs and ignores late responses after leaving", async () => {
+    const stale = Promise.withResolvers<Response>()
+    const fresh = Promise.withResolvers<Response>()
+    let requests = 0
+    withFetch((url) => {
+      if (url.endsWith("/health")) return jsonResponse(health)
+      requests += 1
+      if (requests === 1) return jsonResponse([])
+      return requests === 2 ? stale.promise : fresh.promise
+    })
+    renderPage(<SystemGovernancePage section="operations" />)
+    await screen.findByText("暂无运行日志")
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }))
+    expect(screen.getByText("暂无运行日志")).toBeTruthy()
+    fireEvent.click(screen.getByRole("tab", { name: "团队" }))
+    fireEvent.click(screen.getByRole("link", { name: "系统运行" }))
+    expect(requests).toBe(3)
+    expect(screen.getByText("暂无运行日志")).toBeTruthy()
+    await act(async () => {
+      fresh.resolve(logPage("latest"))
+      stale.resolve(jsonResponse({ detail: "obsolete" }, 503))
+    })
+    expect(screen.getByText("latest")).toBeTruthy()
+    expect(notifications).toEqual([])
   })
 
   test("clears stale health when a refresh cannot reach the endpoint", async () => {

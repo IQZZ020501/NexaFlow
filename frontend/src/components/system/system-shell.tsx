@@ -9,7 +9,7 @@ import {
   UserCogIcon,
   UsersIcon,
 } from "lucide-react"
-import { useRouter, useSearchParams } from "next/navigation"
+import { useRouter } from "next/navigation"
 import { useLanguage } from "@/contexts/language-provider"
 import { useSession } from "@/contexts/session-context"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
@@ -30,7 +30,7 @@ import {
   listAuditLogsPage,
   listWorkspaceAuditLogsPage,
   listTeamMembers,
-  listWorkspaceMembers,
+  listAllWorkspaceMembers,
   listTeams,
   listUsers,
   removeTeamMember,
@@ -81,15 +81,14 @@ import {
 } from "@/components/system/system-utils"
 import type { ResourcePermissionPageType } from "@/components/system/resource-permissions-page"
 import type { SystemPageSize } from "@/components/system/pagination-footer"
+import {
+  systemTabRedirect,
+  useSystemNavigation,
+  type SystemTab,
+  type SystemTabChange,
+} from "./system-navigation"
 
-export type SystemTab =
-  | "workspaces"
-  | "teams"
-  | "team-members"
-  | "memories"
-  | "users"
-  | "audit"
-  | "permissions"
+export type { SystemTab } from "./system-navigation"
 
 /**
  * Renders the system administration interface for the active tab when the current user has access.
@@ -102,47 +101,27 @@ export function SystemShell({ activeTab }: { activeTab: SystemTab }) {
   const session = useSession()
   const token = session.isAuthenticated ? session.getToken : null
   const router = useRouter()
-  const [currentTab, setCurrentTab] = React.useState(activeTab)
+  // The session getter is stable across renewals and replaced on a new login.
+  const [access, setAccess] = React.useState({ token, revision: 0 })
+  if (access.token !== token) {
+    setAccess({ token, revision: access.revision + 1 })
+  }
+  const { tab: currentTab, type, select } = useSystemNavigation(activeTab)
 
+  const redirect = session.me
+    ? systemTabRedirect(currentTab, session.me, session.selectedWorkspaceId)
+    : null
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setCurrentTab(activeTab)
-  }, [activeTab])
+    if (redirect && !session.isSessionLoading) router.replace(redirect)
+  }, [redirect, router, session.isSessionLoading])
 
-  const canAccessWorkspaces = Boolean(
-    session.me && getUserRoleKey(session.me.user) !== "member"
-  )
-  const canAccessUsers = Boolean(
-    session.me?.user.is_global_admin ||
-      getMembershipRole(session.me, session.selectedWorkspaceId) === "admin"
-  )
-  const hasTeamAdminRole = Boolean(
-    session.me?.user.teams.some((team) => team.role === "admin")
-  )
-  const canAccessTab =
-    currentTab === "workspaces"
-      ? canAccessWorkspaces
-      : currentTab === "team-members"
-        ? canAccessUsers || hasTeamAdminRole
-        : currentTab === "users" ||
-            currentTab === "audit" ||
-            currentTab === "permissions"
-          ? canAccessUsers
-          : true
-
-  React.useEffect(() => {
-    if (session.me && !session.isSessionLoading && !canAccessTab) {
-      router.replace("/system/teams")
-    }
-  }, [canAccessTab, router, session.isSessionLoading, session.me])
-
-  if (!session.me || !token || !canAccessTab) {
+  if (!session.me || !token || redirect) {
     return null
   }
 
   return (
     <SystemPageContent
-      key={session.me.user.id}
+      key={`${session.me.user.id}:${access.revision}`}
       activeTab={currentTab}
       me={session.me}
       token={token}
@@ -151,10 +130,8 @@ export function SystemShell({ activeTab }: { activeTab: SystemTab }) {
       selectedWorkspaceId={session.selectedWorkspaceId}
       isTeamsLoading={session.isTeamsLoading}
       onSelectWorkspace={session.selectWorkspace}
-      onSystemTabChange={(tab) => {
-        setCurrentTab(tab)
-        window.history.pushState(null, "", `/system/${tab}`)
-      }}
+      onSystemTabChange={select}
+      resourcePermissionType={type}
       onWorkspaceCreated={session.workspaceCreated}
       onWorkspaceUpdated={session.workspaceUpdated}
       onWorkspaceDeleted={session.workspaceDeleted}
@@ -185,6 +162,7 @@ function SystemPageContent({
   activeTab,
   onSelectWorkspace,
   onSystemTabChange,
+  resourcePermissionType,
   onWorkspaceCreated,
   onWorkspaceUpdated,
   onWorkspaceDeleted,
@@ -202,7 +180,8 @@ function SystemPageContent({
   isTeamsLoading: boolean
   activeTab: SystemTab
   onSelectWorkspace: (workspaceId: string) => void
-  onSystemTabChange: (tab: SystemTab) => void
+  onSystemTabChange: SystemTabChange
+  resourcePermissionType: ResourcePermissionPageType
   onWorkspaceCreated: (payload: WorkspaceCreateResponse) => void
   onWorkspaceUpdated: (workspace: Workspace) => void
   onWorkspaceDeleted: (workspaceId: string) => void
@@ -213,7 +192,6 @@ function SystemPageContent({
   onNotify: (kind: AppNotification["kind"], message: string) => void
 }) {
   const { language, t } = useLanguage()
-  const searchParams = useSearchParams()
   const [confirmAction, confirmDialog] = useConfirmDialog()
   const locale = languageLocales[language]
   const [workspaceForm, setWorkspaceForm] = React.useState<WorkspaceForm>({
@@ -241,16 +219,9 @@ function SystemPageContent({
     isGlobalAdmin: false,
   })
   const [users, setUsers] = React.useState<User[]>([])
+  const [usersError, setUsersError] = React.useState<string | null>(null)
+  const [membersError, setMembersError] = React.useState<string | null>(null)
   const [hasLoadedUsers, setHasLoadedUsers] = React.useState(false)
-  const [selectedResourcePermissionType, setSelectedResourcePermissionType] =
-    React.useState<ResourcePermissionPageType>("apps")
-  const requestedResourcePermissionType = searchParams.get("type")
-  const resourcePermissionType =
-    requestedResourcePermissionType === "apps" ||
-    requestedResourcePermissionType === "knowledge" ||
-    requestedResourcePermissionType === "tools"
-      ? requestedResourcePermissionType
-      : selectedResourcePermissionType
   const [workspaceMembers, setWorkspaceMembers] = React.useState<
     WorkspaceMember[]
   >([])
@@ -264,6 +235,7 @@ function SystemPageContent({
   const [teamMemberCandidates, setTeamMemberCandidates] = React.useState<
     WorkspaceMember[]
   >([])
+  const [auditError, setAuditError] = React.useState<string | null>(null)
   const [auditLogs, setAuditLogs] = React.useState<AuditLog[]>([])
   const [auditSearch, setAuditSearch] = React.useState("")
   const [debouncedAuditSearch, setDebouncedAuditSearch] = React.useState("")
@@ -458,9 +430,10 @@ function SystemPageContent({
 
     try {
       setUsers(await listUsers(token))
+      setUsersError(null)
     } catch (error) {
       setUsers([])
-      reportError(error)
+      setUsersError(reportError(error))
     } finally {
       setHasLoadedUsers(true)
       setIsUsersLoading(false)
@@ -474,14 +447,15 @@ function SystemPageContent({
       setIsWorkspaceMembersLoading(true)
 
       try {
-        const members = await listWorkspaceMembers(token, workspaceId)
+        const members = await listAllWorkspaceMembers(token, workspaceId)
         if (requestId === workspaceMembersRequestId.current) {
           setWorkspaceMembers(members)
+          setMembersError(null)
         }
       } catch (error) {
         if (requestId === workspaceMembersRequestId.current) {
           setWorkspaceMembers([])
-          reportError(error)
+          setMembersError(reportError(error))
         }
       } finally {
         if (requestId === workspaceMembersRequestId.current) {
@@ -504,7 +478,7 @@ function SystemPageContent({
       try {
         const [members, candidates] = await Promise.all([
           listTeamMembers(token, team.workspace_id, team.id),
-          listWorkspaceMembers(token, team.workspace_id),
+          listAllWorkspaceMembers(token, team.workspace_id),
         ])
         if (requestId === teamMembersRequestId.current) {
           setTeamMembers(members)
@@ -552,13 +526,16 @@ function SystemPageContent({
           ? await listWorkspaceAuditLogsPage(token, selectedWorkspaceId, filters)
           : { items: [], total: 0 }
       if (requestId !== auditRequestId.current) return
+      setAuditError(null)
       setAuditLogs(page.items)
       setAuditTotal(page.total)
       setAuditHasMore(offset + page.items.length < page.total)
     } catch (error) {
       if (requestId !== auditRequestId.current) return
       setAuditLogs([])
-      reportError(error)
+      setAuditTotal(0)
+      setAuditHasMore(false)
+      setAuditError(reportError(error))
     } finally {
       if (requestId === auditRequestId.current) {
         setLoadedAuditKey(requestKey)
@@ -662,7 +639,7 @@ function SystemPageContent({
       setIsTeamAdminCandidatesLoading(true)
 
       try {
-        const members = await listWorkspaceMembers(token, workspaceId)
+        const members = await listAllWorkspaceMembers(token, workspaceId)
         if (requestId === teamAdminCandidatesRequestId.current) {
           setTeamAdminCandidates(members)
         }
@@ -1615,6 +1592,7 @@ function SystemPageContent({
       if (anyRoleChanged) {
         try {
           setUsers(await listUsers(token))
+      setUsersError(null)
         } catch {
           // Ignore follow-up refresh failures and keep original error surfaced.
         }
@@ -1701,7 +1679,6 @@ function SystemPageContent({
       systemTabs={systemTabs}
       onSystemTabChange={onSystemTabChange}
       resourcePermissionType={resourcePermissionType}
-      onResourcePermissionTypeChange={setSelectedResourcePermissionType}
       me={me}
       workspaces={workspaces}
       selectedWorkspaceId={selectedWorkspaceId}
@@ -1730,6 +1707,16 @@ function SystemPageContent({
       users={users}
       filteredUsers={filteredUsers}
       isUsersLoading={!hasLoadedUsers}
+      userListError={
+        me.user.is_global_admin
+          ? usersError
+          : workspaceMembersWorkspaceId === selectedWorkspaceId ? membersError : null
+      }
+      isRetryingUsers={me.user.is_global_admin ? isUsersLoading : isWorkspaceMembersLoading}
+      onRetryUsers={() => {
+        if (me.user.is_global_admin) void loadUsers()
+        else if (selectedWorkspaceId) void loadWorkspaceMembers(selectedWorkspaceId)
+      }}
       userSearch={userSearch}
       setUserSearch={setUserSearch}
       userStatusFilter={userStatusFilter}
@@ -1758,6 +1745,7 @@ function SystemPageContent({
         workspaceMembersWorkspaceId !== selectedWorkspaceId
       }
       auditLogs={hasLoadedAuditLogs ? auditLogs : []}
+      auditError={hasLoadedAuditLogs ? auditError : null}
       isAuditLoading={isAuditLoading || !hasLoadedAuditLogs}
       hasLoadedAuditLogs={hasLoadedAuditLogs}
       auditSearch={auditSearch}

@@ -53,6 +53,7 @@ type WorkflowCreateDialogProps = AgentBasicFieldsProps & {
   saveDisabled: boolean
   onSubmit: React.FormEventHandler<HTMLFormElement>
   onCancel: () => void
+  onCloseAutoFocus?: (event: Event) => void
 }
 
 export function WorkflowCreateDialog({
@@ -63,13 +64,17 @@ export function WorkflowCreateDialog({
   saveDisabled,
   onSubmit,
   onCancel,
+  onCloseAutoFocus,
   ...fields
 }: WorkflowCreateDialogProps) {
   const { t, setForm, readOnly: isSaving } = fields
   const [expanded, setExpanded] = React.useState(false)
 
   return (
-    <DialogContent className="block max-w-[44rem] rounded-xl p-0">
+    <DialogContent
+      className="block max-w-[44rem] rounded-xl p-0"
+      onCloseAutoFocus={onCloseAutoFocus}
+    >
       <form
         onSubmit={onSubmit}
         className="grid grid-cols-1 sm:grid-cols-[15rem_minmax(0,1fr)] sm:grid-rows-[auto_1fr_auto]"

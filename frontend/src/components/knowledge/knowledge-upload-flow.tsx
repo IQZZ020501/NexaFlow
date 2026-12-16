@@ -1089,7 +1089,7 @@ export function KnowledgeUploadFlow({
       {step === "files" ? (
         <>
           <div className="mx-auto w-full max-w-[90rem] px-4 py-5 sm:px-6 lg:px-8">
-            <main className="min-w-0 space-y-5">
+            <div className="min-w-0 space-y-5">
               <section className="overflow-hidden rounded-lg border bg-background shadow-sm">
                 <div className="flex flex-col gap-4 border-b px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
                   <SectionTitle
@@ -1218,7 +1218,7 @@ export function KnowledgeUploadFlow({
               </section>
 
               <FileList files={files} onRemove={removeFile} />
-            </main>
+            </div>
           </div>
 
           <div className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-10 mt-auto sm:bottom-4">
@@ -1432,7 +1432,7 @@ export function KnowledgeUploadFlow({
               </section>
             </aside>
 
-            <main className="min-w-0 overflow-hidden rounded-lg border bg-background shadow-sm lg:flex lg:min-h-0 lg:flex-col">
+            <div className="min-w-0 overflow-hidden rounded-lg border bg-background shadow-sm lg:flex lg:min-h-0 lg:flex-col">
               <div className="flex shrink-0 flex-col gap-3 border-b px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
                 <SectionTitle
                   icon={
@@ -1522,7 +1522,7 @@ export function KnowledgeUploadFlow({
                   knowledgeBaseId={knowledgeBase.id}
                 />
               </div>
-            </main>
+            </div>
           </div>
 
           <div className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-10 mt-auto sm:bottom-4">

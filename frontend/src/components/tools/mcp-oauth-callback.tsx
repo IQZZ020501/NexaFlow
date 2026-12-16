@@ -55,7 +55,7 @@ export function McpOAuthCallbackPage() {
     }
   }, [token, t])
   return (
-    <main className="mx-auto max-w-xl space-y-4 p-6">
+    <div className="mx-auto max-w-xl space-y-4 p-6">
       <h1 className="text-xl font-semibold">{t("OAuth 连接")}</h1>
       <p
         role={error ? "alert" : "status"}
@@ -71,6 +71,6 @@ export function McpOAuthCallbackPage() {
       <Link className="text-sm underline" href="/app/tools">
         {t("返回工具")}
       </Link>
-    </main>
+    </div>
   )
 }

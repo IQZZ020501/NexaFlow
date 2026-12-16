@@ -299,6 +299,53 @@ describe("Automations UI", () => {
     expect(executions).toBe(1)
   })
 
+  test("shows a loading status on first load and keeps results during refresh", async () => {
+    const initial = Promise.withResolvers<Response>()
+    const refresh = Promise.withResolvers<Response>()
+    let requests = 0
+    withFetch(() => (++requests === 1 ? initial.promise : refresh.promise))
+    renderPage(<AutomationsPage />)
+    const title = screen.getByRole("heading", { level: 1, name: "自动化" })
+    expect(title.classList.contains("text-2xl")).toBe(true)
+    expect(title.closest("header")?.parentElement?.className).not.toMatch(
+      /max-w-6xl|px-\d|py-\d/
+    )
+    expect(screen.getByRole("status").textContent).toContain("正在加载")
+    expect(screen.queryByText("暂无自动化")).toBeNull()
+    initial.resolve(
+      jsonResponse({
+        items: [sampleAutomation()],
+        total: 1,
+        limit: 50,
+        offset: 0,
+      })
+    )
+    await screen.findByText("每日日报机器人")
+    expect(screen.queryByRole("status")).toBeNull()
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }))
+    await waitFor(() => expect(requests).toBe(2))
+    expect(screen.getByText("每日日报机器人")).toBeTruthy()
+    expect(screen.queryByRole("status")).toBeNull()
+    refresh.resolve(jsonResponse({ items: [], total: 0, limit: 50, offset: 0 }))
+    await screen.findByText("暂无自动化")
+  })
+
+  test("waits for the full detail header before placing the execution history", async () => {
+    const header = Promise.withResolvers<Response>()
+    withFetch((url) =>
+      url.endsWith("/automations/auto-1")
+        ? header.promise
+        : jsonResponse({ items: [], total: 0, limit: 50, offset: 0 })
+    )
+    renderPage(<AutomationDetailPage />)
+    expect(screen.getByRole("status").textContent).toContain("正在加载")
+    expect(screen.queryByRole("heading", { name: "执行历史" })).toBeNull()
+    header.resolve(jsonResponse(sampleAutomation()))
+    await screen.findByRole("heading", { name: "每日日报机器人" })
+    expect(screen.getByRole("heading", { name: "执行历史" })).toBeTruthy()
+  })
+
   test("keeps the refresh button named when its text is hidden", async () => {
     withFetch(() => jsonResponse({ items: [], total: 0, limit: 50, offset: 0 }))
     renderPage(<AutomationsPage />)
@@ -842,7 +889,11 @@ describe("Automations UI", () => {
     expect(screen.queryByText("Webhook URL")).toBeNull()
     expect(screen.queryByText("轮换密钥")).toBeNull()
 
-    fireEvent.click(screen.getByRole("tab", { name: "配置与接入" }))
+    const config = screen.getByRole("tab", { name: "配置与接入" })
+    expect(config.tabIndex).toBe(-1)
+    fireEvent.keyDown(screen.getByRole("tab", { name: /执行记录/ }), { key: "ArrowRight" })
+    expect(document.activeElement === config).toBe(true)
+    expect(config.tabIndex).toBe(0)
     expect(await screen.findByText("运行策略")).toBeTruthy()
     expect(screen.getByText("Webhook URL")).toBeTruthy()
     expect(screen.getByRole("button", { name: "轮换密钥" })).toBeTruthy()

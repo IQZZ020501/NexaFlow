@@ -280,9 +280,8 @@ export function WorkspaceUsersPanel({
                     </li>
                   )}
                 </ul>
-              ) : null}
-
-              <div className="hidden min-w-0 overflow-auto rounded-lg border bg-background md:block lg:min-h-0 lg:flex-1">
+              ) : (
+              <div className="min-w-0 overflow-auto rounded-lg border bg-background lg:min-h-0 lg:flex-1">
                 <div
                   role="table"
                   aria-label={t("工作空间用户列表")}
@@ -423,6 +422,7 @@ export function WorkspaceUsersPanel({
                   )}
                 </div>
               </div>
+              )}
             </div>
           ) : (
             <div className="flex min-h-28 items-center justify-center rounded-lg border border-dashed bg-muted/20">

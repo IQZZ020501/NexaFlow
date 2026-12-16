@@ -35,6 +35,8 @@ import {
   StatusBadge,
 } from "@/components/knowledge/status-badges"
 import { TopLoadingBar } from "@/components/app/top-progress"
+import { DetailLoading } from "@/components/app/detail-loading"
+import { PageLoading } from "@/components/app/page-loading"
 import { feedbackConfirmationLabel } from "@/components/app/run-action-bar"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
@@ -138,9 +140,11 @@ import {
   listAllTools,
   type ToolDetail,
   type ToolRef,
+  type ToolSummary,
 } from "@/lib/api/tools"
 import { listWorkspaceMembers, type WorkspaceMember } from "@/lib/api/system"
-import { CARD_BATCH_SIZE, useInfiniteScroll } from "@/lib/use-infinite-scroll"
+import { CARD_BATCH_SIZE, useFilteredCardScroll } from "@/lib/use-infinite-scroll"
+import { ApiError } from "@/lib/api-client"
 import { getErrorMessage } from "@/lib/errors"
 import { latestRunVersions } from "@/lib/run-versions"
 import {
@@ -159,7 +163,7 @@ const WorkflowDetailWorkspace = dynamic(
     import("@/components/workflows/workflow-detail-workspace").then(
       (module) => module.WorkflowDetailWorkspace
     ),
-  { ssr: false }
+  { ssr: false, loading: DetailLoading }
 )
 
 export type AgentFormState = {
@@ -195,7 +199,8 @@ const EMPTY_FORM: AgentFormState = {
 type ToolCatalogState = {
   agentId: string | null
   workspaceId: string | null
-  tools: ToolDetail[]
+  tools: ToolSummary[]
+  workflowTools: ToolDetail[]
   error: string | null
 }
 
@@ -219,6 +224,7 @@ const EMPTY_TOOL_CATALOG: ToolCatalogState = {
   agentId: null,
   workspaceId: null,
   tools: [],
+  workflowTools: [],
   error: null,
 }
 
@@ -370,6 +376,7 @@ export function AgentsPage({
   const [isRunsLoading, setIsRunsLoading] = React.useState(false)
   const [isDialogOpen, setIsDialogOpen] = React.useState(false)
   const [isChooserOpen, setIsChooserOpen] = React.useState(false)
+  const createTriggerRef = React.useRef<HTMLButtonElement>(null)
   const [isSaving, setIsSaving] = React.useState(false)
   const [isPublishing, setIsPublishing] = React.useState(false)
   const [deleteAgentTarget, setDeleteAgentTarget] =
@@ -421,24 +428,29 @@ export function AgentsPage({
   const activeConversationIdRef = React.useRef<string | null>(
     initialConversationId
   )
-  const [hasLoadedWorkspaceData, setHasLoadedWorkspaceData] =
-    React.useState(false)
-  const [isMissingAgentLoading, setIsMissingAgentLoading] =
-    React.useState(false)
+  const [failedAgentId, setFailedAgentId] = React.useState<string | null>(null)
+  const [listFailed, setListFailed] = React.useState(false)
   const [activeView, setActiveView] =
     React.useState<AgentDetailView>(initialView)
 
   const selectedAgent =
-    agents.find((agent) => agent.id === selectedAgentId) ?? null
+    agents.find(
+      (agent) =>
+        agent.id === selectedAgentId && agent.workspace_id === selectedWorkspaceId
+    ) ?? null
   const hasCurrentToolCatalog =
     toolCatalog.agentId === selectedAgentId &&
     toolCatalog.workspaceId === selectedWorkspaceId
   const tools = hasCurrentToolCatalog ? toolCatalog.tools : []
   const toolsError = hasCurrentToolCatalog ? toolCatalog.error : null
-  const isToolsLoading = Boolean(
-    selectedAgentId && selectedWorkspaceId && token && !hasCurrentToolCatalog
-  )
   const selectedAppType = selectedAgent?.app_type ?? null
+  const needsToolCatalog =
+    selectedAppType === "workflow"
+      ? workflowCanvasMode
+      : selectedAppType === "agent" &&
+        activeView === "settings" &&
+        !workflowCanvasMode
+  const isToolsLoading = needsToolCatalog && !hasCurrentToolCatalog
   const isDirty = selectedAgent ? isAgentFormDirty(form, selectedAgent) : false
   const workspaceRole = getMembershipRole(me, selectedWorkspaceId)
   const canManagePublishing = workspaceRole === "admin"
@@ -486,42 +498,51 @@ export function AgentsPage({
     }
 
     try {
-      const toolSummaries = await listAllTools(currentToken, selectedWorkspaceId)
-      const toolDetails = await Promise.allSettled(
-        toolSummaries
-          .filter((tool) => tool.can_view)
-          .map((tool) => getTool(currentToken, selectedWorkspaceId, tool.id))
+      const tools = (await listAllTools(currentToken, selectedWorkspaceId)).filter(
+        (tool) => tool.can_view
       )
       if (requestId !== toolCatalogRequestRef.current) return
-      const failedDetail = toolDetails.find(
-        (result): result is PromiseRejectedResult =>
-          result.status === "rejected"
-      )
+      // Only the workflow canvas consumes version schemas and call policies.
+      const workflowTools: ToolDetail[] = []
+      let error: string | null = null
+      if (workflowCanvasMode) {
+        const batchSize = 8
+        for (let index = 0; index < tools.length; index += batchSize) {
+          const batch = await Promise.allSettled(
+            tools
+              .slice(index, index + batchSize)
+              .map((tool) => getTool(currentToken, selectedWorkspaceId, tool.id))
+          )
+          if (requestId !== toolCatalogRequestRef.current) return
+          for (const result of batch) {
+            if (result.status === "fulfilled") workflowTools.push(result.value)
+            else error ??= getErrorMessage(result.reason, t)
+          }
+        }
+      }
       setToolCatalog({
         agentId: selectedAgentId,
         workspaceId: selectedWorkspaceId,
-        tools: toolDetails.flatMap((result) =>
-          result.status === "fulfilled" ? [result.value] : []
-        ),
-        error: failedDetail ? getErrorMessage(failedDetail.reason, t) : null,
+        tools,
+        workflowTools,
+        error,
       })
     } catch (error) {
       if (requestId !== toolCatalogRequestRef.current) return
       setToolCatalog({
+        ...EMPTY_TOOL_CATALOG,
         agentId: selectedAgentId,
         workspaceId: selectedWorkspaceId,
-        tools: [],
         error: getErrorMessage(error, t),
       })
     }
-  }, [hasToken, selectedAgentId, selectedWorkspaceId, t])
+  }, [hasToken, selectedAgentId, selectedWorkspaceId, t, workflowCanvasMode])
 
   const retryToolCatalog = React.useCallback(() => {
     setToolCatalog(EMPTY_TOOL_CATALOG)
-    void loadToolCatalog()
-  }, [loadToolCatalog])
+  }, [])
 
-  const loadWorkflowAgents = React.useCallback(async () => {
+  const loadWorkflowAgents = React.useEffectEvent(async () => {
     const requestId = ++workflowAgentsRequestRef.current
     const currentToken = tokenRef.current
     if (!hasToken || !currentToken || !selectedWorkspaceId) {
@@ -529,7 +550,12 @@ export function AgentsPage({
       return
     }
     try {
-      const nextAgents = await listAllAgents(currentToken, selectedWorkspaceId)
+      const nextAgents = await listAllAgents(
+        currentToken,
+        selectedWorkspaceId,
+        // Direct links may prepend a separate detail to the first list page.
+        agents.slice(-listedAgentsCount)
+      )
       if (requestId === workflowAgentsRequestRef.current) {
         setWorkflowAgents(nextAgents)
       }
@@ -538,7 +564,7 @@ export function AgentsPage({
       setWorkflowAgents([])
       reportError(error)
     }
-  }, [hasToken, reportError, selectedWorkspaceId])
+  })
 
   const loadRunToolCalls = React.useCallback(
     async (agentId: string, runId: string, conversationId: string) => {
@@ -632,6 +658,8 @@ export function AgentsPage({
     setAgentPermissions([])
     setIsPermissionsLoading(false)
     setIsPermissionsSaving(false)
+    setFailedAgentId(null)
+    setListFailed(false)
     const currentToken = tokenRef.current
     if (!hasToken || !currentToken || !selectedWorkspaceId) {
       setAgents([])
@@ -642,12 +670,11 @@ export function AgentsPage({
       setToolCatalog(EMPTY_TOOL_CATALOG)
       setWorkflowAgents([])
       setListedAgentsCount(0)
-      setHasLoadedWorkspaceData(false)
       setIsLoading(false)
       return
     }
     setIsLoading(true)
-    setHasLoadedWorkspaceData(false)
+    let fetchingDetail = false
     try {
       const [
         listedAgents,
@@ -666,7 +693,22 @@ export function AgentsPage({
         listAgentSkills(currentToken, selectedWorkspaceId).catch(() => []),
       ])
       if (requestId !== workspaceDataRequestRef.current) return
-      setAgents(listedAgents)
+      // A direct link can point outside the first page. Resolve it before
+      // rendering the detail, keeping pagination based on the list alone.
+      let linkedAgent: Agent | null = null
+      if (
+        selectedAgentId &&
+        !listedAgents.some((agent) => agent.id === selectedAgentId)
+      ) {
+        fetchingDetail = true
+        linkedAgent = await getAgent(
+          currentToken,
+          selectedWorkspaceId,
+          selectedAgentId
+        )
+        if (requestId !== workspaceDataRequestRef.current) return
+      }
+      setAgents(linkedAgent ? [linkedAgent, ...listedAgents] : listedAgents)
       setListedAgentsCount(listedAgents.length)
       setAgentsHasMore(listedAgents.length === CARD_BATCH_SIZE)
       setModels(nextModels)
@@ -681,14 +723,23 @@ export function AgentsPage({
       setAgentSkills([])
       setMcpServers([])
       setListedAgentsCount(0)
-      reportError(error)
-    } finally {
-      if (requestId === workspaceDataRequestRef.current) {
-        setIsLoading(false)
-        setHasLoadedWorkspaceData(true)
+      if (
+        fetchingDetail &&
+        error instanceof ApiError &&
+        [403, 404].includes(error.status)
+      ) {
+        reportError(error)
+        router.replace("/app/apps")
+      } else if (selectedAgentId) {
+        setFailedAgentId(selectedAgentId)
+      } else {
+        setListFailed(true)
+        reportError(error)
       }
+    } finally {
+      if (requestId === workspaceDataRequestRef.current) setIsLoading(false)
     }
-  }, [hasToken, reportError, selectedWorkspaceId])
+  }, [hasToken, reportError, router, selectedAgentId, selectedWorkspaceId])
 
   const loadMoreAgents = React.useCallback(async () => {
     if (!token || !selectedWorkspaceId) {
@@ -730,20 +781,30 @@ export function AgentsPage({
     token,
   ])
 
-  const agentsListEndRef = useInfiniteScroll(loadMoreAgents)
+  const agentsListEndRef = useFilteredCardScroll(
+    loadMoreAgents,
+    agents.length,
+    filteredAgents.length,
+    agentsHasMore && !isLoading && !selectedAgentId
+  )
   const isAgentListBusy = isAgentListLoading(
     selectedWorkspaceId,
     isLoading,
-    isMissingAgentLoading
+    Boolean(
+      selectedAgentId && !selectedAgent && failedAgentId !== selectedAgentId
+    )
   )
 
   React.useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadWorkspaceData()
+    return () => {
+      workspaceDataRequestRef.current += 1
+    }
   }, [loadWorkspaceData])
 
   React.useEffect(() => {
-    if (!selectedAgentId) {
+    if (!needsToolCatalog || hasCurrentToolCatalog) {
       toolCatalogRequestRef.current += 1
       return
     }
@@ -751,10 +812,10 @@ export function AgentsPage({
     return () => {
       toolCatalogRequestRef.current += 1
     }
-  }, [loadToolCatalog, selectedAgentId])
+  }, [loadToolCatalog, needsToolCatalog, hasCurrentToolCatalog])
 
   React.useEffect(() => {
-    if (selectedAppType !== "workflow") {
+    if (!workflowCanvasMode || selectedAppType !== "workflow" || !agentsHasMore) {
       workflowAgentsRequestRef.current += 1
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setWorkflowAgents([])
@@ -764,7 +825,14 @@ export function AgentsPage({
     return () => {
       workflowAgentsRequestRef.current += 1
     }
-  }, [loadWorkflowAgents, selectedAppType])
+  }, [
+    agentsHasMore,
+    hasToken,
+    selectedAgentId,
+    selectedAppType,
+    selectedWorkspaceId,
+    workflowCanvasMode,
+  ])
 
   React.useEffect(() => {
     activeConversationIdRef.current = initialConversationId
@@ -793,55 +861,15 @@ export function AgentsPage({
     [askAbortController, selectedAgentId]
   )
 
-  React.useEffect(() => {
-    const currentToken = tokenRef.current
-    if (
-      !hasToken ||
-      !currentToken ||
-      !selectedWorkspaceId ||
-      !selectedAgentId ||
-      !hasLoadedWorkspaceData
-    ) {
-      setIsMissingAgentLoading(false)
-      return
-    }
-    if (agents.some((agent) => agent.id === selectedAgentId)) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setIsMissingAgentLoading(false)
-      return
-    }
-    let current = true
-    setIsMissingAgentLoading(true)
-    getAgent(currentToken, selectedWorkspaceId, selectedAgentId)
-      .then((agent) => {
-        if (!current) return
-        setAgents((currentAgents) =>
-          currentAgents.some((item) => item.id === agent.id)
-            ? currentAgents
-            : [agent, ...currentAgents]
-        )
-      })
-      .catch((error: unknown) => {
-        if (current) reportError(error)
-      })
-      .finally(() => {
-        if (current) setIsMissingAgentLoading(false)
-      })
-    return () => {
-      current = false
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    hasLoadedWorkspaceData,
-    hasToken,
-    reportError,
-    selectedAgentId,
-    selectedWorkspaceId,
-  ])
+  const redirectToAgent = workflowCanvasMode && selectedAppType === "agent"
+  const redirectToCanvas =
+    !workflowCanvasMode &&
+    selectedAppType === "workflow" &&
+    activeView === "settings"
 
   React.useEffect(() => {
     if (!selectedAppType || !selectedAgentId) return
-    if (workflowCanvasMode && selectedAppType !== "workflow") {
+    if (redirectToAgent) {
       router.replace(appViewPath(selectedAgentId, "agent", "overview"))
       return
     }
@@ -856,44 +884,19 @@ export function AgentsPage({
       )
       return
     }
-    if (
-      !workflowCanvasMode &&
-      selectedAppType === "workflow" &&
-      activeView === "settings"
-    ) {
+    if (redirectToCanvas) {
       router.replace(appViewPath(selectedAgentId, "workflow", "settings"))
     }
   }, [
     activeView,
     hasLegacyView,
     initialConversationId,
+    redirectToAgent,
+    redirectToCanvas,
     router,
     selectedAppType,
     selectedAgentId,
     workflowCanvasMode,
-  ])
-
-  React.useEffect(() => {
-    if (
-      hasToken &&
-      selectedWorkspaceId &&
-      selectedAgentId &&
-      hasLoadedWorkspaceData &&
-      !isLoading &&
-      !isMissingAgentLoading &&
-      !selectedAppType
-    ) {
-      router.replace("/app/apps")
-    }
-  }, [
-    hasLoadedWorkspaceData,
-    hasToken,
-    isLoading,
-    isMissingAgentLoading,
-    router,
-    selectedAppType,
-    selectedAgentId,
-    selectedWorkspaceId,
   ])
 
   React.useEffect(() => {
@@ -1101,10 +1104,16 @@ export function AgentsPage({
     )
   }
 
-  function openCreateDialog() {
+  function openCreateDialog(event: React.MouseEvent<HTMLButtonElement>) {
+    createTriggerRef.current = event.currentTarget
     setForm({ ...EMPTY_FORM, modelId: activeModels[0]?.id ?? "" })
     setWorkflowTemplate("blank")
     setIsChooserOpen(true)
+  }
+
+  function restoreCreateFocus(event: Event) {
+    event.preventDefault()
+    createTriggerRef.current?.focus({ preventScroll: true })
   }
 
   function templateName(template: WorkflowTemplate) {
@@ -1991,6 +2000,31 @@ export function AgentsPage({
     }
   }
 
+  if (selectedAgentId && !selectedAgent) {
+    if (!selectedWorkspaceId) {
+      return (
+        <p role="status" className="p-6 text-center text-sm text-muted-foreground">
+          {t("当前没有可用工作空间")}
+        </p>
+      )
+    }
+    if (isAgentListBusy) return <DetailLoading />
+
+    return (
+      <div
+        role="alert"
+        className="flex h-full min-h-[60vh] flex-col items-center justify-center gap-3 text-sm text-muted-foreground"
+      >
+        {t("应用加载失败")}
+        <Button variant="outline" onClick={() => void loadWorkspaceData()}>
+          {t("重试")}
+        </Button>
+      </div>
+    )
+  }
+
+  if (redirectToAgent || redirectToCanvas) return <DetailLoading />
+
   if (selectedAgent && selectedWorkspaceId) {
     return (
       <>
@@ -2003,9 +2037,9 @@ export function AgentsPage({
             models={models}
             knowledgeBases={knowledgeBases}
             mcpServers={mcpServers}
-            tools={tools}
+            tools={hasCurrentToolCatalog ? toolCatalog.workflowTools : []}
             skills={agentSkills}
-            agents={workflowAgents}
+            agents={agentsHasMore ? workflowAgents : agents}
             isToolsLoading={isToolsLoading}
             toolsError={toolsError}
             onRetryTools={retryToolCatalog}
@@ -2039,6 +2073,8 @@ export function AgentsPage({
             knowledgeBases={knowledgeBases}
             skills={agentSkills}
             tools={tools}
+            toolsError={toolsError}
+            onRetryTools={retryToolCatalog}
             runs={runs}
             toolCallsByRun={toolCallsByRun}
             resolvingCallId={resolvingCallId}
@@ -2112,7 +2148,7 @@ export function AgentsPage({
         </Button>
         </div>
       </div>
-      {isAgentListBusy ? <TopLoadingBar progress={35} /> : null}
+      {isAgentListBusy && agents.length > 0 ? <TopLoadingBar /> : null}
 
       <ResourceFolderLayout
         sidebar={
@@ -2172,8 +2208,16 @@ export function AgentsPage({
         </div>
 
         <div aria-busy={isAgentListBusy} className="flex flex-col gap-4">
-          {isAgentListBusy && agents.length === 0 ? null : agents.length ===
-            0 ? (
+          {isAgentListBusy && agents.length === 0 ? (
+            <PageLoading />
+          ) : listFailed ? (
+            <div role="alert" className="flex min-h-40 flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+              {t("应用加载失败")}
+              <Button variant="outline" onClick={() => void loadWorkspaceData()}>
+                {t("重试")}
+              </Button>
+            </div>
+          ) : agents.length === 0 ? (
             <div className="mx-auto flex min-h-[320px] max-w-xl flex-col items-center justify-center gap-4 p-6 text-center">
               <span className="flex size-14 items-center justify-center rounded-lg bg-muted">
                 <BotIcon className="size-5 text-muted-foreground" />
@@ -2193,7 +2237,7 @@ export function AgentsPage({
                 </Button>
               ) : null}
             </div>
-          ) : filteredAgents.length === 0 ? (
+          ) : filteredAgents.length === 0 && !agentsHasMore ? (
             <div className="rounded-lg border bg-background p-8 text-center text-sm text-muted-foreground shadow-sm">
               {t("没有匹配的 Agent")}
             </div>
@@ -2391,6 +2435,7 @@ export function AgentsPage({
                 })}
               </div>
               <div
+                key={agents.length}
                 ref={agentsListEndRef}
                 className="flex min-h-12 items-center justify-center gap-2 py-3 text-sm text-muted-foreground"
               >
@@ -2399,9 +2444,13 @@ export function AgentsPage({
                     <LoaderCircleIcon className="size-4 animate-spin" />
                     {t("正在加载")}
                   </>
-                ) : agents.length > 0 && !agentsHasMore ? (
+                ) : agentsHasMore ? (
+                  <Button type="button" variant="ghost" onClick={loadMoreAgents}>
+                    {t("加载更多")}
+                  </Button>
+                ) : (
                   t("已加载全部")
-                ) : null}
+                )}
               </div>
             </>
           )}
@@ -2524,7 +2573,13 @@ export function AgentsPage({
   function renderTypeChooserDialog() {
     return (
       <Dialog open={isChooserOpen} onOpenChange={setIsChooserOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent
+          className="max-w-lg"
+          onCloseAutoFocus={(event) => {
+            if (isDialogOpen) event.preventDefault()
+            else restoreCreateFocus(event)
+          }}
+        >
           <DialogHeader>
             <DialogTitle>{t("选择要创建的应用类型")}</DialogTitle>
             <DialogDescription>
@@ -2603,10 +2658,14 @@ export function AgentsPage({
             readOnly={isSaving}
             onSubmit={handleSaveAgent}
             onCancel={() => setIsDialogOpen(false)}
+            onCloseAutoFocus={restoreCreateFocus}
             t={t}
           />
         ) : (
-          <DialogContent className="max-h-[calc(100svh-2rem)] max-w-xl overflow-y-auto">
+          <DialogContent
+            className="max-h-[calc(100svh-2rem)] max-w-xl overflow-y-auto"
+            onCloseAutoFocus={restoreCreateFocus}
+          >
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 {form.id ? t("编辑应用") : t("新建应用")}

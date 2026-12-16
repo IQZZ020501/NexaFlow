@@ -429,6 +429,7 @@ export function CreateWorkspaceDialog({
 }
 
 type CreateTeamDialogProps = {
+  createTeamTrigger?: React.RefObject<HTMLButtonElement | null>
   isTeamDialogOpen: boolean
   setIsTeamDialogOpen: React.Dispatch<React.SetStateAction<boolean>>
   teamWorkspace: Workspace | null
@@ -458,6 +459,7 @@ type CreateTeamDialogProps = {
  * @param handleTeamWorkspaceChange - Handles workspace selection changes.
  */
 export function CreateTeamDialog({
+  createTeamTrigger,
   isTeamDialogOpen,
   setIsTeamDialogOpen,
   teamWorkspace,
@@ -481,7 +483,14 @@ export function CreateTeamDialog({
 
   return (
     <Dialog open={isTeamDialogOpen} onOpenChange={setIsTeamDialogOpen}>
-      <DialogContent side="right">
+      <DialogContent
+        side="right"
+        onCloseAutoFocus={(event) => {
+          if (!createTeamTrigger?.current) return
+          event.preventDefault()
+          createTeamTrigger.current.focus()
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{t("新建团队")}</DialogTitle>
           <DialogDescription>

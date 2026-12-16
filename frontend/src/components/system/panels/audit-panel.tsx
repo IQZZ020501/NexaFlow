@@ -16,6 +16,7 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import type { AuditLog } from "@/lib/api/system"
+import { getErrorMessage } from "@/lib/errors"
 import { cn } from "@/lib/utils"
 import { auditActionLabel } from "@/lib/constants"
 import { formatDateTime } from "@/lib/display"
@@ -41,6 +42,7 @@ const RETENTION_PRESET_DAYS = [30, 90, 180, 365] as const
 
 type AuditPanelProps = {
   auditLogs: AuditLog[]
+  auditError?: string | null
   isAuditLoading: boolean
   hasLoadedAuditLogs?: boolean
   locale: string
@@ -74,6 +76,7 @@ type AuditPanelProps = {
  */
 export function AuditPanel({
   auditLogs,
+  auditError,
   isAuditLoading,
   hasLoadedAuditLogs = false,
   locale,
@@ -98,6 +101,8 @@ export function AuditPanel({
   onRetentionValidationError,
 }: AuditPanelProps) {
   const { t } = useLanguage()
+  const [exporting, setExporting] = React.useState(false)
+  const [exportError, setExportError] = React.useState<string | null>(null)
   const isPhoneListLayout = useMediaQuery(PHONE_LIST_QUERY)
   const [isEditingCustomDays, setIsEditingCustomDays] = React.useState(false)
   const [customDaysInput, setCustomDaysInput] = React.useState("")
@@ -132,7 +137,20 @@ export function AuditPanel({
   }
 
   async function exportLogs() {
-    const allLogs = loadAll ? await loadAll() : auditLogs
+    if (exporting) return
+    setExporting(true)
+    setExportError(null)
+    try {
+      const logs = loadAll ? await loadAll() : auditLogs
+      downloadLogs(logs)
+    } catch (error) {
+      setExportError(getErrorMessage(error, t))
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  function downloadLogs(allLogs: AuditLog[]) {
     const rows = [
       [t("时间"), t("操作者"), t("动作"), t("对象"), t("详情")],
       ...allLogs.map((log) => [
@@ -286,15 +304,32 @@ export function AuditPanel({
                 </Button>
               </form>
             ) : null}
-            <Button variant="outline" size="sm" onClick={() => void exportLogs()} disabled={!auditLogs.length}>
+            <Button variant="outline" size="sm" onClick={() => void exportLogs()} disabled={exporting || !auditLogs.length}>
               <DownloadIcon className="size-4" />{t("导出")}
             </Button>
           </div>
         </CardHeader>
         <CardContent className="min-w-0 px-0 sm:px-0 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col lg:overflow-hidden">
+          {exportError && !auditError && (
+            <p role="alert" className="px-4 py-2 text-sm text-destructive">
+              {t("导出")} · {exportError}
+            </p>
+          )}
           {isAuditLoading && !hasLoadedAuditLogs ? (
             <div className="flex min-h-28 items-center justify-center">
               <LoaderCircleIcon className="animate-spin text-muted-foreground" />
+            </div>
+          ) : auditError ? (
+            <div className="flex min-h-28 flex-wrap items-center justify-center gap-2 px-4">
+              <p role="alert" className="text-sm text-destructive">{auditError}</p>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={isAuditLoading}
+                onClick={() => onPageChange(page)}
+              >
+                {t("重试")}
+              </Button>
             </div>
           ) : auditLogs.length ? (
             <>
@@ -334,13 +369,12 @@ export function AuditPanel({
                   </li>
                 ))}
                 </ul>
-              ) : null}
-
+              ) : (
               <div
                 role="region"
                 aria-label={t("审计日志")}
                 tabIndex={0}
-                className="hidden min-w-0 overflow-auto bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring md:block lg:min-h-0 lg:flex-1"
+                className="min-w-0 overflow-auto bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring lg:min-h-0 lg:flex-1"
               >
                 <div
                   role="table"
@@ -391,6 +425,7 @@ export function AuditPanel({
                   ))}
                 </div>
               </div>
+              )}
             </>
           ) : (
             <div className="flex min-h-28 items-center justify-center bg-muted/20 px-4">
@@ -401,7 +436,7 @@ export function AuditPanel({
           )}
           <div className="shrink-0 px-4 pb-4">
             <SystemPagination
-              page={page}
+              page={auditError ? 1 : page}
               pageSize={pageSize}
               itemCount={auditLogs.length}
               total={total}

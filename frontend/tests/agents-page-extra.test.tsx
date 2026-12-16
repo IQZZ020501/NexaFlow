@@ -493,6 +493,45 @@ async function expectWorkflowStub(name = "Weekly Digest") {
 /* ------------------------------------------------------------------ */
 
 describe("AgentsPage tool catalog and workflow agent loading", () => {
+  test("skips workflow editor catalogs on overview, then reuses the complete first page on the canvas", async () => {
+    const workflow = makeWorkflow()
+    const limits: string[] = []
+    let toolRequests = 0
+    routes = [
+      {
+        method: "GET",
+        pathname: `/api/v1/workspaces/${WS}/agents`,
+        exact: true,
+        respond: (_init, _path, query) => {
+          limits.push(query?.get("limit") ?? "")
+          return jsonResponse([workflow, makeAgent()])
+        },
+      },
+      {
+        method: "GET",
+        pathname: `/api/v1/workspaces/${WS}/tools`,
+        respond: () => {
+          toolRequests++
+          return jsonResponse([])
+        },
+      },
+      ...baseRoutes(),
+    ]
+    navState.params.id = workflow.id
+    const view = renderPage(<AgentsPage />)
+    await expectWorkflowStub()
+    expect(toolRequests).toBe(0)
+    expect(limits).toEqual(["50"])
+    view.rerender(
+      <LanguageProvider defaultLanguage="zh-Hans">
+        <AgentsPage initialView="settings" workflowCanvasMode />
+      </LanguageProvider>
+    )
+    await waitFor(() => expect(toolRequests).toBe(1))
+    expect(screen.getByTestId("workflow-agent-count").textContent).toBe("2")
+    expect(limits).toEqual(["50"])
+  })
+
   test("reports a tool catalog load failure in the workflow palette and recovers on retry", async () => {
     const workflow = makeWorkflow()
     let toolListCalls = 0
@@ -517,7 +556,7 @@ describe("AgentsPage tool catalog and workflow agent loading", () => {
       },
     ]
     navState.params.id = "agent-2"
-    renderPage(<AgentsPage />)
+    renderPage(<AgentsPage initialView="settings" workflowCanvasMode />)
     await expectWorkflowStub()
 
     await waitFor(() => expect(screen.getByText("服务暂时不可用，请稍后重试")).toBeTruthy())
@@ -535,7 +574,7 @@ describe("AgentsPage tool catalog and workflow agent loading", () => {
     const workflow = makeWorkflow()
     navState.params.id = "agent-2"
     routes = baseRoutes([workflow])
-    const rendered = renderPage(<AgentsPage />)
+    const rendered = renderPage(<AgentsPage initialView="settings" workflowCanvasMode />)
     await expectWorkflowStub()
 
     ;(session as { selectedWorkspaceId: string | null }).selectedWorkspaceId =
@@ -545,33 +584,43 @@ describe("AgentsPage tool catalog and workflow agent loading", () => {
         <AgentsPage />
       </LanguageProvider>
     )
-    // The list view renders again after workspace data is cleared.
-    await waitFor(() => expect(screen.getByText("还没有应用")).toBeTruthy())
+    expect(screen.getByText("当前没有可用工作空间")).toBeTruthy()
+    expect(screen.queryByTestId("workflow-stub")).toBeNull()
+    expect(screen.queryByText("新建应用")).toBeNull()
     expect(notifyCalls.some((call) => call.kind === "error")).toBe(false)
   })
 
   test("reports an error when loading workflow agents fails", async () => {
     const workflow = makeWorkflow()
+    const offsets: number[] = []
     routes = [
       {
         method: "GET",
         pathname: `/api/v1/workspaces/${WS}/agents`,
         exact: true,
-        respond: (_init, _path, query) =>
-          query?.get("limit") === "200"
+        respond: (_init, _path, query) => {
+          offsets.push(Number(query?.get("offset")))
+          return query?.get("limit") === "200"
             ? jsonResponse({ detail: "workflow agents boom" }, 500)
-            : jsonResponse([workflow]),
+            : jsonResponse([
+                workflow,
+                ...Array.from({ length: 49 }, (_, index) =>
+                  makeAgent({ id: `item-${index}` })
+                ),
+              ])
+        },
       },
       ...baseRoutes([]),
     ]
     navState.params.id = "agent-2"
-    renderPage(<AgentsPage />)
+    renderPage(<AgentsPage initialView="settings" workflowCanvasMode />)
     await expectWorkflowStub()
     await waitFor(() =>
       expect(
         notifyCalls.some((call) => call.message === "服务暂时不可用，请稍后重试")
       ).toBe(true)
     )
+    expect(offsets).toEqual([0, 50])
   })
 })
 

@@ -198,6 +198,24 @@ describe("AuditPanel", () => {
     expect(selectedSize).toBe(50)
   })
 
+  test("reports export failures and re-enables the export button", async () => {
+    const pending = Promise.withResolvers<AuditLog[]>()
+    renderPage(
+      <AuditPanel
+        auditLogs={[auditLog()]}
+        loadAll={() => pending.promise}
+        {...panelProps}
+      />
+    )
+    const button = screen.getByRole("button", { name: "导出" })
+    fireEvent.click(button)
+    expect(button).toHaveProperty("disabled", true)
+    pending.reject(new Error("Export failed"))
+    expect((await screen.findByRole("alert")).textContent).toContain("导出")
+    expect(button).toHaveProperty("disabled", false)
+    expect(screen.getByRole("table")).toBeTruthy()
+  })
+
   test("exports audit logs as a CSV file", async () => {
     const createObjectURL = spyOn(URL, "createObjectURL").mockImplementation(
       (blob: Blob) => {

@@ -404,9 +404,13 @@ export function listAgents(
 
 const AGENT_SELECTION_PAGE_SIZE = 200
 
-export async function listAllAgents(token: AccessToken, workspaceId: string) {
-  const agents: Agent[] = []
-  let offset = 0
+export async function listAllAgents(
+  token: AccessToken,
+  workspaceId: string,
+  firstPage: Agent[] = []
+) {
+  const agents = [...firstPage]
+  let offset = agents.length
 
   for (let pageIndex = 0; pageIndex < MAX_LIST_PAGES; pageIndex++) {
     const page = await listAgents(token, workspaceId, {

@@ -19,6 +19,7 @@ import {
 
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
+import { PageLoading } from "@/components/app/page-loading"
 import { MarkdownContent } from "@/components/knowledge/markdown-content"
 import {
   ResourceBulkMoveBar,
@@ -199,15 +200,37 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
   const token = isAuthenticated ? getToken : null
   const resourceFolders = useResourceFolders("tool")
   const [confirmAction, confirmDialog] = useConfirmDialog()
-  const [activeKind, setActiveKind] = React.useState<ToolKind>(
-    initialKind ?? "builtin"
-  )
+  const [tab, setTab] = React.useState({
+    route: initialKind,
+    active: initialKind ?? "builtin",
+  })
+  // Native history restores the URL without remounting the loaded catalog.
+  if (tab.route !== initialKind) {
+    setTab({ route: initialKind, active: initialKind ?? "builtin" })
+  }
+  const activeKind = tab.active
+
+  function selectKind(kind: ToolKind) {
+    if (kind === activeKind) return
+    const query = new URLSearchParams(window.location.search)
+    if (kind === "mcp") query.set("tab", "mcp")
+    else query.delete("tab")
+    const suffix = query.size ? `?${query}` : ""
+    window.history.pushState(
+      null,
+      "",
+      `/app/tools${suffix}${window.location.hash}`
+    )
+    setTab({ route: initialKind, active: kind })
+  }
   const [tools, setTools] = React.useState<ToolSummary[]>([])
   const [sources, setSources] = React.useState<ToolSourceDetail[]>([])
   const [search, setSearch] = React.useState("")
   const [toolSortKey, setToolSortKey] =
     React.useState<ToolSortKey>("updated_at")
-  const [isLoading, setIsLoading] = React.useState(false)
+  const [isLoading, setIsLoading] = React.useState(
+    Boolean(token && selectedWorkspaceId)
+  )
   const [error, setError] = React.useState<string | null>(null)
   const [busyId, setBusyId] = React.useState<string | null>(null)
   const [mcpDialogOpen, setMcpDialogOpen] = React.useState(false)
@@ -238,6 +261,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
   const [detailError, setDetailError] = React.useState<string | null>(null)
   const addToolTriggerRef = React.useRef<HTMLButtonElement>(null)
   const requestRef = React.useRef(0)
+  const detailRequestRef = React.useRef(0)
   const message = React.useCallback(
     (kind: "success" | "error", value: string) => notify(kind, value),
     [notify]
@@ -404,16 +428,27 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
   }
 
   async function loadDetail(tool: ToolSummary) {
+    const requestId = ++detailRequestRef.current
     setIsDetailLoading(true)
     setDetailError(null)
     try {
-      setDetailTool(await getTool(accessToken, workspaceId, tool.id))
+      const nextTool = await getTool(accessToken, workspaceId, tool.id)
+      if (requestId === detailRequestRef.current) setDetailTool(nextTool)
     } catch (nextError) {
+      if (requestId !== detailRequestRef.current) return
       setDetailTool(null)
       setDetailError(getErrorMessage(nextError, t))
     } finally {
-      setIsDetailLoading(false)
+      if (requestId === detailRequestRef.current) setIsDetailLoading(false)
     }
+  }
+
+  function closeDetail() {
+    detailRequestRef.current += 1
+    setDetailTarget(null)
+    setDetailTool(null)
+    setDetailError(null)
+    setIsDetailLoading(false)
   }
 
   async function openDetail(tool: ToolSummary) {
@@ -652,7 +687,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
     )
   }
   return (
-    <main className="min-w-0 space-y-6">
+    <div className="min-w-0 space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold">{t("工具")}</h1>
@@ -745,7 +780,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
               {initialKind ? (
                 <ToolsCatalogTabs
                   activeKind={activeKind}
-                  onKindChange={setActiveKind}
+                  onKindChange={selectKind}
                 />
               ) : null}
             </div>
@@ -911,10 +946,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
         ) : null}
 
         {isLoading ? (
-          <div className="flex min-h-72 items-center justify-center gap-2 rounded-xl border text-sm text-muted-foreground">
-            <LoaderCircleIcon className="size-4 animate-spin" />
-            {t("正在加载工具")}
-          </div>
+          <PageLoading className="rounded-xl border" label={t("正在加载工具")} />
         ) : error ? (
           <div className="flex min-h-72 flex-col items-center justify-center gap-3 rounded-xl border border-dashed bg-muted/20 p-6 text-center">
             <p className="font-medium">{t("工具加载失败")}</p>
@@ -1274,10 +1306,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
       <Dialog
         open={Boolean(detailTarget)}
         onOpenChange={(open) => {
-          if (open) return
-          setDetailTarget(null)
-          setDetailTool(null)
-          setDetailError(null)
+          if (!open) closeDetail()
         }}
       >
         <DialogContent
@@ -1289,11 +1318,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
           <IconButton
             label={t("关闭")}
             className="absolute top-4 right-4 z-20 text-muted-foreground hover:text-foreground sm:top-5 sm:right-5"
-            onClick={() => {
-              setDetailTarget(null)
-              setDetailTool(null)
-              setDetailError(null)
-            }}
+            onClick={closeDetail}
           >
             <XIcon />
           </IconButton>
@@ -1418,6 +1443,6 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
         </DialogContent>
       </Dialog>
       {confirmDialog}
-    </main>
+    </div>
   )
 }

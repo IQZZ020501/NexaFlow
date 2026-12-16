@@ -1,6 +1,7 @@
 /* @jsxImportSource react */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import {
+  act,
   cleanup,
   configure,
   fireEvent,
@@ -20,6 +21,7 @@ import {
   visiblePublicToolProgress,
 } from "@/components/agents/public-agent-chat"
 import { AgentAnswer } from "@/components/agents/agent-source-references"
+import { PublicApplicationChat } from "@/components/apps/public-application-chat"
 import { PublicWorkflowChat } from "@/components/workflows/public-workflow-chat"
 import { ApiError } from "@/lib/api-client"
 import {
@@ -1539,11 +1541,130 @@ describe("public-agent-chat helpers", () => {
 // ---------------------------------------------------------------------------
 
 describe("PublicWorkflowChat", () => {
-  test("switches conversations without remounting the public chat page", async () => {
+  beforeEach(() => {
     const testWindow = window as typeof window & {
       happyDOM: { setURL: (url: string) => void }
     }
     testWindow.happyDOM.setURL("https://nexaflow.example/chat/wf-1")
+  })
+
+  test("reuses the workflow profile after the Agent lookup returns 404", async () => {
+    const requests: string[] = []
+    fetchHandler = (url) => {
+      requests.push(url)
+      if (url.includes("/agents/")) return jsonResponse({}, 404)
+      if (url.endsWith("/profile")) return jsonResponse(workflowProfile())
+      if (url.endsWith("/runs")) return jsonResponse(workflowRun())
+      return jsonResponse({ items: [] })
+    }
+    renderPage(
+      <PublicApplicationChat
+        applicationId="wf-1"
+        initialConversationId={null}
+      />
+    )
+    await screen.findByRole("heading", { name: "公开流程" })
+    expect(requests).toEqual([
+      "/api/v1/public/agents/wf-1/profile",
+      "/api/v1/public/workflows/wf-1/profile",
+      "/api/v1/public/workflows/wf-1/conversations",
+    ])
+    sendMessage("流程内容")
+    await waitFor(() =>
+      expect(
+        requests.filter((url) => url.endsWith("/conversations"))
+      ).toHaveLength(2)
+    )
+    expect(requests.filter((url) => url.endsWith("/profile"))).toHaveLength(2)
+  })
+
+  test("keeps a deep-linked run visible when the conversation list finishes last", async () => {
+    const conversations = Promise.withResolvers<Response>()
+    fetchHandler = (url) => {
+      if (url.endsWith("/profile")) return jsonResponse(workflowProfile())
+      if (url.endsWith("/conversations")) return conversations.promise
+      return jsonResponse({
+        items: [workflowRun({ inputs: { question: "已加载的问题" } })],
+      })
+    }
+    await act(async () => {
+      renderPage(
+        <PublicWorkflowChat workflowId="wf-1" initialConversationId="conv-1" />
+      )
+    })
+    await act(async () => {
+      conversations.resolve(jsonResponse({ items: [] }))
+    })
+    expect(screen.getByText("已加载的问题")).toBeTruthy()
+    expect(
+      (screen.getByLabelText("请输入问题") as HTMLTextAreaElement).disabled
+    ).toBe(false)
+  })
+
+  test("ignores a late run creation after switching to a different conversation", async () => {
+    const creation = Promise.withResolvers<Response>()
+    let creating = false
+    fetchHandler = (url) => {
+      if (url.endsWith("/profile")) return jsonResponse(workflowProfile())
+      if (url.endsWith("/conversations")) {
+        return jsonResponse({
+          items: [
+            { conversation_id: "conv-1", inputs: { question: "之前的流程" } },
+          ],
+        })
+      }
+      if (url.endsWith("/runs")) {
+        creating = true
+        return creation.promise
+      }
+      return jsonResponse({ items: [] })
+    }
+    renderPage(<PublicWorkflowChat workflowId="wf-1" />)
+    const input = (await screen.findByLabelText(
+      "请输入问题"
+    )) as HTMLTextAreaElement
+    sendMessage("开始新流程")
+    await waitFor(() => expect(creating).toBe(true))
+    fireEvent.click(screen.getByRole("button", { name: "之前的流程" }))
+    await waitFor(() => expect(input.disabled).toBe(false))
+    expect(window.location.search).toBe("?conversation_id=conv-1")
+    fireEvent.change(input, { target: { value: "新的草稿" } })
+    await act(async () => {
+      creation.resolve(jsonResponse(workflowRun({ conversation_id: "conv-2" })))
+    })
+    expect(window.location.search).toBe("?conversation_id=conv-1")
+    expect(input.value).toBe("新的草稿")
+  })
+
+  test("does not create a run after leaving a pending upload", async () => {
+    const upload = Promise.withResolvers<Response>()
+    const posts: string[] = []
+    fetchHandler = (url, init) => {
+      if (init?.method === "POST") posts.push(url)
+      if (url.endsWith("/profile")) return jsonResponse(workflowProfile())
+      if (url.endsWith("/uploads")) return upload.promise
+      return jsonResponse({ items: [] })
+    }
+    renderPage(<PublicWorkflowChat workflowId="wf-1" />)
+    const input = (await screen.findByLabelText(
+      "请输入问题"
+    )) as HTMLTextAreaElement
+    fireEvent.change(document.querySelector('input[type="file"]')!, {
+      target: { files: [new File(["a"], "a.pdf")] },
+    })
+    sendMessage("上传文件")
+    await waitFor(() => expect(posts).toHaveLength(1))
+    fireEvent.click(screen.getAllByRole("button", { name: "新建对话" })[0])
+    fireEvent.change(input, { target: { value: "新对话" } })
+    await act(async () => {
+      upload.resolve(jsonResponse([{ id: "file-1" }]))
+    })
+    expect(posts).toEqual(["/api/v1/public/workflows/wf-1/uploads"])
+    expect(input.value).toBe("新对话")
+    expect(input.disabled).toBe(false)
+  })
+
+  test("switches conversations without remounting the public chat page", async () => {
     const workflowConversation = (
       conversationId: string,
       question: string
@@ -1588,6 +1709,12 @@ describe("PublicWorkflowChat", () => {
       new URLSearchParams(window.location.search).get("conversation_id")
     ).toBe("conv-2")
     expect(replaced).toEqual([])
+    const input = screen.getByLabelText("请输入问题") as HTMLTextAreaElement
+    await waitFor(() => expect(input.disabled).toBe(false))
+    fireEvent.change(input, { target: { value: "保留草稿" } })
+    fireEvent.click(screen.getByRole("button", { name: /第二个流程/ }))
+    expect(input.disabled).toBe(false)
+    expect(input.value).toBe("保留草稿")
   })
 
   test("shows accumulated attachments and lets users remove them", async () => {

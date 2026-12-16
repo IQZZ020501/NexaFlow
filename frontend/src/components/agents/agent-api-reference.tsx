@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button"
 import { CopyButton } from "@/components/ui/copy-button"
 import { useLanguage } from "@/contexts/language-provider"
 import { apiUrl } from "@/lib/api-client"
+import { navigateTabs } from "@/lib/tab-navigation"
 import { cn } from "@/lib/utils"
 import { PHONE_LIST_QUERY, useMediaQuery } from "@/lib/use-media-query"
 
@@ -259,6 +260,7 @@ function ResponseTable({ responses }: { responses: ApiResponse[] }) {
  */
 function CodeSamples({ samples }: { samples: CodeSample[] }) {
   const { t } = useLanguage()
+  const panelId = React.useId()
   const [selected, setSelected] = React.useState<CodeLanguage>("curl")
   const activeSample =
     samples.find((sample) => sample.language === selected) ?? samples[0]
@@ -269,6 +271,7 @@ function CodeSamples({ samples }: { samples: CodeSample[] }) {
         <div
           className="flex min-w-0 items-center gap-1 overflow-x-auto"
           role="tablist"
+          onKeyDown={navigateTabs}
           aria-label={t("代码示例")}
         >
           {samples.map((sample) => (
@@ -276,7 +279,9 @@ function CodeSamples({ samples }: { samples: CodeSample[] }) {
               key={sample.language}
               type="button"
               role="tab"
+              aria-controls={panelId}
               aria-selected={sample.language === activeSample.language}
+              tabIndex={sample.language === activeSample.language ? 0 : -1}
               className={cn(
                 "rounded-md px-2.5 py-1 text-xs transition-colors",
                 sample.language === activeSample.language
@@ -297,7 +302,10 @@ function CodeSamples({ samples }: { samples: CodeSample[] }) {
         />
       </div>
       <pre
+        id={panelId}
         role="tabpanel"
+        aria-label={activeSample.label}
+        tabIndex={0}
         className="max-h-[420px] overflow-auto p-4 text-xs leading-6"
       >
         <code>{activeSample.code}</code>

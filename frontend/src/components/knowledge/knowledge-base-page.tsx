@@ -37,9 +37,12 @@ import type { AppNotification } from "@/lib/notifications"
 import { useSession } from "@/contexts/session-context"
 import { useLanguage } from "@/contexts/language-provider"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
+import { DetailLoading } from "@/components/app/detail-loading"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
+import { PageLoading } from "@/components/app/page-loading"
+import { TopLoadingBar } from "@/components/app/top-progress"
 import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
-import { CARD_BATCH_SIZE, useInfiniteScroll } from "@/lib/use-infinite-scroll"
+import { CARD_BATCH_SIZE, useFilteredCardScroll } from "@/lib/use-infinite-scroll"
 import { Button } from "@/components/ui/button"
 import { IconButton } from "@/components/ui/icon-button"
 import { CardMoreMenu } from "@/components/ui/card-more-menu"
@@ -84,6 +87,7 @@ import {
   indexKnowledgeDocuments,
   listKnowledgeBasePermissions,
   listKnowledgeBases,
+  getKnowledgeBase,
   getKnowledgeDocumentPage,
   getKnowledgeDocumentOptions,
   getKnowledgeTaskPage,
@@ -313,8 +317,8 @@ function PaginationFooter({
   }
 
   return (
-    <div className="flex items-center justify-between gap-3 border-t px-4 py-3 text-sm">
-      <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t px-3 py-3 text-sm sm:px-4">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span className="text-muted-foreground">
           {t("共 {value} 条", { value: total })}
         </span>
@@ -346,7 +350,7 @@ function PaginationFooter({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
         <Button
           type="button"
           variant="outline"
@@ -488,7 +492,7 @@ function KnowledgeBasePageContent({
 }) {
   const router = useRouter()
   const params = useParams<{ id?: string }>()
-  const activeKnowledgeBaseId = params.id ?? null
+  const selectedKnowledgeBaseId = params.id ?? null
   const { language, t } = useLanguage()
   const isPhoneListLayout = useMediaQuery(PHONE_LIST_QUERY)
   const resourceFolders = useResourceFolders("knowledge")
@@ -498,6 +502,10 @@ function KnowledgeBasePageContent({
   const [knowledgeBases, setKnowledgeBases] = React.useState<
     KnowledgeBaseListItem[]
   >([])
+  const [linkedBase, setLinkedBase] = React.useState<KnowledgeBase | null>(null)
+  const [basesError, setBasesError] = React.useState<string | null>(null)
+  const [documentError, setDocumentError] = React.useState<string | null>(null)
+  const [taskError, setTaskError] = React.useState<string | null>(null)
   const [knowledgeBasesHasMore, setKnowledgeBasesHasMore] = React.useState(true)
   const [isKnowledgeBasesLoadingMore, setIsKnowledgeBasesLoadingMore] =
     React.useState(false)
@@ -505,7 +513,16 @@ function KnowledgeBasePageContent({
   const knowledgeBasesRequestRef = React.useRef(0)
   const knowledgeBasesOffsetRef = React.useRef(0)
   const deletedKnowledgeBaseIds = React.useRef(new Set<string>())
-  const [documents, setDocuments] = React.useState<KnowledgeDocument[]>([])
+  const [documentRows, setDocuments] = React.useState<KnowledgeDocument[]>([])
+  const documents = React.useMemo(
+    () =>
+      documentRows.filter(
+        (row) =>
+          row.workspace_id === selectedWorkspaceId &&
+          row.knowledge_base_id === selectedKnowledgeBaseId
+      ),
+    [documentRows, selectedWorkspaceId, selectedKnowledgeBaseId]
+  )
   const [documentTotal, setDocumentTotal] = React.useState(0)
   const [evaluationDocuments, setEvaluationDocuments] = React.useState<
     KnowledgeDocumentOption[]
@@ -518,6 +535,8 @@ function KnowledgeBasePageContent({
     React.useState<KnowledgeTask | null>(null)
   const documentRequestRef = React.useRef(0)
   const taskRequestRef = React.useRef(0)
+  const documentsInFlight = React.useRef(false)
+  const tasksInFlight = React.useRef(false)
   const [knowledgeTasks, setKnowledgeTasks] = React.useState<KnowledgeTask[]>(
     []
   )
@@ -539,6 +558,15 @@ function KnowledgeBasePageContent({
   const [knowledgeBaseSortKey, setKnowledgeBaseSortKey] =
     React.useState<KnowledgeBaseSortKey>("updated_at")
   const [documentSearch, setDocumentSearch] = React.useState("")
+  const [documentQuery, setDocumentQuery] = React.useState("")
+  const searchPending = documentSearch.trim() !== documentQuery
+  React.useEffect(() => {
+    if (!searchPending) return
+    const timer = window.setTimeout(() => {
+      setDocumentQuery(documentSearch.trim())
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [documentSearch, searchPending])
   const [documentStatusFilter, setDocumentStatusFilter] =
     React.useState<DocumentStatusFilterKey>("all")
   const [documentPage, setDocumentPage] = React.useState(1)
@@ -569,8 +597,9 @@ function KnowledgeBasePageContent({
   )
   const [permissionForm, setPermissionForm] =
     React.useState<KnowledgeBasePermissionForm | null>(null)
-  const [isLoading, setIsLoading] = React.useState(false)
-  const [isDocumentLoading, setIsDocumentLoading] = React.useState(false)
+  const [isLoading, setIsLoading] = React.useState(Boolean(selectedWorkspaceId))
+  const [isFetchingDocuments, setIsFetchingDocuments] = React.useState(false)
+  const isDocumentLoading = isFetchingDocuments || searchPending
   const [isKnowledgeTaskLoading, setIsKnowledgeTaskLoading] =
     React.useState(false)
   const [isSubmittingDocumentTask, setIsSubmittingDocumentTask] =
@@ -609,9 +638,11 @@ function KnowledgeBasePageContent({
   const selectAllDocumentsRef = React.useRef<HTMLInputElement>(null)
   const selectAllKnowledgeTasksRef = React.useRef<HTMLInputElement>(null)
 
-  const selectedKnowledgeBaseId = activeKnowledgeBaseId
+  const matchingBase =
+    knowledgeBases.find((item) => item.id === selectedKnowledgeBaseId) ??
+    (linkedBase?.id === selectedKnowledgeBaseId ? linkedBase : null)
   const selectedKnowledgeBase =
-    knowledgeBases.find((item) => item.id === selectedKnowledgeBaseId) ?? null
+    matchingBase?.workspace_id === selectedWorkspaceId ? matchingBase : null
   const canEditDocuments = selectedKnowledgeBase?.permission === "edit"
   const selectedEmbeddingModel =
     registeredModels.find(
@@ -650,6 +681,7 @@ function KnowledgeBasePageContent({
     .filter((knowledgeBase) => knowledgeBase.permission === "edit")
     .map((knowledgeBase) => knowledgeBase.id)
   function selectDocumentSort(key: DocumentSortKey) {
+    setDocumentQuery(documentSearch.trim())
     if (documentSortKey === key) {
       cycleDocumentSort(key)
       return
@@ -660,6 +692,7 @@ function KnowledgeBasePageContent({
   }
 
   function cycleDocumentSort(key: DocumentSortKey) {
+    setDocumentQuery(documentSearch.trim())
     setDocumentPage(1)
     if (documentSortKey === key) {
       setDocumentSortDirection((current) =>
@@ -695,6 +728,7 @@ function KnowledgeBasePageContent({
     ? t("重建索引")
     : t("进度")
   const visibleDocuments = documents
+  const isRefreshingDocuments = isDocumentLoading && documents.length > 0
   const visibleKnowledgeTasks = knowledgeTasks
   const selectedKnowledgeTasks = knowledgeTasks.filter(
     (task) =>
@@ -752,7 +786,9 @@ function KnowledgeBasePageContent({
     const request = ++knowledgeBasesRequestRef.current
     knowledgeBasesOffsetRef.current = 0
     setIsKnowledgeBasesLoadingMore(false)
+    setBasesError(null)
     if (!selectedWorkspaceId) {
+      setLinkedBase(null)
       setKnowledgeBases([])
       setRegisteredModels([])
       knowledgeBasesLoadingRef.current = false
@@ -774,22 +810,36 @@ function KnowledgeBasePageContent({
       const visible = knowledgeBases.filter(
         (item) => !deletedKnowledgeBaseIds.current.has(item.id)
       )
+      const linked =
+        selectedKnowledgeBaseId &&
+        !visible.some((item) => item.id === selectedKnowledgeBaseId)
+          ? await getKnowledgeBase(
+              token,
+              selectedWorkspaceId,
+              selectedKnowledgeBaseId
+            )
+          : null
+      if (request !== knowledgeBasesRequestRef.current) return
+      setLinkedBase(linked)
       knowledgeBasesOffsetRef.current = visible.length
       setKnowledgeBases(visible)
       setKnowledgeBasesHasMore(knowledgeBases.length === CARD_BATCH_SIZE)
       setRegisteredModels(models)
     } catch (error) {
       if (request !== knowledgeBasesRequestRef.current) return
+      setLinkedBase(null)
       setKnowledgeBases([])
       setRegisteredModels([])
-      reportError(error)
+      setBasesError(
+        selectedKnowledgeBaseId ? getErrorMessage(error, t) : reportError(error)
+      )
     } finally {
       if (request === knowledgeBasesRequestRef.current) {
         knowledgeBasesLoadingRef.current = false
         setIsLoading(false)
       }
     }
-  }, [reportError, selectedWorkspaceId, token])
+  }, [reportError, selectedKnowledgeBaseId, selectedWorkspaceId, t, token])
 
   const loadMoreKnowledgeBases = React.useCallback(async () => {
     if (!selectedWorkspaceId) {
@@ -838,10 +888,16 @@ function KnowledgeBasePageContent({
     token,
   ])
 
-  const knowledgeBasesListEndRef = useInfiniteScroll(loadMoreKnowledgeBases)
+  const knowledgeBasesListEndRef = useFilteredCardScroll(
+    loadMoreKnowledgeBases,
+    knowledgeBases.length,
+    filteredKnowledgeBases.length,
+    knowledgeBasesHasMore && !isLoading && !selectedKnowledgeBaseId
+  )
 
   const loadDocuments = React.useCallback(
     async (silent = false) => {
+      if (searchPending || (silent && documentsInFlight.current)) return
       const requestId = ++documentRequestRef.current
       if (!selectedWorkspaceId || !selectedKnowledgeBaseId) {
         setDocuments([])
@@ -852,8 +908,10 @@ function KnowledgeBasePageContent({
         return
       }
 
+      documentsInFlight.current = true
       if (!silent) {
-        setIsDocumentLoading(true)
+        setDocumentError(null)
+        setIsFetchingDocuments(true)
       }
       try {
         const result = await getKnowledgeDocumentPage(
@@ -863,7 +921,7 @@ function KnowledgeBasePageContent({
           {
             limit: documentPageSize,
             offset: (documentPage - 1) * documentPageSize,
-            search: documentSearch.trim(),
+            search: documentQuery,
             status:
               documentStatusFilter === "all" ? undefined : documentStatusFilter,
             sortBy: DOCUMENT_SORT_FIELDS[documentSortKey],
@@ -871,6 +929,7 @@ function KnowledgeBasePageContent({
           }
         )
         if (requestId !== documentRequestRef.current) return
+        setDocumentError(null)
         setDocuments(result.items)
         setDocumentTotal(result.total)
         setDocumentSummary(result.summary)
@@ -882,19 +941,20 @@ function KnowledgeBasePageContent({
       } catch (error) {
         if (requestId === documentRequestRef.current && !silent) {
           setDocuments([])
-          setDocumentTotal(0)
-          reportError(error)
+          setDocumentError(reportError(error))
         }
       } finally {
         if (requestId === documentRequestRef.current) {
-          setIsDocumentLoading(false)
+          documentsInFlight.current = false
+          setIsFetchingDocuments(false)
         }
       }
     },
     [
       documentPage,
       documentPageSize,
-      documentSearch,
+      documentQuery,
+      searchPending,
       documentStatusFilter,
       documentSortDirection,
       documentSortKey,
@@ -907,6 +967,7 @@ function KnowledgeBasePageContent({
 
   const loadKnowledgeTasks = React.useCallback(
     async (silent = false) => {
+      if (silent && tasksInFlight.current) return
       const requestId = ++taskRequestRef.current
       if (!selectedWorkspaceId || !selectedKnowledgeBaseId) {
         setKnowledgeTasks([])
@@ -916,7 +977,9 @@ function KnowledgeBasePageContent({
         return
       }
 
+      tasksInFlight.current = true
       if (!silent) {
+        setTaskError(null)
         setIsKnowledgeTaskLoading(true)
       }
       try {
@@ -930,6 +993,7 @@ function KnowledgeBasePageContent({
           }
         )
         if (requestId !== taskRequestRef.current) return
+        setTaskError(null)
         const tasks = result.items
         setKnowledgeTasks(tasks)
         setKnowledgeTaskTotal(result.total)
@@ -945,12 +1009,12 @@ function KnowledgeBasePageContent({
       } catch (error) {
         if (requestId === taskRequestRef.current && !silent) {
           setKnowledgeTasks([])
-          setKnowledgeTaskTotal(0)
           setSelectedKnowledgeTaskIds([])
-          reportError(error)
+          setTaskError(reportError(error))
         }
       } finally {
         if (requestId === taskRequestRef.current) {
+          tasksInFlight.current = false
           setIsKnowledgeTaskLoading(false)
         }
       }
@@ -973,18 +1037,6 @@ function KnowledgeBasePageContent({
     }
   }, [loadKnowledgeBases])
 
-  const previousActiveKnowledgeBaseId = React.useRef(activeKnowledgeBaseId)
-  React.useEffect(() => {
-    // Refresh list stats only when returning from a knowledge base detail view.
-    if (
-      previousActiveKnowledgeBaseId.current !== null &&
-      activeKnowledgeBaseId === null
-    ) {
-      void loadKnowledgeBases()
-    }
-    previousActiveKnowledgeBaseId.current = activeKnowledgeBaseId
-  }, [activeKnowledgeBaseId, loadKnowledgeBases])
-
   React.useEffect(() => {
     if (
       uploadStep &&
@@ -1000,6 +1052,7 @@ function KnowledgeBasePageContent({
     void loadDocuments()
     return () => {
       documentRequestRef.current += 1
+      documentsInFlight.current = false
     }
   }, [loadDocuments])
 
@@ -1012,18 +1065,21 @@ function KnowledgeBasePageContent({
     void loadKnowledgeTasks()
     return () => {
       taskRequestRef.current += 1
+      tasksInFlight.current = false
     }
   }, [activeDetailTab, loadKnowledgeTasks])
 
   React.useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setActiveDetailTab(initialDetailTab)
-  }, [activeKnowledgeBaseId, initialDetailTab])
+  }, [selectedKnowledgeBaseId, initialDetailTab])
 
   React.useEffect(() => {
     // Reset selection and paging when the resource scope changes.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setDocuments([])
+    setDocumentError(null)
+    setTaskError(null)
     setDocumentTotal(0)
     setDocumentSummary(EMPTY_DOCUMENT_SUMMARY)
     setDocumentTasks([])
@@ -1031,6 +1087,7 @@ function KnowledgeBasePageContent({
     setSelectedDocumentIds([])
     setDocumentPage(1)
     setDocumentSearch("")
+    setDocumentQuery("")
     setDocumentStatusFilter("all")
     setKnowledgeTasks([])
     setKnowledgeTaskTotal(0)
@@ -1174,6 +1231,9 @@ function KnowledgeBasePageContent({
   }
 
   function updateKnowledgeBaseInList(knowledgeBase: KnowledgeBase) {
+    setLinkedBase((current) =>
+      current?.id === knowledgeBase.id ? knowledgeBase : current
+    )
     setKnowledgeBases((current) =>
       current.map((item) =>
         item.id === knowledgeBase.id ? { ...item, ...knowledgeBase } : item
@@ -1184,6 +1244,7 @@ function KnowledgeBasePageContent({
   function openKnowledgeBase(knowledgeBase: KnowledgeBase) {
     setActiveDetailTab("documents")
     setDocumentSearch("")
+    setDocumentQuery("")
     setDocumentStatusFilter("all")
     setSelectedDocumentIds([])
     setSelectedKnowledgeTaskIds([])
@@ -1981,6 +2042,37 @@ function KnowledgeBasePageContent({
     )
   }
 
+  function renderLoadError(error: string, retry: () => void) {
+    return (
+      <div
+        role="alert"
+        className="flex min-h-40 flex-col items-center justify-center gap-3 p-4 text-center text-sm text-muted-foreground [overflow-wrap:anywhere]"
+      >
+        {error}
+        <Button type="button" variant="outline" onClick={() => retry()}>
+          {t("重试")}
+        </Button>
+      </div>
+    )
+  }
+
+  if (selectedKnowledgeBaseId && !selectedKnowledgeBase) {
+    const error = selectedWorkspaceId ? basesError : t("当前没有可用工作空间")
+    if (!error) return <DetailLoading />
+
+    return (
+      <div className="flex min-h-[calc(100svh-6.5rem)] flex-col items-center justify-center gap-4">
+        <p role="alert" className="text-sm text-muted-foreground">
+          {error}
+        </p>
+        <Button variant="outline" onClick={closeKnowledgeBase}>
+          <ArrowLeftIcon />
+          {t("返回")}
+        </Button>
+      </div>
+    )
+  }
+
   if (selectedKnowledgeBase && uploadStep && selectedWorkspaceId) {
     if (!canEditDocuments) {
       return null
@@ -2056,6 +2148,9 @@ function KnowledgeBasePageContent({
           <div className="min-h-0 min-w-0 overflow-hidden lg:h-full lg:overflow-y-auto lg:overscroll-contain">
             {activeDetailTab === "documents" ? (
               <div className="min-w-0 p-3 sm:p-4 lg:p-5">
+                <h1 className="sr-only">
+                  {selectedKnowledgeBase.name} · {t("文档")}
+                </h1>
                 <section
                   aria-label={t("进度")}
                   className="mb-3 rounded-lg border bg-background px-4 py-3"
@@ -2134,7 +2229,11 @@ function KnowledgeBasePageContent({
                     </div>
                   </div>
                 </section>
-                <div className="overflow-hidden rounded-lg border bg-background">
+                <div
+                  aria-busy={isDocumentLoading}
+                  className="overflow-hidden rounded-lg border bg-background"
+                >
+                  {isRefreshingDocuments ? <TopLoadingBar /> : null}
                   <div className="flex flex-col gap-3 border-b p-3 sm:p-4 xl:flex-row xl:items-center xl:justify-between">
                     <div className="flex flex-wrap gap-2">
                       <Button
@@ -2160,6 +2259,7 @@ function KnowledgeBasePageContent({
                             className="h-9"
                             disabled={
                               !canEditDocuments ||
+                              isRefreshingDocuments ||
                               documentSummary.total === 0 ||
                               isSubmittingDocumentTask
                             }
@@ -2255,6 +2355,7 @@ function KnowledgeBasePageContent({
                         className="h-9"
                         disabled={
                           !canEditDocuments ||
+                          isRefreshingDocuments ||
                           selectedDocumentCount === 0 ||
                           isSubmittingDocumentTask
                         }
@@ -2291,6 +2392,7 @@ function KnowledgeBasePageContent({
                         )}
                         className="h-9 sm:w-32"
                         onChange={(value) => {
+                          setDocumentQuery(documentSearch.trim())
                           setDocumentStatusFilter(
                             value as DocumentStatusFilterKey
                           )
@@ -2312,9 +2414,14 @@ function KnowledgeBasePageContent({
                     </div>
                   </div>
 
-                  {isPhoneListLayout ? (
-                    <ul className="flex flex-col gap-2 p-3">
-                      {isDocumentLoading ? (
+                  {documentError ? (
+                    renderLoadError(documentError, loadDocuments)
+                  ) : isPhoneListLayout ? (
+                    <ul
+                      inert={isRefreshingDocuments}
+                      className="flex flex-col gap-2 p-3"
+                    >
+                      {isDocumentLoading && !isRefreshingDocuments ? (
                         <li className="flex min-h-40 items-center justify-center text-sm text-muted-foreground">
                           <LoaderCircleIcon className="animate-spin" />
                         </li>
@@ -2526,9 +2633,11 @@ function KnowledgeBasePageContent({
                         </li>
                       )}
                     </ul>
-                  ) : null}
-
-                  <div className="hidden overflow-x-auto md:block">
+                  ) : (
+                  <div
+                    inert={isRefreshingDocuments}
+                    className="hidden overflow-x-auto md:block"
+                  >
                     <div className="min-w-[1040px]">
                       <div className="grid grid-cols-[44px_minmax(280px,1fr)_140px_92px_84px_124px_164px_132px] items-center border-b bg-muted/30 px-3 py-3 text-xs font-medium text-muted-foreground">
                         <label className="flex items-center justify-center">
@@ -2612,7 +2721,7 @@ function KnowledgeBasePageContent({
                         </button>
                         <span className="text-center">{t("操作")}</span>
                       </div>
-                      {isDocumentLoading ? (
+                      {isDocumentLoading && !isRefreshingDocuments ? (
                         <div className="flex min-h-56 items-center justify-center px-3 py-10 text-sm text-muted-foreground">
                           <LoaderCircleIcon className="animate-spin" />
                         </div>
@@ -2821,12 +2930,17 @@ function KnowledgeBasePageContent({
                       )}
                     </div>
                   </div>
+                  )}
                   <PaginationFooter
                     total={documentTotal}
                     page={documentPage}
                     pageSize={documentPageSize}
-                    onPageChange={setDocumentPage}
+                    onPageChange={(page) => {
+                      setDocumentQuery(documentSearch.trim())
+                      setDocumentPage(page)
+                    }}
                     onPageSizeChange={(pageSize) => {
+                      setDocumentQuery(documentSearch.trim())
                       setDocumentPageSize(pageSize)
                       setDocumentPage(1)
                     }}
@@ -3111,7 +3225,9 @@ function KnowledgeBasePageContent({
                 </div>
 
                 <div className="mt-4 overflow-x-auto rounded-lg border bg-background">
-                  {isPhoneListLayout ? (
+                  {taskError ? (
+                    renderLoadError(taskError, loadKnowledgeTasks)
+                  ) : isPhoneListLayout ? (
                     <ul className="flex flex-col gap-2 p-3">
                       {isKnowledgeTaskLoading ? (
                         <li className="flex min-h-40 items-center justify-center text-sm text-muted-foreground">
@@ -3231,7 +3347,7 @@ function KnowledgeBasePageContent({
                         </li>
                       )}
                     </ul>
-                  ) : null}
+                  ) : (
                   <div className="min-w-[1120px] max-md:hidden">
                     <div className="grid grid-cols-[44px_96px_minmax(180px,1fr)_104px_104px_96px_208px_136px_64px] items-center border-b px-4 py-3 text-sm font-medium text-muted-foreground">
                       <label className="flex items-center justify-center">
@@ -3340,6 +3456,7 @@ function KnowledgeBasePageContent({
                       </div>
                     )}
                   </div>
+                  )}
                   <PaginationFooter
                     total={knowledgeTaskTotal}
                     page={knowledgeTaskPage}
@@ -3634,9 +3751,9 @@ function KnowledgeBasePageContent({
           </div>
 
           {isLoading ? (
-            <div className="flex min-h-[220px] items-center justify-center rounded-lg border bg-background shadow-sm">
-              <LoaderCircleIcon className="animate-spin text-muted-foreground" />
-            </div>
+            <PageLoading className="min-h-[220px] rounded-lg border bg-background shadow-sm" />
+          ) : basesError ? (
+            renderLoadError(basesError, loadKnowledgeBases)
           ) : knowledgeBases.length ? (
             <>
               {filteredKnowledgeBases.length ? (
@@ -3834,12 +3951,13 @@ function KnowledgeBasePageContent({
                     )
                   })}
                 </div>
-              ) : (
+              ) : !knowledgeBasesHasMore ? (
                 <div className="rounded-lg border bg-background p-8 text-center text-sm text-muted-foreground shadow-sm">
                   {t("没有匹配的知识库")}
                 </div>
-              )}
+              ) : null}
               <div
+                key={knowledgeBases.length}
                 ref={knowledgeBasesListEndRef}
                 className="flex min-h-12 items-center justify-center gap-2 py-3 text-sm text-muted-foreground"
               >
@@ -3848,9 +3966,13 @@ function KnowledgeBasePageContent({
                     <LoaderCircleIcon className="size-4 animate-spin" />
                     {t("正在加载")}
                   </>
-                ) : knowledgeBases.length > 0 && !knowledgeBasesHasMore ? (
+                ) : knowledgeBasesHasMore ? (
+                  <Button type="button" variant="ghost" onClick={loadMoreKnowledgeBases}>
+                    {t("加载更多")}
+                  </Button>
+                ) : (
                   t("已加载全部")
-                ) : null}
+                )}
               </div>
             </>
           ) : (

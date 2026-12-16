@@ -1,8 +1,12 @@
+from typing import Literal
+
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.domain.agents.models import Agent as AgentORM
+from app.domain.knowledge.models import KnowledgeBase as KnowledgeBaseORM
 from app.domain.platform.models import ResourcePermission as ResourcePermissionORM
 from app.domain.platform.models import User as UserORM
 from app.domain.platform.models import WorkspaceMembership as WorkspaceMembershipORM
@@ -59,6 +63,35 @@ async def list_user_grants(
     rows = await db.execute(
         select(ResourcePermissionORM.resource_id, ResourcePermissionORM.permission)
         .where(*_grant_predicate(workspace_id, resource_type, resource_ids, user_id))
+    )
+    return {resource_id: permission for resource_id, permission in rows}
+
+
+async def list_owned_resource_grants(
+    db: AsyncSession,
+    workspace_id: str,
+    actor_id: str,
+    user_id: str,
+    resource_type: Literal["agent", "knowledge_base"],
+    resource_ids: list[str],
+) -> dict[str, str | None]:
+    """Check ownership and read grants together, omitting deleted or transferred resources."""
+    resource = AgentORM if resource_type == "agent" else KnowledgeBaseORM
+    grant = ResourcePermissionORM
+    rows = await db.execute(
+        select(resource.id, grant.permission)
+        .outerjoin(
+            grant,
+            (grant.workspace_id == resource.workspace_id)
+            & (grant.resource_type == resource_type)
+            & (grant.resource_id == resource.id)
+            & (grant.user_id == user_id),
+        )
+        .where(
+            resource.workspace_id == workspace_id,
+            resource.created_by_user_id == actor_id,
+            resource.id.in_(resource_ids),
+        )
     )
     return {resource_id: permission for resource_id, permission in rows}
 

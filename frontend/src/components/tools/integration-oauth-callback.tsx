@@ -67,7 +67,7 @@ export function IntegrationOAuthCallbackPage() {
     }
   }, [token, actorId, selectWorkspace, t])
   return (
-    <main className="mx-auto max-w-xl space-y-4 p-6">
+    <div className="mx-auto max-w-xl space-y-4 p-6">
       <h1 className="text-xl font-semibold">{t("安装集成")}</h1>
       <p
         role={error ? "alert" : "status"}
@@ -83,6 +83,6 @@ export function IntegrationOAuthCallbackPage() {
       >
         {t("返回集成")}
       </Link>
-    </main>
+    </div>
   )
 }

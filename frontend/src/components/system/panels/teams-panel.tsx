@@ -29,6 +29,7 @@ type TeamsPanelProps = {
   canCreateTeam: boolean
   canManageWorkspace: boolean
   canManageTeamMembers: (team: Team) => boolean
+  createTeamTrigger?: React.RefObject<HTMLButtonElement | null>
   handleOpenCreateTeam: () => void
   handleOpenTeamMembers: (team: Team) => void
   handleOpenEditTeam: (team: Team) => void
@@ -59,6 +60,7 @@ export function TeamsPanel({
   canCreateTeam,
   canManageWorkspace,
   canManageTeamMembers,
+  createTeamTrigger,
   handleOpenCreateTeam,
   handleOpenTeamMembers,
   handleOpenEditTeam,
@@ -90,7 +92,7 @@ export function TeamsPanel({
             </div>
           </div>
           {canCreateTeam ? (
-            <Button type="button" size="sm" onClick={handleOpenCreateTeam}>
+            <Button ref={createTeamTrigger} type="button" size="sm" onClick={handleOpenCreateTeam}>
               <PlusIcon data-icon="inline-start" />
               {t("新建团队")}
             </Button>

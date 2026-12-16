@@ -310,7 +310,7 @@ describe("global admin users tab", () => {
     expect(screen.getByText("Dave")).toBeTruthy()
   })
 
-  test("reports a failure loading users and shows the empty state", async () => {
+  test("keeps user list failures distinct from empty results and offers a retry", async () => {
     const notifications = withNotifySpy()
     handler = routeHandler([
       {
@@ -322,7 +322,12 @@ describe("global admin users tab", () => {
     await waitFor(() =>
       expect(notifications).toContainEqual(["error", "服务暂时不可用，请稍后重试"])
     )
-    expect(await screen.findByText("暂无用户")).toBeTruthy()
+    expect(screen.queryByText("暂无用户")).toBeNull()
+    handler = routeHandler([
+      { path: "/api/v1/admin/users", handle: () => jsonResponse(allUsers) },
+    ])
+    fireEvent.click(await screen.findByRole("button", { name: "重试" }))
+    expect(await screen.findByText("Alice")).toBeTruthy()
   })
 
   test("creates a user with workspace, team and global-admin assignment", async () => {
@@ -989,7 +994,12 @@ describe("workspace admin users tab", () => {
     await waitFor(() =>
       expect(notifications).toContainEqual(["error", "服务暂时不可用，请稍后重试"])
     )
-    expect(await screen.findByText("暂无用户")).toBeTruthy()
+    expect(screen.queryByText("暂无用户")).toBeNull()
+    handler = routeHandler([
+      { path: "/api/v1/workspaces/ws-1/members", handle: () => jsonResponse(wsMembers) },
+    ])
+    fireEvent.click(await screen.findByRole("button", { name: "重试" }))
+    expect(await screen.findByText("Carol")).toBeTruthy()
   })
 
   test("workspace admin can still open the audit tab", async () => {

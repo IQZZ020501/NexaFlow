@@ -19,7 +19,7 @@ const translated = (language: Language) =>
   ((key, values) => translate(language, key, values)) as TFunction
 
 describe("tool display helpers", () => {
-  test("localizes tool and skill activity without changing catalog names", () => {
+  test("localizes activity while preserving the English skill catalog name", () => {
     for (const language of ["zh-Hans", "zh-Hant", "en"] as const) {
       const t = translated(language)
       for (const [tool_name, key] of [
@@ -46,7 +46,7 @@ describe("tool display helpers", () => {
       display_name: "Skill script",
       description: "",
     }
-    expect(toolDisplayName(tool, t)).toBe(tool.display_name)
+    expect(toolDisplayName(tool, translated("en"))).toBe(tool.display_name)
   })
 
   test("localizes automation operations and stale approvals", () => {
@@ -339,6 +339,16 @@ describe("tool display helpers", () => {
         t
       )
     ).toBe("加载 PPT 处理指引，在沙箱中自由设计或修改演示文稿。")
+  })
+
+  test("localizes the skill script in the tool catalog", () => {
+    const tool = { function_name: "run_skill_script", display_name: "raw", description: "raw" }
+    expect(toolDisplayName(tool, translated("zh-Hans"))).toBe("技能脚本")
+    expect(toolDisplayName(tool, translated("zh-Hant"))).toBe("技能指令碼")
+    expect(toolDisplayName(tool, translated("en"))).toBe("Skill script")
+    for (const language of ["zh-Hans", "zh-Hant", "en"] as const) {
+      expect(toolDisplayDescription(tool, translated(language))).toContain("JavaScript")
+    }
   })
 
   test("translates the artifact tool in all supported languages", () => {

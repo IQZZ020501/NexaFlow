@@ -29,6 +29,12 @@ const workspaceOne = {
 const workspaceTwo = { ...workspaceOne, id: "ws-2", name: "Workspace Two" }
 const session = makeSession({ workspaces: [workspaceOne, workspaceTwo] })
 
+const targetMember = {
+  user: { ...session.me.user, id: "u-2", username: "member", name: "Member" },
+  role: "member",
+}
+const memberPermissionPath = "/members/u-2/resource-permissions/query"
+
 mockUseSession(session)
 mockNextNavigation()
 
@@ -85,6 +91,9 @@ test("scrolls members and resources independently under their controls", async (
     .closest(".overflow-y-auto")
   const resourceList = empty.closest('[data-slot="card-content"]')
   expect(memberList?.classList.contains("lg:flex-1")).toBe(true)
+  expect(
+    memberList?.classList.contains("max-lg:max-h-[max(8rem,100svh-26rem)]")
+  ).toBe(true)
   expect(memberList?.contains(screen.getByPlaceholderText("搜索成员"))).toBe(
     false
   )
@@ -125,7 +134,7 @@ test("keeps the permission cards mounted while data loads", async () => {
 test("resource permissions ignore a stale workspace resource response", async () => {
   let resolveOldKnowledge: ((response: Response) => void) | null = null
   const permissionRequests: string[] = []
-  const member = { user: session.me.user, role: "admin" }
+  const member = targetMember
 
   withFetch((url) => {
     const parsed = new URL(url, "http://localhost")
@@ -144,7 +153,7 @@ test("resource permissions ignore a stale workspace resource response", async ()
           status: "active",
           embedding_model_id: null,
           reranker_model_id: null,
-          created_by_user_id: "owner-2",
+          created_by_user_id: session.me.user.id,
           created_at: "2026-08-27T00:00:00Z",
           updated_at: "2026-08-27T00:00:00Z",
           permission: "edit",
@@ -154,9 +163,9 @@ test("resource permissions ignore a stale workspace resource response", async ()
       ])
     }
     if (parsed.pathname.endsWith("/members")) return jsonResponse([member])
-    if (parsed.pathname.endsWith("/permissions")) {
+    if (parsed.pathname.endsWith(memberPermissionPath)) {
       permissionRequests.push(parsed.pathname)
-      return jsonResponse([])
+      return jsonResponse({ "kb-new": null })
     }
     throw new Error(`Unexpected request: ${url}`)
   })
@@ -173,7 +182,7 @@ test("resource permissions ignore a stale workspace resource response", async ()
   expect(await screen.findByText("New Knowledge")).toBeTruthy()
   await waitFor(() =>
     expect(permissionRequests).toContain(
-      "/api/v1/workspaces/ws-2/knowledge-bases/kb-new/permissions"
+      `/api/v1/workspaces/ws-2${memberPermissionPath}`
     )
   )
 
@@ -188,7 +197,7 @@ test("resource permissions ignore a stale workspace resource response", async ()
           status: "active",
           embedding_model_id: null,
           reranker_model_id: null,
-          created_by_user_id: "owner-1",
+          created_by_user_id: session.me.user.id,
           created_at: "2026-08-26T00:00:00Z",
           updated_at: "2026-08-26T00:00:00Z",
           permission: "edit",
@@ -200,9 +209,9 @@ test("resource permissions ignore a stale workspace resource response", async ()
   })
 
   expect(screen.queryByText("Old Knowledge")).toBeNull()
-  expect(permissionRequests).not.toContain(
-    "/api/v1/workspaces/ws-2/knowledge-bases/kb-old/permissions"
-  )
+  expect(permissionRequests).toEqual([
+    `/api/v1/workspaces/ws-2${memberPermissionPath}`,
+  ])
 })
 
 test("drops a deleted resource instead of failing the whole table", async () => {
@@ -211,7 +220,7 @@ test("drops a deleted resource instead of failing the whole table", async () => 
   session.notify = ((kind: string, message: string) => {
     notifications.push({ kind, message })
   }) as typeof session.notify
-  const member = { user: session.me.user, role: "member" }
+  const member = targetMember
 
   withFetch((url) => {
     const parsed = new URL(url, "http://localhost")
@@ -225,7 +234,7 @@ test("drops a deleted resource instead of failing the whole table", async () => 
           status: "active",
           embedding_model_id: null,
           reranker_model_id: null,
-          created_by_user_id: "owner-1",
+          created_by_user_id: session.me.user.id,
           created_at: "2026-08-27T00:00:00Z",
           updated_at: "2026-08-27T00:00:00Z",
           permission: "edit",
@@ -240,7 +249,7 @@ test("drops a deleted resource instead of failing the whole table", async () => 
           status: "active",
           embedding_model_id: null,
           reranker_model_id: null,
-          created_by_user_id: "owner-1",
+          created_by_user_id: session.me.user.id,
           created_at: "2026-08-26T00:00:00Z",
           updated_at: "2026-08-26T00:00:00Z",
           permission: "edit",
@@ -250,19 +259,9 @@ test("drops a deleted resource instead of failing the whole table", async () => 
       ])
     }
     if (parsed.pathname.endsWith("/members")) return jsonResponse([member])
-    if (
-      parsed.pathname ===
-      "/api/v1/workspaces/ws-1/knowledge-bases/kb-gone/permissions"
-    ) {
-      return new Response(
-        JSON.stringify({ detail: "Knowledge base not found." }),
-        {
-          status: 404,
-          headers: { "Content-Type": "application/json" },
-        }
-      )
+    if (parsed.pathname.endsWith(memberPermissionPath)) {
+      return jsonResponse({ "kb-live": null })
     }
-    if (parsed.pathname.endsWith("/permissions")) return jsonResponse([])
     throw new Error(`Unexpected request: ${url}`)
   })
 
@@ -283,9 +282,9 @@ test("never requests permissions for the previous tab's resources during a type 
   session.selectedWorkspaceId = "ws-1"
   let resolveKnowledgeList: ((response: Response) => void) | null = null
   const permissionRequests: string[] = []
-  const member = { user: session.me.user, role: "member" }
+  const member = targetMember
 
-  withFetch((url) => {
+  withFetch((url, init) => {
     const parsed = new URL(url, "http://localhost")
     if (parsed.pathname === "/api/v1/workspaces/ws-1/agents") {
       return jsonResponse([
@@ -294,7 +293,7 @@ test("never requests permissions for the previous tab's resources during a type 
           name: "Agent One",
           description: "",
           status: "active",
-          created_by_user_id: "owner-1",
+          created_by_user_id: session.me.user.id,
         },
       ])
     }
@@ -304,20 +303,17 @@ test("never requests permissions for the previous tab's resources during a type 
       })
     }
     if (parsed.pathname.endsWith("/members")) return jsonResponse([member])
-    if (parsed.pathname.includes("/permissions")) {
-      permissionRequests.push(parsed.pathname)
-      return jsonResponse([])
+    if (parsed.pathname.endsWith(memberPermissionPath)) {
+      const query = JSON.parse(String(init?.body))
+      permissionRequests.push(`${query.resource_type}:${query.resource_ids}`)
+      return jsonResponse({ "agent-1": null, "kb-1": null })
     }
     throw new Error(`Unexpected request: ${url}`)
   })
 
   const view = renderPage(<ResourcePermissionsPage type="apps" />)
   expect(await screen.findByText("Agent One")).toBeTruthy()
-  await waitFor(() =>
-    expect(permissionRequests).toContain(
-      "/api/v1/workspaces/ws-1/agents/agent-1/permissions"
-    )
-  )
+  expect(permissionRequests).toEqual(["agent:agent-1"])
 
   view.rerender(
     <LanguageProvider defaultLanguage="zh-Hans">
@@ -325,11 +321,7 @@ test("never requests permissions for the previous tab's resources during a type 
     </LanguageProvider>
   )
   await new Promise((resolve) => setTimeout(resolve, 50))
-  expect(
-    permissionRequests.filter((path) =>
-      path.includes("/knowledge-bases/agent-1/permissions")
-    )
-  ).toHaveLength(0)
+  expect(permissionRequests).toEqual(["agent:agent-1"])
 
   await act(async () => {
     resolveKnowledgeList!(
@@ -342,7 +334,7 @@ test("never requests permissions for the previous tab's resources during a type 
           status: "active",
           embedding_model_id: null,
           reranker_model_id: null,
-          created_by_user_id: "owner-1",
+          created_by_user_id: session.me.user.id,
           created_at: "2026-08-27T00:00:00Z",
           updated_at: "2026-08-27T00:00:00Z",
           permission: "edit",
@@ -354,17 +346,13 @@ test("never requests permissions for the previous tab's resources during a type 
   })
 
   expect(await screen.findByText("Knowledge One")).toBeTruthy()
-  await waitFor(() =>
-    expect(permissionRequests).toContain(
-      "/api/v1/workspaces/ws-1/knowledge-bases/kb-1/permissions"
-    )
-  )
+  expect(permissionRequests).toEqual(["agent:agent-1", "knowledge_base:kb-1"])
 })
 
 test("apps tab grants and revokes agent permissions", async () => {
   session.selectedWorkspaceId = "ws-1"
   const calls: string[] = []
-  const member = { user: session.me.user, role: "member" }
+  const member = targetMember
 
   withFetch((url, init) => {
     const parsed = new URL(url, "http://localhost")
@@ -375,7 +363,7 @@ test("apps tab grants and revokes agent permissions", async () => {
           name: "Agent One",
           description: "An agent",
           status: "active",
-          created_by_user_id: "owner-1",
+          created_by_user_id: session.me.user.id,
         },
       ])
     }
@@ -387,9 +375,8 @@ test("apps tab grants and revokes agent permissions", async () => {
       }
       return jsonResponse({ user: member.user, permission: "view" })
     }
-    if (parsed.pathname.endsWith("/permissions")) {
-      calls.push(`${init?.method ?? "GET"} ${parsed.pathname}`)
-      return jsonResponse([])
+    if (parsed.pathname.endsWith(memberPermissionPath)) {
+      return jsonResponse({ "agent-1": null })
     }
     throw new Error(`Unexpected request: ${url}`)
   })
@@ -406,7 +393,7 @@ test("apps tab grants and revokes agent permissions", async () => {
   fireEvent.click(radios[1])
   await waitFor(() =>
     expect(calls).toContain(
-      "PUT /api/v1/workspaces/ws-1/agents/agent-1/permissions/u-1"
+      "PUT /api/v1/workspaces/ws-1/agents/agent-1/permissions/u-2"
     )
   )
   await waitFor(() =>
@@ -418,7 +405,7 @@ test("apps tab grants and revokes agent permissions", async () => {
   fireEvent.click(within(row).getAllByRole("radio")[0])
   await waitFor(() =>
     expect(calls).toContain(
-      "DELETE /api/v1/workspaces/ws-1/agents/agent-1/permissions/u-1"
+      "DELETE /api/v1/workspaces/ws-1/agents/agent-1/permissions/u-2"
     )
   )
 })
@@ -433,10 +420,6 @@ const mcpTool = {
   status: "active",
   created_by_user_id: "u-1",
   can_manage: true,
-}
-const targetMember = {
-  user: { ...session.me.user, id: "u-2", username: "member", name: "Member" },
-  role: "member",
 }
 const sourcePermissions =
   "/api/v1/workspaces/ws-1/tool-sources/source-1/permissions/u-2"
@@ -480,10 +463,8 @@ test("shows one row per MCP service and applies a single change to all its tools
   expect(writes).toEqual([])
 
   fireEvent.click(screen.getByRole("radio", { name: "使用" }))
-  await waitFor(() => expect(screen.queryByText("混合权限")).toBeNull())
-  expect(
-    screen.getByRole("radio", { name: "使用", checked: true })
-  ).toBeTruthy()
+  await screen.findByRole("radio", { name: "使用", checked: true })
+  expect(screen.queryByText("混合权限")).toBeNull()
   fireEvent.click(screen.getByRole("radio", { name: "不授权" }))
   await screen.findByRole("radio", { name: "不授权", checked: true })
   expect(writes).toEqual([
@@ -692,7 +673,7 @@ test("knowledge tab sends edit for the manage level and drops 404 rows on update
   session.notify = ((kind: string, message: string) => {
     notifications.push({ kind, message })
   }) as typeof session.notify
-  const member = { user: session.me.user, role: "member" }
+  const member = targetMember
   const kb = {
     id: "kb-1",
     workspace_id: "ws-1",
@@ -701,7 +682,7 @@ test("knowledge tab sends edit for the manage level and drops 404 rows on update
     status: "active",
     embedding_model_id: null,
     reranker_model_id: null,
-    created_by_user_id: "owner-1",
+    created_by_user_id: session.me.user.id,
     created_at: "2026-08-27T00:00:00Z",
     updated_at: "2026-08-27T00:00:00Z",
     permission: "edit",
@@ -725,7 +706,8 @@ test("knowledge tab sends edit for the manage level and drops 404 rows on update
       }
       return jsonResponse({ user: member.user, permission: "edit" })
     }
-    if (parsed.pathname.endsWith("/permissions")) return jsonResponse([])
+    if (parsed.pathname.endsWith(memberPermissionPath))
+      return jsonResponse({ "kb-1": null })
     throw new Error(`Unexpected request: ${url}`)
   })
 
@@ -736,7 +718,7 @@ test("knowledge tab sends edit for the manage level and drops 404 rows on update
   fireEvent.click(within(row).getAllByRole("radio")[2])
   await waitFor(() =>
     expect(requests).toContain(
-      "PUT /api/v1/workspaces/ws-1/knowledge-bases/kb-1/permissions/u-1"
+      "PUT /api/v1/workspaces/ws-1/knowledge-bases/kb-1/permissions/u-2"
     )
   )
   await waitFor(() => expect(screen.queryByText("Knowledge One")).toBeNull())
@@ -751,7 +733,7 @@ test("update failures and list failures surface error notifications", async () =
   session.notify = ((kind: string, message: string) => {
     notifications.push({ kind, message })
   }) as typeof session.notify
-  const member = { user: session.me.user, role: "member" }
+  const member = targetMember
 
   withFetch((url, init) => {
     const parsed = new URL(url, "http://localhost")
@@ -765,7 +747,7 @@ test("update failures and list failures surface error notifications", async () =
           status: "active",
           embedding_model_id: null,
           reranker_model_id: null,
-          created_by_user_id: "owner-1",
+          created_by_user_id: session.me.user.id,
           created_at: "2026-08-27T00:00:00Z",
           updated_at: "2026-08-27T00:00:00Z",
           permission: "edit",
@@ -784,7 +766,8 @@ test("update failures and list failures surface error notifications", async () =
       }
       return jsonResponse({ user: member.user, permission: "edit" })
     }
-    if (parsed.pathname.endsWith("/permissions")) return jsonResponse([])
+    if (parsed.pathname.endsWith(memberPermissionPath))
+      return jsonResponse({ "kb-1": null })
     throw new Error(`Unexpected request: ${url}`)
   })
 
@@ -824,7 +807,9 @@ test("owner rows are locked and empty member lists render a hint", async () => {
       ])
     }
     if (parsed.pathname.endsWith("/members")) return jsonResponse([owner])
-    if (parsed.pathname.endsWith("/permissions")) return jsonResponse([])
+    if (parsed.pathname.endsWith("/resource-permissions/query")) {
+      return jsonResponse({ "kb-1": null })
+    }
     throw new Error(`Unexpected request: ${url}`)
   })
 
@@ -855,11 +840,112 @@ test("empty member lists render a hint", async () => {
   expect(await screen.findByText("暂无成员")).toBeTruthy()
 })
 
-test("list failures render an error card", async () => {
+test("pages knowledge and batches only owned rows for the selected member", async () => {
   session.selectedWorkspaceId = "ws-1"
+  const resources = Array.from({ length: 201 }, (_, index) => ({
+    id: `kb-${index}`,
+    name: `Knowledge ${index}`,
+    created_by_user_id: session.me.user.id,
+    status: "active",
+  }))
+  const batches: string[][] = []
+  withFetch((url, init) => {
+    const { pathname, searchParams } = new URL(url, "http://localhost")
+    if (pathname.endsWith("/knowledge-bases")) {
+      const offset = Number(searchParams.get("offset"))
+      return jsonResponse(
+        offset === 0
+          ? resources.slice(0, 200)
+          : [
+              resources[200],
+              {
+                ...resources[0],
+                id: "shared",
+                name: "Not mine",
+                created_by_user_id: "other",
+              },
+            ]
+      )
+    }
+    if (pathname.endsWith("/members"))
+      return jsonResponse([{ ...targetMember, role: "admin" }])
+    if (pathname.endsWith(memberPermissionPath) && init?.method === "POST") {
+      const { resource_ids: ids, resource_type: type } = JSON.parse(
+        String(init.body)
+      )
+      if (type !== "knowledge_base") throw new Error("wrong resource type")
+      batches.push(ids)
+      return jsonResponse(
+        Object.fromEntries(ids.map((id: string) => [id, "edit"]))
+      )
+    }
+    throw new Error(`Unexpected request: ${url}`)
+  })
+  renderPage(<ResourcePermissionsPage type="knowledge" />)
+  const last = (await screen.findByText("Knowledge 200")).closest(
+    "div.grid"
+  ) as HTMLElement
+  expect(screen.queryByText("Not mine")).toBeNull()
+  expect(batches.map((batch) => batch.length)).toEqual([200, 1])
+  expect(batches.flat()).toEqual(resources.map((resource) => resource.id))
+  const edit = within(last).getByRole("radio", {
+    name: "管理",
+  }) as HTMLInputElement
+  expect(edit.checked).toBe(true)
+  expect(edit.disabled).toBe(false)
+})
+
+test("retries a failed member grant batch without reloading the catalog", async () => {
+  session.selectedWorkspaceId = "ws-1"
+  let catalogs = 0
+  let batches = 0
+  withFetch((url) => {
+    const { pathname } = new URL(url, "http://localhost")
+    if (pathname.endsWith("/agents")) {
+      catalogs++
+      return jsonResponse([
+        {
+          id: "a",
+          name: "Agent A",
+          status: "active",
+          created_by_user_id: session.me.user.id,
+        },
+        {
+          id: "b",
+          name: "Agent B",
+          status: "active",
+          created_by_user_id: "other",
+        },
+      ])
+    }
+    if (pathname.endsWith("/members")) return jsonResponse([targetMember])
+    if (pathname.endsWith(memberPermissionPath)) {
+      return ++batches === 1
+        ? jsonResponse({}, 503)
+        : jsonResponse({ a: "view" })
+    }
+    throw new Error(`Unexpected request: ${url}`)
+  })
+  renderPage(<ResourcePermissionsPage type="apps" />)
+  expect(await screen.findByRole("alert")).toBeTruthy()
+  expect(screen.queryByRole("radio")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "重试" }))
+  await screen.findByText("Agent A")
+  expect(screen.queryByText("Agent B")).toBeNull()
+  expect(
+    (screen.getByRole("radio", { name: "查看" }) as HTMLInputElement).checked
+  ).toBe(true)
+  expect([catalogs, batches]).toEqual([1, 2])
+})
+
+test("list failures render an error card with retry", async () => {
+  session.selectedWorkspaceId = "ws-1"
+  let failed = false
   withFetch((url) => {
     const parsed = new URL(url, "http://localhost")
     if (parsed.pathname === "/api/v1/workspaces/ws-1/knowledge-bases") {
+      if (failed) return jsonResponse([])
+      failed = true
       return new Response(JSON.stringify({ detail: "kaboom" }), {
         status: 500,
         headers: { "Content-Type": "application/json" },
@@ -871,4 +957,7 @@ test("list failures render an error card", async () => {
 
   renderPage(<ResourcePermissionsPage type="knowledge" />)
   expect(await screen.findByText("服务暂时不可用，请稍后重试")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "重试" }))
+  expect(screen.getAllByText("正在加载")).toHaveLength(2)
+  expect(await screen.findByText("暂无成员")).toBeTruthy()
 })

@@ -530,6 +530,7 @@ async function renderDetail(
     agent?: Agent
     initialView?: string
     hasLegacyView?: boolean
+    workflowCanvasMode?: boolean
     agents?: Agent[]
     tools?: ToolSummary[]
     models?: RegisteredModel[]
@@ -552,6 +553,7 @@ async function renderDetail(
   const viewProps = {
     ...(opts.initialView ? { initialView: opts.initialView as never } : {}),
     ...(opts.hasLegacyView ? { hasLegacyView: true } : {}),
+    ...(opts.workflowCanvasMode ? { workflowCanvasMode: true } : {}),
     ...(opts.initialConversationId
       ? { initialConversationId: opts.initialConversationId }
       : {}),
@@ -822,6 +824,66 @@ describe("AgentsPage list view", () => {
     expect(screen.queryByText("Research Assistant")).toBeNull()
   })
 
+  test("finds apps past two pages without waiting for a scroll or showing a false empty state", async () => {
+    const apps = Array.from({ length: 101 }, (_, index) =>
+      makeAgent({
+        id: `app-${index}`,
+        name: index === 100 ? "Archive" : `App ${index}`,
+      })
+    )
+    const offsets: number[] = []
+    const second = Promise.withResolvers<Response>()
+    routes = [
+      {
+        method: "GET",
+        pathname: `/api/v1/workspaces/${WS}/agents`,
+        respond: (_init, _path, query) => {
+          const offset = Number(query?.get("offset"))
+          offsets.push(offset)
+          return offset === 50
+            ? second.promise
+            : jsonResponse(apps.slice(offset, offset + 50))
+        },
+      },
+      ...baseRoutes(),
+    ]
+    renderPage(<AgentsPage />)
+    await screen.findByText("App 0")
+    expect(offsets).toEqual([0])
+    const search = screen.getByPlaceholderText("搜索应用...")
+    fireEvent.change(search, { target: { value: "archive" } })
+    expect(screen.queryByText("没有匹配的 Agent")).toBeNull()
+    await screen.findByText("正在加载")
+    second.resolve(jsonResponse(apps.slice(50, 100)))
+    await screen.findByText("Archive")
+    expect(offsets).toEqual([0, 50, 100])
+    fireEvent.change(search, { target: { value: "missing" } })
+    expect(screen.getByText("没有匹配的 Agent")).toBeTruthy()
+  })
+
+  test("shows a loading status below the filters until the first apps arrive", async () => {
+    const pending = Promise.withResolvers<Response>()
+    routes = [
+      {
+        method: "GET",
+        pathname: `/api/v1/workspaces/${WS}/agents`,
+        exact: true,
+        respond: () => pending.promise,
+      },
+      ...baseRoutes([]),
+    ]
+    renderPage(<AgentsPage />)
+    const status = screen.getByRole("status")
+    expect(status.textContent).toContain("正在加载")
+    expect(status.querySelector(".animate-spin")).toBeTruthy()
+    expect(screen.getByPlaceholderText("搜索应用...")).toBeTruthy()
+    expect(screen.queryByText("还没有应用")).toBeNull()
+
+    pending.resolve(jsonResponse([makeAgent({ name: "First app" })]))
+    await screen.findByText("First app")
+    expect(status.isConnected).toBe(false)
+  })
+
   test("shows the empty state with a create entry point", async () => {
     routes = baseRoutes([])
     renderPage(<AgentsPage />)
@@ -903,7 +965,11 @@ describe("AgentsPage list view", () => {
     await waitFor(() =>
       expect(notifyCalls.some((call) => call.kind === "error")).toBe(true)
     )
-    await waitFor(() => expect(screen.getByText("还没有应用")).toBeTruthy())
+    expect(screen.queryByText("还没有应用")).toBeNull()
+    routes = baseRoutes([])
+    fireEvent.click(within(screen.getByRole("alert")).getByText("重试"))
+    await screen.findByText("还没有应用")
+    expect(screen.queryByRole("alert")).toBeNull()
   })
 
   test("loads more agents when the list end is reached", async () => {
@@ -1651,17 +1717,27 @@ describe("AgentsPage create flow", () => {
     expect(screen.getByRole("dialog")).toBeTruthy()
   })
 
-  test("cancels the create dialog", async () => {
+  test.each(["chooser", "agent", "workflow"])("returns focus to the initiating create button after closing %s", async (step) => {
     routes = baseRoutes([])
     renderPage(<AgentsPage />)
     await waitFor(() => expect(screen.getByText("还没有应用")).toBeTruthy())
-    fireEvent.click(screen.getAllByRole("button", { name: "新建应用" })[0])
-    fireEvent.click(
-      screen.getByText("智能对话助手，自动规划并使用模型、知识和工具。")
-    )
+    const triggers = screen.getAllByRole("button", { name: "新建应用" })
+    const trigger = triggers[step === "chooser" ? 0 : 1]
+    fireEvent.click(trigger)
+    if (step !== "chooser") {
+      fireEvent.click(
+        screen.getByText(
+          step === "agent"
+            ? "智能对话助手，自动规划并使用模型、知识和工具。"
+            : "按预设步骤编排固定流程，适合确定性的处理任务。"
+        )
+      )
+    }
     const dialog = screen.getByRole("dialog")
-    fireEvent.click(within(dialog).getByText("取消").closest("button")!)
+    if (step === "chooser") fireEvent.keyDown(dialog, { key: "Escape" })
+    else fireEvent.click(within(dialog).getByText("取消").closest("button")!)
     expect(screen.queryByRole("dialog")).toBeNull()
+    await waitFor(() => expect(document.activeElement === trigger).toBe(true))
   })
 })
 
@@ -1773,6 +1849,8 @@ describe("AgentsPage detail view", () => {
     await renderDetail({
       agent: workflow,
       agents: [workflow, callableAgent],
+      initialView: "settings",
+      workflowCanvasMode: true,
       tools: [tool],
       extraRoutes: [
         {
@@ -1803,6 +1881,54 @@ describe("AgentsPage detail view", () => {
     expect(screen.queryByText("服务暂时不可用，请稍后重试")).toBeNull()
   })
 
+  test("keeps the application list out of the canvas while workspace data loads", async () => {
+    const workflow = makeWorkflow()
+    const pending = Promise.withResolvers<Response>()
+    routes = [
+      {
+        method: "GET",
+        pathname: `/api/v1/workspaces/${WS}/models`,
+        exact: true,
+        respond: () => pending.promise,
+      },
+      ...baseRoutes([workflow]),
+    ]
+    navState.params.id = workflow.id
+    renderPage(<AgentsPage initialView="settings" workflowCanvasMode />)
+    expect(screen.queryByText("新建应用")).toBeNull()
+    expect(screen.getByRole("status").textContent).toContain("正在加载")
+    pending.resolve(jsonResponse([]))
+    await expectWorkflowStub()
+    expect(navState.replaceCalls).toEqual([])
+  })
+
+  test("waits for a workflow outside the first page before deciding to redirect", async () => {
+    const workflow = makeWorkflow()
+    const pending = Promise.withResolvers<Response>()
+    let requested = false
+    routes = [
+      ...baseRoutes([makeAgent()]),
+      {
+        method: "GET",
+        pathname: `/api/v1/workspaces/${WS}/agents/${workflow.id}`,
+        exact: true,
+        respond: () => {
+          requested = true
+          return pending.promise
+        },
+      },
+    ]
+    navState.params.id = workflow.id
+    renderPage(<AgentsPage />)
+    await waitFor(() => expect(requested).toBe(true))
+    expect(navState.replaceCalls).toEqual([])
+    expect(screen.queryByText("新建应用")).toBeNull()
+    expect(screen.getByRole("status").textContent).toContain("正在加载")
+    pending.resolve(jsonResponse(workflow))
+    await expectWorkflowStub()
+    expect(navState.replaceCalls).toEqual([])
+  })
+
   test("loads a deep-linked agent missing from the list", async () => {
     const agent = makeAgent({ id: "agent-9", name: "Deep Linked" })
     routes = [
@@ -1816,23 +1942,50 @@ describe("AgentsPage detail view", () => {
     ]
     navState.params.id = "agent-9"
     renderPage(<AgentsPage />)
+    expect(screen.queryByText("新建应用")).toBeNull()
     await waitFor(() => expect(screen.getByText("Deep Linked")).toBeTruthy())
+    expect(navState.replaceCalls).toEqual([])
     expect(screen.getByText("公开访问与 API")).toBeTruthy()
   })
 
-  test("redirects to /app/apps when the deep-linked agent cannot be resolved", async () => {
+  test.each([403, 404])(
+    "redirects to /app/apps on a %i detail response",
+    async (status) => {
+      routes = [
+        ...baseRoutes([]),
+        {
+          method: "GET",
+          pathname: `/api/v1/workspaces/${WS}/agents/ghost`,
+          exact: true,
+          respond: () => jsonResponse({ detail: "unavailable" }, status),
+        },
+      ]
+      navState.params.id = "ghost"
+      renderPage(<AgentsPage />)
+      await waitFor(() => expect(navState.replaceCalls).toContain("/app/apps"))
+      expect(screen.queryByText("新建应用")).toBeNull()
+    }
+  )
+
+  test("retries a failed application lookup without leaving the canvas route", async () => {
+    const workflow = makeWorkflow()
     routes = [
       ...baseRoutes([]),
       {
         method: "GET",
-        pathname: `/api/v1/workspaces/${WS}/agents/ghost`,
+        pathname: `/api/v1/workspaces/${WS}/agents/${workflow.id}`,
         exact: true,
-        respond: () => jsonResponse({ detail: "not found" }, 404),
+        respond: () => jsonResponse({ detail: "unavailable" }, 503),
       },
     ]
-    navState.params.id = "ghost"
-    renderPage(<AgentsPage />)
-    await waitFor(() => expect(navState.replaceCalls).toContain("/app/apps"))
+    navState.params.id = workflow.id
+    renderPage(<AgentsPage initialView="settings" workflowCanvasMode />)
+    expect(await screen.findByRole("alert")).toBeTruthy()
+    expect(screen.queryByText("新建应用")).toBeNull()
+    routes = baseRoutes([workflow])
+    fireEvent.click(screen.getByRole("button", { name: "重试" }))
+    await expectWorkflowStub()
+    expect(navState.replaceCalls).toEqual([])
   })
 
   test("edits and saves the agent via PATCH", async () => {
@@ -1955,6 +2108,7 @@ describe("AgentsPage detail view", () => {
         transport: null,
       },
     })
+    let toolDetails = 0
     let patchBody = ""
     await renderDetail({
       agent,
@@ -1964,13 +2118,19 @@ describe("AgentsPage detail view", () => {
           method: "GET",
           pathname: `/api/v1/workspaces/${WS}/tools/tool-1`,
           exact: true,
-          respond: () => jsonResponse(regularTool),
+          respond: () => {
+            toolDetails++
+            return jsonResponse(regularTool)
+          },
         },
         {
           method: "GET",
           pathname: `/api/v1/workspaces/${WS}/tools/tool-image`,
           exact: true,
-          respond: () => jsonResponse(imageTool),
+          respond: () => {
+            toolDetails++
+            return jsonResponse(imageTool)
+          },
         },
         {
           method: "PATCH",
@@ -1992,6 +2152,7 @@ describe("AgentsPage detail view", () => {
       name: "图片生成",
     })) as HTMLInputElement
     await waitFor(() => expect(imageSwitch.disabled).toBe(false))
+    expect(toolDetails).toBe(0)
     expect(imageSwitch.checked).toBe(false)
     fireEvent.click(imageSwitch)
     await waitFor(() => expect(screen.getByText("未保存")).toBeTruthy())
@@ -2151,6 +2312,7 @@ describe("AgentsPage detail view", () => {
     await waitFor(() =>
       expect(navState.replaceCalls).toContain("/app/apps/agent-1")
     )
+    expect(screen.queryByText("Research Assistant")).toBeNull()
   })
 
   test("canonicalizes legacy application view links", async () => {
@@ -2230,6 +2392,7 @@ describe("AgentsPage detail view", () => {
     await waitFor(() =>
       expect(navState.replaceCalls).toContain("/workflow/agent-2")
     )
+    expect(screen.queryByTestId("workflow-stub")).toBeNull()
   })
 
   test("deletes the agent from the detail action", async () => {

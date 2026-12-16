@@ -20,6 +20,7 @@ import { useLanguage } from "@/contexts/language-provider"
 import { useSession } from "@/contexts/session-context"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
+import { PageLoading } from "@/components/app/page-loading"
 import {
   ResourceBulkMoveBar,
   toggleResourceSelection,
@@ -81,7 +82,7 @@ import type {
   RegisteredModel,
 } from "@/lib/api/llm"
 import { languageLocales, type TFunction, type TranslationKey } from "@/i18n"
-import { CARD_BATCH_SIZE, useInfiniteScroll } from "@/lib/use-infinite-scroll"
+import { CARD_BATCH_SIZE, useFilteredCardScroll } from "@/lib/use-infinite-scroll"
 import { cn } from "@/lib/utils"
 
 const MODEL_TYPE_LABELS: Record<string, TranslationKey> = {
@@ -206,7 +207,8 @@ export function LlmPage() {
     ModelProviderCatalog[]
   >([])
   const [models, setModels] = React.useState<RegisteredModel[]>([])
-  const [modelsHasMore, setModelsHasMore] = React.useState(true)
+  const [modelsHasMore, setModelsHasMore] = React.useState(false)
+  const [modelsError, setModelsError] = React.useState<string | null>(null)
   const [isModelsLoadingMore, setIsModelsLoadingMore] = React.useState(false)
   const modelsLoadingRef = React.useRef(false)
   const modelsRequestId = React.useRef(0)
@@ -228,7 +230,9 @@ export function LlmPage() {
   const [isBatchMoveOpen, setIsBatchMoveOpen] = React.useState(false)
   const [modelForm, setModelForm] = React.useState<ModelForm>(EMPTY_MODEL_FORM)
   const [isCatalogLoading, setIsCatalogLoading] = React.useState(false)
-  const [isModelsLoading, setIsModelsLoading] = React.useState(false)
+  const [isModelsLoading, setIsModelsLoading] = React.useState(
+    Boolean(token && selectedWorkspaceId)
+  )
   const [isBaseModelsLoading, setIsBaseModelsLoading] = React.useState(false)
   const [isCredentialFieldsLoading, setIsCredentialFieldsLoading] =
     React.useState(false)
@@ -275,6 +279,9 @@ export function LlmPage() {
 
   const loadModels = React.useCallback(async () => {
     const requestId = ++modelsRequestId.current
+    setModelsError(null)
+    setIsModelsLoadingMore(false)
+    setModelsHasMore(false)
     if (!token) {
       setModels([])
       return
@@ -301,7 +308,7 @@ export function LlmPage() {
     } catch (error) {
       if (requestId !== modelsRequestId.current) return
       setModels([])
-      reportError(error)
+      setModelsError(reportError(error))
     } finally {
       if (requestId === modelsRequestId.current) {
         modelsLoadingRef.current = false
@@ -339,11 +346,12 @@ export function LlmPage() {
       setModels((current) => [...current, ...batch])
       setModelsHasMore(batch.length === CARD_BATCH_SIZE)
     } catch (error) {
-      reportError(error)
+      if (requestId === modelsRequestId.current) reportError(error)
     } finally {
-      if (requestId === modelsRequestId.current)
+      if (requestId === modelsRequestId.current) {
         modelsLoadingRef.current = false
-      setIsModelsLoadingMore(false)
+        setIsModelsLoadingMore(false)
+      }
     }
   }, [
     visibilityFilter,
@@ -355,8 +363,6 @@ export function LlmPage() {
     selectedWorkspaceId,
     token,
   ])
-
-  const modelsListEndRef = useInfiniteScroll(loadMoreModels)
 
   const loadBaseModels = React.useCallback(
     async (provider: string, modelType: string) => {
@@ -496,6 +502,12 @@ export function LlmPage() {
     selectedProvider,
     visibilityFilter,
   ])
+  const modelsListEndRef = useFilteredCardScroll(
+    loadMoreModels,
+    models.length,
+    visibleModels.length,
+    modelsHasMore && !isModelsLoading
+  )
   const movableModelIds = visibleModels
     .filter((model) => model.can_manage)
     .map((model) => model.id)
@@ -776,45 +788,10 @@ export function LlmPage() {
             />
           }
         >
-          <div
-            className="flex w-fit max-w-full gap-1 overflow-x-auto rounded-lg bg-muted p-1"
-            role="group"
-            aria-label={t("模型范围")}
-          >
-            {(
-              [
-                { value: "all", label: t("全部模型") },
-                { value: "personal", label: t("我的模型") },
-                { value: "workspace", label: t("工作空间共享") },
-              ] as const
-            ).map((scope) => (
-              <Button
-                key={scope.value}
-                type="button"
-                size="sm"
-                variant={
-                  visibilityFilter === scope.value ? "secondary" : "ghost"
-                }
-                className={cn(
-                  "shrink-0",
-                  visibilityFilter === scope.value && "bg-background shadow-sm"
-                )}
-                aria-pressed={visibilityFilter === scope.value}
-                onClick={() => {
-                  setVisibilityFilter(scope.value)
-                  setSelectedModelIds([])
-                  setIsBatchManaging(false)
-                }}
-              >
-                {scope.label}
-              </Button>
-            ))}
-          </div>
-
           <section className="rounded-lg border bg-background p-3 shadow-sm">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-              <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
-                <div className="relative min-w-0 sm:w-[320px]">
+            <div className="flex flex-col gap-3 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between">
+              <div className="grid min-w-0 grid-cols-2 gap-2 sm:flex">
+                <div className="relative col-span-full min-w-0 sm:w-[320px]">
                   <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={search}
@@ -828,7 +805,7 @@ export function LlmPage() {
                     <Button
                       type="button"
                       variant="outline"
-                      className="h-9 w-36 justify-between px-3 font-normal max-sm:w-full"
+                      className="col-span-full h-9 w-36 justify-between px-3 font-normal max-sm:w-full"
                     >
                       <span className="min-w-0 flex-1 truncate text-left">
                         {selectedProvider
@@ -868,6 +845,21 @@ export function LlmPage() {
                   </DropdownMenuContent>
                 </DropdownMenu>
                 <FilterDropdown
+                  ariaLabel={t("模型范围")}
+                  value={visibilityFilter}
+                  options={[
+                    { value: "all", label: t("全部模型") },
+                    { value: "personal", label: t("我的模型") },
+                    { value: "workspace", label: t("工作空间共享") },
+                  ]}
+                  className="h-9 sm:w-40"
+                  onChange={(value) => {
+                    setVisibilityFilter(value as typeof visibilityFilter)
+                    setSelectedModelIds([])
+                    setIsBatchManaging(false)
+                  }}
+                />
+                <FilterDropdown
                   ariaLabel={t("排序")}
                   value={modelSortKey}
                   options={[
@@ -879,7 +871,7 @@ export function LlmPage() {
                   onChange={(value) => setModelSortKey(value as ModelSortKey)}
                 />
                 {isCatalogLoading ? (
-                  <LoaderCircleIcon className="size-4 animate-spin self-center text-muted-foreground max-sm:self-start" />
+                  <LoaderCircleIcon className="size-4 animate-spin self-center text-muted-foreground motion-reduce:animate-none max-sm:self-start" />
                 ) : null}
               </div>
               <ResourceBulkMoveBar
@@ -895,10 +887,18 @@ export function LlmPage() {
 
           <section>
             {isModelsLoading ? (
-              <div className="flex min-h-[280px] items-center justify-center">
-                <LoaderCircleIcon className="animate-spin text-muted-foreground" />
+              <PageLoading className="min-h-[280px]" />
+            ) : modelsError ? (
+              <div
+                role="alert"
+                className="flex min-h-[280px] flex-col items-center justify-center gap-3 rounded-lg border bg-background p-8 text-center text-sm text-muted-foreground shadow-sm"
+              >
+                <p className="max-w-full [overflow-wrap:anywhere]">{modelsError}</p>
+                <Button type="button" variant="outline" onClick={loadModels}>
+                  {t("重试")}
+                </Button>
               </div>
-            ) : visibleModels.length > 0 ? (
+            ) : visibleModels.length > 0 || modelsHasMore ? (
               <div className={resourceCardGridClass}>
                 {visibleModels.map((model) => {
                   const provider = providerCatalog.find(
@@ -1091,15 +1091,20 @@ export function LlmPage() {
               />
             )}
             <div
+              key={models.length}
               ref={modelsListEndRef}
               className="flex min-h-12 items-center justify-center gap-2 py-3 text-sm text-muted-foreground"
             >
-              {isModelsLoadingMore ? (
+              {isModelsLoading ? null : isModelsLoadingMore ? (
                 <>
                   <LoaderCircleIcon className="size-4 animate-spin" />
                   {t("正在加载")}
                 </>
-              ) : models.length > 0 && !modelsHasMore ? (
+              ) : modelsHasMore ? (
+                <Button type="button" variant="ghost" onClick={loadMoreModels}>
+                  {t("加载更多")}
+                </Button>
+              ) : models.length > 0 ? (
                 t("已加载全部")
               ) : null}
             </div>

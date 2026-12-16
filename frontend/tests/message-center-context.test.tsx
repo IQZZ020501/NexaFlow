@@ -71,10 +71,11 @@ mock.module("@/lib/api/messages", () => ({
 }))
 
 function UnreadCount() {
-  const { unreadCount, markRead, markAllRead } = useMessageCenter()
+  const { unreadCount, markRead, markAllRead, refreshVersion, refresh } = useMessageCenter()
   return (
     <>
       <span>{unreadCount}</span>
+      <button onClick={() => void refresh()}>refresh-{refreshVersion}</button>
       <button onClick={() => void markAllRead().catch(() => undefined)}>
         read-all
       </button>
@@ -128,6 +129,15 @@ describe("MessageCenterProvider", () => {
     expect(listRequests).toBe(1)
     expect(unreadRequests).toBe(1)
   })
+  test("only signals dependent pages after the initial message load", async () => {
+    expiresSoon = false
+    renderPage(<MessageCenterProvider><UnreadCount /></MessageCenterProvider>)
+    await screen.findByText("1")
+    fireEvent.click(screen.getByText("refresh-0"))
+    await screen.findByText("refresh-1")
+    expect(listRequests).toBe(2)
+  })
+
   test("refreshes when the next visible announcement expires", async () => {
     renderPage(
       <MessageCenterProvider>

@@ -628,8 +628,11 @@ describe("KnowledgeBasePage list view", () => {
       expect(notifications.some(([kind]) => kind === "error")).toBe(true)
     })
     expect(notifications.find(([kind]) => kind === "error")?.[1]).toBe("服务暂时不可用，请稍后重试")
-    // Falls back to the empty state after a failed load.
-    expect(screen.getByText("还没有知识库")).toBeTruthy()
+    expect(screen.queryByText("还没有知识库")).toBeNull()
+    fetchHandler = () => jsonResponse([])
+    fireEvent.click(within(screen.getByRole("alert")).getByText("重试"))
+    await screen.findByText("还没有知识库")
+    expect(screen.queryByRole("alert")).toBeNull()
   })
 
   test("notifies an error when the response is not JSON", async () => {
@@ -645,6 +648,41 @@ describe("KnowledgeBasePage list view", () => {
     await waitFor(() => {
       expect(notifications.some(([kind]) => kind === "error")).toBe(true)
     })
+  })
+
+  test("checks later pages when selecting a folder with no first-page matches", async () => {
+    const offsets: number[] = []
+    const bases = Array.from({ length: 101 }, (_, index) =>
+      makeKnowledgeBase({
+        id: `kb-${index}`,
+        name: `KB ${index}`,
+        folder_id: index === 50 || index === 100 ? "folder-1" : null,
+      })
+    )
+    fetchHandler = (url) => {
+      if (url.includes("/resource-folders")) {
+        return jsonResponse([
+          { id: "folder-1", parent_id: null, name: "Archive" },
+        ])
+      }
+      if (url.includes("/knowledge-bases?")) {
+        const offset = Number(
+          new URL(url, "http://localhost").searchParams.get("offset")
+        )
+        offsets.push(offset)
+        return jsonResponse(bases.slice(offset, offset + 50))
+      }
+      return jsonResponse([])
+    }
+    renderPage(<KnowledgeBasePage />)
+    await screen.findByText("KB 0")
+    expect(offsets).toEqual([0])
+    fireEvent.click(await screen.findByText("Archive"))
+    expect(screen.queryByText("没有匹配的知识库")).toBeNull()
+    await screen.findByText("KB 100")
+    expect(screen.getByText("KB 50")).toBeTruthy()
+    expect(screen.queryByText("KB 0")).toBeNull()
+    expect(offsets).toEqual([0, 50, 100])
   })
 
   test("loads more cards through the infinite scroll sentinel", async () => {
@@ -1156,12 +1194,12 @@ describe("KnowledgeBasePage list view", () => {
     expect(container.firstChild).toBeNull()
   })
 
-  test("renders upload flow when an upload step is active with edit permission", async () => {
+  test("keeps the list hidden while an upload route resolves its knowledge base", async () => {
     routeParams.id = KB_ID
+    const pending = Promise.withResolvers<Response>()
     fetchHandler = (url) => {
       if (url.includes("/models")) return jsonResponse(models)
-      if (url.includes("/knowledge-bases?"))
-        return jsonResponse([makeKnowledgeBase()])
+      if (url.includes("/knowledge-bases?")) return pending.promise
       if (url.includes("/documents")) return jsonResponse([])
       return jsonResponse([])
     }
@@ -1171,9 +1209,10 @@ describe("KnowledgeBasePage list view", () => {
       </KnowledgeUploadStateProvider>
     )
 
-    await waitFor(() => {
-      expect(screen.getByText("选择导入文件")).toBeTruthy()
-    })
+    expect(screen.queryAllByText("新建知识库")).toHaveLength(0)
+    expect(screen.getByRole("status")).toBeTruthy()
+    pending.resolve(jsonResponse([makeKnowledgeBase()]))
+    expect(await screen.findByText("选择导入文件")).toBeTruthy()
   })
 
   test("redirects away when an upload step is active without edit permission", async () => {
@@ -1224,6 +1263,54 @@ function renderDetailPage(
 }
 
 describe("KnowledgeBasePage documents tab", () => {
+  test("keeps the list hidden while resolving a direct link beyond the first page", async () => {
+    routeParams.id = KB_ID
+    const pending = Promise.withResolvers<Response>()
+    let requested = false
+    fetchHandler = (url) => {
+      if (url.includes("/models")) return jsonResponse(models)
+      if (url.includes("/knowledge-bases?")) {
+        return jsonResponse([makeKnowledgeBase({ id: "other", name: "Other" })])
+      }
+      if (url.endsWith(`/knowledge-bases/${KB_ID}`)) {
+        requested = true
+        return pending.promise
+      }
+      return jsonResponse([])
+    }
+    renderPage(<KnowledgeBasePage initialDetailTab="settings" />)
+    expect(screen.queryAllByText("新建知识库")).toHaveLength(0)
+    await waitFor(() => expect(requested).toBe(true))
+    expect(screen.getByRole("status")).toBeTruthy()
+    expect(screen.queryByText("Other")).toBeNull()
+    expect(replaces).toHaveLength(0)
+    pending.resolve(jsonResponse(makeKnowledgeBase()))
+    expect(await screen.findByText("Alpha docs")).toBeTruthy()
+    expect(screen.queryAllByText("新建知识库")).toHaveLength(0)
+  })
+
+  test("offers a way back if the linked knowledge base cannot be loaded", async () => {
+    routeParams.id = KB_ID
+    fetchHandler = (url) =>
+      url.endsWith(`/knowledge-bases/${KB_ID}`)
+        ? jsonResponse({ detail: "Not found" }, 404)
+        : jsonResponse([])
+    renderPage(<KnowledgeBasePage />)
+    expect(await screen.findByRole("alert")).toBeTruthy()
+    expect(screen.queryAllByText("新建知识库")).toHaveLength(0)
+    fireEvent.click(screen.getByRole("button", { name: "返回" }))
+    expect(pushes).toContain("/app/knowledge")
+  })
+
+  test("a detail route without a workspace does not wait indefinitely", () => {
+    routeParams.id = KB_ID
+    ;(session as { selectedWorkspaceId: string | null }).selectedWorkspaceId =
+      null
+    renderPage(<KnowledgeBasePage />)
+    expect(screen.getByText("当前没有可用工作空间")).toBeTruthy()
+    expect(screen.queryAllByText("新建知识库")).toHaveLength(0)
+  })
+
   test.each([
     ["向量化未成功的文档", "unsuccessful"],
     ["向量化全部文档", "all"],
@@ -1304,8 +1391,11 @@ describe("KnowledgeBasePage documents tab", () => {
     fireEvent.click(screen.getByRole("button", { name: "下一页" }))
     await screen.findByText("page-10.md")
     expect(requested.at(-1)?.searchParams.get("offset")).toBe("10")
-    fireEvent.change(screen.getByPlaceholderText("按名称搜索"), { target: { value: "old-law" } })
+    const search = screen.getByPlaceholderText("按名称搜索")
+    fireEvent.change(search, { target: { value: "old" } })
+    fireEvent.change(search, { target: { value: "old-law" } })
     await screen.findByText("old-law.md")
+    expect(requested).toHaveLength(3)
     expect(requested.at(-1)?.searchParams.get("search")).toBe("old-law")
     expect(requested.at(-1)?.searchParams.get("offset")).toBe("0")
     expect(screen.getByText("共 1 条")).toBeTruthy()
@@ -1328,6 +1418,50 @@ describe("KnowledgeBasePage documents tab", () => {
     await waitFor(() =>
       expect(requested.at(-1)?.searchParams.get("status")).toBeNull()
     )
+  })
+
+  test("keeps document rows visible and inert during refresh, then drops them on a base switch", async () => {
+    const refresh = Promise.withResolvers<Response>()
+    const other = Promise.withResolvers<Response>()
+    routeParams.id = KB_ID
+    fetchHandler = (url) => {
+      if (url.includes("/knowledge-bases?")) {
+        return jsonResponse([
+          makeKnowledgeBase(),
+          makeKnowledgeBase({ id: "other", name: "Other" }),
+        ])
+      }
+      if (url.includes("/other/documents/page?")) return other.promise
+      if (url.includes("/documents/page?")) {
+        return url.includes("search=new")
+          ? refresh.promise
+          : jsonResponse([makeDocument()])
+      }
+      return jsonResponse([])
+    }
+    const page = renderPage(<KnowledgeBasePage />)
+    const row = await screen.findByText("guide.md")
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("KB Alpha")
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 guide.md" }))
+    fireEvent.change(screen.getByPlaceholderText("按名称搜索"), {
+      target: { value: "new" },
+    })
+    expect(row.isConnected).toBe(true)
+    expect(row.closest("[inert]") !== null).toBe(true)
+    expect(row.closest('[aria-busy="true"]') !== null).toBe(true)
+    expect(screen.getByRole("button", { name: /删除\(1\)/ }).hasAttribute("disabled")).toBe(true)
+    refresh.resolve(jsonResponse([makeDocument({ id: "new", filename: "new.md" })]))
+    const updated = await screen.findByText("new.md")
+    expect(updated.closest("[inert]")).toBeNull()
+    routeParams.id = "other"
+    page.rerender(
+      <LanguageProvider defaultLanguage="zh-Hans">
+        <KnowledgeBasePage />
+      </LanguageProvider>
+    )
+    expect(updated.isConnected).toBe(false)
+    other.resolve(jsonResponse([makeDocument({ knowledge_base_id: "other", filename: "other.md" })]))
+    await screen.findByText("other.md")
   })
 
   test("ignores a previous document response after the search changes", async () => {
@@ -1581,8 +1715,8 @@ describe("KnowledgeBasePage documents tab", () => {
     fireEvent.change(screen.getByPlaceholderText("按名称搜索"), {
       target: { value: "beta" },
     })
-    await screen.findByText("beta.txt")
-    expect(screen.queryByText("alpha.md")).toBeNull()
+    await waitFor(() => expect(Boolean(screen.queryByText("alpha.md"))).toBe(false))
+    expect(screen.getByText("beta.txt")).toBeTruthy()
 
     fireEvent.change(screen.getByPlaceholderText("按名称搜索"), {
       target: { value: "zzz" },
@@ -2096,7 +2230,11 @@ describe("KnowledgeBasePage documents tab", () => {
     expect(notifications.find(([kind]) => kind === "error")?.[1]).toBe(
       "服务暂时不可用，请稍后重试"
     )
-    await waitFor(() => expect(screen.getByText("暂无文档")).toBeTruthy())
+    expect(screen.queryByText("暂无文档")).toBeNull()
+    fetchHandler = () => jsonResponse([])
+    fireEvent.click(within(screen.getByRole("alert")).getByText("重试"))
+    await screen.findByText("暂无文档")
+    expect(screen.queryByRole("alert")).toBeNull()
   })
 
   test("navigates back to the list", async () => {
@@ -2940,6 +3078,48 @@ describe("KnowledgeBasePage tasks tab", () => {
     expect(notifications.find(([kind]) => kind === "error")?.[1]).toBe(
       "服务暂时不可用，请稍后重试"
     )
+    expect(screen.queryByText("暂无任务")).toBeNull()
+    fetchHandler = () => jsonResponse([])
+    fireEvent.click(within(screen.getByRole("alert")).getByText("重试"))
+    await screen.findByText("暂无任务")
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  test("does not start overlapping polls during refresh or a slow background request", async () => {
+    const pending = Promise.withResolvers<Response>()
+    const poll = Promise.withResolvers<Response>()
+    const tasks = [makeTask({ status: "running" })]
+    let requests = 0
+    let documentRequests = 0
+    fetchHandler = (url) => {
+      if (url.includes("/knowledge-bases?"))
+        return jsonResponse([makeKnowledgeBase()])
+      if (url.includes("/documents/page?")) documentRequests++
+      if (url.includes("/tasks/page?")) {
+        requests++
+        if (requests === 1) return jsonResponse(tasks)
+        return requests === 2 ? pending.promise : poll.promise
+      }
+      return jsonResponse([])
+    }
+    routeParams.id = KB_ID
+    renderPage(<KnowledgeBasePage initialDetailTab="tasks" />)
+    await screen.findByText("共 1 条")
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }))
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"))
+    })
+    expect(requests).toBe(2)
+    await act(async () => pending.resolve(jsonResponse(tasks)))
+    await screen.findByText("运行中")
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"))
+      document.dispatchEvent(new Event("visibilitychange"))
+      poll.resolve(jsonResponse([]))
+    })
+    expect(requests).toBe(3)
+    expect(documentRequests).toBe(3)
+    await screen.findByText("暂无任务")
   })
 
   test("reports errors when retrying a task fails", async () => {

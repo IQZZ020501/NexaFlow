@@ -135,6 +135,50 @@ beforeEach(() => {
 })
 
 describe("LlmPage", () => {
+  test("searches beyond the first two batches before showing an empty result", async () => {
+    const offsets: number[] = []
+    const previousFetch = globalThis.fetch
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(String(input), "https://nexaflow.example")
+      if (!url.pathname.endsWith("/models")) return previousFetch(input, init)
+      const offset = Number(url.searchParams.get("offset"))
+      offsets.push(offset)
+      return jsonResponse(
+        offset < 100
+          ? Array.from({ length: 50 }, (_, index) =>
+              model({ id: String(offset + index), name: `Model ${offset + index}` })
+            )
+          : [model({ name: "Target" })]
+      )
+    }) as typeof fetch
+    renderPage(<LlmPage />)
+    await screen.findByText("Model 0")
+    fireEvent.change(screen.getByPlaceholderText("搜索模型、供应商或 API URL..."), {
+      target: { value: "Target" },
+    })
+    expect(screen.queryAllByText("没有匹配的模型")).toHaveLength(0)
+    await screen.findByText("Target")
+    expect(offsets).toEqual([0, 50, 100])
+  })
+
+  test("keeps a failed list distinct from an empty catalog until retry", async () => {
+    let calls = 0
+    const previousFetch = globalThis.fetch
+    globalThis.fetch = (async (input, init) => {
+      if (String(input).includes("/models?") && ++calls === 1)
+        return jsonResponse({ detail: "Unavailable" }, 503)
+      return previousFetch(input, init)
+    }) as typeof fetch
+    renderPage(<LlmPage />)
+    await waitFor(() => expect(calls).toBe(1))
+    expect(screen.queryAllByText("还没有模型")).toHaveLength(0)
+    const alert = await screen.findByRole("alert")
+    fireEvent.click(within(alert).getByRole("button", { name: "重试" }))
+    await screen.findByText("Alpha")
+    expect(screen.queryAllByRole("alert")).toHaveLength(0)
+    expect(calls).toBe(2)
+  })
+
   test("members can add personal models and only manage their own cards", async () => {
     session.me.user.is_global_admin = false
     session.me.memberships[0].role = "member"
@@ -253,17 +297,26 @@ describe("LlmPage", () => {
     }) as typeof fetch
     renderPage(<LlmPage />)
     await screen.findByText("Alpha")
-    fireEvent.click(screen.getByRole("button", { name: "我的模型" }))
+    const scope = screen.getByRole("button", { name: "模型范围" })
+    expect(scope.textContent).toBe("全部模型")
+    expect(scope.nextElementSibling).toBe(
+      screen.getByRole("button", { name: "排序" })
+    )
+    fireEvent.click(screen.getByRole("button", { name: "批量管理" }))
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 Alpha" }))
+    fireEvent.pointerDown(scope)
+    const menu = within(await screen.findByRole("menu"))
+    expect(
+      menu.getAllByRole("menuitem").map((item) => item.textContent)
+    ).toEqual(["全部模型", "我的模型", "工作空间共享"])
+    fireEvent.click(menu.getByRole("menuitem", { name: "我的模型" }))
     const heading = await screen.findByText("Mine")
     expect(screen.queryByText("Alpha")).toBeNull()
     expect(
       modelListUrls.some((url) => url.includes("visibility=personal"))
     ).toBe(true)
-    expect(
-      screen
-        .getByRole("button", { name: "我的模型" })
-        .getAttribute("aria-pressed")
-    ).toBe("true")
+    expect(scope.textContent).toBe("我的模型")
+    expect(screen.queryByRole("checkbox")).toBeNull()
     const card = heading.closest<HTMLElement>("[data-slot='resource-card']")!
     fireEvent.click(within(card).getByRole("button", { name: "编辑" }))
     const dialog = await screen.findByRole("dialog", { name: "编辑模型" })
@@ -303,6 +356,22 @@ describe("LlmPage", () => {
     expect(modelListUrls).toContain(
       "/api/v1/workspaces/ws-1/models?limit=50&offset=0&folder_id=folder-1&sort=name"
     )
+
+    const scope = screen.getByRole("button", { name: "模型范围" })
+    for (const [name, visibility] of [
+      ["工作空间共享", "workspace"],
+      ["全部模型", null],
+    ] as const) {
+      fireEvent.pointerDown(scope)
+      fireEvent.click(await screen.findByRole("menuitem", { name }))
+      await screen.findByText("Charlie")
+      expect(scope.textContent).toBe(name)
+      const params = new URL(modelListUrls.at(-1)!, "http://localhost")
+        .searchParams
+      expect(params.get("visibility")).toBe(visibility)
+      expect(params.get("folder_id")).toBe("folder-1")
+      expect(params.get("sort")).toBe("name")
+    }
   })
 
   test("toggles a model by clicking its card during bulk management", async () => {

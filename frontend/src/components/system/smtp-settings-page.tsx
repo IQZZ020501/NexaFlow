@@ -31,6 +31,7 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
+import { usePanelRequest, type SystemPanelProps } from "./system-panel"
 
 type SmtpForm = {
   host: string
@@ -80,15 +81,20 @@ function formFromSettings(settings: SmtpSettings): SmtpForm {
  * Provides the global SMTP configuration and delivery test controls.
  * Only global administrators may access this page; the API enforces the same boundary.
  */
-export function SmtpSettingsPage() {
+export function SmtpSettingsPage({
+  snapshot,
+  onSnapshot,
+}: SystemPanelProps<SmtpSettings>) {
   const { t } = useLanguage()
   const session = useSession()
   const { getToken, isAuthenticated, notify } = session
   const token = isAuthenticated ? getToken : null
   const router = useRouter()
   const isGlobalAdmin = Boolean(session.me?.user.is_global_admin)
-  const [settings, setSettings] = React.useState<SmtpSettings | null>(null)
-  const [form, setForm] = React.useState<SmtpForm>(EMPTY_FORM)
+  const [settings, setSettings] = React.useState(snapshot)
+  const [form, setForm] = React.useState<SmtpForm>(() =>
+    snapshot ? formFromSettings(snapshot) : EMPTY_FORM
+  )
   const [recipient, setRecipient] = React.useState("")
   const [isLoading, setIsLoading] = React.useState(true)
   const [isSaving, setIsSaving] = React.useState(false)
@@ -96,6 +102,8 @@ export function SmtpSettingsPage() {
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [formError, setFormError] = React.useState<string | null>(null)
   const [testError, setTestError] = React.useState<string | null>(null)
+  const requestRef = usePanelRequest()
+  const busy = isLoading || isSaving
 
   React.useEffect(() => {
     if (session.me && !isGlobalAdmin) {
@@ -105,20 +113,26 @@ export function SmtpSettingsPage() {
 
   const load = React.useCallback(async () => {
     if (!token || !isGlobalAdmin) return
+    const request = ++requestRef.current
     setIsLoading(true)
     setLoadError(null)
     try {
       const next = await getSmtpSettings(token)
+      if (request !== requestRef.current) return
       setSettings(next)
       setForm(formFromSettings(next))
+      onSnapshot?.(next)
     } catch (error) {
+      if (request !== requestRef.current) return
+      setSettings(undefined)
+      onSnapshot?.(undefined)
       const message = getErrorMessage(error, t)
       setLoadError(message)
       notify("error", message)
     } finally {
-      setIsLoading(false)
+      if (request === requestRef.current) setIsLoading(false)
     }
-  }, [isGlobalAdmin, notify, t, token])
+  }, [isGlobalAdmin, notify, onSnapshot, requestRef, t, token])
 
   React.useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -132,7 +146,7 @@ export function SmtpSettingsPage() {
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!token || !settings) return
+    if (!token || !settings || busy) return
     if (!event.currentTarget.reportValidity()) return
 
     const port = Number(form.port)
@@ -150,6 +164,7 @@ export function SmtpSettingsPage() {
       return
     }
 
+    const request = requestRef.current
     setIsSaving(true)
     setFormError(null)
     try {
@@ -166,10 +181,13 @@ export function SmtpSettingsPage() {
         timeout_seconds: timeoutSeconds,
         site_url: form.siteUrl,
       })
+      if (request !== requestRef.current) return
       setSettings(next)
       setForm(formFromSettings(next))
+      onSnapshot?.(next)
       notify("success", t("SMTP 配置已保存"))
     } catch (error) {
+      if (request !== requestRef.current) return
       const message = getErrorMessage(error, t)
       setFormError(message)
       notify("error", message)
@@ -182,6 +200,7 @@ export function SmtpSettingsPage() {
     event.preventDefault()
     if (
       !token ||
+      isLoading ||
       !settings?.configured ||
       !event.currentTarget.reportValidity()
     ) {
@@ -220,7 +239,7 @@ export function SmtpSettingsPage() {
           variant="outline"
           size="sm"
           onClick={() => void load()}
-          disabled={isLoading || isSaving}
+          disabled={busy}
           aria-label={t("刷新 SMTP 配置")}
         >
           <RefreshCwIcon
@@ -241,9 +260,9 @@ export function SmtpSettingsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {isLoading ? (
+          {isLoading && !settings ? (
             <div
-              className="flex min-h-48 items-center justify-center"
+              className="flex min-h-[38rem] items-center justify-center"
               role="status"
               aria-label={t("正在加载 SMTP 配置")}
             >
@@ -288,7 +307,7 @@ export function SmtpSettingsPage() {
                     : t("请启用 SMTP 并完成服务器、发件人和站点地址配置")}
                 </p>
               </div>
-              <form className="grid gap-5" onSubmit={save}>
+              <form className="grid gap-5" onSubmit={save} inert={isLoading}>
                 <Field>
                   <FieldLabel htmlFor="smtp-site-url">
                     {t("站点地址")}
@@ -512,7 +531,7 @@ export function SmtpSettingsPage() {
                     </span>
                     {form.enabled ? t("已启用") : t("已停用")}
                   </button>
-                  <Button type="submit" disabled={isSaving}>
+                  <Button type="submit" disabled={busy}>
                     {isSaving ? (
                       <LoaderCircleIcon className="animate-spin" />
                     ) : null}

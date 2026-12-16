@@ -470,6 +470,34 @@ export async function listAllWorkspaceMembers(
   throw new Error("The list exceeds the supported page limit.")
 }
 
+/** Omitted IDs are no longer owned, null means the member has no explicit grant. */
+export async function listMemberResourcePermissions(
+  token: AccessToken,
+  workspaceId: string,
+  userId: string,
+  resourceType: "agent" | "knowledge_base",
+  resourceIds: string[]
+) {
+  type Grants = Record<string, "view" | "edit" | null>
+  const grants: Grants = {}
+  const batchSize = 200
+  for (let start = 0; start < resourceIds.length; start += batchSize) {
+    const batch = await request<Grants>(
+      `/api/v1/workspaces/${workspaceId}/members/${userId}/resource-permissions/query`,
+      {
+        token,
+        method: "POST",
+        body: JSON.stringify({
+          resource_type: resourceType,
+          resource_ids: resourceIds.slice(start, start + batchSize),
+        }),
+      }
+    )
+    Object.assign(grants, batch)
+  }
+  return grants
+}
+
 /**
  * Adds a user to a workspace with an optional role.
  *

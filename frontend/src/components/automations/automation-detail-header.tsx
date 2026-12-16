@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button"
 import type { TFunction } from "@/i18n"
 import type { Automation } from "@/lib/api/automations"
 import { formatDateTime } from "@/lib/display"
+import { navigateTabs } from "@/lib/tab-navigation"
 import { cn } from "@/lib/utils"
 
 export type AutomationDetailTab = "executions" | "config"
@@ -90,13 +91,16 @@ export function AutomationDetailHeader({
           <div className="flex flex-wrap items-center gap-2">
             <div
               role="tablist"
+              onKeyDown={navigateTabs}
               aria-label={t("自动化详情")}
               className="inline-flex items-center rounded-lg bg-muted/60 p-0.5"
             >
               <button
                 type="button"
                 role="tab"
+                aria-controls="automation-panel"
                 aria-selected={activeTab === "executions"}
+                tabIndex={activeTab === "executions" ? 0 : -1}
                 onClick={() => onTabChange("executions")}
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
@@ -119,7 +123,9 @@ export function AutomationDetailHeader({
               <button
                 type="button"
                 role="tab"
+                aria-controls="automation-panel"
                 aria-selected={activeTab === "config"}
+                tabIndex={activeTab === "config" ? 0 : -1}
                 onClick={() => onTabChange("config")}
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",

@@ -10,7 +10,6 @@ import {
   CardContent,
   CardDescription,
   CardHeader,
-  CardTitle,
 } from "@/components/ui/card"
 import {
   Field,
@@ -61,10 +60,10 @@ export function ResetPasswordPage({ token }: { token: string }) {
     <main className="flex min-h-dvh items-start justify-center bg-muted/30 p-6 py-8 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))] sm:items-center sm:py-6">
       <Card className="w-full max-w-sm">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2">
+          <h1 className="flex items-center gap-2 font-medium leading-none">
             <KeyRoundIcon className="size-4" aria-hidden="true" />
             {t("重置密码")}
-          </CardTitle>
+          </h1>
           <CardDescription>{t("设置新密码后即可重新登录")}</CardDescription>
         </CardHeader>
         <CardContent>

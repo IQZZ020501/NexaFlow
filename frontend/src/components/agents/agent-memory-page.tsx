@@ -320,7 +320,7 @@ function MemoryPageContent({
           </section>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-sm font-medium">{t("我的记忆画像")}</h2>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <Button
                 variant="ghost"
                 disabled={busy || !profile.items.length}

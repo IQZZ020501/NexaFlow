@@ -1484,6 +1484,8 @@ describe("WorkflowNodeCard", () => {
     const onAddNext = (...args: (typeof calls)[number]) => calls.push(args)
     const { unmount } = renderNode(nodeData("start", { onAddNext }))
     const button = screen.getByRole("button", { name: "添加下一步" })
+    expect(button.classList.contains("top-1/2")).toBe(true)
+    expect(button.classList.contains("-translate-y-1/2")).toBe(true)
     expect(button.classList.contains("opacity-0")).toBe(true)
     expect(button.classList.contains("pointer-events-none")).toBe(true)
     expect(button.classList.contains("group-hover/outlet:opacity-100")).toBe(
