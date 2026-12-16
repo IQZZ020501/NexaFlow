@@ -1364,9 +1364,9 @@ function WorkflowOutlet({
           title={label}
           aria-haspopup="dialog"
           className={cn(
-            "nodrag nopan pointer-events-none absolute bottom-2 left-2 flex size-6 items-center justify-center rounded-full border bg-background text-muted-foreground opacity-0 shadow-sm transition-opacity hover:border-primary hover:text-primary max-sm:size-8",
+            "nodrag nopan pointer-events-none absolute top-1/2 left-2 flex size-6 -translate-y-1/2 items-center justify-center rounded-full border bg-background text-muted-foreground opacity-0 shadow-sm transition-opacity hover:border-primary hover:text-primary max-sm:size-8",
             // Bridge the gap to the handle only while visible, leaving nearby edges accessible.
-            "group-hover/outlet:pointer-events-auto group-hover/outlet:opacity-100 before:absolute before:-bottom-2 before:-left-2 before:size-4",
+            "group-hover/outlet:pointer-events-auto group-hover/outlet:opacity-100 before:absolute before:top-1/2 before:-left-2 before:size-4 before:-translate-y-1/2",
             "focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring",
             "[@media(hover:none)]:group-data-[selected=true]:pointer-events-auto [@media(hover:none)]:group-data-[selected=true]:opacity-100"
           )}
