@@ -253,17 +253,26 @@ describe("LlmPage", () => {
     }) as typeof fetch
     renderPage(<LlmPage />)
     await screen.findByText("Alpha")
-    fireEvent.click(screen.getByRole("button", { name: "我的模型" }))
+    const scope = screen.getByRole("button", { name: "模型范围" })
+    expect(scope.textContent).toBe("全部模型")
+    expect(scope.nextElementSibling).toBe(
+      screen.getByRole("button", { name: "排序" })
+    )
+    fireEvent.click(screen.getByRole("button", { name: "批量管理" }))
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 Alpha" }))
+    fireEvent.pointerDown(scope)
+    const menu = within(await screen.findByRole("menu"))
+    expect(
+      menu.getAllByRole("menuitem").map((item) => item.textContent)
+    ).toEqual(["全部模型", "我的模型", "工作空间共享"])
+    fireEvent.click(menu.getByRole("menuitem", { name: "我的模型" }))
     const heading = await screen.findByText("Mine")
     expect(screen.queryByText("Alpha")).toBeNull()
     expect(
       modelListUrls.some((url) => url.includes("visibility=personal"))
     ).toBe(true)
-    expect(
-      screen
-        .getByRole("button", { name: "我的模型" })
-        .getAttribute("aria-pressed")
-    ).toBe("true")
+    expect(scope.textContent).toBe("我的模型")
+    expect(screen.queryByRole("checkbox")).toBeNull()
     const card = heading.closest<HTMLElement>("[data-slot='resource-card']")!
     fireEvent.click(within(card).getByRole("button", { name: "编辑" }))
     const dialog = await screen.findByRole("dialog", { name: "编辑模型" })
@@ -303,6 +312,22 @@ describe("LlmPage", () => {
     expect(modelListUrls).toContain(
       "/api/v1/workspaces/ws-1/models?limit=50&offset=0&folder_id=folder-1&sort=name"
     )
+
+    const scope = screen.getByRole("button", { name: "模型范围" })
+    for (const [name, visibility] of [
+      ["工作空间共享", "workspace"],
+      ["全部模型", null],
+    ] as const) {
+      fireEvent.pointerDown(scope)
+      fireEvent.click(await screen.findByRole("menuitem", { name }))
+      await screen.findByText("Charlie")
+      expect(scope.textContent).toBe(name)
+      const params = new URL(modelListUrls.at(-1)!, "http://localhost")
+        .searchParams
+      expect(params.get("visibility")).toBe(visibility)
+      expect(params.get("folder_id")).toBe("folder-1")
+      expect(params.get("sort")).toBe("name")
+    }
   })
 
   test("toggles a model by clicking its card during bulk management", async () => {

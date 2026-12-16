@@ -779,45 +779,10 @@ export function LlmPage() {
             />
           }
         >
-          <div
-            className="flex w-fit max-w-full gap-1 overflow-x-auto rounded-lg bg-muted p-1"
-            role="group"
-            aria-label={t("模型范围")}
-          >
-            {(
-              [
-                { value: "all", label: t("全部模型") },
-                { value: "personal", label: t("我的模型") },
-                { value: "workspace", label: t("工作空间共享") },
-              ] as const
-            ).map((scope) => (
-              <Button
-                key={scope.value}
-                type="button"
-                size="sm"
-                variant={
-                  visibilityFilter === scope.value ? "secondary" : "ghost"
-                }
-                className={cn(
-                  "shrink-0",
-                  visibilityFilter === scope.value && "bg-background shadow-sm"
-                )}
-                aria-pressed={visibilityFilter === scope.value}
-                onClick={() => {
-                  setVisibilityFilter(scope.value)
-                  setSelectedModelIds([])
-                  setIsBatchManaging(false)
-                }}
-              >
-                {scope.label}
-              </Button>
-            ))}
-          </div>
-
           <section className="rounded-lg border bg-background p-3 shadow-sm">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-              <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
-                <div className="relative min-w-0 sm:w-[320px]">
+            <div className="flex flex-col gap-3 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between">
+              <div className="grid min-w-0 grid-cols-2 gap-2 sm:flex">
+                <div className="relative col-span-full min-w-0 sm:w-[320px]">
                   <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={search}
@@ -831,7 +796,7 @@ export function LlmPage() {
                     <Button
                       type="button"
                       variant="outline"
-                      className="h-9 w-36 justify-between px-3 font-normal max-sm:w-full"
+                      className="col-span-full h-9 w-36 justify-between px-3 font-normal max-sm:w-full"
                     >
                       <span className="min-w-0 flex-1 truncate text-left">
                         {selectedProvider
@@ -870,6 +835,21 @@ export function LlmPage() {
                     ))}
                   </DropdownMenuContent>
                 </DropdownMenu>
+                <FilterDropdown
+                  ariaLabel={t("模型范围")}
+                  value={visibilityFilter}
+                  options={[
+                    { value: "all", label: t("全部模型") },
+                    { value: "personal", label: t("我的模型") },
+                    { value: "workspace", label: t("工作空间共享") },
+                  ]}
+                  className="h-9 sm:w-40"
+                  onChange={(value) => {
+                    setVisibilityFilter(value as typeof visibilityFilter)
+                    setSelectedModelIds([])
+                    setIsBatchManaging(false)
+                  }}
+                />
                 <FilterDropdown
                   ariaLabel={t("排序")}
                   value={modelSortKey}
