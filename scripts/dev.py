@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
+LAUNCHER_PID = os.getppid()
 BACKEND = ROOT / "backend"
 FRONTEND = ROOT / "frontend"
 ENV_FILE = ROOT / ".env"
@@ -609,8 +610,10 @@ class ManagedProcess:
         env: dict[str, str],
         log_level: int = logging.WARNING,
     ) -> ManagedProcess:
+        # The guard can still stop the service if this supervisor is killed
+        # before its finally block runs.
         process = subprocess.Popen(
-            command,
+            [sys.executable, str(ROOT / "scripts/dev_process.py"), str(os.getpid()), *command],
             cwd=cwd,
             env=env,
             stdout=subprocess.PIPE,
@@ -631,18 +634,8 @@ class ManagedProcess:
         return cls(label, process, thread)
 
     def stop(self) -> None:
-        try:
-            os.killpg(self.process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            self.process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(self.process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            self.process.wait()
+        self.process.terminate()
+        self.process.wait()
         self.output_thread.join(timeout=1)
 
 
@@ -656,6 +649,8 @@ def wait_for_http(
 ) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if os.getppid() != LAUNCHER_PID:
+            raise DevError("Development launcher exited during startup.")
         status = _request_status(url, headers=headers)
         if status is not None and 200 <= status < 300:
             return
@@ -824,12 +819,14 @@ def start_stack(
         else:
             log("Press Ctrl+C to stop OpenSandbox, API, Worker and Frontend.")
 
-        while True:
+        # uv can itself be killed without forwarding a signal to this script.
+        while os.getppid() == LAUNCHER_PID:
             for item in managed:
                 code = item.process.poll()
                 if code is not None:
                     raise DevError(f"{item.label} exited unexpectedly with code {code}.")
             time.sleep(0.5)
+        return 0
     except KeyboardInterrupt:
         log("\nStopping NexaFlow development processes...")
         return 0
@@ -870,6 +867,7 @@ def main(argv: list[str] | None = None) -> int:
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, terminate)
+    signal.signal(signal.SIGHUP, terminate)
     try:
         require_commands(infrastructure_only=args.infrastructure_only)
         if args.infrastructure_only:
@@ -888,6 +886,8 @@ def main(argv: list[str] | None = None) -> int:
             local_opensandbox=sandbox_mode == "local",
             rebuild_images=args.rebuild_images,
         )
+        if os.getppid() != LAUNCHER_PID:
+            return 130
         return start_stack(
             values,
             sandbox_mode=sandbox_mode,

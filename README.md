@@ -115,7 +115,7 @@ make dev
 
 首次运行会创建私有根 `.env`、同步依赖、启动 PostgreSQL / Redis / Qdrant、应用迁移，并统一托管 OpenSandbox、API、Worker 与前端。默认按需构建本地执行镜像，生成或复用控制面密钥。旧版 `.env` 的空沙箱地址会自动切换到本地地址，已配置的外部执行主机继续生效。初始管理员密码在 `.env` 的 `BOOTSTRAP_ADMIN_PASSWORD` 中，修改该值不会重置已有账号。
 
-访问 <http://localhost:3000>，API 文档为 <http://localhost:8000/docs>。`Ctrl+C` 停止托管进程，保留基础容器与数据。`make dev-sandbox` 是 `make dev` 的兼容别名。仅做隔离测试时可运行 `uv run --project backend python scripts/dev.py --no-sandbox`，本次跳过沙箱。
+访问 <http://localhost:3000>，API 文档为 <http://localhost:8000/docs>。按 `Ctrl+C`、关闭终端或开发启动脚本异常退出时，会清理本次启动的服务进程组，保留基础容器、数据和复用的 OpenSandbox。`make dev-sandbox` 是 `make dev` 的兼容别名。仅做隔离测试时可运行 `uv run --project backend python scripts/dev.py --no-sandbox`，本次跳过沙箱。
 
 端口冲突时可用 `NEXAFLOW_DEV_API_PORT=8001 NEXAFLOW_DEV_FRONTEND_PORT=3001 make dev`。强制重建镜像使用 `make dev-rebuild`；仅刷新文件预览资源时，在 `frontend/` 运行 `bun run build:file-preview`。原生 Windows 请使用 WSL2，其他开发入口见[后端](backend/README.md)与[前端](frontend/README.md)说明。
 
