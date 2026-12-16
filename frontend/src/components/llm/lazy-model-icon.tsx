@@ -1,20 +1,31 @@
 "use client"
 
-import * as React from "react"
-import type ModelIcon from "@lobehub/icons/es/features/ModelIcon"
-import dynamic from "next/dynamic"
+import { Suspense } from "react"
 
-export type LazyModelIconProps = React.ComponentProps<typeof ModelIcon>
+import { ModelBrandIcon } from "./model-icons"
 
-const DynamicModelIcon = dynamic(
-  () => import("@lobehub/icons/es/features/ModelIcon"),
-  { ssr: false }
-)
+export type LazyModelIconProps = {
+  model?: string
+  size?: number
+  type?: "color"
+  className?: string
+}
 
-/**
- * Dynamically loaded wrapper around `@lobehub/icons` `ModelIcon` so model-icon
- * sprite/SVG chunks stay out of initial page bundles.
- */
-export function LazyModelIcon(props: LazyModelIconProps) {
-  return <DynamicModelIcon {...props} />
+/** Keep the label in place while the matching brand's SVG loads. */
+export function LazyModelIcon({
+  model = "",
+  size = 12,
+  className,
+}: LazyModelIconProps) {
+  return (
+    <span
+      aria-hidden="true"
+      className={className}
+      style={{ display: "inline-flex", width: size, height: size }}
+    >
+      <Suspense fallback={null}>
+        <ModelBrandIcon model={model} size={size} />
+      </Suspense>
+    </span>
+  )
 }
