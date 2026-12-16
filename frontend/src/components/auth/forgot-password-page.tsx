@@ -10,7 +10,6 @@ import {
   CardContent,
   CardDescription,
   CardHeader,
-  CardTitle,
 } from "@/components/ui/card"
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
@@ -46,10 +45,10 @@ export function ForgotPasswordPage() {
     <main className="flex min-h-dvh items-start justify-center bg-muted/30 p-6 py-8 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))] sm:items-center sm:py-6">
       <Card className="w-full max-w-sm">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2">
+          <h1 className="flex items-center gap-2 font-medium leading-none">
             <MailIcon className="size-4" aria-hidden="true" />
             {t("忘记密码")}
-          </CardTitle>
+          </h1>
           <CardDescription>
             {t("输入你的邮箱，我们会发送密码重置链接")}
           </CardDescription>

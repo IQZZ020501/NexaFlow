@@ -4,6 +4,7 @@ import * as React from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 
+import { usePrimaryNavigation } from "@/components/app/primary-navigation"
 import { useLanguage } from "@/contexts/language-provider"
 import { useSession } from "@/contexts/session-context"
 import { getPages } from "@/lib/pages"
@@ -40,6 +41,7 @@ export function MobileTabBar() {
   const { t } = useLanguage()
   const { me } = useSession()
   const pathname = usePathname()
+  const beginNavigation = usePrimaryNavigation()
   const isCompactNav = useMediaQuery(PHONE_NAV_QUERY)
 
   if (!me || !isCompactNav) {
@@ -74,12 +76,13 @@ export function MobileTabBar() {
           const isActive = pathname.startsWith(item.href)
 
           return (
-            <li key={item.key} className="flex-1">
+            <li key={item.key} className="min-w-0 flex-auto">
               <Link
                 href={item.href}
+                onNavigate={() => beginNavigation(item.href)}
                 aria-current={isActive ? "page" : undefined}
                 className={cn(
-                  "flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-md px-1 py-1.5 text-[0.6875rem] leading-none font-medium",
+                  "flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-md px-0.5 py-1.5 text-[0.6875rem] max-[360px]:px-0 max-[360px]:text-[0.625rem] leading-none font-medium",
                   isActive
                     ? "text-foreground"
                     : "text-muted-foreground hover:text-foreground"
@@ -91,7 +94,7 @@ export function MobileTabBar() {
                     isActive ? "text-primary" : undefined
                   )}
                 />
-                <span className="truncate">{item.label}</span>
+                <span className="max-w-full truncate">{item.label}</span>
               </Link>
             </li>
           )

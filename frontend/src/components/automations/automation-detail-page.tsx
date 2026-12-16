@@ -4,6 +4,7 @@ import * as React from "react"
 import { useParams, useRouter, useSearchParams } from "next/navigation"
 
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
+import { DetailLoading } from "@/components/app/detail-loading"
 import { TopLoadingBar } from "@/components/app/top-progress"
 import {
   isAutomationExecutionActive,
@@ -491,6 +492,8 @@ function AutomationDetailContent({
     }
   }
 
+  if (!automation && isLoading) return <DetailLoading />
+
   const isLoadingDetail =
     selectedExecutionId && !visibleExecutionDetail && !error
 
@@ -532,7 +535,12 @@ function AutomationDetailContent({
         ) : null}
 
         {activeTab === "executions" ? (
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card shadow-xs lg:flex-row">
+          <div
+            id="automation-panel"
+            role="tabpanel"
+            aria-label={t("执行记录")}
+            className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card shadow-xs lg:flex-row"
+          >
             <AutomationExecutionList
               executions={executions}
               loading={isLoading}
@@ -572,7 +580,12 @@ function AutomationDetailContent({
             />
           </div>
         ) : (
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-2">
+          <div
+            id="automation-panel"
+            role="tabpanel"
+            aria-label={t("配置与接入")}
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-2"
+          >
             {automation ? (
               <AutomationConfigPanel
                 automation={automation}

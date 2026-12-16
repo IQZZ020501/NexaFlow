@@ -225,13 +225,11 @@ function AutomationsWorkspace() {
   return (
     <div className="flex min-h-full flex-col">
       {isLoading && items.length > 0 ? <TopLoadingBar /> : null}
-      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6">
-        <header className="flex flex-wrap items-center justify-between gap-4">
-          <div className="min-w-0 space-y-1">
-            <h1 className="text-xl font-semibold tracking-tight">
-              {t("自动化")}
-            </h1>
-            <p className="text-sm text-muted-foreground">
+      <div className="flex min-w-0 flex-1 flex-col gap-6">
+        <header className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0">
+            <h1 className="text-2xl font-semibold">{t("自动化")}</h1>
+            <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
               {t("管理定时触发与 Webhook 事件驱动的后台运行任务。")}
             </p>
           </div>

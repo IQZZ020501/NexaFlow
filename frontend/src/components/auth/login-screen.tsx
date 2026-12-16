@@ -116,7 +116,7 @@ export function LoginScreen({
         aria-labelledby="login-heading"
         className="flex min-h-dvh items-start justify-center px-6 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))] sm:items-center sm:px-10 lg:px-14 xl:px-20"
       >
-        <div className="w-full max-w-sm">
+        <div className="w-full max-w-sm sm:relative">
           <div className="mb-8 lg:hidden">
             <Image
               src="/NexaFlow-logo.svg"
@@ -197,8 +197,9 @@ export function LoginScreen({
               {t(isSubmitting ? "登录中" : "登录")}
             </Button>
           </form>
+          {/* Late provider discovery must not move the centered credential form. */}
           {enterpriseConnections.length ? (
-            <div className="mt-8 grid gap-4 border-t pt-6">
+            <div className="mt-8 grid gap-4 border-t pt-6 sm:absolute sm:inset-x-0 sm:top-full sm:pb-8">
               <div className="text-center text-xs text-muted-foreground">
                 {t("或使用企业账号登录")}
               </div>

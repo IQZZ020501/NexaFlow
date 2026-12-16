@@ -65,7 +65,7 @@ function Comparison({ value }: { value: number | null }) {
   const { t } = useLanguage()
   if (value === null) {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-muted-foreground">
+      <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-foreground/80">
         {t("上期无可比数据")}
       </span>
     )
@@ -81,7 +81,7 @@ function Comparison({ value }: { value: number | null }) {
           ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
           : value < 0
             ? "bg-destructive/10 text-destructive"
-            : "bg-muted text-muted-foreground"
+            : "bg-muted text-foreground/80"
       )}
     >
       <Icon aria-hidden="true" className="size-3 shrink-0" />

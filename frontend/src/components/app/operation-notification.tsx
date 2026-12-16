@@ -8,10 +8,14 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import type { AppNotification } from "@/lib/notifications"
 
-export function SessionOperationNotification() {
+export function SessionOperationNotification({ belowHeader = false }: { belowHeader?: boolean }) {
   const { notification, dismissNotification } = useNotification()
   return (
-    <OperationNotification notification={notification} onDismiss={dismissNotification} />
+    <OperationNotification
+      notification={notification}
+      onDismiss={dismissNotification}
+      belowHeader={belowHeader}
+    />
   )
 }
 
@@ -24,7 +28,9 @@ export function SessionOperationNotification() {
 export function OperationNotification({
   notification,
   onDismiss,
+  belowHeader = false,
 }: {
+  belowHeader?: boolean
   notification: AppNotification | null
   onDismiss: () => void
 }) {
@@ -60,7 +66,10 @@ export function OperationNotification({
 
   return (
     <div
-      className="fixed top-16 left-1/2 z-[60] w-[calc(100%-2rem)] max-w-xs -translate-x-1/2 sm:top-4"
+      className={cn(
+        "fixed top-16 left-1/2 z-[60] w-[calc(100%-2rem)] max-w-xs -translate-x-1/2",
+        !belowHeader && "sm:top-4"
+      )}
       role={notification.kind === "error" ? "alert" : "status"}
       aria-live={notification.kind === "error" ? "assertive" : "polite"}
     >

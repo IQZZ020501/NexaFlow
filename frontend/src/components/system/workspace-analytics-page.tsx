@@ -3,7 +3,6 @@
 import * as React from "react"
 import {
   ActivityIcon,
-  BarChart3Icon,
   Building2Icon,
   ChevronDownIcon,
   RefreshCwIcon,
@@ -459,23 +458,13 @@ export function WorkspaceAnalyticsPage() {
     data.summary.runs.value > 0
 
   return (
-    <div className="mx-auto flex w-full max-w-[1600px] min-w-0 flex-col gap-5">
-      <div className="flex flex-col gap-4 rounded-xl border bg-card p-4 shadow-xs xl:flex-row xl:items-center xl:justify-between">
-        <div className="flex min-w-0 items-start gap-3">
-          <span
-            aria-hidden="true"
-            className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"
-          >
-            <BarChart3Icon className="size-5" />
-          </span>
-          <div className="min-w-0 space-y-1">
-            <h1 className="text-xl font-semibold tracking-tight">
-              {t("数据大屏")}
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              {t("按工作空间查看使用规模、活跃度与资源消耗。")}
-            </p>
-          </div>
+    <div className="flex w-full min-w-0 flex-col gap-6">
+      <header className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
+        <div className="min-w-0">
+          <h1 className="text-2xl font-semibold">{t("数据大屏")}</h1>
+          <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
+            {t("按工作空间查看使用规模、活跃度与资源消耗。")}
+          </p>
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-3">
           <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
@@ -527,7 +516,7 @@ export function WorkspaceAnalyticsPage() {
             />
           </div>
         </div>
-      </div>
+      </header>
 
       {!workspaceId ? (
         <Card className="rounded-xl border-dashed py-12 shadow-xs">

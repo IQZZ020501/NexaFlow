@@ -4,8 +4,6 @@ import { AppProviders } from "@/contexts/app-providers"
 import "./globals.css"
 
 export const metadata: Metadata = {
-  title: "NexaFlow",
-  description: "编排业务流程、知识库和模型能力，构建可运行的 AI 应用。",
   icons: {
     icon: { url: "/NexaFlow-favicon.svg", type: "image/svg+xml" },
     apple: {

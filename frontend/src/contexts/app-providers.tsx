@@ -2,6 +2,8 @@
 
 import type { ReactNode } from "react"
 
+import { PageMetadata } from "@/components/app/page-metadata"
+import { PrimaryNavigation } from "@/components/app/primary-navigation"
 import { TopProgress } from "@/components/app/top-progress"
 import { LanguageProvider } from "@/contexts/language-provider"
 import { MessageCenterProvider } from "@/contexts/message-center-context"
@@ -16,10 +18,11 @@ import { ThemeProvider } from "@/contexts/theme-provider"
 export function AppProviders({ children }: { children: ReactNode }) {
   return (
     <LanguageProvider>
+      <PageMetadata />
       <ThemeProvider>
         <SessionProvider>
           <MessageCenterProvider>
-            {children}
+            <PrimaryNavigation>{children}</PrimaryNavigation>
             <TopProgress />
           </MessageCenterProvider>
         </SessionProvider>

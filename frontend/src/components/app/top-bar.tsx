@@ -32,6 +32,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { usePrimaryNavigation } from "@/components/app/primary-navigation"
 import { useLanguage } from "@/contexts/language-provider"
 import { useCurrentWorkspaceName, useSession } from "@/contexts/session-context"
 import { useTheme } from "@/contexts/theme-provider"
@@ -97,6 +98,7 @@ export function TopBar() {
   const { theme } = useTheme()
   const [isThemeSettingsOpen, setIsThemeSettingsOpen] = React.useState(false)
   const pathname = usePathname()
+  const beginNavigation = usePrimaryNavigation()
   const router = useRouter()
   const {
     me,
@@ -158,6 +160,7 @@ export function TopBar() {
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:flex-none">
             <Link
               href="/app/apps"
+              onNavigate={() => beginNavigation("/app/apps")}
               className="flex size-10 shrink-0 items-center justify-center rounded-full focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
             >
               <Image
@@ -244,6 +247,7 @@ export function TopBar() {
                 >
                   <Link
                     href={item.href}
+                    onNavigate={() => beginNavigation(item.href)}
                     aria-current={isActive ? "page" : undefined}
                   >
                     <Icon data-icon="inline-start" />
@@ -278,6 +282,7 @@ export function TopBar() {
                       <DropdownMenuItem key={item.key} asChild>
                         <Link
                           href={item.href}
+                          onNavigate={() => beginNavigation(item.href)}
                           aria-current={isActive ? "page" : undefined}
                         >
                           <Icon />

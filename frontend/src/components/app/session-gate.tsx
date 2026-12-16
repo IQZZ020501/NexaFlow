@@ -91,7 +91,7 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
   return (
     <>
       {children}
-      <SessionOperationNotification />
+      <SessionOperationNotification belowHeader />
       <ChangePasswordDialog
         open={mustChangePassword || passwordDialogOpen}
         token={token}

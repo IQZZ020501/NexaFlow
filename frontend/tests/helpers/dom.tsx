@@ -153,11 +153,15 @@ export function mockNextLink() {
     default: ({
       children,
       ...props
-    }: Record<string, unknown> & { children?: React.ReactNode }) => (
-      <a href={(props.href as string) ?? "#"} {...props}>
-        {children}
-      </a>
-    ),
+    }: Record<string, unknown> & { children?: React.ReactNode }) => {
+      // onNavigate belongs to Next Link, not the underlying DOM anchor.
+      delete props.onNavigate
+      return (
+        <a href={(props.href as string) ?? "#"} {...props}>
+          {children}
+        </a>
+      )
+    },
   }))
 }
 

@@ -311,6 +311,9 @@ describe("workspace analytics", () => {
     renderPage(<WorkspaceAnalyticsPage />)
 
     await waitFor(() => expect(screen.getByText("Support Agent")).toBeTruthy())
+    const title = screen.getByRole("heading", { level: 1, name: "数据大屏" })
+    expect(title.classList.contains("text-2xl")).toBe(true)
+    expect(title.closest("header")?.className).not.toMatch(/\b(border|p-4)\b/)
     const tokenCard = screen
       .getAllByText("Token 消耗")[0]
       .closest<HTMLElement>("[data-slot='card']")!
