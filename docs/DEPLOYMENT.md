@@ -39,7 +39,7 @@
 
 ### 单机安装
 
-服务器需要 Docker Engine 和 Docker Compose v2.23.1+。请从 [Releases](https://github.com/IQZZ020501/NexaFlow/releases) 下载同一版本的 `docker-compose.yml` 与 `SHA256SUMS`，首次安装时放入空目录，在编辑前运行 `sha256sum --check SHA256SUMS`。仓库根[兼容模板](../docker-compose.yml)指向旧版镜像。发行附件已包含 OpenSandbox 配置，无需 `.env`、源码或 Python。
+服务器需要 Docker Engine 和 Docker Compose v2.23.1+。首次安装可将仓库根目录的 [docker-compose.yml](../docker-compose.yml) 复制到独立的空目录。首行注明发行版本，文件中已内置 OpenSandbox 配置，无需 `.env`、源码或 Python。指定版本安装时，请从 [Releases](https://github.com/IQZZ020501/NexaFlow/releases) 下载对应的 `docker-compose.yml` 与 `SHA256SUMS`，在编辑前运行 `sha256sum --check SHA256SUMS`。
 
 #### 1. 设置凭据和网站地址
 
@@ -49,26 +49,23 @@
 | --- | --- | --- |
 | `postgres-password` | 必改 | 独立的随机数据库密码 |
 | `admin-password` | 必改 | 首次创建管理员时使用，首次登录后必须修改 |
-| `managed-user-password` | 仅旧版 Alpha.5 需要 | 旧版填写独立随机值。新版本忽略该项，受管账号的首次登录规则见下文 |
 | `sandbox-api-key` | 必改 | 自行生成独立随机密钥，调用端和控制面通过同一 anchor 共用。已有安装保留原密钥，原先留空的安装必须补填 |
 | `public-app-url` | 远程访问必改 | 浏览器实际使用的完整网站地址，例如 `http://203.0.113.10:8080` 或 `https://nexaflow.example.com`；不含 `/api`、查询参数或片段 |
 | `web-port` | 按需 | 默认 `"8080:3000"`，左侧是宿主访问端口，右侧 `3000` 是容器端口；改成 `"80:3000"` 时，HTTP 网站地址通常无需再带端口 |
 | `environment` | 按访问方式 | HTTP 使用 `development`；完成 HTTPS 反向代理配置后使用 `production` |
 
-前四项应分别使用独立随机值。每项运行一次以下命令，将输出保存在私有部署文件中。
+数据库密码、管理员密码和沙箱密钥应分别使用独立随机值。每项运行一次以下命令，将输出保存在私有部署文件中。
 
 ```bash
 openssl rand -hex 32
 ```
 
-例如，使用服务器 IP 直接访问时，配置结构如下。将四个 `REPLACE_WITH_…` 替换为生成的值，将示例 IP 换成实际服务器地址：
+使用服务器 IP 直接访问时，将三个 `REPLACE_WITH_…` 替换为生成的值，将示例 IP 换成实际服务器地址。保留其他配置项。
 
 ```yaml
 x-settings:
   postgres-password: &postgres-password "REPLACE_WITH_POSTGRES_PASSWORD"
   admin-password: &admin-password "REPLACE_WITH_ADMIN_PASSWORD"
-  # 仅兼容当前固定的旧镜像；升级到新发布镜像 digest 后由应用忽略。
-  managed-user-password: &managed-user-password "REPLACE_WITH_USER_PASSWORD"
   sandbox-api-key: &sandbox-api-key "REPLACE_WITH_SANDBOX_API_KEY"
   public-app-url: &public-app-url http://203.0.113.10:8080
   web-port: &web-port "8080:3000"
@@ -123,7 +120,7 @@ HTTP 网站使用 `environment: development`，前端仍运行已经构建的镜
 
 **反向代理、`X-Forwarded-For` 与来源限流边界**：
 
-- `frontend` 在专用 `frontend-api` 网络中通过 `http://api:8000` 转发 `/api/*` 与 `/health`。`api` 的 `FORWARDED_ALLOW_IPS` 只信任 `frontend-proxy-ip`。前端按 TCP 对端或明确配置的代理重写 `X-Forwarded-For`，并清除 `X-Real-IP` 与 `Forwarded`。若旧版业务镜像缺少 `forwarded-peer.cjs`，API 启动时仅信任 `127.0.0.1`。API 先于前端启动，两个服务在此网络上使用不同的固定地址。如子网冲突，请在 `x-settings` 同时调整 `frontend-proxy-subnet`、`frontend-proxy-ip` 和 `api-ip`，避开网关和其他容器地址。
+- `frontend` 在专用 `frontend-api` 网络中通过 `http://api:8000` 转发 `/api/*` 与 `/health`。`api` 的 `FORWARDED_ALLOW_IPS` 只信任 `frontend-proxy-ip`。前端启动时加载 `forwarded-peer.cjs`，按 TCP 对端或明确配置的代理重写 `X-Forwarded-For`，并清除 `X-Real-IP` 与 `Forwarded`。API 先于前端启动，两个服务在此网络上使用不同的固定地址。如子网冲突，请在 `x-settings` 同时调整 `frontend-proxy-subnet`、`frontend-proxy-ip` 和 `api-ip`，避开网关和其他容器地址。
 - 若前置了外部反向代理（如 Nginx、Caddy、ALB），反向代理必须覆写 `X-Forwarded-For` 为一个真实客户端地址，例如 `proxy_set_header X-Forwarded-For $remote_addr;`。在 `frontend` 环境将 `NEXAFLOW_TRUSTED_PROXY_IP` 设为该反向代理连接 `frontend` 时呈现的单个精确源 IP。
 - **严禁**将 `NEXAFLOW_TRUSTED_PROXY_IP` 或 `FORWARDED_ALLOW_IPS` 设为所有来源（`*`）、宽泛私网网段或多人共享的 NAT/网关出口地址，否则攻击者可伪造来源绕过限流，或导致所有用户共享同一限流桶而互相阻断。
 - 容器化 Nginx 使用 `deploy/nginx/default.conf` 直连 `api` 和 `frontend` 时，接入 `frontend-api` 网络，并将 Nginx 的精确源 IP 加入 `api` 的 `FORWARDED_ALLOW_IPS`。保留示例中的访问日志脱敏与错误日志配置，避免下载、邀请或 OAuth 令牌落入代理日志。
@@ -205,7 +202,7 @@ Worker 数量不增加沙箱容量，必须共享同一数据库、Redis、对�
 
 引用形如 `nexaflow-app:vX.Y.Z@sha256:…`。版本标签便于识别，manifest digest 决定实际拉取内容；不要用 `latest` 或只保留标签。OpenSandbox 官方组件、Redis 与 Qdrant 继续使用各自的上游版本和固定摘要。
 
-仓库根 Compose 暂时保留已发布的旧仓库 `nexaflow` / `nexaflow-execution`，分别补上经核对的 `v0.1.0-alpha.5` 标签；PostgreSQL 保留实际标签 `0.25.2-ffc62205`。这些摘要没有改变，新名字会在对应镜像成功发布后写入发行附件，避免配置引用尚不存在的镜像。旧地址、旧发行附件继续保留。
+仓库根目录的 `docker-compose.yml` 跟随最新发行版，包括预发布版。维护者每次发布时通过 PR 将校验过的发行附件同步到仓库根目录，用同版 `SHA256SUMS` 验证文件一致。只有三个镜像均已发布并通过匿名拉取检查后，才能更新根文件。
 
 发布维护者完成以下一次性准备：在 ACR 确认上述三个仓库为公开仓库，并在 GitHub 仓库 Secrets 中配置 `ALIYUN_REGISTRY_USERNAME` 与 `ALIYUN_REGISTRY_PASSWORD`。凭据只供 CI 登录使用，不进入 Compose、镜像构建参数或发行附件。
 

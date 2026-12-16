@@ -42,11 +42,11 @@ Agent 根据任务按需调用知识检索、MCP 和技能（Skills），支持�
 
 使用 Docker Compose 单机部署，服务器需要 Docker Engine 和 Docker Compose v2.23.1+，无需安装 Python 或 Node.js。需要修改源码时使用[本地开发](#本地开发)。
 
-> **安装请使用 [Releases](https://github.com/IQZZ020501/NexaFlow/releases) 中同一版本的 `docker-compose.yml` 和 `SHA256SUMS`。** 仓库根目录的 [Compose 模板](docker-compose.yml) 保留旧版兼容镜像，直接启动会运行旧版应用。各版本的功能与限制见发行说明。
+> **安装最新版可直接使用仓库根目录的 [docker-compose.yml](docker-compose.yml)。** 文件首行标明发行版本。需要指定版本或校验文件时，请从 [Releases](https://github.com/IQZZ020501/NexaFlow/releases) 下载对应的 `docker-compose.yml` 和 `SHA256SUMS`。
 
 ### 1. 修改配置
 
-首次安装请把两个附件放入空目录，在修改配置前运行 `sha256sum --check SHA256SUMS` 核对文件。升级时保留原目录和数据，按[升级说明](docs/DEPLOYMENT.md#4-日志升级与数据保留)操作。部署不依赖源码或 `.env`，OpenSandbox 配置已内置。
+首次安装请把 `docker-compose.yml` 复制到独立的空目录，避免将私有配置提交到仓库。如果下载了同版本的 `SHA256SUMS`，请在编辑前运行 `sha256sum --check SHA256SUMS`。升级时保留原目录和数据，按[升级说明](docs/DEPLOYMENT.md#4-日志升级与数据保留)操作。部署不依赖源码或 `.env`，OpenSandbox 配置已内置。
 
 先编辑文件顶部 `x-settings`：
 
@@ -54,7 +54,6 @@ Agent 根据任务按需调用知识检索、MCP 和技能（Skills），支持�
 | --- | --- |
 | `postgres-password` | 数据库强密码 |
 | `admin-password` | 初始管理员密码，首次登录后修改 |
-| `managed-user-password` | 仅旧版 `v0.1.0-alpha.5` 镜像需要填写的独立随机密码；新发行版镜像已忽略该配置 |
 | `sandbox-api-key` | 必填。自行生成独立随机密钥，用于业务服务访问 OpenSandbox，无需申请 |
 | `public-app-url` | 用户实际访问的网站地址，如 `http://你的服务器IP:8080`，不带 `/api` 等路径 |
 | `web-port` | `宿主端口:容器端口`，默认 `8080:3000`；按需修改左侧端口，并同步网站地址 |

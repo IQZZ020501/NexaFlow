@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from deploy.opensandbox.configure import server_config
+from scripts.release import REGISTRY, REPOSITORIES, validate_version
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_DOCKERFILE = ROOT / "deploy" / "dockerfiles" / "app.Dockerfile"
@@ -142,10 +143,10 @@ class ComposeTests(unittest.TestCase):
                 )
 
         api = services["api"]
-        self.assertIn(
-            "exec uvicorn app.main:app --host 0.0.0.0 --port 8000 "
+        self.assertEqual(
+            " ".join(api["command"]),
+            "uvicorn app.main:app --host 0.0.0.0 --port 8000 "
             "--timeout-graceful-shutdown 8",
-            api["command"][-1],
         )
         api_health = " ".join(api["healthcheck"]["test"])
         self.assertIn("http://127.0.0.1:8000/health", api_health)
@@ -183,13 +184,25 @@ class ComposeTests(unittest.TestCase):
             with self.subTest(service=name):
                 self.assertRegex(service["image"], r"@sha256:[0-9a-f]{64}$")
 
-    def test_first_party_images_also_have_readable_version_tags(self) -> None:
-        for component in ("app", "postgres", "sandbox"):
+    def test_first_party_images_match_the_compose_release(self) -> None:
+        with (ROOT / "docker-compose.yml").open(encoding="utf-8") as compose:
+            header = compose.readline().strip()
+        prefix = "# NexaFlow release "
+        self.assertTrue(header.startswith(prefix))
+        version = header.removeprefix(prefix)
+        validate_version(version)
+        for component, repository in REPOSITORIES.items():
             with self.subTest(component=component):
-                self.assertRegex(
-                    self.config["x-images"][component],
-                    r"/[^/@:]+:[^/@:]+@sha256:[0-9a-f]{64}$",
-                )
+                image, _, digest = self.config["x-images"][component].partition("@")
+                self.assertEqual(image, f"{REGISTRY}/{repository}:{version}")
+                self.assertRegex(digest, r"^sha256:[0-9a-f]{64}$")
+
+    def test_compose_omits_retired_managed_user_password(self) -> None:
+        self.assertNotIn("managed-user-password", self.config["x-settings"])
+        for service in self.config["services"].values():
+            self.assertNotIn(
+                "MANAGED_USER_INITIAL_PASSWORD", service.get("environment", {})
+            )
 
     def test_workers_have_distinct_celery_node_names(self) -> None:
         services = self.config["services"]
@@ -218,10 +231,15 @@ class ComposeTests(unittest.TestCase):
         self.assertEqual(frontend.get("volumes", []), [])
         self.assertEqual([port["target"] for port in frontend["ports"]], [3000])
 
-        command_text = " ".join(frontend["command"])
-        self.assertIn("/opt/node/bin/node", command_text)
-        self.assertIn("/opt/frontend/forwarded-peer.cjs", command_text)
-        self.assertIn("exec /opt/node/bin/node", command_text)
+        self.assertEqual(
+            frontend["command"],
+            [
+                "/opt/node/bin/node",
+                "--require",
+                "/opt/frontend/forwarded-peer.cjs",
+                "server.js",
+            ],
+        )
 
         frontend_health = " ".join(frontend["healthcheck"]["test"])
         self.assertIn("http://127.0.0.1:3000/health", frontend_health)
@@ -255,7 +273,7 @@ class ComposeTests(unittest.TestCase):
             self.assertNotIn(address, addresses)
             addresses.add(address)
 
-    def test_api_trusts_exact_frontend_peer_when_sanitizer_is_available(self) -> None:
+    def test_api_trusts_only_the_frontend_peer(self) -> None:
         services = self.config["services"]
         api = services["api"]
         frontend = services["frontend"]
@@ -264,8 +282,6 @@ class ComposeTests(unittest.TestCase):
         self.assertEqual(set(frontend["networks"]), {"frontend-api"})
         peer = frontend["networks"]["frontend-api"]["ipv4_address"]
         self.assertEqual(api["environment"]["FORWARDED_ALLOW_IPS"], peer)
-        self.assertIn("if [ ! -f /opt/frontend/forwarded-peer.cjs ];", api["command"][-1])
-        self.assertIn("export FORWARDED_ALLOW_IPS=127.0.0.1", api["command"][-1])
 
     def test_services_use_china_standard_time(self) -> None:
         for name in (
