@@ -551,10 +551,19 @@ def _request_status(url: str, *, headers: dict[str, str] | None = None) -> int |
         return None
 
 
-def _port_available(port: int) -> bool:
+def _port_available(port: int, *, frontend: bool = False) -> bool:
     try:
         with socket.create_server(("127.0.0.1", port)):
-            return True
+            pass
+        if frontend:
+            # Next listens on all interfaces. On macOS a loopback bind can
+            # succeed even when a wildcard listener already owns this port.
+            with socket.create_server(("0.0.0.0", port)):
+                pass
+            if socket.has_dualstack_ipv6():
+                with socket.create_server(("::", port), family=socket.AF_INET6, dualstack_ipv6=True):
+                    pass
+        return True
     except OSError:
         return False
 
@@ -577,9 +586,9 @@ def require_development_ports(api_port: int, frontend_port: int) -> None:
         ("API", api_port, "NEXAFLOW_DEV_API_PORT"),
         ("Frontend", frontend_port, "NEXAFLOW_DEV_FRONTEND_PORT"),
     ):
-        if not _port_available(port):
+        if not _port_available(port, frontend=port == frontend_port):
             raise DevError(
-                f"{label} port 127.0.0.1:{port} is already in use. Stop the old "
+                f"{label} port {port} is already in use. Stop the old "
                 f"process or choose another port with {variable}."
             )
 
@@ -760,10 +769,7 @@ def start_stack(
                 raise DevError(f"OpenSandbox readiness check returned HTTP {sandbox_status}.")
             log("[setup] Reusing the configured OpenSandbox control plane")
 
-        if not _port_available(api_port):
-            raise DevError(f"API port 127.0.0.1:{api_port} is already in use.")
-        if not _port_available(frontend_port):
-            raise DevError(f"Frontend port 127.0.0.1:{frontend_port} is already in use.")
+        require_development_ports(api_port, frontend_port)
 
         api = ManagedProcess.start(
             "api",

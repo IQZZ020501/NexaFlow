@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 import stat
 import sys
 import tempfile
@@ -29,6 +30,7 @@ from scripts.dev import (
     is_managed_opensandbox_url,
     prepare,
     read_env,
+    require_development_ports,
     set_env_value,
     should_forward_log,
     start_stack,
@@ -422,6 +424,21 @@ class OpenSandboxConfigurationTests(unittest.TestCase):
 class DevelopmentPortTests(unittest.TestCase):
     def test_uses_default_port(self) -> None:
         self.assertEqual(development_port("NEXAFLOW_TEST_UNUSED_PORT", 8000), 8000)
+
+    def test_frontend_detects_ipv4_wildcard_listener(self) -> None:
+        with (
+            socket.create_server(("0.0.0.0", 0)) as server,
+            self.assertRaisesRegex(DevError, "NEXAFLOW_DEV_FRONTEND_PORT"),
+        ):
+            require_development_ports(0, server.getsockname()[1])
+
+    @unittest.skipUnless(socket.has_dualstack_ipv6(), "requires dual-stack IPv6")
+    def test_frontend_detects_next_default_listener(self) -> None:
+        with (
+            socket.create_server(("::", 0), family=socket.AF_INET6, dualstack_ipv6=True) as server,
+            self.assertRaisesRegex(DevError, "NEXAFLOW_DEV_FRONTEND_PORT"),
+        ):
+            require_development_ports(0, server.getsockname()[1])
 
 
 class DevelopmentLogTests(unittest.TestCase):
