@@ -39,7 +39,7 @@
 
 ### 单机安装
 
-服务器需要已安装并运行的 Docker Engine 和 Docker Compose v2.23.1+。首次安装可以只把仓库根 [`docker-compose.yml`](../docker-compose.yml) 放进一个空目录，也可从 [Releases](https://github.com/IQZZ020501/NexaFlow/releases) 下载对应版本的该文件；不需要 `.env`、源码、Python 或单独的 OpenSandbox 配置文件。已有安装升级时继续使用原数据目录，不能把新空目录当作原来的部署。
+服务器需要 Docker Engine 和 Docker Compose v2.23.1+。请从 [Releases](https://github.com/IQZZ020501/NexaFlow/releases) 下载同一版本的 `docker-compose.yml` 与 `SHA256SUMS`，首次安装时放入空目录，在编辑前运行 `sha256sum --check SHA256SUMS`。仓库根[兼容模板](../docker-compose.yml)指向旧版镜像。发行附件已包含 OpenSandbox 配置，无需 `.env`、源码或 Python。
 
 #### 1. 设置凭据和网站地址
 
@@ -48,8 +48,8 @@
 | 配置 | 是否需要修改 | 填写方式 |
 | --- | --- | --- |
 | `postgres-password` | 必改 | 独立的随机数据库密码 |
-| `admin-password` | 必改 | 初始管理员登录密码（包含修复的新版本仅对空库首次启动生效），首次登录后必须修改 |
-| `managed-user-password` | 当前固定旧镜像必改 | 兼容当前 `x-images.app` 所固定旧发布镜像的遗留项（填写独立随机值）；构建并发布包含源码修复的新镜像、更新 `x-images.app` digest 后由新应用忽略，新建账号改为逐人生成 24 小时临时密码 |
+| `admin-password` | 必改 | 首次创建管理员时使用，首次登录后必须修改 |
+| `managed-user-password` | 仅旧版 Alpha.5 需要 | 旧版填写独立随机值。新版本忽略该项，受管账号的首次登录规则见下文 |
 | `sandbox-api-key` | 必改 | 自行生成独立随机密钥，调用端和控制面通过同一 anchor 共用。已有安装保留原密钥，原先留空的安装必须补填 |
 | `public-app-url` | 远程访问必改 | 浏览器实际使用的完整网站地址，例如 `http://203.0.113.10:8080` 或 `https://nexaflow.example.com`；不含 `/api`、查询参数或片段 |
 | `web-port` | 按需 | 默认 `"8080:3000"`，左侧是宿主访问端口，右侧 `3000` 是容器端口；改成 `"80:3000"` 时，HTTP 网站地址通常无需再带端口 |
@@ -75,7 +75,7 @@ x-settings:
   environment: &environment development
 ```
 
-> **镜像发布生效说明**：`docker-compose.yml` 当前固定的 `x-images.app`（`api`、`frontend`、`worker`、`agent-worker`、`migrate` 共用）仍为既有已发布镜像 digest。仓库源码中的修复（包括受管账号 24 小时独立临时密码、`bootstrap_state` 围栏迁移、工作流模板受限子进程渲染、Next 代理头重写与日志脱敏、本地运维恢复脚本，以及 OpenSandbox 启动校验）必须在新构建并发布业务镜像、且将 `x-images.app` 更新为新 digest 后才会生效；仅对现存 digest 执行 `docker compose pull` 不会启用源码中的未发布修复。集成 CLI 还需要同步更新配套的 `x-images.sandbox` 执行镜像。
+> 发行附件中的应用、PostgreSQL 和执行镜像按摘要固定。在原配置上直接运行 `docker compose pull` 仍会使用原版本。升级时请使用新版本的完整配置，以便同时更新网络设置、内置 OpenSandbox 配置和镜像。
 
 只改值，保留 `&postgres-password` 等 anchor 和服务中的 `*postgres-password` 引用。实际部署文件须私密保存，避免提交真实凭据。上面的十六进制随机值不包含 `$`；自行设置的密码若包含字面 `$`，在 Compose 中必须写成 `$$`。新应用在 `development` 与 `production` 下都会拒绝 `CHANGE_ME_*`、`REPLACE_WITH_*` 及旧模板值 `NexaFlow@123..`。
 
@@ -87,11 +87,11 @@ x-settings:
   BOOTSTRAP_ADMIN_NAME: 系统管理员
 ```
 
-`admin-password` 用于首次创建初始管理员；在包含修复的新版本中，`bootstrap_state` 围栏确保仅对空库引导，后续重启既不会重置已有账号密码，也不会按可变用户名重新提升已降权/改名/删除后复用的账号（当前默认固定的旧镜像尚未包含该围栏保护）；已有账号请在系统中修改密码。已有 PostgreSQL 数据目录的数据库密码也不会因修改 `postgres-password` 自动更新，不能只改配置后重启来轮换数据库密码。
+`admin-password` 只用于空库首次引导。后续重启不会重置账号密码或再次授予管理员权限，已有账号请在系统中修改密码。修改 `postgres-password` 也不会轮换已有数据库的密码。
 
 #### 2. 校验、拉取和启动
 
-填写密钥后在 `docker-compose.yml` 所在目录运行以下命令。
+Linux 主机首次安装时，先按[数据目录说明](#4-日志升级与数据保留)预建上传目录。填写密钥后在 `docker-compose.yml` 所在目录运行以下命令。
 
 ```bash
 docker compose config --quiet
@@ -123,7 +123,7 @@ HTTP 网站使用 `environment: development`，前端仍运行已经构建的镜
 
 **反向代理、`X-Forwarded-For` 与来源限流边界**：
 
-- `frontend` 在专用 `frontend-api` 网络中通过 `http://api:8000` 转发 `/api/*` 与 `/health`。`api` 的 `FORWARDED_ALLOW_IPS` 只信任 `frontend-proxy-ip`。前端按 TCP 对端或明确配置的代理重写 `X-Forwarded-For`，并清除 `X-Real-IP` 与 `Forwarded`。若旧版业务镜像缺少 `forwarded-peer.cjs`，API 启动时仅信任 `127.0.0.1`。如专用子网与部署环境冲突，在 `x-settings` 同时调整 `frontend-proxy-subnet` 和 `frontend-proxy-ip`。
+- `frontend` 在专用 `frontend-api` 网络中通过 `http://api:8000` 转发 `/api/*` 与 `/health`。`api` 的 `FORWARDED_ALLOW_IPS` 只信任 `frontend-proxy-ip`。前端按 TCP 对端或明确配置的代理重写 `X-Forwarded-For`，并清除 `X-Real-IP` 与 `Forwarded`。若旧版业务镜像缺少 `forwarded-peer.cjs`，API 启动时仅信任 `127.0.0.1`。API 先于前端启动，两个服务在此网络上使用不同的固定地址。如子网冲突，请在 `x-settings` 同时调整 `frontend-proxy-subnet`、`frontend-proxy-ip` 和 `api-ip`，避开网关和其他容器地址。
 - 若前置了外部反向代理（如 Nginx、Caddy、ALB），反向代理必须覆写 `X-Forwarded-For` 为一个真实客户端地址，例如 `proxy_set_header X-Forwarded-For $remote_addr;`。在 `frontend` 环境将 `NEXAFLOW_TRUSTED_PROXY_IP` 设为该反向代理连接 `frontend` 时呈现的单个精确源 IP。
 - **严禁**将 `NEXAFLOW_TRUSTED_PROXY_IP` 或 `FORWARDED_ALLOW_IPS` 设为所有来源（`*`）、宽泛私网网段或多人共享的 NAT/网关出口地址，否则攻击者可伪造来源绕过限流，或导致所有用户共享同一限流桶而互相阻断。
 - 容器化 Nginx 使用 `deploy/nginx/default.conf` 直连 `api` 和 `frontend` 时，接入 `frontend-api` 网络，并将 Nginx 的精确源 IP 加入 `api` 的 `FORWARDED_ALLOW_IPS`。保留示例中的访问日志脱敏与错误日志配置，避免下载、邀请或 OAuth 令牌落入代理日志。
@@ -139,15 +139,18 @@ docker compose down
 
 `down` 停止并移除容器及网络，数据仍保存在 Compose 所在目录的 `deploy/data`。不要在服务运行时删除或移动数据库、Redis、Qdrant 及上传目录。
 
-升级前备份 Compose、PostgreSQL 和上传目录，按发行说明更新 `x-images` digest，再拉取并启动。若升级 execd/egress，同时更新内置 TOML 中对应的镜像 digest。保留自己的密码和网站设置；升级数据库结构后须核对迁移兼容要求，不能假定切回旧镜像就完全回滚。原部署的数据目录仍是 `deploy/data`，移动 Compose 文件时也要保持这些挂载路径指向原数据，不能误启空库。
+1. 暂停新任务，等待在途任务结束，核对待审批和待输入的对话。[新版等待规则](RUN_RELIABILITY.md)会结束已等待 30 分钟或工具执行结果不确定的旧 Agent 对话。
+2. 停止写入，备份私有 Compose、PostgreSQL、上传文件和 Qdrant 数据。使用外部对象存储时也需保留对应版本。恢复演练请使用独立目录、网络和端口。
+3. 将原密码、网站地址和网络设置迁入校验过的新版发行附件。保留新增配置项和原始数据挂载路径，在原安装目录运行 `docker compose config --quiet`、`docker compose pull`、`docker compose up -d --wait`。
+4. 检查服务健康、登录、历史对话、知识文档及下载。需要回退时先停写，保留升级后的数据，再用原配置和同一备份时点的数据恢复。切回旧镜像无法撤销数据迁移或对话状态变更。
 
 升级到以 UID/GID `10001:10001` 运行的应用镜像时，先确保 `deploy/data/uploads` 及现有文件可由该身份读写。新安装可用 `sudo install -d -m 0750 -o 10001 -g 10001 deploy/data/uploads` 预建目录。已有文件若由旧版容器的 root 用户持有，备份后仅对上传目录执行 `sudo chown -R 10001:10001 deploy/data/uploads`。
 
 使用示例 Nginx 配置时，保留全局错误日志以诊断启动与配置错误。代理请求用访问日志中的上游地址、状态、连接耗时、响应头耗时和响应耗时定位，日志格式省略含令牌的 URI、查询串和 Referer。
 
-#### 账号凭据退役、24 小时临时密码与本地运维恢复（包含修复的新版本生效）
+#### 账号凭据退役、24 小时临时密码与本地运维恢复
 
-- **受管新账号**：系统管理员与工作空间管理员新建账号时，后端为每位用户生成独立高熵临时密码，并强制 `must_change_password=true` 与 **24 小时有效期**（超时后无法登录或凭临时密码改密，须由管理员重设密码或走找回流程）。
+- **受管新账号**：管理员创建的账号使用固定初始密码，24 小时内有效，首次登录必须修改。请在受控网络内完成首次登录，避免未激活的账号暴露在公网。
 - **升级退役（迁移 `202611240001`）**：对已有非空库执行迁移时，会写入 `bootstrap_state` 围栏（永久阻止重启按用户名重新提权），同时仅使尚未完成首次改密（`must_change_password=true`）的旧受管账号（`user.create`）及仍使用已知模板口令（`NexaFlow@123..`、`CHANGE_ME_Admin_123!`）的未激活引导账号密码失效，并撤销这些待激活账号的刷新会话。已完成首次改密的活跃账号、操作者自定义的引导密码以及所有用户的管理员角色均保持不变。
 - **无 SMTP 锁定唯一管理员时的本地可审计恢复**：若升级前仅存在一个仍使用已知默认模板口令且未改密的引导管理员、且尚未配置 SMTP 邮件找回，该账号在迁移后将无法用旧口令登录。此时禁止通过环境变量自动恢复或提升角色；运维人员须在具备数据库访问权限的宿主/容器上使用 `scripts/recover_user_password.py`（默认只读，仅按不可变 `user_id` 操作，不修改 `is_global_admin` 或停用状态，并写入 `audit_logs` 与 `system_logs`）：
 

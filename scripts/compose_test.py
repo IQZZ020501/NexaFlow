@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import runpy
@@ -162,6 +163,12 @@ class ComposeTests(unittest.TestCase):
         self.assertIn("--role=agents", agent_worker["command"])
         self.assertIn("--hostname=agents@%h", agent_worker["command"])
         self.assertIn("agents@", agent_worker["healthcheck"]["test"][-1])
+        for service in (worker, agent_worker):
+            # Ping the named worker via CELERY_BROKER_URL without importing the app.
+            self.assertEqual(
+                service["environment"]["CELERY_BROKER_URL"], "redis://redis:6379/0"
+            )
+            self.assertTrue(service["healthcheck"]["test"][-1].startswith("celery inspect "))
         self.assertNotIn("--beat", agent_worker["command"])
         self.assertNotIn("container_name", agent_worker)
         self.assertNotIn("ports", agent_worker)
@@ -235,6 +242,18 @@ class ComposeTests(unittest.TestCase):
             "DATABASE_URL",
         ):
             self.assertNotIn(secret, env)
+
+    def test_api_starting_first_cannot_claim_the_frontend_address(self) -> None:
+        network = self.config["networks"]["frontend-api"]["ipam"]["config"][0]
+        subnet = ipaddress.ip_network(network["subnet"])
+        addresses = set()
+        for name in ("api", "frontend"):
+            endpoint = self.config["services"][name]["networks"]["frontend-api"]
+            self.assertTrue(endpoint and endpoint.get("ipv4_address"), name)
+            address = ipaddress.ip_address(endpoint["ipv4_address"])
+            self.assertIn(address, subnet.hosts())
+            self.assertNotIn(address, addresses)
+            addresses.add(address)
 
     def test_api_trusts_exact_frontend_peer_when_sanitizer_is_available(self) -> None:
         services = self.config["services"]
