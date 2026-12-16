@@ -35,6 +35,7 @@ import {
   StatusBadge,
 } from "@/components/knowledge/status-badges"
 import { TopLoadingBar } from "@/components/app/top-progress"
+import { DetailLoading } from "@/components/app/detail-loading"
 import { feedbackConfirmationLabel } from "@/components/app/run-action-bar"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
@@ -141,6 +142,7 @@ import {
 } from "@/lib/api/tools"
 import { listWorkspaceMembers, type WorkspaceMember } from "@/lib/api/system"
 import { CARD_BATCH_SIZE, useInfiniteScroll } from "@/lib/use-infinite-scroll"
+import { ApiError } from "@/lib/api-client"
 import { getErrorMessage } from "@/lib/errors"
 import { latestRunVersions } from "@/lib/run-versions"
 import {
@@ -159,7 +161,7 @@ const WorkflowDetailWorkspace = dynamic(
     import("@/components/workflows/workflow-detail-workspace").then(
       (module) => module.WorkflowDetailWorkspace
     ),
-  { ssr: false }
+  { ssr: false, loading: DetailLoading }
 )
 
 export type AgentFormState = {
@@ -421,15 +423,15 @@ export function AgentsPage({
   const activeConversationIdRef = React.useRef<string | null>(
     initialConversationId
   )
-  const [hasLoadedWorkspaceData, setHasLoadedWorkspaceData] =
-    React.useState(false)
-  const [isMissingAgentLoading, setIsMissingAgentLoading] =
-    React.useState(false)
+  const [failedAgentId, setFailedAgentId] = React.useState<string | null>(null)
   const [activeView, setActiveView] =
     React.useState<AgentDetailView>(initialView)
 
   const selectedAgent =
-    agents.find((agent) => agent.id === selectedAgentId) ?? null
+    agents.find(
+      (agent) =>
+        agent.id === selectedAgentId && agent.workspace_id === selectedWorkspaceId
+    ) ?? null
   const hasCurrentToolCatalog =
     toolCatalog.agentId === selectedAgentId &&
     toolCatalog.workspaceId === selectedWorkspaceId
@@ -632,6 +634,7 @@ export function AgentsPage({
     setAgentPermissions([])
     setIsPermissionsLoading(false)
     setIsPermissionsSaving(false)
+    setFailedAgentId(null)
     const currentToken = tokenRef.current
     if (!hasToken || !currentToken || !selectedWorkspaceId) {
       setAgents([])
@@ -642,12 +645,11 @@ export function AgentsPage({
       setToolCatalog(EMPTY_TOOL_CATALOG)
       setWorkflowAgents([])
       setListedAgentsCount(0)
-      setHasLoadedWorkspaceData(false)
       setIsLoading(false)
       return
     }
     setIsLoading(true)
-    setHasLoadedWorkspaceData(false)
+    let fetchingDetail = false
     try {
       const [
         listedAgents,
@@ -666,7 +668,22 @@ export function AgentsPage({
         listAgentSkills(currentToken, selectedWorkspaceId).catch(() => []),
       ])
       if (requestId !== workspaceDataRequestRef.current) return
-      setAgents(listedAgents)
+      // A direct link can point outside the first page. Resolve it before
+      // rendering the detail, keeping pagination based on the list alone.
+      let linkedAgent: Agent | null = null
+      if (
+        selectedAgentId &&
+        !listedAgents.some((agent) => agent.id === selectedAgentId)
+      ) {
+        fetchingDetail = true
+        linkedAgent = await getAgent(
+          currentToken,
+          selectedWorkspaceId,
+          selectedAgentId
+        )
+        if (requestId !== workspaceDataRequestRef.current) return
+      }
+      setAgents(linkedAgent ? [linkedAgent, ...listedAgents] : listedAgents)
       setListedAgentsCount(listedAgents.length)
       setAgentsHasMore(listedAgents.length === CARD_BATCH_SIZE)
       setModels(nextModels)
@@ -681,14 +698,22 @@ export function AgentsPage({
       setAgentSkills([])
       setMcpServers([])
       setListedAgentsCount(0)
-      reportError(error)
-    } finally {
-      if (requestId === workspaceDataRequestRef.current) {
-        setIsLoading(false)
-        setHasLoadedWorkspaceData(true)
+      if (
+        fetchingDetail &&
+        error instanceof ApiError &&
+        [403, 404].includes(error.status)
+      ) {
+        reportError(error)
+        router.replace("/app/apps")
+      } else if (selectedAgentId) {
+        setFailedAgentId(selectedAgentId)
+      } else {
+        reportError(error)
       }
+    } finally {
+      if (requestId === workspaceDataRequestRef.current) setIsLoading(false)
     }
-  }, [hasToken, reportError, selectedWorkspaceId])
+  }, [hasToken, reportError, router, selectedAgentId, selectedWorkspaceId])
 
   const loadMoreAgents = React.useCallback(async () => {
     if (!token || !selectedWorkspaceId) {
@@ -734,12 +759,17 @@ export function AgentsPage({
   const isAgentListBusy = isAgentListLoading(
     selectedWorkspaceId,
     isLoading,
-    isMissingAgentLoading
+    Boolean(
+      selectedAgentId && !selectedAgent && failedAgentId !== selectedAgentId
+    )
   )
 
   React.useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadWorkspaceData()
+    return () => {
+      workspaceDataRequestRef.current += 1
+    }
   }, [loadWorkspaceData])
 
   React.useEffect(() => {
@@ -793,55 +823,15 @@ export function AgentsPage({
     [askAbortController, selectedAgentId]
   )
 
-  React.useEffect(() => {
-    const currentToken = tokenRef.current
-    if (
-      !hasToken ||
-      !currentToken ||
-      !selectedWorkspaceId ||
-      !selectedAgentId ||
-      !hasLoadedWorkspaceData
-    ) {
-      setIsMissingAgentLoading(false)
-      return
-    }
-    if (agents.some((agent) => agent.id === selectedAgentId)) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setIsMissingAgentLoading(false)
-      return
-    }
-    let current = true
-    setIsMissingAgentLoading(true)
-    getAgent(currentToken, selectedWorkspaceId, selectedAgentId)
-      .then((agent) => {
-        if (!current) return
-        setAgents((currentAgents) =>
-          currentAgents.some((item) => item.id === agent.id)
-            ? currentAgents
-            : [agent, ...currentAgents]
-        )
-      })
-      .catch((error: unknown) => {
-        if (current) reportError(error)
-      })
-      .finally(() => {
-        if (current) setIsMissingAgentLoading(false)
-      })
-    return () => {
-      current = false
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    hasLoadedWorkspaceData,
-    hasToken,
-    reportError,
-    selectedAgentId,
-    selectedWorkspaceId,
-  ])
+  const redirectToAgent = workflowCanvasMode && selectedAppType === "agent"
+  const redirectToCanvas =
+    !workflowCanvasMode &&
+    selectedAppType === "workflow" &&
+    activeView === "settings"
 
   React.useEffect(() => {
     if (!selectedAppType || !selectedAgentId) return
-    if (workflowCanvasMode && selectedAppType !== "workflow") {
+    if (redirectToAgent) {
       router.replace(appViewPath(selectedAgentId, "agent", "overview"))
       return
     }
@@ -856,44 +846,19 @@ export function AgentsPage({
       )
       return
     }
-    if (
-      !workflowCanvasMode &&
-      selectedAppType === "workflow" &&
-      activeView === "settings"
-    ) {
+    if (redirectToCanvas) {
       router.replace(appViewPath(selectedAgentId, "workflow", "settings"))
     }
   }, [
     activeView,
     hasLegacyView,
     initialConversationId,
+    redirectToAgent,
+    redirectToCanvas,
     router,
     selectedAppType,
     selectedAgentId,
     workflowCanvasMode,
-  ])
-
-  React.useEffect(() => {
-    if (
-      hasToken &&
-      selectedWorkspaceId &&
-      selectedAgentId &&
-      hasLoadedWorkspaceData &&
-      !isLoading &&
-      !isMissingAgentLoading &&
-      !selectedAppType
-    ) {
-      router.replace("/app/apps")
-    }
-  }, [
-    hasLoadedWorkspaceData,
-    hasToken,
-    isLoading,
-    isMissingAgentLoading,
-    router,
-    selectedAppType,
-    selectedAgentId,
-    selectedWorkspaceId,
   ])
 
   React.useEffect(() => {
@@ -1990,6 +1955,31 @@ export function AgentsPage({
       }
     }
   }
+
+  if (selectedAgentId && !selectedAgent) {
+    if (!selectedWorkspaceId) {
+      return (
+        <p role="status" className="p-6 text-center text-sm text-muted-foreground">
+          {t("当前没有可用工作空间")}
+        </p>
+      )
+    }
+    if (isAgentListBusy) return <DetailLoading />
+
+    return (
+      <div
+        role="alert"
+        className="flex h-full min-h-[60vh] flex-col items-center justify-center gap-3 text-sm text-muted-foreground"
+      >
+        {t("应用加载失败")}
+        <Button variant="outline" onClick={() => void loadWorkspaceData()}>
+          {t("重试")}
+        </Button>
+      </div>
+    )
+  }
+
+  if (redirectToAgent || redirectToCanvas) return <DetailLoading />
 
   if (selectedAgent && selectedWorkspaceId) {
     return (

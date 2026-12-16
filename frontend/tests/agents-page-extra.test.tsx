@@ -545,8 +545,9 @@ describe("AgentsPage tool catalog and workflow agent loading", () => {
         <AgentsPage />
       </LanguageProvider>
     )
-    // The list view renders again after workspace data is cleared.
-    await waitFor(() => expect(screen.getByText("还没有应用")).toBeTruthy())
+    expect(screen.getByText("当前没有可用工作空间")).toBeTruthy()
+    expect(screen.queryByTestId("workflow-stub")).toBeNull()
+    expect(screen.queryByText("新建应用")).toBeNull()
     expect(notifyCalls.some((call) => call.kind === "error")).toBe(false)
   })
 

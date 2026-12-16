@@ -1803,6 +1803,54 @@ describe("AgentsPage detail view", () => {
     expect(screen.queryByText("服务暂时不可用，请稍后重试")).toBeNull()
   })
 
+  test("keeps the application list out of the canvas while workspace data loads", async () => {
+    const workflow = makeWorkflow()
+    const pending = Promise.withResolvers<Response>()
+    routes = [
+      {
+        method: "GET",
+        pathname: `/api/v1/workspaces/${WS}/models`,
+        exact: true,
+        respond: () => pending.promise,
+      },
+      ...baseRoutes([workflow]),
+    ]
+    navState.params.id = workflow.id
+    renderPage(<AgentsPage initialView="settings" workflowCanvasMode />)
+    expect(screen.queryByText("新建应用")).toBeNull()
+    expect(screen.getByRole("status").textContent).toContain("正在加载")
+    pending.resolve(jsonResponse([]))
+    await expectWorkflowStub()
+    expect(navState.replaceCalls).toEqual([])
+  })
+
+  test("waits for a workflow outside the first page before deciding to redirect", async () => {
+    const workflow = makeWorkflow()
+    const pending = Promise.withResolvers<Response>()
+    let requested = false
+    routes = [
+      ...baseRoutes([makeAgent()]),
+      {
+        method: "GET",
+        pathname: `/api/v1/workspaces/${WS}/agents/${workflow.id}`,
+        exact: true,
+        respond: () => {
+          requested = true
+          return pending.promise
+        },
+      },
+    ]
+    navState.params.id = workflow.id
+    renderPage(<AgentsPage />)
+    await waitFor(() => expect(requested).toBe(true))
+    expect(navState.replaceCalls).toEqual([])
+    expect(screen.queryByText("新建应用")).toBeNull()
+    expect(screen.getByRole("status").textContent).toContain("正在加载")
+    pending.resolve(jsonResponse(workflow))
+    await expectWorkflowStub()
+    expect(navState.replaceCalls).toEqual([])
+  })
+
   test("loads a deep-linked agent missing from the list", async () => {
     const agent = makeAgent({ id: "agent-9", name: "Deep Linked" })
     routes = [
@@ -1816,23 +1864,50 @@ describe("AgentsPage detail view", () => {
     ]
     navState.params.id = "agent-9"
     renderPage(<AgentsPage />)
+    expect(screen.queryByText("新建应用")).toBeNull()
     await waitFor(() => expect(screen.getByText("Deep Linked")).toBeTruthy())
+    expect(navState.replaceCalls).toEqual([])
     expect(screen.getByText("公开访问与 API")).toBeTruthy()
   })
 
-  test("redirects to /app/apps when the deep-linked agent cannot be resolved", async () => {
+  test.each([403, 404])(
+    "redirects to /app/apps on a %i detail response",
+    async (status) => {
+      routes = [
+        ...baseRoutes([]),
+        {
+          method: "GET",
+          pathname: `/api/v1/workspaces/${WS}/agents/ghost`,
+          exact: true,
+          respond: () => jsonResponse({ detail: "unavailable" }, status),
+        },
+      ]
+      navState.params.id = "ghost"
+      renderPage(<AgentsPage />)
+      await waitFor(() => expect(navState.replaceCalls).toContain("/app/apps"))
+      expect(screen.queryByText("新建应用")).toBeNull()
+    }
+  )
+
+  test("retries a failed application lookup without leaving the canvas route", async () => {
+    const workflow = makeWorkflow()
     routes = [
       ...baseRoutes([]),
       {
         method: "GET",
-        pathname: `/api/v1/workspaces/${WS}/agents/ghost`,
+        pathname: `/api/v1/workspaces/${WS}/agents/${workflow.id}`,
         exact: true,
-        respond: () => jsonResponse({ detail: "not found" }, 404),
+        respond: () => jsonResponse({ detail: "unavailable" }, 503),
       },
     ]
-    navState.params.id = "ghost"
-    renderPage(<AgentsPage />)
-    await waitFor(() => expect(navState.replaceCalls).toContain("/app/apps"))
+    navState.params.id = workflow.id
+    renderPage(<AgentsPage initialView="settings" workflowCanvasMode />)
+    expect(await screen.findByRole("alert")).toBeTruthy()
+    expect(screen.queryByText("新建应用")).toBeNull()
+    routes = baseRoutes([workflow])
+    fireEvent.click(screen.getByRole("button", { name: "重试" }))
+    await expectWorkflowStub()
+    expect(navState.replaceCalls).toEqual([])
   })
 
   test("edits and saves the agent via PATCH", async () => {
@@ -2151,6 +2226,7 @@ describe("AgentsPage detail view", () => {
     await waitFor(() =>
       expect(navState.replaceCalls).toContain("/app/apps/agent-1")
     )
+    expect(screen.queryByText("Research Assistant")).toBeNull()
   })
 
   test("canonicalizes legacy application view links", async () => {
@@ -2230,6 +2306,7 @@ describe("AgentsPage detail view", () => {
     await waitFor(() =>
       expect(navState.replaceCalls).toContain("/workflow/agent-2")
     )
+    expect(screen.queryByTestId("workflow-stub")).toBeNull()
   })
 
   test("deletes the agent from the detail action", async () => {

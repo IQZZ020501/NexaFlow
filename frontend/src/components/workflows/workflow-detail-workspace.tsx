@@ -38,6 +38,7 @@ import {
   RunActionBar,
 } from "@/components/app/run-action-bar"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
+import { DetailLoading } from "@/components/app/detail-loading"
 import {
   appendAttachmentFiles,
   AgentAttachmentList,
@@ -132,11 +133,7 @@ import { WorkflowNodePalette } from "./workflow-node-palette"
 
 const WorkflowCanvas = dynamic(() => import("./workflow-canvas"), {
   ssr: false,
-  loading: () => (
-    <div className="flex min-h-[520px] items-center justify-center">
-      <LoaderCircleIcon className="size-5 animate-spin text-muted-foreground" />
-    </div>
-  ),
+  loading: DetailLoading,
 })
 
 type WorkflowDetailWorkspaceProps = {
@@ -1093,12 +1090,7 @@ export function WorkflowDetailWorkspace({
         </div>
       )
     }
-    return (
-      <div className="flex min-h-[60vh] items-center justify-center gap-2 text-sm text-muted-foreground">
-        <LoaderCircleIcon className="size-4 animate-spin" />
-        {t("正在加载")}
-      </div>
-    )
+    return <DetailLoading />
   }
 
   return (
