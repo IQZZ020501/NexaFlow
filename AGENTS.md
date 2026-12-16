@@ -169,9 +169,10 @@ not trigger unrelated cleanup.
   values, then use standard `docker compose pull` / `up -d --wait`. Published
   version-tagged immutable image digests live in `x-images`; release images use
   `nexaflow-app`, `nexaflow-postgres`, and `nexaflow-sandbox` with the same SemVer
-  tag. The root template keeps legacy repositories until replacements are
-  published. `scripts/release.py` verifies published tags/digests and both Linux
-  architectures, then packages this same template and `SHA256SUMS` without
+  tag. For each release, sync the verified Compose asset back to the root
+  through a PR. Keep the release header, version tags and manifest digests
+  identical to the asset. `scripts/release.py` verifies published tags, digests
+  and both Linux architectures, then packages this template and `SHA256SUMS` without
   publishing or starting services. The manually dispatched Release workflow
   requires a successful CI run on `main`, publishes all three images, checks
   anonymous access, and attaches the matching deployment files to a new Release;

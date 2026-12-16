@@ -1,3 +1,4 @@
+# NexaFlow release v0.1.0-beta.1
 name: nexaflow
 
 # Edit these values before deployment. Keep real credentials private.
@@ -5,8 +6,6 @@ name: nexaflow
 x-settings:
   postgres-password: &postgres-password "CHANGE_ME_Postgres_123!"
   admin-password: &admin-password "CHANGE_ME_Admin_123!"
-  # Required by the currently pinned legacy image; ignored by the fixed app.
-  managed-user-password: &managed-user-password "CHANGE_ME_User_123!"
   # Required. Set a separate private random key, e.g. `openssl rand -hex 32`.
   # The control plane and business services cannot start with an empty key.
   sandbox-api-key: &sandbox-api-key ""
@@ -21,9 +20,9 @@ x-settings:
 # Published multi-architecture images: tags identify versions, digests pin content.
 # Download a release's Compose asset to update the application images together.
 x-images:
-  app: &application-image registry.cn-shanghai.aliyuncs.com/ai-studios/nexaflow:v0.1.0-alpha.5@sha256:5b421fce83414af8359f319a6917d555be629565f70ee87156ae41fd75624447
-  postgres: &postgres-image registry.cn-shanghai.aliyuncs.com/ai-studios/nexaflow-postgres:0.25.2-ffc62205@sha256:956799fcfbe928ea4cc44c7daa331405ce808ba55de918118ed83fe6025867df
-  sandbox: &sandbox-image registry.cn-shanghai.aliyuncs.com/ai-studios/nexaflow-execution:v0.1.0-alpha.5@sha256:3f0442db9bbbc0385dc17e893a79f7182c6a0cb06a10ddc76f44444530f448ea
+  app: &application-image registry.cn-shanghai.aliyuncs.com/ai-studios/nexaflow-app:v0.1.0-beta.1@sha256:7395b76419d66ca1eb7ae3533fdd884635f2543bcaf692a7b7f3633d5c06ea54
+  postgres: &postgres-image registry.cn-shanghai.aliyuncs.com/ai-studios/nexaflow-postgres:v0.1.0-beta.1@sha256:48f4d59d5e27aa9743f96dcc6f5063590d614b09a15f7f9b42d90ee80d5a5f4b
+  sandbox: &sandbox-image registry.cn-shanghai.aliyuncs.com/ai-studios/nexaflow-sandbox:v0.1.0-beta.1@sha256:3c789a8ad0a513821df5635a64f926eeca127d747e24550c3be7b8d5437ddb80
   server: &server-image sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/server@sha256:ae8dfbb277f40a39ff01ef35e5e1c10675acfe0fa9db15259b8f323e5efab778
   execd: &execd-image sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd@sha256:6cf7dba2f21f0b536e100563d841ac58a9f31c2b0a081b7ac76796a24d6f47e2
   egress: &egress-image sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress@sha256:db7345d567b0970f384b8e3fa7a93a71b7f43d4b16bb2009de34096e9a87b3b5
@@ -50,7 +49,6 @@ x-backend-environment: &backend-environment
   BOOTSTRAP_ADMIN_EMAIL: admin@example.com
   BOOTSTRAP_ADMIN_NAME: 系统管理员
   BOOTSTRAP_ADMIN_PASSWORD: *admin-password
-  MANAGED_USER_INITIAL_PASSWORD: *managed-user-password
   DATABASE_URL: ""
   POSTGRES_DB: nexaflow
   POSTGRES_USER: nexaflow
@@ -197,15 +195,7 @@ services:
     init: true
     restart: unless-stopped
     stop_grace_period: 15s
-    # Both services use the same image. Older images lack the header sanitizer.
-    command:
-      - /bin/sh
-      - -ec
-      - |
-        if [ ! -f /opt/frontend/forwarded-peer.cjs ]; then
-          export FORWARDED_ALLOW_IPS=127.0.0.1
-        fi
-        exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 8
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "8"]
     environment:
       <<: *backend-environment
       FORWARDED_ALLOW_IPS: *frontend-proxy-ip
@@ -308,10 +298,7 @@ services:
     init: true
     restart: unless-stopped
     working_dir: /opt/frontend
-    command:
-      - /bin/sh
-      - -c
-      - "if [ -f /opt/frontend/forwarded-peer.cjs ]; then exec /opt/node/bin/node --require /opt/frontend/forwarded-peer.cjs server.js; fi; exec /opt/node/bin/node server.js"
+    command: ["/opt/node/bin/node", "--require", "/opt/frontend/forwarded-peer.cjs", "server.js"]
     # Keep backend credentials out of the frontend container environment.
     environment:
       NODE_ENV: production
