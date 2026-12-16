@@ -1,7 +1,10 @@
 /* @jsxImportSource react */
 import { beforeEach, describe, expect, test } from "bun:test"
+import { act } from "@testing-library/react"
 
+import ToolsRoute from "@/app/(platform)/app/tools/page"
 import { ToolsPage } from "@/components/tools/tools-page"
+import { LanguageProvider } from "@/contexts/language-provider"
 import type { MeResponse } from "@/lib/api/auth"
 import type { AgentSkill } from "@/lib/api/agent-skills"
 import type { ToolDetail, ToolSourceDetail, ToolSummary } from "@/lib/api/tools"
@@ -9,6 +12,7 @@ import {
   fireEvent,
   jsonResponse,
   makeSession,
+  mockNextNavigation,
   mockUseSession,
   renderPage,
   screen,
@@ -124,6 +128,80 @@ function openSkillMenu(name: string) {
 }
 
 describe("ToolsPage", () => {
+  test("keeps the catalog loaded as browser history restores each tab", async () => {
+    const testWindow = window as typeof window & {
+      happyDOM: { setURL: (url: string) => void }
+    }
+    testWindow.happyDOM.setURL("https://nexaflow.example/app/tools")
+    const route = { search: "" }
+    mockNextNavigation(route)
+    let requests = 0
+    globalThis.fetch = (async (input) => {
+      if (String(input).includes("/tools?")) {
+        requests++
+        return jsonResponse([tool()])
+      }
+      return jsonResponse([])
+    }) as typeof fetch
+    const view = renderPage(<ToolsRoute />)
+    await screen.findByText("还没有可用的技能")
+    const restore = (search: string) => {
+      route.search = search
+      view.rerender(
+        <LanguageProvider defaultLanguage="zh-Hans">
+          <ToolsRoute />
+        </LanguageProvider>
+      )
+    }
+    const mcp = screen.getByRole("button", { name: "MCP" })
+    fireEvent.click(mcp)
+    expect(window.location.search).toBe("?tab=mcp")
+    restore(window.location.search)
+    expect(screen.getByText("Owned source")).toBeTruthy()
+    const historyLength = window.history.length
+    fireEvent.click(mcp)
+    expect(window.history.length).toBe(historyLength)
+    restore("")
+    expect(screen.queryByText("Owned source")).toBeNull()
+    restore("?tab=mcp")
+    expect(screen.getByText("Owned source")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "技能" }))
+    expect(window.location.search).toBe("")
+    expect(requests).toBe(1)
+  })
+
+  test("ignores closed tool details that finish after a second dialog opens", async () => {
+    const first = tool({ kind: "builtin" })
+    const second = tool({
+      kind: "builtin",
+      id: "tool-second",
+      function_name: "second_lookup",
+      display_name: "Second lookup",
+    })
+    const stale = Promise.withResolvers<Response>()
+    globalThis.fetch = (async (input) => {
+      const url = String(input)
+      if (url.includes("/tools?")) return jsonResponse([first, second])
+      if (url.endsWith("/tools/tool-owner")) return stale.promise
+      if (url.endsWith("/tools/tool-second"))
+        return jsonResponse(detail(second))
+      return jsonResponse([])
+    }) as typeof fetch
+    renderPage(<ToolsPage />)
+    fireEvent.click(
+      (await screen.findByText("Owned formatter")).closest("article")!
+    )
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }))
+    fireEvent.click(screen.getByText("Second lookup").closest("article")!)
+    const dialog = within(screen.getByRole("dialog"))
+    await dialog.findByText("输入 Schema")
+    await act(async () => {
+      stale.resolve(jsonResponse(detail(first)))
+    })
+    expect(Boolean(dialog.queryByText("Owned formatter"))).toBe(false)
+    expect(dialog.getByText("Second lookup")).toBeTruthy()
+  })
+
   test("groups shared MCP operations without connection details or child cards even when searching", async () => {
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       if (String(input).includes("/tools?"))
@@ -966,15 +1044,16 @@ describe("ToolsPage", () => {
       configurable: true,
       value: 390,
     })
-    renderPage(<ToolsPage />)
+    const view = renderPage(<ToolsPage />)
     await waitFor(() => expect(screen.getByText("还没有工具")).toBeTruthy())
-    expect(screen.getByRole("main").className).not.toContain("min-w-[")
+    expect(view.container.querySelectorAll("main")).toHaveLength(0)
+    expect(view.container.firstElementChild?.className).not.toContain("min-w-[")
   })
 
   test("renders nothing without a session token", async () => {
     Object.assign(session, { token: null })
-    renderPage(<ToolsPage />)
-    await waitFor(() => expect(screen.queryByRole("main")).toBeNull())
+    const view = renderPage(<ToolsPage />)
+    expect(view.container.firstElementChild).toBeNull()
   })
 
   test("shows builtin tools without a group heading", async () => {

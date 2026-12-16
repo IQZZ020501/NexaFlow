@@ -1,5 +1,6 @@
 /* @jsxImportSource react */
 import { expect, mock, test } from "bun:test"
+import { mockNextNavigation, renderPage } from "./helpers/dom"
 import { getURLFromRedirectError } from "next/dist/client/components/redirect"
 import { isRedirectError } from "next/dist/client/components/redirect-error"
 
@@ -14,14 +15,18 @@ mock.module("@/components/system/system-shell", () => ({
   SystemShell: () => null,
 }))
 mock.module("@/components/tools/tools-page", () => ({
-  ToolsPage: () => null,
+  ToolsPage: ({ initialKind }: { initialKind: string }) => <span>{initialKind}</span>,
 }))
 
-test("tools uses the first tab value and defaults to built-in tools", async () => {
-  const tools = await ToolsPage({ searchParams: Promise.resolve({ tab: ["mcp", "builtin"] }) })
-  const fallback = await ToolsPage({ searchParams: Promise.resolve({}) })
-  expect(tools.props.initialKind).toBe("mcp")
-  expect(fallback.props.initialKind).toBe("builtin")
+test("tools uses the first tab value and defaults to built-in tools", () => {
+  const route = { search: "tab=mcp&tab=builtin" }
+  mockNextNavigation(route)
+  const view = renderPage(<ToolsPage />)
+  expect(view.getByText("mcp")).toBeTruthy()
+  route.search = ""
+  view.rerender(<ToolsPage />)
+  expect(view.getByText("builtin")).toBeTruthy()
+  view.unmount()
 })
 
 test("invitation uses the first mode value", async () => {

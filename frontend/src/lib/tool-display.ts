@@ -186,6 +186,7 @@ export function builtinToolDisplayName(functionName: string, t: TFunction) {
   if (functionName === "pdf_skill") return t("生成 PDF")
   if (functionName === "pptx_skill") return t("生成 PPT")
   if (functionName === "spreadsheets_skill") return t("生成 Excel")
+  if (functionName === "run_skill_script") return t("技能脚本")
   if (functionName === "skill_creator") return t("技能创建")
   if (functionName === "generate_image") return t("图片生成")
   return null
@@ -448,6 +449,9 @@ export function toolDisplayDescription(tool: DisplayableTool, t: TFunction) {
   }
   if (tool.function_name === "spreadsheets_skill") {
     return t("加载表格处理指引，在沙箱中分析 CSV 或修改 Excel。")
+  }
+  if (tool.function_name === "run_skill_script") {
+    return t("在隔离沙箱中运行已授权技能的 Python 或 JavaScript 脚本。")
   }
   if (tool.function_name === "skill_creator") {
     return t("生成可导入的技能包；不自动发布或授权。")
