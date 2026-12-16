@@ -17,6 +17,8 @@ test("signs in, changes the bootstrap password, and restores the session", async
   await passwordChange.getByRole("button", { name: "保存", exact: true }).click()
   await expect(page).toHaveURL(/\/app(?:\/|$)/)
   await expect(passwordChange).toHaveCount(0)
+  const createApp = page.getByRole("button", { name: "新建应用" }).first()
+  await expect(createApp).toBeEnabled()
 
   const refreshed = page.waitForResponse(
     (response) => new URL(response.url()).pathname === "/api/v1/auth/refresh",
@@ -26,4 +28,5 @@ test("signs in, changes the bootstrap password, and restores the session", async
   expect(response.status()).toBe(200)
   expect(await response.headerValue("set-cookie")).toContain("HttpOnly")
   await expect(page).toHaveURL(/\/app(?:\/|$)/)
+  await expect(createApp).toBeEnabled()
 })
