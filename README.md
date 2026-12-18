@@ -156,6 +156,7 @@ NexaFlow/
 | 定时任务、Webhook 与个人通知 | [自动化](docs/AUTOMATIONS.md) |
 | 文件上传、连续修改与个人项目 | [对话文件](docs/PROJECT_FILES.md) |
 | 知识导入、检索与评测 | [知识库](docs/KNOWLEDGE.md) |
+| 搜索服务配置与授权 | [内置联网搜索](docs/WEB_SEARCH.md) |
 | 工作流节点与执行语义 | [工作流说明](docs/WORKFLOWS.md) |
 | 技能包格式、授权与脚本执行 | [技能](docs/SKILLS.md) |
 | MCP 接入、OAuth 与服务授权 | [MCP 接入](docs/MCP.md) |

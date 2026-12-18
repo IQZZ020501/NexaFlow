@@ -1859,6 +1859,14 @@ export const en = {
   "应用对话": "Application chat",
   安装技能依赖: "Install skill dependencies",
   搜索网页: "Search the web",
+  联网搜索: "Web search",
+  "尚未配置联网搜索，请联系管理员设置 SearXNG。":
+    "Web search is not configured. Ask an administrator to set up SearXNG.",
+  "通过 SearXNG 搜索公开网页，返回标题、链接和摘要。请勿输入敏感信息。":
+    "Search the public web via SearXNG for titles, links, and snippets. Keep sensitive data out of queries.",
+  "请输入搜索关键词。": "Enter a web search query.",
+  "联网搜索超时。": "Web search timed out.",
+  "联网搜索暂时不可用。": "Web search is unavailable.",
   读取网页: "Read webpage",
   工具执行结果不确定: "Tool outcome is uncertain",
   等待核对结果: "Check result",

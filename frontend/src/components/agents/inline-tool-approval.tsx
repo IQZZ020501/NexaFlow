@@ -136,6 +136,7 @@ export function InlineToolApproval({
   const isResolving = resolvingCallId === `${runId}:${decisionId}`
   const toolName = toolDisplayName(
     {
+      kind: call.tool_kind,
       function_name: call.tool_name,
       display_name: call.tool_name,
       description: "",

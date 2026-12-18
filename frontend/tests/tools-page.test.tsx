@@ -771,6 +771,43 @@ describe("ToolsPage", () => {
     expect(screen.queryByText("还没有可用的技能")).toBeNull()
   })
 
+  for (const availability of ["available", "unavailable"] as const) {
+    test(`keeps ${availability} web search out of the Skills tab`, async () => {
+      const searchTool = tool({
+        id: "tool-web-search",
+        kind: "builtin",
+        function_name: "web_search",
+        availability,
+        source: {
+          id: "source-builtin",
+          name: "Builtin",
+          kind: "builtin",
+          transport: null,
+        },
+      })
+      const pdfTool = tool({
+        ...searchTool,
+        id: "tool-pdf",
+        function_name: "pdf_skill",
+        availability: "available",
+      })
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        if (String(input).includes("/tools?"))
+          return jsonResponse([searchTool, pdfTool])
+        return jsonResponse([])
+      }) as typeof fetch
+
+      renderPage(<ToolsPage initialKind="builtin" />)
+      await screen.findByText("生成 PDF")
+      expect(screen.queryByText("联网搜索")).toBeNull()
+      expect(screen.queryByRole("heading", { name: "内置工具" })).toBeNull()
+      fireEvent.change(screen.getByRole("searchbox"), {
+        target: { value: "联网搜索" },
+      })
+      expect(screen.getByText("没有匹配的技能")).toBeTruthy()
+    })
+  }
+
   test("hides image generation, bash and the Skill installer from the Tool catalog", async () => {
     const imageTool = tool({
       id: "tool-image",

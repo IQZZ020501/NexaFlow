@@ -33,6 +33,10 @@ const INTEGRATION_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
 
 const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   ...INTEGRATION_ERROR_LABEL_KEYS,
+  "Web search is not configured.": "尚未配置联网搜索，请联系管理员设置 SearXNG。",
+  "Enter a web search query.": "请输入搜索关键词。",
+  "Web search timed out.": "联网搜索超时。",
+  "Web search is unavailable.": "联网搜索暂时不可用。",
   "No external task was created. For scheduled work use create_automation. If unavailable or declined, explain that scheduling did not succeed. Ask before creating a separate reminder.":
     "未写入第三方应用。定时执行请使用平台自动化，创建待办或日程需要明确指定。",
   "Use the originally connected Feishu account. The existing connection was kept.":

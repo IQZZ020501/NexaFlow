@@ -19,6 +19,35 @@ const translated = (language: Language) =>
   ((key, values) => translate(language, key, values)) as TFunction
 
 describe("tool display helpers", () => {
+  test("localizes web search configuration and provider failures", () => {
+    const tool = { kind: "builtin", function_name: "web_search", display_name: "", description: "" }
+    const mcp = { ...tool, kind: "mcp", display_name: "web_search", description: "Tavily" }
+    expect(toolDisplayName(mcp, t)).toBe("web_search")
+    expect(toolDisplayDescription(mcp, t)).toBe("Tavily")
+    for (const [language, label] of [
+      ["zh-Hans", "联网搜索"],
+      ["zh-Hant", "連網搜尋"],
+      ["en", "Web search"],
+    ] as const) {
+      const t = translated(language)
+      expect(toolDisplayName(tool, t)).toBe(label)
+      expect(toolDisplayDescription(tool, t)).toContain("SearXNG")
+      expect(toolDisplayDescription({ ...tool, availability: "unavailable" }, t))
+        .toBe(t("尚未配置联网搜索，请联系管理员设置 SearXNG。"))
+      expect(
+        toolOutputText(
+          {
+            tool_kind: "builtin",
+            tool_name: "web_search",
+            status: "failed",
+            output: "Web search timed out.",
+          },
+          t
+        )
+      ).toBe(t("联网搜索超时。"))
+    }
+  })
+
   test("localizes activity while preserving the English skill catalog name", () => {
     for (const language of ["zh-Hans", "zh-Hant", "en"] as const) {
       const t = translated(language)

@@ -58,7 +58,10 @@ def configure_database(settings: Settings, *, worker_process: bool = False) -> N
         kwargs["poolclass"] = NullPool
 
     _engine = create_async_engine(settings.database_url, **kwargs)
-    _session_factory = async_sessionmaker(bind=_engine, autoflush=False, expire_on_commit=False)
+    _session_factory = async_sessionmaker(
+        bind=_engine, autoflush=False, expire_on_commit=False,
+        info={"web_search_enabled": bool(settings.searxng_url)},
+    )
 
 
 def get_engine() -> AsyncEngine:

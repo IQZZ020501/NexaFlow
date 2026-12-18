@@ -92,6 +92,7 @@ class Settings:
     knowledge_storage_dir: Path | None = Path("./storage/knowledge")
     qdrant_url: str = "http://127.0.0.1:6333"
     qdrant_api_key: str = ""
+    searxng_url: str = ""
     celery_broker_url: str = "redis://localhost:6379/0"
     celery_task_always_eager: bool = False
     mcp_allow_private_networks: bool = False
@@ -196,6 +197,7 @@ class Settings:
             knowledge_storage_dir=knowledge_storage_dir,
             qdrant_url=os.getenv("QDRANT_URL", cls.qdrant_url),
             qdrant_api_key=os.getenv("QDRANT_API_KEY", ""),
+            searxng_url=os.getenv("SEARXNG_URL", "").strip().rstrip("/"),
             celery_broker_url=os.getenv("CELERY_BROKER_URL", cls.celery_broker_url),
             celery_task_always_eager=os.getenv("CELERY_TASK_ALWAYS_EAGER", "").lower()
             in {"1", "true", "yes"},
@@ -370,6 +372,22 @@ class Settings:
             raise RuntimeError("KNOWLEDGE_STORAGE_DIR must be set via environment or the .env file.")
         if not self.qdrant_url:
             raise RuntimeError("QDRANT_URL must be set via environment or the .env file.")
+        if self.searxng_url:
+            try:
+                endpoint = urlsplit(self.searxng_url)
+                if (
+                    endpoint.scheme not in {"http", "https"}
+                    or not endpoint.hostname
+                    or endpoint.port == 0
+                    or endpoint.username is not None
+                    or any(c in self.searxng_url for c in "\\?#")
+                    or any(ord(c) <= 32 or ord(c) == 127 for c in self.searxng_url)
+                ):
+                    raise ValueError
+            except ValueError:
+                raise RuntimeError("SEARXNG_URL must be an HTTP(S) base URL without credentials, query or fragment.") from None
+            if self.environment == "production" and endpoint.scheme != "https":
+                raise RuntimeError("Production web search requires HTTPS.")
         if not self.celery_broker_url:
             raise RuntimeError("CELERY_BROKER_URL must be set via environment or the .env file.")
         public_url = urlsplit(self.public_app_url)

@@ -25,9 +25,11 @@ export function executionWaitSummary(output: unknown, t: TFunction) {
 }
 
 type DisplayableTool = {
+  kind?: string
   function_name: string
   display_name: string
   description: string
+  availability?: string
 }
 
 type DisplayableToolSource = {
@@ -72,7 +74,8 @@ export function toolOutputText(event: ToolOutputEvent, t: TFunction) {
   if (typeof event.output !== "string")
     return JSON.stringify(event.output, null, 2)
   return (event.tool_kind === "integration" ||
-    (event.tool_kind === "builtin" && isAutomationTool(event.tool_name))) &&
+    (event.tool_kind === "builtin" &&
+      (isAutomationTool(event.tool_name) || event.tool_name === "web_search"))) &&
     event.status === "failed"
     ? getErrorMessage(new Error(event.output), t)
     : event.output
@@ -413,6 +416,8 @@ export function withArtifactDownloadLinks(
  * @returns The localized display name for built-in tools or the tool's configured display name
  */
 export function toolDisplayName(tool: DisplayableTool, t: TFunction) {
+  if (tool.kind === "builtin" && tool.function_name === "web_search")
+    return t("联网搜索")
   return (
     builtinToolDisplayName(tool.function_name, t) ??
     integrationToolName(tool.function_name, t) ??
@@ -428,6 +433,11 @@ export function toolDisplayName(tool: DisplayableTool, t: TFunction) {
  * @returns The localized description for a built-in tool or the tool's configured description
  */
 export function toolDisplayDescription(tool: DisplayableTool, t: TFunction) {
+  if (tool.kind === "builtin" && tool.function_name === "web_search") {
+    return tool.availability === "unavailable"
+      ? t("尚未配置联网搜索，请联系管理员设置 SearXNG。")
+      : t("通过 SearXNG 搜索公开网页，返回标题、链接和摘要。请勿输入敏感信息。")
+  }
   const integrationLabel = integrationToolName(tool.function_name, t)
   if (integrationLabel) return integrationLabel
   if (tool.function_name === "bash") {
