@@ -34,7 +34,7 @@ HTTP → api/deps.py（Bearer 校验、WorkspaceContext、角色守卫）
 | 接口族 | 用途与详细说明 |
 | --- | --- |
 | `/auth`、`/workspaces`、`/admin` | [登录会话、成员、团队、治理与权限](IDENTITY_WORKSPACE.md)，以及[企业登录](ENTERPRISE_IDENTITY.md) |
-| `/workspaces/{workspace_id}/agents`、`workflows` | [Agent](AGENTS_RUNTIME.md) 和 [Workflow](WORKFLOWS.md) 的管理、发布与运行 |
+| `/workspaces/{workspace_id}/agents`、`workflows` | [Agent](AGENTS_RUNTIME.md) 和 [Workflow](WORKFLOWS.md) 的管理、发布与运行，以及[跨部署 .nf 文件导入导出和草稿复制](APPLICATION_TRANSFER.md) |
 | `/public/agents/{agent_id}`、`/public/workflows/{workflow_id}` | 已发布应用资料、登录成员的会话和安全 Run 流 |
 | `/agent-api/{agent_id}`、`/workflow-api/{workflow_id}` | 对应 API Key 的专属文档、Run 创建、查询与流式订阅 |
 | `/workspaces/{workspace_id}/knowledge-bases` | [文档导入、任务、检索与评测](KNOWLEDGE.md) |

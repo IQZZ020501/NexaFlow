@@ -399,6 +399,7 @@ class OpenSandboxConfigurationTests(unittest.TestCase):
 
     def test_fleet_and_control_plane_credentials_stay_out_of_web_process(self) -> None:
         values = {
+            "NF_FILE_SECRET_KEY": "test-only-independent-application-key",
             "OPENSANDBOX_HOSTS": '[{"id":"east","url":"https://east.example","api_key_env":"EAST_KEY"}]',
             "OPENSANDBOX_API_KEY": "private-key",
             "EAST_KEY": "private-east",

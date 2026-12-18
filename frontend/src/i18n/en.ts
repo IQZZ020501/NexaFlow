@@ -1225,6 +1225,41 @@ export const en = {
   应用: "Apps",
   "编排业务流程、知识库和模型能力，构建可运行的 AI 应用。":
     "Orchestrate business flows, knowledge bases, and model capabilities into runnable AI apps.",
+  "未指定（仅有一个可用模型时自动选择）":
+    "Auto-select if only one model is available",
+  导入应用: "Import app",
+  导出应用: "Export app",
+  复制应用: "Duplicate app",
+  应用已复制: "App duplicated",
+  应用已导入: "App imported",
+  "资源匹配无效，请重新选择目标资源。":
+    "Invalid resource mapping. Choose the target resources again.",
+  "目标资源":
+    "Target resources",
+  "请选择目标资源":
+    "Choose a target resource",
+  "当前工作空间没有可用的目标资源":
+    "No matching resources available in this workspace",
+  "保留原版本":
+    "Keep original version",
+  "当前版本":
+    "Current version",
+  "导入前请核对目标资源和版本。替换资源时将使用目标资源的当前版本。":
+    "Review target resources and versions before importing. Replacements use the current version of the selected resource.",
+  "导出的 .nf 文件未加密，请仅与可信人员分享。":
+    "The exported .nf file is unencrypted. Share it only with people you trust.",
+  "请选择 .nf 格式的应用文件。":
+    "Choose a .nf app file.",
+  "未收到有效的应用文件。":
+    "The server did not return a valid app file.",
+  "应用文件无效或已损坏。":
+    "The app file is invalid or damaged.",
+  "请在原部署环境中导入此旧版加密文件，再重新导出。":
+    "Import this older encrypted file in the original deployment, then export it again.",
+  "应用文件不能超过 8 MiB。":
+    "The app file must be at most 8 MiB.",
+  "系统将校验文件完整性和目标工作空间的资源权限，并创建未发布的草稿。运行前请检查草稿内容。":
+    "NexaFlow checks file integrity and resource access in the target workspace, then creates an unpublished draft. Review the draft before running it.",
   新建应用: "Create app",
   选择要创建的应用类型: "Choose the type of app to create",
   "根据使用方式选择应用类型，创建后可在设置中调整。":

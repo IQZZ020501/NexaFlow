@@ -65,6 +65,7 @@ from app.infra.db.repositories.knowledge import repository as knowledge_base_rep
 from app.infra.db.repositories.models.registry import get_registered_model_by_id
 from app.infra.db.repositories.workflows import repository as workflow_repository
 from app.schemas.workflows.contracts import (
+    EndNodeConfig,
     KnowledgeNodeConfig,
     LlmNodeConfig,
     McpNodeConfig,
@@ -341,6 +342,30 @@ async def validate_workflow_resources(
     except WorkflowValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
+    await validate_workflow_resource_access(
+        db,
+        agent,
+        parsed,
+        actor,
+        workspace_role,
+        default_model_id,
+        binding_application_id,
+        shared_models_only,
+    )
+    return parsed
+
+
+async def validate_workflow_resource_access(
+    db: AsyncSession,
+    agent: Agent,
+    parsed: WorkflowGraph,
+    actor: User,
+    workspace_role: str | None,
+    default_model_id: str | None = None,
+    binding_application_id: str | None = None,
+    shared_models_only: bool = False,
+) -> None:
+    """Recheck references even when copying an unfinished saved draft."""
     knowledge_base_ids, mcp_tools = workflow_resource_references(parsed)
     model_ids = {default_model_id or agent.model_id}
     reranker_model_ids: set[str] = set()
@@ -350,7 +375,7 @@ async def validate_workflow_resources(
         if node.data.type == "end":
             if any(
                 OUTPUT_NAME_PATTERN.fullmatch(str(key)) is None
-                for key in config.get("outputs", {})
+                for key in EndNodeConfig.model_validate(config).outputs
             ):
                 raise HTTPException(
                     status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -465,7 +490,6 @@ async def validate_workflow_resources(
                     status.HTTP_422_UNPROCESSABLE_CONTENT,
                     "Workflow MCP nodes require an enabled policy.",
                 )
-    return parsed
 
 
 def workflow_resource_references(

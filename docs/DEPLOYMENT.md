@@ -292,6 +292,8 @@ Worker 启动时先查 `platform_secrets`，缺失才创建（用环境变量中
 密钥不可变，环境变量只对空库生效，所以重写或改错 `.env` 不会让会话失效或让已保存
 的密文无法解密。
 
+[跨部署导入与导出应用草稿](APPLICATION_TRANSFER.md)使用可移植的 `.nf` v2 文件。各环境可以保留自己的部署密钥。旧版加密文件仍需源环境数据库中的旧文件密钥，升级后请在源环境重新导出。
+
 Prometheus 可从 API 的私有地址抓取 `/metrics`。在 API 环境设置 `NEXAFLOW_METRICS_TOKEN`，为抓取任务配置相同的 Bearer 凭据。指标按 HTTP 方法、路由模板和状态聚合。配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 或 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 后，API 和 Celery 通过 OTLP HTTP 上报请求、任务、Agent / Workflow Run、模型请求尝试和统一工具执行 trace，包含模型耗时、首 chunk 延迟与已报告 Token，具体字段和敏感数据边界见[运行可靠性](RUN_RELIABILITY.md#模型请求重试与追踪)。API `/metrics` 不汇总其他 Worker 进程中的数据。用 `OTEL_SERVICE_NAME` 区分 API 和 Worker，采集器和保留策略由部署环境管理。
 
 `.env.example` 只列常用的本地开发边界。高级进程变量可按需写入 Compose 的

@@ -285,6 +285,12 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Invitation is invalid or expired.": "邀请链接无效或已过期",
   "String should have at least 20 characters": "输入内容过短，请检查后重试",
   "New password must be different.": "新密码不能与原密码相同",
+  "Invalid application resource mapping.": "资源匹配无效，请重新选择目标资源。",
+  "Invalid or damaged NexaFlow application file.":
+    "应用文件无效或已损坏。",
+  "This encrypted file must be re-exported from the original deployment.":
+    "请在原部署环境中导入此旧版加密文件，再重新导出。",
+  "Application file exceeds 8 MiB.": "应用文件不能超过 8 MiB。",
   "Agent name already exists.": "应用名称已存在",
   "Agent file delivery incomplete.": "部分文件未交付，已生成的文件仍可下载。",
   "Agent file delivery failed.": "文件未生成，请重试。",

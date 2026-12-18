@@ -21,6 +21,12 @@ from app.application.workflows.access.service import (
     stream_external_workflow_run,
     submit_external_workflow_form,
 )
+from app.application.workflows.definitions.transfer import (
+    clone_application,
+    export_application,
+    import_application,
+    preview_application_import,
+)
 from app.application.workflows.runs.service import (
     cancel_workflow_run,
     create_workflow_run,
@@ -60,6 +66,9 @@ from app.schemas.workflows.contracts import (
 __all__ = [
     "cancel_external_workflow_run",
     "cancel_workflow_run",
+    "clone_application",
+    "export_application",
+    "import_application",
     "create_external_workflow_run",
     "create_workflow_run",
     "delete_public_workflow_conversation",
@@ -75,6 +84,7 @@ __all__ = [
     "list_workflow_runs",
     "list_workflow_versions",
     "prepare_workflow_run",
+    "preview_application_import",
     "publish_workflow_definition",
     "regenerate_external_workflow_run",
     "regenerate_workflow_run",

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.agent_skills.access import (
     AGENT_SKILL_RESOURCE_TYPE,
+    AgentSkillAccess,
     evaluate_agent_skill_access,
     require_agent_skill_use,
     require_agent_skill_view,
@@ -50,13 +51,13 @@ async def _skill_access(
     return evaluate_agent_skill_access(skill, actor, workspace_role, grant)
 
 
-async def _get_visible_skill(
+async def get_visible_skill(
     db: AsyncSession,
     workspace_id: str,
     skill_id: str,
     actor: User,
     workspace_role: str | None,
-) -> tuple[AgentSkill, object]:
+) -> tuple[AgentSkill, AgentSkillAccess]:
     skill = await repository.get_agent_skill(db, workspace_id, skill_id)
     if skill is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent Skill not found.")
@@ -81,7 +82,7 @@ async def resolve_agent_skill_refs(
         )
     snapshots: list[AgentSkillSnapshot] = []
     for reference in references:
-        skill, access = await _get_visible_skill(
+        skill, access = await get_visible_skill(
             db, workspace_id, reference.skill_id, actor, workspace_role
         )
         require_agent_skill_use(access)

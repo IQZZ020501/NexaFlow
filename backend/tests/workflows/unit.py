@@ -900,7 +900,102 @@ def test_keyword_workflow_does_not_require_private_embedding_access() -> None:
     asyncio.run(check())
 
 
+def test_import_rebinds_only_explicit_resource_fields() -> None:
+    import json
+
+    from app.application.workflows.definitions.transfer_resources import (
+        resolve_draft_resources,
+    )
+    from app.schemas.agents.transfer import ApplicationDocument
+
+    tool = {"tool_id": "tool", "version_id": "v1"}
+    skill = {"skill_id": "skill", "version_id": "v1"}
+    nodes = [
+        (
+            "llm",
+            {"model_id": "base", "prompt": "kb", "tools": [tool], "skills": [skill]},
+        ),
+        ("classifier", {"model_id": "base"}),
+        ("llm", {"model_id": "extra", "prompt": "tool", "tools": [tool]}),
+        ("reranker-node", {"reranker_model_id": "rerank"}),
+        (
+            "knowledge",
+            {
+                "knowledge_base_id": "kb",
+                "knowledge_base_ids": ["kb"],
+                "source_dataset_id_list": ["kb"],
+            },
+        ),
+        ("tool", {"tool": tool, "arguments": {"tool_id": "tool", "value": "kb"}}),
+        ("agent", {"agent_id": "agent", "agent_version_id": "v1", "input": "base"}),
+        ("http", {"body": {"model_id": "extra", "agent_id": "agent"}}),
+    ]
+    document = ApplicationDocument.model_validate(
+        {
+            "format": "nexaflow.application",
+            "version": 1,
+            "application": {"name": "App", "app_type": "workflow", "model_id": "base"},
+            "graph": {
+                "nodes": [
+                    {
+                        "id": f"node{i}",
+                        "position": {"x": i, "y": 0},
+                        "data": {"type": kind, "title": kind, "config": config},
+                    }
+                    for i, (kind, config) in enumerate(nodes)
+                ],
+                "edges": [],
+            },
+        }
+    )
+    _, refs = resolve_draft_resources(document)
+    assert len(refs) == 6
+    assert {(r.kind, r.id, r.version_id) for r in refs} == {
+        ("knowledge_base", "kb", None),
+        ("llm", "extra", None),
+        ("reranker", "rerank", None),
+        ("agent", "agent", "v1"),
+        ("skill", "skill", "v1"),
+        ("tool", "tool", "v1"),
+    }
+    mappings = [
+        {
+            "kind": ref.kind,
+            "source_id": ref.id,
+            "source_version_id": ref.version_id,
+            "target_id": f"prod-{ref.id}",
+            "target_version_id": "v2" if ref.version_id else None,
+        }
+        for ref in refs
+    ]
+    mapped, _ = resolve_draft_resources(document, json.dumps(mappings), "prod-base")
+    assert mapped.graph is not None and mapped.application.model_id == "prod-base"
+    configs = [node.data.config for node in mapped.graph.nodes]
+    assert configs[0]["model_id"] == configs[1]["model_id"] == "prod-base"
+    assert configs[2]["model_id"] == "prod-extra"
+    assert configs[0]["prompt"] == "kb" and configs[2]["prompt"] == "tool"
+    assert configs[0]["skills"] == [{"skill_id": "prod-skill", "version_id": "v2"}]
+    assert configs[0]["tools"] == configs[2]["tools"] == [configs[5]["tool"]]
+    assert configs[3]["reranker_model_id"] == "prod-rerank"
+    assert configs[4]["knowledge_base_id"] == "prod-kb"
+    assert (
+        configs[4]["knowledge_base_ids"]
+        == configs[4]["source_dataset_id_list"]
+        == ["prod-kb"]
+    )
+    assert configs[5]["tool"] == {"tool_id": "prod-tool", "version_id": "v2"}
+    assert configs[5]["arguments"] == {"tool_id": "tool", "value": "kb"}
+    assert configs[6] == {
+        "agent_id": "prod-agent",
+        "agent_version_id": "v2",
+        "input": "base",
+    }
+    assert configs[7] == nodes[7][1]
+    assert document.application.model_id == "base"
+
+
 def main() -> None:
+    test_import_rebinds_only_explicit_resource_fields()
     test_keyword_workflow_does_not_require_private_embedding_access()
     test_workflow_uses_canonical_tool_refs()
     test_workflow_legacy_tools_normalize_to_one_canonical_node_contract()

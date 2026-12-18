@@ -204,6 +204,10 @@ not trigger unrelated cleanup.
   values only seed an empty store and a regenerated or edited `.env` cannot
   invalidate sessions or orphan stored ciphertext. Never re-derive these keys
   from anything else, and never log them.
+- Application exports use a portable, checksummed `.nf` v2 file. Do not
+  include credentials or rely on matching deployment keys. Only legacy v1
+  imports read the existing `nf_file_encryption_key` row. Recheck resource
+  access in the destination workspace before creating an unpublished draft.
 - `backend/alembic/` contains database migrations; production data is
   PostgreSQL-backed.
 - Add indexes on existing large PostgreSQL tables in dedicated Alembic
@@ -674,7 +678,7 @@ examples.
 - `backend/` Python changes: use the project's Python tooling. Run `compileall`
   over the touched packages, then run the affected suite from `backend/` with
   `uv run python -m tests.<suite>` (agents.agents, agents.unit, agents.evaluation, agents.harness, agents.admission, agents.agent_access,
-  agents.embed_settings, agents.embed_runtime,
+  agents.embed_settings, agents.embed_runtime, agents.transfer,
   agents.agent_services_coverage, agents.agent_runtime_coverage, workflows.workflows,
   workflows.unit, workflows.control_flow, workflows.workflow_run_coverage, workflows.workflow_node_coverage,
   knowledge.knowledge, knowledge.unit, knowledge.graph_removal,

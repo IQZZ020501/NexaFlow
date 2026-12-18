@@ -5,6 +5,7 @@ import {
   fetchApi,
   listQuery,
   request,
+  requestBlob,
   type AccessToken,
 } from "@/lib/api-client"
 import { observeNdjsonStream } from "@/lib/api/run-stream"
@@ -441,6 +442,87 @@ export function createAgent(
     method: "POST",
     token,
     body: JSON.stringify(payload),
+  })
+}
+
+export type ApplicationResource = {
+  kind: "knowledge_base" | "tool" | "skill" | "agent" | "llm" | "reranker"
+  id: string
+  version_id: string | null
+  label: string | null
+}
+
+export type ApplicationResourceMapping = {
+  kind: ApplicationResource["kind"]
+  source_id: string
+  source_version_id: string | null
+  target_id: string
+  target_version_id: string | null
+}
+
+export type ApplicationPreview = Pick<Agent, "name" | "app_type" | "model_id"> & {
+  image_model_id: string | null
+  resources?: ApplicationResource[]
+}
+
+export function exportApplication(
+  token: AccessToken,
+  workspaceId: string,
+  agentId: string
+) {
+  return requestBlob(agentsPath(workspaceId, `/${agentId}/export`), { token })
+}
+
+export function previewApplication(
+  token: AccessToken,
+  workspaceId: string,
+  file: File
+) {
+  const body = new FormData()
+  body.append("file", file)
+  return request<ApplicationPreview>(agentsPath(workspaceId, "/import/preview"), {
+    method: "POST",
+    token,
+    body,
+  })
+}
+
+export function importApplication(
+  token: AccessToken,
+  workspaceId: string,
+  file: File,
+  fields: {
+    name: string
+    model_id: string
+    image_model_id: string
+    resource_mappings: ApplicationResourceMapping[]
+  }
+) {
+  const body = new FormData()
+  body.append("file", file)
+  body.append("name", fields.name)
+  body.append("model_id", fields.model_id)
+  body.append("image_model_id", fields.image_model_id)
+  if (fields.resource_mappings.length) {
+    body.append("resource_mappings", JSON.stringify(fields.resource_mappings))
+  }
+  return request<Agent>(agentsPath(workspaceId, "/import"), {
+    method: "POST",
+    token,
+    body,
+  })
+}
+
+export function cloneApplication(
+  token: AccessToken,
+  workspaceId: string,
+  agentId: string,
+  name: string
+) {
+  return request<Agent>(agentsPath(workspaceId, `/${agentId}/clone`), {
+    method: "POST",
+    token,
+    body: JSON.stringify({ name }),
   })
 }
 

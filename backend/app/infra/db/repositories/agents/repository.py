@@ -224,6 +224,11 @@ async def get_agent_by_id(db: AsyncSession, agent_id: str) -> AgentEntity | None
     return to_entity(AgentEntity, row) if row is not None else None
 
 
+async def agent_name_exists(db: AsyncSession, workspace_id: str, name: str) -> bool:
+    match = exists().where(Agent.workspace_id == workspace_id, Agent.name == name)
+    return bool(await db.scalar(select(match)))
+
+
 async def list_agent_names_by_ids(
     db: AsyncSession, agent_ids: list[str]
 ) -> dict[str, str]:

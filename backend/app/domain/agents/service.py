@@ -23,7 +23,11 @@ from app.domain.agents.access.publications import (
     normalized_interaction_config,
     publication_from_snapshots,
 )
-from app.domain.applications.definitions import default_workflow_graph, graph_hash
+from app.domain.applications.definitions import (
+    PreparedWorkflowDraft,
+    default_workflow_graph,
+    graph_hash,
+)
 from app.domain.audit.services import record_audit_log
 from app.domain.knowledge.service import (
     get_knowledge_base,
@@ -648,6 +652,8 @@ async def create_agent(
     payload: AgentCreateRequest,
     actor: User,
     workspace_role: str | None,
+    *,
+    workflow_draft: PreparedWorkflowDraft | None = None,
 ) -> AgentResponse:
     if payload.skills and payload.app_type != "agent":
         raise HTTPException(
@@ -664,21 +670,25 @@ async def create_agent(
         if payload.image_model_id
         else None
     )
-    tool_snapshots = await resolve_requested_agent_tools(
-        db,
-        workspace_id,
-        payload.tools,
-        payload.mcp_tools,
-        actor,
-        workspace_role,
-    )
-    skill_snapshots = await resolve_agent_skill_refs(
-        db,
-        workspace_id,
-        payload.skills,
-        actor,
-        workspace_role,
-    )
+    if workflow_draft is not None:
+        tool_snapshots = workflow_draft.tools
+        skill_snapshots = workflow_draft.skills
+    else:
+        tool_snapshots = await resolve_requested_agent_tools(
+            db,
+            workspace_id,
+            payload.tools,
+            payload.mcp_tools,
+            actor,
+            workspace_role,
+        )
+        skill_snapshots = await resolve_agent_skill_refs(
+            db,
+            workspace_id,
+            payload.skills,
+            actor,
+            workspace_role,
+        )
     knowledge_bases = await resolve_agent_knowledge_bases(
         db,
         workspace_id,
@@ -702,7 +712,7 @@ async def create_agent(
     try:
         agent = await agent_repository.create_agent(db, agent)
         if agent.app_type == "workflow":
-            graph = default_workflow_graph()
+            graph = workflow_draft.graph if workflow_draft else default_workflow_graph()
             await workflow_repository.create_definition(
                 db,
                 WorkflowDefinition(

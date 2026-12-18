@@ -3,7 +3,17 @@ from collections.abc import AsyncIterator
 from enum import IntEnum
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -49,6 +59,12 @@ from app.application.agents.runs.session import (
     answer_question,
     send_agent_session_input,
 )
+from app.application.workflows.definitions.service import (
+    clone_application,
+    export_application,
+    import_application,
+    preview_application_import,
+)
 from app.infra.config.settings import Settings
 from app.infra.db.session import get_db
 from app.schemas.agents.contracts import (
@@ -78,6 +94,10 @@ from app.schemas.agents.contracts import (
     RunFeedbackRequest,
 )
 from app.schemas.agents.embed import EmbedSettings
+from app.schemas.agents.transfer import (
+    ApplicationCloneRequest,
+    ApplicationImportPreview,
+)
 
 router = APIRouter(
     prefix="/workspaces/{workspace_id}/agents",
@@ -321,6 +341,86 @@ async def list_workspace_agents(
         context.user,
         limit,
         offset,
+    )
+
+
+@router.post("/import/preview")
+async def preview_workspace_application_import(
+    file: Annotated[UploadFile, File()],
+    response: Response,
+    context: Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ApplicationImportPreview:
+    response.headers["Cache-Control"] = "no-store"
+    return await preview_application_import(db, file)
+
+
+@router.post("/import", status_code=status.HTTP_201_CREATED)
+async def import_workspace_application(
+    request: Request,
+    file: Annotated[UploadFile, File()],
+    context: Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    name: Annotated[str | None, Form(min_length=1, max_length=120)] = None,
+    model_id: Annotated[str | None, Form(min_length=1, max_length=36)] = None,
+    image_model_id: Annotated[str | None, Form(max_length=36)] = None,
+    resource_mappings: Annotated[str | None, Form()] = None,
+) -> AgentResponse:
+    # FastAPI normalizes an empty form field to None. Omission preserves the
+    # saved binding, whereas an explicitly empty value clears it.
+    if image_model_id is None and "image_model_id" in await request.form():
+        image_model_id = ""
+    return await import_application(
+        db,
+        context.workspace.id,
+        file,
+        context.user,
+        context.membership_role,
+        name=name,
+        model_id=model_id,
+        image_model_id=image_model_id,
+        resource_mappings=resource_mappings,
+    )
+
+
+@router.get(
+    "/{agent_id}/export",
+    response_class=Response,
+    responses={200: {"content": {"application/octet-stream": {}}}},
+)
+async def export_workspace_application(
+    agent_id: str,
+    context: Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> Response:
+    data = await export_application(
+        db, context.workspace.id, agent_id, context.user, context.membership_role
+    )
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": 'attachment; filename="application.nf"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post("/{agent_id}/clone", status_code=status.HTTP_201_CREATED)
+async def clone_workspace_application(
+    agent_id: str,
+    context: Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    payload: ApplicationCloneRequest | None = None,
+) -> AgentResponse:
+    return await clone_application(
+        db,
+        context.workspace.id,
+        agent_id,
+        context.user,
+        context.membership_role,
+        payload.name if payload else None,
     )
 
 

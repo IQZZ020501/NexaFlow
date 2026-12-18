@@ -18,6 +18,8 @@ import { useParams, useRouter } from "next/navigation"
 import {
   BotIcon,
   CopyIcon,
+  CopyPlusIcon,
+  DownloadIcon,
   ExternalLinkIcon,
   FolderInputIcon,
   LoaderCircleIcon,
@@ -40,6 +42,10 @@ import { PageLoading } from "@/components/app/page-loading"
 import { feedbackConfirmationLabel } from "@/components/app/run-action-bar"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
+import {
+  ApplicationImport,
+  downloadApplication,
+} from "@/components/agents/application-transfer"
 import { AgentConfigFields } from "@/components/agents/agent-config-fields"
 import { WorkflowCreateDialog } from "@/components/agents/workflow-create-dialog"
 import {
@@ -97,8 +103,10 @@ import {
   cancelAgentRun,
   answerAgentQuestion,
   sendAgentSessionInput,
+  cloneApplication,
   createAgent,
   deleteAgent,
+  exportApplication,
   grantAgentPermission,
   getAgent,
   listAllAgents,
@@ -330,6 +338,7 @@ export function AgentsPage({
   const { isInSelectedFolder } = resourceFolders
   const [confirmAction, confirmDialog] = useConfirmDialog()
   const [agents, setAgents] = React.useState<Agent[]>([])
+  const [transferring, setTransferring] = React.useState(false)
   const [models, setModels] = React.useState<RegisteredModel[]>([])
   const [knowledgeBases, setKnowledgeBases] = React.useState<KnowledgeBase[]>(
     []
@@ -480,6 +489,40 @@ export function AgentsPage({
     (error: unknown) => notify("error", getErrorMessage(error, t)),
     [notify, t]
   )
+
+  const openTransferredApp = useEventCallback((created: Agent, copied = false) => {
+    if (selectedAgentId || created.workspace_id !== selectedWorkspaceId) return
+    setAgents((items) => [created, ...items])
+    notify("success", t(copied ? "应用已复制" : "应用已导入"))
+    router.push(appViewPath(created.id, created.app_type, "settings"))
+  })
+
+  async function transferApplication(agent: Agent, action: "clone" | "export") {
+    if (!token || !selectedWorkspaceId || transferring || !agent.can_edit) return
+    setTransferring(true)
+    try {
+      if (action === "clone") {
+        const suffix = ` ${t("副本")}`
+        const name = Array.from(agent.name).slice(0, 120 - suffix.length).join("") + suffix
+        openTransferredApp(
+          await cloneApplication(token, selectedWorkspaceId, agent.id, name),
+          true
+        )
+      } else {
+        const file = await exportApplication(token, selectedWorkspaceId, agent.id)
+        if (file.type !== "application/octet-stream" || !file.size) {
+          notify("error", t("未收到有效的应用文件。"))
+          return
+        }
+        downloadApplication(agent.name, file)
+        notify("success", t("导出的 .nf 文件未加密，请仅与可信人员分享。"))
+      }
+    } catch (error) {
+      reportError(error)
+    } finally {
+      setTransferring(false)
+    }
+  }
 
   async function copyPublicLink(agentId: string) {
     try {
@@ -2138,14 +2181,22 @@ export function AgentsPage({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-        <Button
-          type="button"
-          onClick={openCreateDialog}
-          disabled={activeModels.length === 0}
-        >
-          <PlusIcon data-icon="inline-start" />
-          {t("新建应用")}
-        </Button>
+          {selectedWorkspaceId && (
+            <ApplicationImport
+              key={selectedWorkspaceId}
+              workspaceId={selectedWorkspaceId}
+              models={models}
+              onCreated={openTransferredApp}
+            />
+          )}
+          <Button
+            type="button"
+            onClick={openCreateDialog}
+            disabled={activeModels.length === 0}
+          >
+            <PlusIcon data-icon="inline-start" />
+            {t("新建应用")}
+          </Button>
         </div>
       </div>
       {isAgentListBusy && agents.length > 0 ? <TopLoadingBar /> : null}
@@ -2376,6 +2427,20 @@ export function AgentsPage({
                                 ) : null}
                                 {agent.can_edit ? (
                                   <>
+                                    <DropdownMenuItem
+                                      disabled={transferring}
+                                      onSelect={() => void transferApplication(agent, "clone")}
+                                    >
+                                      <CopyPlusIcon />
+                                      {t("复制应用")}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
+                                      disabled={transferring}
+                                      onSelect={() => void transferApplication(agent, "export")}
+                                    >
+                                      <DownloadIcon />
+                                      {t("导出应用")}
+                                    </DropdownMenuItem>
                                     <DropdownMenuItem
                                       onSelect={() => setMoveAgentTarget(agent)}
                                     >

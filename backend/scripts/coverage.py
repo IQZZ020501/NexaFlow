@@ -63,6 +63,7 @@ SUITES = (
     "models.network",
     "agents.agents",
     "agents.agent_access",
+    "agents.transfer",
     "agents.embed_settings",
     "agents.embed_runtime",
     "agents.agent_services_coverage",
