@@ -3152,6 +3152,30 @@ def test_executor_manual_run_scenarios() -> None:
         outcome = _execute_claimed(run_id, lease_lost=True)
         assert "ERROR: Workflow run lease was lost." in outcome, outcome
 
+        # A committed HTTP write start survives a worker loss even if the
+        # response was not checkpointed. The next delivery must not resend.
+        write_graph = _simple_graph(
+            _graph_node("write", "http", {"method": "POST", "url": "https://api.example.org/store"}),
+            _graph_node("end", "end", {"outputs": {"result": "done"}}),
+            edges=[
+                {"id": "e1", "source": "start", "target": "write"},
+                {"id": "e2", "source": "write", "target": "end"},
+            ],
+        )
+        run_id = _make_running_run(write_graph)
+        with patch(
+            "app.application.workflows.nodes.executor.request_http",
+            new=AsyncMock(side_effect=asyncio.CancelledError()),
+        ) as send:
+            try:
+                _execute_claimed(run_id)
+            except asyncio.CancelledError:
+                pass
+            else:
+                raise AssertionError("expected a worker cancellation")
+            assert "write outcome is unknown" in _execute_claimed(run_id)
+            send.assert_awaited_once()
+
         # on_started cannot persist the execution row
         run_id = _make_running_run(graph)
         with patch.object(

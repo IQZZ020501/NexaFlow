@@ -69,6 +69,7 @@ SUITES = (
     "agents.agent_runtime_coverage",
     "workflows.workflows",
     "workflows.capabilities",
+    "workflows.control_flow",
     "workflows.workflow_run_coverage",
     "workflows.workflow_node_coverage",
     "tools.tools",

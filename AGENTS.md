@@ -676,7 +676,7 @@ examples.
   `uv run python -m tests.<suite>` (agents.agents, agents.unit, agents.evaluation, agents.harness, agents.admission, agents.agent_access,
   agents.embed_settings, agents.embed_runtime,
   agents.agent_services_coverage, agents.agent_runtime_coverage, workflows.workflows,
-  workflows.unit, workflows.workflow_run_coverage, workflows.workflow_node_coverage,
+  workflows.unit, workflows.control_flow, workflows.workflow_run_coverage, workflows.workflow_node_coverage,
   knowledge.knowledge, knowledge.unit, knowledge.graph_removal,
   knowledge.knowledge_domain_coverage,
   knowledge.knowledge_api_coverage, tools.tools, tools.unit, tools.shell_unit,

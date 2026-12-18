@@ -5,7 +5,7 @@ import type {
   WorkflowGraph,
   WorkflowNodeData,
 } from "@/lib/api/workflows"
-import { WORKFLOW_START_GLOBALS } from "./graph"
+import { WORKFLOW_START_GLOBALS, upstreamWorkflowNodes } from "./graph"
 
 const globalSources = new Set([
   "global",
@@ -109,8 +109,51 @@ export function workflowBranchHandles({
   return null
 }
 
+export function failureOptions({ type, config }: WorkflowNodeData) {
+  const enabled = ["llm", "knowledge", "reranker-node", "http"].includes(type)
+  const hasTools =
+    type === "llm" &&
+    (config.mcp_enable === true ||
+      [config.tools, config.skills, config.capability_tools].some(
+        (v) => Array.isArray(v) && v.length
+      ))
+  return {
+    enabled,
+    hasTools,
+    branch: enabled && config.error_branch === true,
+    canRetry:
+      enabled &&
+      !hasTools &&
+      (type !== "http" || (config.method ?? "GET") === "GET"),
+  }
+}
+
 function configurationError({ type, config }: WorkflowNodeData, t: TFunction) {
   switch (type) {
+    case "http":
+      if (
+        typeof config.url !== "string" ||
+        !/^https?:\/\/[a-z0-9.-]+\.[a-z0-9-]+(?:\/[^\s?#{}\\]*)?$/.test(
+          config.url
+        )
+      )
+        return t("请填写不含参数的 HTTP 或 HTTPS 地址")
+      break
+    case "iteration":
+      if (
+        config.mode !== "repeat" &&
+        !(Array.isArray(config.items) && config.items.length <= 32) &&
+        !(
+          typeof config.items === "string" &&
+          /^{{\s*[\w.-]+\s*}}$/.test(config.items)
+        )
+      )
+        return t("请选择数组变量或填写最多 32 项的数组")
+      break
+    case "iteration-end":
+      if (config.value == null || config.value === "")
+        return t("请设置本轮结果")
+      break
     case "knowledge":
       if (
         !config.knowledge_base_id &&
@@ -197,17 +240,45 @@ export function workflowNodeErrors(graph: WorkflowGraph, t: TFunction) {
     handles.push(edge.sourceHandle)
     outgoing.set(edge.source, handles)
   }
+  const hasLoops = graph.nodes.some(
+    ({ data }) => data.type === "iteration" || data.type === "iteration-end"
+  )
   const hasEnd = graph.nodes.some(({ data }) => data.type === "end")
   for (const { id, data } of graph.nodes) {
     const { type } = data
     const error = configurationError(data, t)
     const handles = outgoing.get(id) ?? []
     const expected = workflowBranchHandles(data)
-    const upstream = ancestors(incoming, id)
-    if (upstream.has(id)) errors[id] = t("请移除循环连线")
+    const reachable = ancestors(incoming, id)
+    const sources = hasLoops
+      ? upstreamWorkflowNodes(graph.nodes, graph.edges, id)
+      : []
+    const upstream = hasLoops ? new Set(sources.map((n) => n.id)) : reachable
+    const inLoop = sources.some((n) => n.data.type === "iteration")
+    const policy = failureOptions(data)
+    if (reachable.has(id)) errors[id] = t("请移除循环连线")
     else if (error) errors[id] = error
     else if (type !== "start" && !incoming.has(id))
       errors[id] = t("请连接上一步")
+    else if (type === "iteration-end" && !inLoop)
+      errors[id] = t("请先连接循环开始节点")
+    else if (type === "end" && inLoop)
+      errors[id] = t("请在循环体后连接循环结束节点")
+    else if (
+      inLoop &&
+      (["iteration", "agent", "tool", "mcp", "form-node"].includes(type) ||
+        policy.hasTools ||
+        (type === "http" && !policy.canRetry))
+    )
+      errors[id] = t("此节点不能在循环中执行")
+    else if (policy.hasTools && (policy.branch || data.config.retry_count))
+      errors[id] = t("请先移除工具和技能，再设置失败处理")
+    else if (
+      policy.branch &&
+      (handles.filter((h) => h === "error").length !== 1 ||
+        !handles.some((h) => !h))
+    )
+      errors[id] = t("请连接成功和失败两个出口")
     else if (hasMissingSource(data, upstream, nodeIds))
       errors[id] = t("请选择上游节点的变量")
     else if (expected) {

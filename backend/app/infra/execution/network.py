@@ -1,5 +1,6 @@
 import ipaddress
 import re
+from urllib.parse import urlsplit
 
 PYTHON_PACKAGE_DOMAINS = ("pypi.org", "files.pythonhosted.org")
 NODE_PACKAGE_DOMAINS = ("registry.npmjs.org",)
@@ -82,3 +83,16 @@ def egress_decision(rules: dict[str, str], domains: list[str]) -> str:
     if "deny" in actions:
         return "deny"
     return "allow" if actions == {"allow"} else "ask"
+
+
+def http_destination(url: str) -> str:
+    """Require a literal origin. Dynamic values belong in params and JSON."""
+    parts = urlsplit(url)
+    if (
+        parts.scheme not in {"http", "https"}
+        or not url.startswith(f"{parts.scheme}://")
+        or any(ord(char) < 33 or char in "\\?#{}" or ord(char) == 127 for char in url)
+    ):
+        raise ValueError("Use a static HTTP(S) URL without query or fragment.")
+    # Validate the full authority to reject userinfo, ports and ambiguous hosts.
+    return exact_domain(parts.netloc)

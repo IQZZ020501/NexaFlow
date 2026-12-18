@@ -54,7 +54,7 @@ import {
   upstreamWorkflowNodes,
   workflowNodeLabel,
 } from "@/lib/workflows/graph"
-import { hasMissingSource } from "@/lib/workflows/validation"
+import { failureOptions, hasMissingSource } from "@/lib/workflows/validation"
 import { CardMoreMenu } from "@/components/ui/card-more-menu"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { Button } from "@/components/ui/button"
@@ -135,6 +135,9 @@ const NODE_ACCENTS: Record<WorkflowNodeType, string> = {
   condition: "bg-orange-500/10 text-orange-600 dark:text-orange-400",
   "reply-node": "bg-amber-500/10 text-amber-600 dark:text-amber-400",
   template: "bg-cyan-500/10 text-cyan-600 dark:text-cyan-400",
+  http: "bg-sky-500/10 text-sky-600 dark:text-sky-400",
+  iteration: "bg-violet-500/10 text-violet-600 dark:text-violet-400",
+  "iteration-end": "bg-violet-500/10 text-violet-600 dark:text-violet-400",
   variable: "bg-pink-500/10 text-pink-600 dark:text-pink-400",
   tool: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400",
   agent: "bg-sky-500/10 text-sky-600 dark:text-sky-400",
@@ -169,6 +172,18 @@ const OUTPUT_FIELD_LABELS: Partial<
   condition: { branch_name: "分支名称" },
   "reply-node": { answer: "回复内容" },
   template: { text: "模板内容" },
+  http: { status_code: "状态码", body: "响应内容" },
+  iteration: {
+    item: "当前项",
+    index: "当前序号",
+    count: "循环次数",
+    previous: "上轮结果",
+  },
+  "iteration-end": {
+    results: "结果列表",
+    last: "最后一轮结果",
+    count: "循环次数",
+  },
   variable: { value: "变量值" },
   tool: { result: "工具结果" },
   agent: { result: "执行结果" },
@@ -186,6 +201,11 @@ const OUTPUT_FIELD_LABELS: Partial<
  * @returns The localized field label, or the field identifier when no label is defined
  */
 function outputFieldLabel(type: WorkflowNodeType, field: string, t: TFunction) {
+  if (
+    field === "error" &&
+    ["http", "knowledge", "reranker-node", "llm"].includes(type)
+  )
+    return t("错误信息")
   const label =
     type === "knowledge"
       ? KNOWLEDGE_OUTPUT_FIELDS.find((item) => item.field === field)?.label
@@ -483,6 +503,14 @@ function configSummary(node: WorkflowNodeData, t: TFunction) {
       return t(config.reply_type === "referencing" ? "引用变量" : "自定义")
     case "template":
       return `${t("模板内容")} · ${preview(config.template) || t("未配置")}`
+    case "http":
+      return `${String(config.method ?? "GET")} · ${preview(config.url) || t("未配置")}`
+    case "iteration":
+      return config.mode === "repeat"
+        ? `${t("指定次数")} · ${Number(config.count ?? 1)}`
+        : t("遍历数组")
+    case "iteration-end":
+      return preview(config.value) || t("未配置")
     case "variable":
       return `${t("变量值")} · ${preview(config.value) || t("未配置")}`
     case "tool": {
@@ -2003,6 +2031,8 @@ function NodeConfigFields({
   const resultIndex = outputEntries.findIndex(([key]) => key === "result")
   const extraOutputs = outputEntries.length - (resultIndex >= 0 ? 1 : 0)
   const outputFields = more ? outputFieldNames(node) : []
+  const failure = failureOptions(node)
+  const editorProps = { node, nodeId, t, readOnly }
   const updateOutputItem = (index: number, key: string, value: unknown) => {
     if (outputEntries.some(([itemKey], i) => i !== index && itemKey === key))
       return
@@ -2868,6 +2898,131 @@ function NodeConfigFields({
           t={t}
         />
       ) : null}
+      {node.type === "http" ? (
+        <>
+          <div className="flex min-w-0 items-center gap-2">
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={readOnly}
+                  aria-label={t("请求方法")}
+                >
+                  {String(config.method ?? "GET")} <ChevronDownIcon />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                {["GET", "POST", "PUT", "PATCH", "DELETE"].map((method) => (
+                  <DropdownMenuItem
+                    key={method}
+                    onSelect={() =>
+                      updateConfig(
+                        method === "GET"
+                          ? { method, body: null }
+                          : { method, retry_count: 0 }
+                      )
+                    }
+                  >
+                    {method}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Input
+              data-config-focus
+              aria-label={t("请求地址")}
+              placeholder={t("请求地址")}
+              className="min-w-0 flex-1 text-xs"
+              value={String(config.url ?? "")}
+              readOnly={readOnly}
+              onChange={(event) => updateConfig({ url: event.target.value })}
+            />
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {t("仅可请求管理员允许的公网域名。请勿填写密钥。")}
+          </p>
+          <JsonEditor
+            {...editorProps}
+            id={`${nodeId}-params`}
+            label={t("查询参数（JSON）")}
+            objectOnly
+            value={config.params ?? {}}
+            onChange={(params) => updateConfig({ params })}
+          />
+          {(config.method ?? "GET") !== "GET" ? (
+            <JsonEditor
+              {...editorProps}
+              id={`${nodeId}-body`}
+              label={t("请求体（JSON）")}
+              value={config.body ?? null}
+              onChange={(body) => updateConfig({ body })}
+            />
+          ) : null}
+        </>
+      ) : null}
+      {node.type === "iteration" ? (
+        <>
+          <div className="flex gap-1">
+            {(["each", "repeat"] as const).map((mode) => (
+              <Button
+                key={mode}
+                type="button"
+                size="sm"
+                className="flex-1"
+                variant={
+                  (config.mode ?? "each") === mode ? "secondary" : "outline"
+                }
+                disabled={readOnly}
+                aria-pressed={(config.mode ?? "each") === mode}
+                onClick={() =>
+                  updateConfig({
+                    mode,
+                    items: config.items ?? (mode === "repeat" ? [] : null),
+                  })
+                }
+              >
+                {mode === "each" ? t("遍历数组") : t("指定次数")}
+              </Button>
+            ))}
+          </div>
+          {config.mode === "repeat" ? (
+            <div className="flex items-center justify-between gap-2 text-xs font-medium">
+              <label htmlFor={`${nodeId}-count`}>{t("循环次数")}</label>
+              <NumberStepper
+                id={`${nodeId}-count`}
+                value={Number(config.count ?? 1)}
+                min={1}
+                max={32}
+                readOnly={readOnly}
+                onChange={(count) => updateConfig({ count: Math.trunc(count) })}
+                t={t}
+              />
+            </div>
+          ) : (
+            <JsonEditor
+              {...editorProps}
+              id={`${nodeId}-items`}
+              label={t("输入数组")}
+              value={config.items ?? null}
+              onChange={(items) => updateConfig({ items })}
+            />
+          )}
+          <p className="text-xs text-muted-foreground">
+            {t("请在循环体后连接循环结束节点")}
+          </p>
+        </>
+      ) : null}
+      {node.type === "iteration-end" ? (
+        <JsonEditor
+          {...editorProps}
+          id={`${nodeId}-value`}
+          label={t("本轮结果")}
+          value={config.value ?? null}
+          onChange={(value) => updateConfig({ value })}
+        />
+      ) : null}
       {node.type === "variable" ? (
         <JsonEditor
           id={`${nodeId}-variable-value`}
@@ -3088,6 +3243,11 @@ function NodeConfigFields({
           />
         </>
       ) : null}
+      {failure.branch ? (
+        <p className="text-xs text-muted-foreground">
+          {t("上方成功，下方失败")}
+        </p>
+      ) : null}
       <button
         type="button"
         aria-expanded={more}
@@ -3099,6 +3259,40 @@ function NodeConfigFields({
       </button>
       {more ? (
         <>
+          {node.type === "iteration" ? (
+            <JsonEditor
+              {...editorProps}
+              id={`${nodeId}-initial`}
+              label={t("首轮初始值")}
+              value={config.initial ?? null}
+              onChange={(initial) => updateConfig({ initial })}
+            />
+          ) : null}
+          {node.type === "iteration-end" ? (
+            <JsonEditor
+              {...editorProps}
+              id={`${nodeId}-stop`}
+              label={t("提前结束条件（布尔值）")}
+              value={config.stop_when ?? false}
+              onChange={(stop_when) => updateConfig({ stop_when })}
+            />
+          ) : null}
+          {node.type === "http" ? (
+            <div className="flex items-center justify-between gap-2 text-xs font-medium">
+              <label htmlFor={`${nodeId}-timeout`}>{t("请求超时（秒）")}</label>
+              <NumberStepper
+                id={`${nodeId}-timeout`}
+                value={Number(config.timeout_seconds ?? 10)}
+                min={1}
+                max={30}
+                readOnly={readOnly}
+                onChange={(timeout_seconds) =>
+                  updateConfig({ timeout_seconds: Math.trunc(timeout_seconds) })
+                }
+                t={t}
+              />
+            </div>
+          ) : null}
           {node.type === "start" ? (
             <div className="grid min-w-0 gap-1.5">
               <p className="px-1 text-[10px] font-medium text-muted-foreground">
@@ -3610,6 +3804,36 @@ function NodeConfigFields({
               <Input value={selectedAgentVersionId} readOnly disabled />
             </label>
           ) : null}
+          {failure.canRetry ||
+          (failure.hasTools && Number(config.retry_count) > 0) ? (
+            <div className="flex items-center justify-between gap-2 text-xs font-medium">
+              <label htmlFor={`${nodeId}-retry`}>{t("失败重试次数")}</label>
+              <NumberStepper
+                id={`${nodeId}-retry`}
+                value={Number(config.retry_count ?? 0)}
+                min={0}
+                max={3}
+                readOnly={readOnly}
+                onChange={(retry_count) =>
+                  updateConfig({ retry_count: Math.trunc(retry_count) })
+                }
+                t={t}
+              />
+            </div>
+          ) : null}
+          {failure.enabled && (!failure.hasTools || failure.branch) ? (
+            <label className="flex items-center justify-between gap-2 text-xs font-medium">
+              {t("错误分支")}
+              <input
+                type="checkbox"
+                checked={failure.branch}
+                disabled={readOnly}
+                onChange={(e) =>
+                  updateConfig({ error_branch: e.target.checked })
+                }
+              />
+            </label>
+          ) : null}
           {outputFields.length ? (
             <section className="grid min-w-0 gap-1.5">
               <h3 className="text-xs font-medium">{t("输出参数")}</h3>
@@ -3734,7 +3958,9 @@ export function WorkflowNodeCard({ data, selected, id }: NodeProps) {
           ? classifierHandles
           : node.type === "end"
             ? []
-            : [null]
+            : failureOptions(node).branch
+              ? [null, "error"]
+              : [null]
   const canOperate = !node.readOnly && !["start", "end"].includes(node.type)
   const canRename = !node.readOnly && node.type === "start"
   const onRename = node.onRename as
@@ -4007,7 +4233,9 @@ export function WorkflowNodeCard({ data, selected, id }: NodeProps) {
               ? branches[index].type
               : node.type === "classifier" && Array.isArray(config.classes)
                 ? config.classes[index]?.label || t("默认出口")
-                : handle || undefined
+                : failureOptions(node).branch
+                  ? t(handle === "error" ? "失败出口" : "成功出口")
+                  : handle || undefined
           }
           top={`${((index + 1) / (sourceHandles.length + 1)) * 100}%`}
           t={t}
@@ -4072,12 +4300,14 @@ function outputFieldNames(node: WorkflowNodeData) {
   }
   if (node.type === "llm") {
     const settings = config.model_setting
-    return settings &&
+    const names =
+      settings &&
       typeof settings === "object" &&
       "reasoning_content_enable" in settings &&
       settings.reasoning_content_enable
-      ? LLM_OUTPUT_FIELDS.map((item) => item.field)
-      : ["text"]
+        ? LLM_OUTPUT_FIELDS.map((item) => item.field)
+        : ["text"]
+    return failureOptions(node).branch ? [...names, "error"] : names
   }
   if (node.type === "tool" && config.tool && typeof config.tool === "object") {
     const reference = config.tool as Partial<ToolRef>
@@ -4112,9 +4342,13 @@ function outputFieldNames(node: WorkflowNodeData) {
     condition: ["branch_name"],
     "reply-node": ["answer"],
     template: ["text"],
+    http: ["body", "status_code"],
+    iteration: ["item", "index", "count", "previous"],
+    "iteration-end": ["results", "last", "count"],
     variable: ["value"],
     agent: ["result"],
     mcp: ["result"],
   }
-  return fields[node.type] ?? []
+  const names = fields[node.type] ?? []
+  return failureOptions(node).branch ? [...names, "error"] : names
 }

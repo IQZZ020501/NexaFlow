@@ -74,6 +74,12 @@ function suggestedNodes(
       return target === "llm"
         ? ["reranker-node", "condition"]
         : ["llm", "reply-node"]
+    case "iteration":
+      return ["llm", "http", "iteration-end"]
+    case "http":
+      return ["iteration", "condition", "llm"]
+    case "iteration-end":
+      return ["end", "llm"]
     case "classifier":
     case "condition":
       return ["reply-node", "llm"]

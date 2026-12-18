@@ -34,6 +34,7 @@ from app.domain.agents.runtime.graph import (
 from app.domain.agents.runtime.tools import AgentToolResult
 from app.domain.agents.runtime.usage import merge_usage, usage_from_message
 from app.domain.models.registered import RegisteredModel
+from app.domain.workflows.runtime.control import NodeFailure
 from app.domain.workflows.runtime.engine import NodeExecutionContext, NodeResult
 from app.entities.identity.user import User
 from app.entities.knowledge import KnowledgeBase
@@ -45,12 +46,16 @@ from app.ports.llm import (
     build_chat_model,
     build_reranker,
 )
+from app.ports.workflow_http import WorkflowHttpError, request_http
 from app.schemas.workflows.contracts import (
     ClassifierNodeConfig,
     ConditionNodeConfig,
     DocumentExtractNodeConfig,
     EndNodeConfig,
     FormNodeConfig,
+    HttpNodeConfig,
+    IterationEndNodeConfig,
+    IterationNodeConfig,
     KnowledgeNodeConfig,
     LlmNodeConfig,
     ReplyNodeConfig,
@@ -546,6 +551,52 @@ async def execute_workflow_node(
     if node_type == "end":
         outputs = resolve_value(EndNodeConfig.model_validate(config).outputs, context)
         return NodeResult(inputs=dict(outputs), outputs=dict(outputs))
+    if node_type == "http":
+        http = HttpNodeConfig.model_validate(config)
+        try:
+            status, body = await request_http(
+                http.method, http.url,
+                allowed_domains=scope.settings.workflow_http_domains,
+                params=resolve_value(http.params, context),
+                body=resolve_value(http.body, context),
+                timeout=http.timeout_seconds,
+            )
+        except WorkflowHttpError as exc:
+            raise NodeFailure(str(exc), transient=exc.transient, status=exc.status) from exc
+        return NodeResult(
+            inputs={"method": http.method, "url": http.url},
+            outputs={"status_code": status, "body": body},
+        )
+    if node_type == "iteration":
+        iteration = IterationNodeConfig.model_validate(config)
+        items = (
+            list(range(iteration.count)) if iteration.mode == "repeat"
+            else resolve_value(iteration.items, context)
+        )
+        if not isinstance(items, list) or len(items) > 32:
+            raise ValueError("Workflow iteration requires an array of at most 32 items.")
+        index = len(context.iteration_results)
+        previous = context.iteration_results[-1] if index else resolve_value(iteration.initial, context)
+        return NodeResult(
+            outputs={
+                "index": index, "count": len(items),
+                "item": items[index] if items else None, "previous": previous,
+            },
+            selected_handles=None if items else frozenset(),
+        )
+    if node_type == "iteration-end":
+        end = IterationEndNodeConfig.model_validate(config)
+        values = context.iteration_results
+        stop = False
+        if context.iteration_count:
+            values = [*values, resolve_value(end.value, context)]
+            stop = resolve_value(end.stop_when, context)
+            if not isinstance(stop, bool):
+                raise ValueError("Workflow iteration stop condition must be boolean.")
+        return NodeResult(
+            outputs={"results": values, "last": values[-1] if values else None, "count": len(values)},
+            stop_iteration=stop,
+        )
     if node_type == "variable":
         value = resolve_value(VariableNodeConfig.model_validate(config).value, context)
         return NodeResult(inputs={"value": value}, outputs={"value": value})
@@ -675,7 +726,11 @@ async def execute_workflow_node(
                 raise RuntimeError("Workflow output handler is missing.")
             await scope.output_delta(node.id, delta)
 
-        on_delta = emit_output_delta if parsed.is_result and scope.output_delta else None
+        stream_result = (
+            parsed.is_result and scope.output_delta and not context.inside_iteration
+            and not parsed.retry_count and not parsed.error_branch
+        )
+        on_delta = emit_output_delta if stream_result else None
         if tools or registry:
             content, usage, reasoning = await _model_tool_loop(
                 scope,
@@ -889,6 +944,8 @@ async def execute_workflow_node(
             }
         )
         if result.is_error:
+            if parsed.retry_count or parsed.error_branch:
+                raise NodeFailure("Workflow knowledge search failed.", transient=True)
             raise RuntimeError(result.summary)
         output = result.output if isinstance(result.output, dict) else {"content": result.content}
         hits = output.get("hits")

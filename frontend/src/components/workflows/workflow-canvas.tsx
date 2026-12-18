@@ -55,7 +55,10 @@ import {
 } from "@/lib/workflows/canvas"
 
 import { useMediaQuery } from "@/lib/use-media-query"
-import { workflowBranchHandles } from "@/lib/workflows/validation"
+import {
+  failureOptions,
+  workflowBranchHandles,
+} from "@/lib/workflows/validation"
 import {
   applySource,
   connectWorkflowNodes,
@@ -476,6 +479,17 @@ function CanvasInner(props: WorkflowCanvasProps) {
                   (edge) =>
                     edge.source !== node.id ||
                     nextHandles.has(String(edge.sourceHandle ?? ""))
+                )
+              )
+            }
+            if (
+              failureOptions(node.data).branch &&
+              !failureOptions(nextData).branch
+            ) {
+              setEdges((current) =>
+                current.filter(
+                  (edge) =>
+                    edge.source !== node.id || edge.sourceHandle !== "error"
                 )
               )
             }

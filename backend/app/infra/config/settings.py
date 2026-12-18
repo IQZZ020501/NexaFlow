@@ -133,6 +133,7 @@ class Settings:
     opensandbox_hosts: tuple[SandboxHost, ...] = ()
     opensandbox_host_id: str = "local"
     opensandbox_image: str = "nexaflow/execution:local"
+    workflow_http_domains: tuple[str, ...] = ()
     opensandbox_egress_domains: tuple[str, ...] = ()
     opensandbox_command_network: str = "offline"
     opensandbox_command_domains: tuple[str, ...] = ()
@@ -269,6 +270,11 @@ class Settings:
             opensandbox_hosts=parse_hosts(os.getenv("OPENSANDBOX_HOSTS", "")),
             opensandbox_image=os.getenv(
                 "OPENSANDBOX_IMAGE", "nexaflow/execution:local"
+            ),
+            workflow_http_domains=tuple(
+                value.strip().lower()
+                for value in os.getenv("WORKFLOW_HTTP_DOMAINS", "").split(",")
+                if value.strip()
             ),
             opensandbox_egress_domains=tuple(
                 value.strip()
@@ -471,7 +477,13 @@ class Settings:
             )
         from urllib.parse import urlparse
 
-        from app.infra.execution.network import validate_egress_domain
+        from app.infra.execution.network import exact_domain, validate_egress_domain
+
+        try:
+            for domain in self.workflow_http_domains:
+                exact_domain(domain)
+        except ValueError as exc:
+            raise RuntimeError("WORKFLOW_HTTP_DOMAINS requires exact public domains.") from exc
 
         if self.environment == "production" and not self.execution_enabled:
             raise RuntimeError(

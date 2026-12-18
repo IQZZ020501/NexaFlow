@@ -333,3 +333,71 @@ test("the end only offers aggregation for answers included in the run result", (
     expect(joined.choice?.options.some(({ value }) => !value)).toBe(false)
   }
 })
+
+test("loop connections infer item and result fields and prevent out-of-scope references", () => {
+  const start = initial()
+  const array = insertWorkflowNode(
+    start,
+    { source: "entry" },
+    "variable",
+    t,
+    undefined,
+    { value: [1, 2] }
+  )!
+  const each = insertWorkflowNode(
+    array,
+    { source: array.focusId },
+    "iteration",
+    t
+  )!
+  expect(each.nodes.at(-1)?.data.config.items).toBe(
+    `{{${array.focusId}.value}}`
+  )
+  const answer = insertWorkflowNode(each, { source: each.focusId }, "llm", t)!
+  expect(answer.nodes.at(-1)?.data.config.prompt).toContain(
+    `{{${each.focusId}.item}}`
+  )
+  const collect = insertWorkflowNode(
+    answer,
+    { source: answer.focusId },
+    "iteration-end",
+    t
+  )!
+  expect(collect.nodes.at(-1)?.data.config.value).toBe(
+    `{{${answer.focusId}.text}}`
+  )
+  const done = insertWorkflowNode(
+    collect,
+    { source: collect.focusId },
+    "end",
+    t
+  )!
+  const graph = { ...start, ...done }
+  expect(done.nodes.at(-1)?.data.config.outputs).toEqual({
+    result: `{{${collect.focusId}.results}}`,
+  })
+  expect(workflowNodeErrors(graph, t)).toEqual({})
+  done.nodes.at(-1)!.data.config.outputs = {
+    result: `{{${answer.focusId}.text}}`,
+  }
+  expect(workflowNodeErrors(graph, t)[done.focusId]).toBe(
+    "请选择上游节点的变量"
+  )
+  answer.nodes.at(-1)!.data.config.tools = [{ tool_id: "tool" }]
+  expect(workflowNodeErrors(graph, t)[answer.focusId]).toBe(
+    "此节点不能在循环中执行"
+  )
+})
+
+test("HTTP validation checks the URL and error edge independently", () => {
+  const graph = initial()
+  const http = insertWorkflowNode(graph, { source: "entry" }, "http", t)!
+  const end = insertWorkflowNode(http, { source: http.focusId }, "end", t)!
+  const request = end.nodes[1]
+  const errors = () => workflowNodeErrors({ ...graph, ...end }, t)[request.id]
+  expect(errors()).toContain("HTTP")
+  request.data.config = { url: "https://api.example.org", error_branch: true }
+  expect(errors()).toBe("请连接成功和失败两个出口")
+  end.edges.push(createWorkflowEdge(request.id, end.focusId, "error"))
+  expect(errors()).toBeUndefined()
+})

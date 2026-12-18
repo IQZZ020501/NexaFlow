@@ -528,7 +528,9 @@ test("knowledge node presents graph settings and seven documented outputs", () =
   )
   expect(source).toContain("reference={`{{${nodeId}.${field}}}`}")
   expect(source).toContain("<OutputFieldRow")
-  expect(source.match(/<NumberStepper/g)?.length).toBe(4)
+  expect(
+    source.match(/<NumberStepper\s+id=.*-(?:knowledge|reranker)-/g)?.length
+  ).toBe(4)
   expect(source).toContain("grid h-8 w-20 grid-cols-[minmax(0,1fr)_1.25rem]")
   expect(source).toContain("px-1 text-center text-xs")
   expect(source).toContain('aria-label={t("增加数值")}')

@@ -58,6 +58,7 @@ from app.domain.workflows.resources import (
     load_workflow_resource_snapshot,
     load_workflow_skill_snapshots,
 )
+from app.domain.workflows.runtime.control import NodeFailure
 from app.domain.workflows.runtime.engine import (
     NodeResult,
     NodeTransition,
@@ -91,6 +92,7 @@ from app.ports.execution import ExecutionScope, close_execution_session, executi
 from app.ports.llm import (
     ModelAdmissionBusy,
     ModelProviderError,
+    ModelProviderStatusError,
     ModelProviderTimeoutError,
     ModelQuotaExceeded,
 )
@@ -461,13 +463,29 @@ async def _execute_claimed_workflow_run(
             return NodeResult(approval_request={"call_id": exc.call_id})
         except ModelAdmissionBusy:
             raise
+        except NodeFailure as exc:
+            node_errors[node.id] = exc
+            raise
         except Exception as exc:
             node_errors[node.id] = exc
+            if isinstance(exc, ModelProviderError) and not isinstance(exc, ModelQuotaExceeded):
+                transient = isinstance(exc, ModelProviderStatusError) and (
+                    exc.status_code in (408, 429) or exc.status_code >= 500
+                )
+                raise NodeFailure(_safe_node_error(exc), transient=transient) from exc
             raise RuntimeError(_safe_node_error(exc)) from exc
 
     async def on_started(node, sequence):
         async with persistence_lock:
             now = utc_now()
+            # A worker may have died between sending a write and its checkpoint.
+            # A committed start with no outcome is never permission to send it twice.
+            if (
+                node.data.type == "http"
+                and node.data.config.get("method", "GET") != "GET"
+                and node.id in node_executions
+            ):
+                raise WorkflowEngineError("Workflow HTTP write outcome is unknown.", node_id=node.id)
             started_at[node.id] = now
             async with get_session_factory()() as db:
                 item = await workflow_repository.start_node_execution(

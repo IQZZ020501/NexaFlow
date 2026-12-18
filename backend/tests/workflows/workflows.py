@@ -1649,6 +1649,103 @@ async def assert_first_claim_sets_deadline_once(run_id: str) -> None:
         assert detail is not None and detail.deadline_at == first_deadline
 
 
+def test_workflow_api_persists_iteration_retries_and_error_branch() -> None:
+    from dataclasses import replace
+    from unittest.mock import patch
+
+    import httpx2
+    from tests.agents.agents import agent_model_server, model_payload
+
+    calls = []
+
+    def respond(request):
+        assert request.method == "GET"
+        calls.append(request.url.params["item"])
+        if len(calls) == 2:
+            return httpx2.Response(200, stream=httpx2.ByteStream(b"found"))
+        return httpx2.Response(503, text="private upstream error")
+
+    def node(name, kind, **config):
+        return {
+            "id": name,
+            "position": {"x": 0, "y": 0},
+            "data": {"type": kind, "title": name, "config": config},
+        }
+
+    definition = {
+        "nodes": [
+            node("start", "start"),
+            node("each", "iteration", items=["first", "second"]),
+            node(
+                "fetch", "http", url="https://service.example.org/item",
+                params={"item": "{{each.item}}"}, retry_count=1, error_branch=True,
+            ),
+            node("success", "variable", value="{{fetch.body}}"),
+            node("fallback", "variable", value="{{fetch.error}}"),
+            node("collect", "iteration-end", value="{{fetch.status_code}}"),
+            node("end", "end", outputs={"result": "{{collect.results}}"}),
+        ],
+        "edges": [
+            {"id": "a", "source": "start", "target": "each"},
+            {"id": "b", "source": "each", "target": "fetch"},
+            {"id": "c", "source": "fetch", "target": "success"},
+            {"id": "d", "source": "fetch", "sourceHandle": "error", "target": "fallback"},
+            {"id": "e", "source": "success", "target": "collect"},
+            {"id": "f", "source": "fallback", "target": "collect"},
+            {"id": "g", "source": "collect", "target": "end"},
+        ],
+    }
+    configured = replace(tests.support.settings(), workflow_http_domains=("service.example.org",))
+    with (
+        patch("tests.support.settings", return_value=configured),
+        patch("app.adapters.workflow_http.public_http_transport", return_value=httpx2.MockTransport(respond)),
+        test_client() as client,
+        agent_model_server() as model_url,
+    ):
+        token, workspace_id = activate_admin(client)
+        headers = auth_headers(token)
+        workspace = f"/api/v1/workspaces/{workspace_id}"
+        model = client.post(f"{workspace}/models", headers=headers, json=model_payload(model_url))
+        assert model.status_code == 201, model.text
+        workflow = client.post(
+            f"{workspace}/agents", headers=headers,
+            json={"name": "HTTP iteration", "app_type": "workflow", "model_id": model.json()["id"]},
+        )
+        assert workflow.status_code == 201, workflow.text
+        base = f"{workspace}/workflows/{workflow.json()['id']}"
+        saved = client.put(
+            f"{base}/definition", headers=headers, json={"expected_revision": 1, "graph": definition}
+        )
+        assert saved.status_code == 200, saved.text
+        published = client.post(f"{base}/publish", headers=headers)
+        assert published.status_code == 201, published.text
+        created = client.post(
+            f"{base}/runs", headers=headers,
+            json={"source": "published", "version_number": 1, "question": "Check both items"},
+        )
+        assert created.status_code == 201, created.text
+        url = f"{base}/runs/{created.json()['id']}"
+        run = client.get(url, headers=headers)
+        assert run.status_code == 200 and run.json()["status"] == "succeeded", run.text
+        assert calls == ["first", "first", "second", "second"]
+        assert run.json()["outputs"] == {"result": [200, 503]}
+        assert run.json()["step_count"] == 12
+
+        # Node detail holds the final iteration. Replay retains every attempt.
+        nodes = client.get(f"{url}/nodes", headers=headers)
+        assert nodes.status_code == 200, nodes.text
+        latest = {item["node_id"]: item for item in nodes.json()["items"]}
+        assert latest["success"]["status"] == "skipped"
+        assert latest["fallback"]["outputs"] == {"value": "Workflow HTTP request failed."}
+        stream = client.get(f"{url}/stream", headers=headers)
+        assert stream.status_code == 200 and "private upstream error" not in stream.text
+        events = [json.loads(line) for line in stream.text.splitlines()]
+        assert [
+            event["status"] for event in events
+            if event["type"] == "workflow_node" and event["node_id"] == "fetch"
+        ] == ["failed", "succeeded", "failed", "failed"]
+
+
 def test_workflow_api_definition_publish_run_and_audit() -> None:
     """
     Exercise the workflow API lifecycle, including definition revisions, publication, runs, permissions, feedback, regeneration, uploads, and audit events.
@@ -4421,6 +4518,7 @@ def main() -> None:
     test_workflow_engine_propagates_worker_cancellation()
     test_upload_cleanup_tasks_are_registered()
     test_interaction_config_migration_upgrades_prerequisites()
+    test_workflow_api_persists_iteration_retries_and_error_branch()
     test_workflow_api_definition_publish_run_and_audit()
     test_workflow_agent_node_runs_one_durable_pinned_child()
     test_parallel_branch_with_agent_child_node_does_not_lose_lease()

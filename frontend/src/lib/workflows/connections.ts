@@ -36,6 +36,9 @@ const primaryOutputs: Partial<
   "reranker-node": ["result", "重排结果"],
   "form-node": ["result", "返回内容"],
   agent: ["result", "执行结果"],
+  http: ["body", "响应内容"],
+  iteration: ["item", "当前项"],
+  "iteration-end": ["results", "结果列表"],
   variable: ["value", "变量值"],
   template: ["text", "模板内容"],
 }
@@ -121,6 +124,16 @@ function suggestInput(
     return flow
   const options: SourceOption[] = []
   for (const node of direct) {
+    if (
+      node.data.config.error_branch &&
+      flow.edges.some(
+        (e) =>
+          e.source === node.id &&
+          e.target === target.id &&
+          e.sourceHandle === "error"
+      )
+    )
+      continue
     const option = sourceOption(node, target, startId, t)
     if (option) options.push(option)
   }
@@ -247,6 +260,20 @@ export function insertWorkflowNode(
     startId,
     t
   )
+  if (type === "iteration-end" && !config && primaryOutputs[source.data.type]) {
+    node.data.config.value = `{{${source.id}.${primaryOutputs[source.data.type]![0]}}}`
+  }
+  if (type === "iteration" && !config) {
+    const arrays: Partial<Record<WorkflowNodeType, string>> = {
+      knowledge: "paragraph_list",
+      "reranker-node": "result_list",
+      "iteration-end": "results",
+      http: "body",
+      variable: "value",
+    }
+    const field = arrays[source.data.type]
+    if (field) node.data.config.items = `{{${source.id}.${field}}}`
+  }
   // Keep the existing row and make room in a tight left-to-right chain.
   const x = source.position.x + 416
   const shift =
