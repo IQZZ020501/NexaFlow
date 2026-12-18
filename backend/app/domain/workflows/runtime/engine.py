@@ -231,6 +231,43 @@ def validate_graph(graph: WorkflowGraph | Mapping[str, Any]) -> WorkflowGraph:
     return _validate_graph(graph)[0]
 
 
+def streaming_result_node(graph: WorkflowGraph) -> str | None:
+    """Only a direct, unmodified final answer can feed an append-only stream."""
+    end = next(node for node in graph.nodes if node.data.type == "end")
+    sources = {edge.source for edge in graph.edges if edge.target == end.id}
+    if len(sources) != 1:
+        return None
+    node = next(node for node in graph.nodes if node.id in sources)
+    if node.data.type != "llm":
+        return None
+    config = LlmNodeConfig.model_validate(node.data.config)
+    if (
+        not config.is_result
+        or config.tools
+        or config.skills
+        or config.capability_tools
+        or config.mcp_enable
+        or config.retry_count
+        or config.error_branch
+    ):
+        return None
+    outputs = EndNodeConfig.model_validate(end.data.config).outputs
+    if "result" in outputs:
+        value = outputs["result"]
+        reference = REFERENCE_PATTERN.fullmatch(value) if isinstance(value, str) else None
+        if not reference or reference.groups() != (node.id, "text"):
+            return None
+    elif any(
+        other.id != node.id
+        and other.data.type in {"llm", "reply-node", "form-node"}
+        and other.data.config.get("is_result", True)
+        for other in graph.nodes
+    ):
+        # Without an explicit result, the engine joins all enabled answers.
+        return None
+    return node.id
+
+
 def _validate_graph(graph: WorkflowGraph | Mapping[str, Any]) -> tuple[WorkflowGraph, Iterations]:
     try:
         parsed = graph if isinstance(graph, WorkflowGraph) else WorkflowGraph.model_validate(graph)

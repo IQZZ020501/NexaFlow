@@ -41,6 +41,7 @@ from app.domain.agents.access.permissions import require_agent_edit, require_age
 from app.domain.agents.approval import (
     DEFAULT_AGENT_APPROVAL_MODE,
     AgentApprovalMode,
+    is_responses_run,
     normalize_agent_approval_mode,
 )
 from app.domain.agents.models import agent_run_display_status
@@ -794,17 +795,24 @@ async def rotate_agent_api_credential(
 
 async def authenticate_agent_api_credential(
     db: AsyncSession,
-    agent_id: str,
+    agent_id: str | None,
     token: str,
-    application_type: Literal["agent", "workflow"] = "agent",
+    application_type: Literal["agent", "workflow"] | None = "agent",
 ) -> tuple[PublishedApplicationContext, AgentApiCredential]:
     if not token.startswith("nxf_"):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid API credential.")
     credential = await agent_repository.get_agent_api_credential_by_hash(
         db, hash_agent_access_token(token)
     )
-    if credential is None or credential.agent_id != agent_id:
+    if credential is None or (agent_id is not None and credential.agent_id != agent_id):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid API credential.")
+    agent_id = credential.agent_id
+    if application_type is None:
+        # Shared endpoints resolve the type only after verifying the key.
+        agent = await agent_repository.get_agent_by_id(db, agent_id)
+        if agent is None or agent.app_type not in {"agent", "workflow"}:
+            raise HTTPException(404, "Published application not found.")
+        application_type = "workflow" if agent.app_type == "workflow" else "agent"
     try:
         context = await get_published_application_context(
             db, agent_id, application_type
@@ -868,6 +876,8 @@ async def create_external_agent_run(
     request_id: str | None = None,
     use_memory: bool = True,
     from_suggestion: bool = False,
+    *,
+    responses: dict | None = None,
 ) -> ExternalAgentRunResponse:
     from app.application.agents.runs.requests import replay_run_request
 
@@ -885,6 +895,7 @@ async def create_external_agent_run(
             "file_ids": file_ids or [],
             **({"use_memory": False} if not use_memory else {}),
             **({"from_suggestion": True} if from_suggestion else {}),
+            **({"responses": responses} if responses else {}),
             "approval_mode": DEFAULT_AGENT_APPROVAL_MODE
             if access_source == "api"
             else approval_mode,
@@ -934,6 +945,7 @@ async def create_external_agent_run(
         use_memory=use_memory,
         from_suggestion=from_suggestion,
         request_hash=fingerprint,
+        responses=responses,
     )
     await enqueue_prepared_agent_run(
         run.id,
@@ -950,6 +962,8 @@ async def get_external_agent_run(
     run_id: str,
     access_source: ExternalAccessSource,
     consumer_id: str,
+    *,
+    responses: bool = False,
 ) -> AgentRun:
     """
     Retrieve an externally accessible agent run for the specified consumer.
@@ -973,6 +987,7 @@ async def get_external_agent_run(
         or run.agent_id != agent_id
         or run.access_source != access_source
         or run.consumer_id != consumer_id
+        or is_responses_run(run) != responses
     ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent run not found.")
     return run

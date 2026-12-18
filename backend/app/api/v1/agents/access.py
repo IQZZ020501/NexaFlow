@@ -12,14 +12,11 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.responses import Response, StreamingResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_settings, require_password_changed
-from app.api.v1.artifacts.routes import artifact_response
 from app.application.agents import (
-    authenticate_agent_api_credential,
     cancel_external_agent_run,
     create_external_agent_run,
     delete_public_agent_conversation,
@@ -37,9 +34,6 @@ from app.application.agents import (
     upload_public_agent_files,
 )
 from app.application.agents.runs.session import answer_question, append_session_input
-from app.application.artifacts.service import get_run_artifact
-from app.application.publications.service import PublishedApplicationContext
-from app.entities.agents import AgentApiCredential
 from app.entities.identity.user import User
 from app.infra.config.settings import Settings
 from app.infra.db.session import get_db
@@ -52,7 +46,6 @@ from app.schemas.agents.contracts import (
     AgentSessionInputResponse,
     AgentToolCallResponse,
     AgentUploadResponse,
-    ExternalAgentRunCreateRequest,
     ExternalAgentRunListResponse,
     ExternalAgentRunResponse,
     PublicAgentConversationListResponse,
@@ -61,10 +54,7 @@ from app.schemas.agents.contracts import (
     RunFeedbackRequest,
 )
 
-_api_key_scheme = HTTPBearer(auto_error=False)
-
 public_router = APIRouter(prefix="/public/agents/{agent_id}", tags=["public-agents"])
-api_router = APIRouter(prefix="/agent-api/{agent_id}", tags=["agent-api"])
 
 
 @public_router.post("/runs/{run_id}/answers", response_model=AgentQuestion)
@@ -98,24 +88,6 @@ async def send_public_agent_session_input(
     return await append_session_input(db, run, payload)
 
 
-@api_router.post(
-    "/runs/{run_id}/inputs",
-    response_model=AgentSessionInputResponse,
-    status_code=status.HTTP_202_ACCEPTED,
-)
-async def send_api_agent_session_input(
-    agent_id: str,
-    run_id: str,
-    payload: AgentSessionInputRequest,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    credentials: Annotated[
-        HTTPAuthorizationCredentials | None, Depends(_api_key_scheme)
-    ],
-) -> AgentSessionInputResponse:
-    _, credential = await _api_context(db, agent_id, credentials)
-    run = await get_external_agent_run(db, agent_id, run_id, "api", credential.id)
-    return await append_session_input(db, run, payload)
-
 async def _encode_events(events: AsyncIterator[dict]) -> AsyncIterator[bytes]:
     async for event in events:
         yield (json.dumps(event, ensure_ascii=False) + "\n").encode()
@@ -138,18 +110,6 @@ async def public_agent_profile(
     return await get_public_agent_profile(db, agent_id, user)
 
 
-def _agent_api_documentation(
-    context: PublishedApplicationContext,
-) -> AgentApiDocumentationResponse:
-    if context.publication is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Published agent not found.")
-    return AgentApiDocumentationResponse(
-        agent_id=context.agent.id,
-        agent_name=context.publication.name,
-        base_path=f"/api/v1/agent-api/{context.agent.id}",
-    )
-
-
 @public_router.get(
     "/documentation",
     response_model=AgentApiDocumentationResponse,
@@ -160,7 +120,13 @@ async def get_authenticated_agent_documentation(
     user: Annotated[User, Depends(require_password_changed)],
 ) -> AgentApiDocumentationResponse:
     context = await get_workspace_published_agent_context(db, agent_id, user)
-    return _agent_api_documentation(context)
+    if context.publication is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Published agent not found.")
+    return AgentApiDocumentationResponse(
+        agent_id=context.agent.id,
+        agent_name=context.publication.name,
+        base_path="/v1",
+    )
 
 
 @public_router.get(
@@ -476,115 +442,4 @@ async def reject_public_agent_run_tool_call(
         user,
         settings,
         approve=False,
-    )
-
-
-async def _api_context(
-    db: AsyncSession,
-    agent_id: str,
-    credentials: HTTPAuthorizationCredentials | None,
-) -> tuple[PublishedApplicationContext, AgentApiCredential]:
-    if credentials is None or credentials.scheme.lower() != "bearer":
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "API credential required.")
-    return await authenticate_agent_api_credential(
-        db, agent_id, credentials.credentials
-    )
-
-
-@api_router.get("/documentation", response_model=AgentApiDocumentationResponse)
-async def get_api_agent_documentation(
-    agent_id: str,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    credentials: Annotated[
-        HTTPAuthorizationCredentials | None, Depends(_api_key_scheme)
-    ],
-) -> AgentApiDocumentationResponse:
-    context, _ = await _api_context(db, agent_id, credentials)
-    return _agent_api_documentation(context)
-
-
-@api_router.post(
-    "/runs",
-    response_model=ExternalAgentRunResponse,
-    status_code=status.HTTP_201_CREATED,
-)
-async def create_api_agent_run(
-    agent_id: str,
-    payload: ExternalAgentRunCreateRequest,
-    settings: Annotated[Settings, Depends(get_settings)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-    credentials: Annotated[
-        HTTPAuthorizationCredentials | None, Depends(_api_key_scheme)
-    ],
-) -> ExternalAgentRunResponse:
-    context, credential = await _api_context(db, agent_id, credentials)
-    return await create_external_agent_run(
-        db,
-        context,
-        "api",
-        credential.id,
-        payload.goal,
-        settings,
-        payload.conversation_id,
-        request_id=payload.request_id,
-    )
-
-
-@api_router.get("/runs/{run_id}", response_model=ExternalAgentRunResponse)
-async def get_api_agent_run(
-    agent_id: str,
-    run_id: str,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    credentials: Annotated[
-        HTTPAuthorizationCredentials | None, Depends(_api_key_scheme)
-    ],
-) -> ExternalAgentRunResponse:
-    _, credential = await _api_context(db, agent_id, credentials)
-    run = await get_external_agent_run(
-        db, agent_id, run_id, "api", credential.id
-    )
-    return external_run_to_response(run)
-
-
-@api_router.get(
-    "/runs/{run_id}/artifacts/{artifact_id}/content", response_class=Response
-)
-async def download_api_agent_artifact(
-    agent_id: str,
-    run_id: str,
-    artifact_id: str,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    credentials: Annotated[
-        HTTPAuthorizationCredentials | None, Depends(_api_key_scheme)
-    ],
-) -> Response:
-    _, credential = await _api_context(db, agent_id, credentials)
-    run = await get_external_agent_run(db, agent_id, run_id, "api", credential.id)
-    return artifact_response(await get_run_artifact(db, artifact_id, run))
-
-
-@api_router.get("/runs/{run_id}/stream", response_class=StreamingResponse)
-async def stream_api_agent_run(
-    agent_id: str,
-    run_id: str,
-    settings: Annotated[Settings, Depends(get_settings)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-    credentials: Annotated[
-        HTTPAuthorizationCredentials | None, Depends(_api_key_scheme)
-    ],
-    after: Annotated[int, Query(ge=0)] = 0,
-    live_after: Annotated[str, Query(pattern=r"^[0-9]+-[0-9]+$")] = "0-0",
-) -> StreamingResponse:
-    context, credential = await _api_context(db, agent_id, credentials)
-    run = await get_external_agent_run(db, agent_id, run_id, "api", credential.id)
-    await db.rollback()
-    return _stream_response(
-        stream_external_agent_run(
-            db,
-            context,
-            run,
-            settings,
-            after=after,
-            live_after=live_after,
-        )
     )

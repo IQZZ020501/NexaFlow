@@ -282,24 +282,27 @@ describe("public workflow API", () => {
   })
 
   test("fetches workflow API documentation with the API key", async () => {
-    const documentation = {
-      workflow_id: "wf-1",
-      workflow_name: "Onboarding",
-      base_path: "/api/v1/workflow-api/wf-1",
-      interaction_config: interactionConfig,
+    const model = {
+      id: "wf-1",
+      name: "Onboarding",
+      application_type: "workflow",
     }
     let url = ""
     let authorization: string | null = null
     withFetch((requestUrl, init) => {
       url = requestUrl
       authorization = new Headers(init?.headers).get("Authorization")
-      return jsonResponse(documentation)
+      return jsonResponse(model)
     })
 
     const result = await getWorkflowApiDocumentation("wf-1", "nxf_key")
 
-    expect(url).toBe("/api/v1/workflow-api/wf-1/documentation")
-    expect(result).toEqual(documentation)
+    expect(url).toBe("/v1/models/wf-1")
+    expect(result).toEqual({
+      workflow_id: "wf-1",
+      workflow_name: "Onboarding",
+      base_path: "/v1",
+    })
     expect(authorization as string | null).toBe("Bearer nxf_key")
   })
 

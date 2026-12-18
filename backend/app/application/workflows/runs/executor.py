@@ -68,6 +68,7 @@ from app.domain.workflows.runtime.engine import (
     WorkflowEngineError,
     WorkflowEngineState,
     WorkflowInputRequired,
+    streaming_result_node,
 )
 from app.entities.defaults import new_id, to_app_timezone, utc_now
 from app.entities.identity.user import User
@@ -365,16 +366,21 @@ async def _execute_claimed_workflow_run(
         lease_lost,
     )
     live_stream = AgentLiveStreamPublisher(settings, run.id)
+    result_node = streaming_result_node(graph) if run.access_source == "api" else None
+    answer_offset = 0
 
     async def output_delta(node_id: str, delta: str) -> None:
-        await live_stream.publish(
-            {
-                "type": "answer_delta",
-                "node_id": node_id,
-                "delta": delta,
-                "stream_epoch": worker_task_id,
-            }
-        )
+        nonlocal answer_offset
+        event: dict[str, Any] = {
+            "type": "answer_delta",
+            "node_id": node_id,
+            "delta": delta,
+            "stream_epoch": worker_task_id,
+        }
+        if node_id == result_node:
+            event["answer_offset"] = answer_offset
+            answer_offset += len(delta)
+        await live_stream.publish(event)
 
     node_scope = WorkflowNodeScope(
         run=run,

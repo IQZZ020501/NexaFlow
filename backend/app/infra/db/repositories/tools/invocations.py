@@ -209,7 +209,7 @@ async def resolve_tool_invocation_approval(
     db: AsyncSession,
     workspace_id: str,
     invocation_id: str,
-    actor_id: str,
+    actor_id: str | None,
     resolved_at: datetime,
     deadline_at: datetime,
     *,
@@ -231,7 +231,8 @@ async def resolve_tool_invocation_approval(
     if row is None or row.status not in allowed_statuses:
         return False
     row.approved_by_user_id = actor_id
-    row.approved_at = resolved_at
+    # API decisions are attributed to the credential in the Run event.
+    row.approved_at = resolved_at if actor_id is not None else None
     row.worker_task_id = None
     row.lease_expires_at = None
     row.updated_at = resolved_at
@@ -246,9 +247,12 @@ async def resolve_tool_invocation_approval(
         row.finished_at = None
     else:
         row.status = "rejected"
-        row.result_summary = "Tool call rejected by user."
+        row.result_summary = (
+            "Tool call rejected by user." if actor_id is not None
+            else "Tool call rejected by API caller."
+        )
         row.error_code = "tool_call_rejected"
-        row.error_message = "Tool call rejected by user."
+        row.error_message = row.result_summary
         row.outcome = row.outcome or "confirmed"
         row.finished_at = resolved_at
     await db.flush()

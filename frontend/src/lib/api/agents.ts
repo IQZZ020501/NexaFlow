@@ -1,4 +1,5 @@
 import { agentUploadForm } from "@/lib/agent-upload"
+import { getApplicationModel } from "@/lib/api/application-model"
 import { requestRun } from "@/lib/api/run-request"
 import {
   MAX_LIST_PAGES,
@@ -656,11 +657,9 @@ export function revokeAgentApiCredential(
   )
 }
 
-export function getAgentApiDocumentation(agentId: string, apiKey: string) {
-  return request<AgentApiDocumentation>(
-    `/api/v1/agent-api/${agentId}/documentation`,
-    { token: apiKey }
-  )
+export async function getAgentApiDocumentation(agentId: string, apiKey: string) {
+  const model = await getApplicationModel(agentId, "agent", apiKey)
+  return { agent_id: model.id, agent_name: model.name, base_path: "/v1" }
 }
 
 export function getAuthenticatedAgentApiDocumentation(

@@ -851,8 +851,23 @@ async def _execute_claimed_agent_run(
         await durable_after(turn, call, metadata, arguments, result)
 
     live_stream = AgentLiveStreamPublisher(settings, run.id)
+    # Tool selection can retract a draft, and retrieval can rewrite source links.
+    # Only label ordinary API answers for consumers that cannot apply resets.
+    stream_answer = (
+        run.access_source == "api"
+        and not run.depth
+        and not skills
+        and not scope.mcp_tools
+        and knowledge_tool is None
+        and all(
+            item.execution_spec.get("builtin") == "shell"
+            for item in scope.tool_snapshots
+        )
+    )
+    answer_offset = 0
 
     async def record_event(event: dict[str, Any]) -> None:
+        nonlocal answer_offset
         event_type = event.get("type")
         if event_type in {
             "answer_delta",
@@ -861,6 +876,11 @@ async def _execute_claimed_agent_run(
             "tool_input_delta",
             "command_log",
         }:
+            if stream_answer and event_type == "answer_delta":
+                event = {**event, "answer_offset": answer_offset}
+                answer_offset += len(event["delta"])
+            elif event_type == "answer_reset":
+                answer_offset = 0
             await live_stream.publish({**event, "stream_epoch": worker_task_id})
             return
         if event_type != "process":

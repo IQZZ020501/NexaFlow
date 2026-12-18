@@ -6,7 +6,7 @@ MCP 接入、外部授权及持久任务接口见 [MCP](MCP.md)。
 
 ## 职责
 
-FastAPI 薄路由层：只做参数解析、认证/授权依赖与响应组装，业务逻辑下沉到 `application`/`domain`（领域实体在 `entities/`，能力契约在 `ports/`，外部实现由 `adapters/` 提供）。除应用根路径的 `/health` 外，所有路由挂在 `/api/v1` 前缀；认证与工作空间上下文依赖集中在 `api/deps.py`。Pydantic 请求/响应契约集中在 `schemas/<feature>/`。
+FastAPI 薄路由层只做参数解析、认证/授权依赖与响应组装，业务逻辑下沉到 `application`/`domain`（领域实体在 `entities/`，能力契约在 `ports/`，外部实现由 `adapters/` 提供）。原生业务接口使用 `/api/v1` 前缀，[OpenAI 兼容对话](#openai-兼容对话)以 `/v1/responses` 为统一入口，并保留 `/v1/chat/completions`。认证与工作空间上下文依赖集中在 `api/deps.py`。Pydantic 请求/响应契约集中在 `schemas/`。
 
 ## 分层关系
 
@@ -20,11 +20,11 @@ HTTP → api/deps.py（Bearer 校验、WorkspaceContext、角色守卫）
 ## 接口约定（速查）
 
 - 工作空间上下文：路径参数 `/workspaces/{workspace_id}/...`；非成员按不可枚举策略返回 404，已确认成员但工作空间非 active 或操作权限不足时返回 403。
-- 状态码：创建 201、删除 204、异步任务 202；错误统一 FastAPI `{"detail": ...}`。
+- 状态码：创建 201、删除 204、异步任务 202；站内错误采用 FastAPI `{"detail": ...}`。对外 `/v1` 接口成功响应为 200，HTTP 错误使用 `{"error": ...}`。
 - 分页：列表端点使用 `limit` + `offset`（`offset` 统一 `ge=0`）；`limit` 上界与默认值按模块不同——多数为 `ge=1 le=200` 默认 100，Agent 会话/日志与公开会话默认 50，评测运行默认 20、公告消息默认 50（均为 `le=100`），评测用例列表为 `le=200` 默认 200。
-- 鉴权：`/auth/login|refresh|logout`、`/auth/password-reset/request|confirm`、`/auth/invitations/accept`、`/auth/enterprise/*`、`/health` 与已发布应用资料页的 `/public/agents/{agent_id}/*`、`/public/workflows/{workflow_id}/*` 不要求登录；公开资料页之外的应用访问（会话、Run 提交与流式）仍需登录 Bearer，且属于该工作空间的成员，消费方标识即登录用户 id（不存在访客 Cookie）。`/agent-api/{agent_id}/*` 与 `/workflow-api/{workflow_id}/*` 使用应用级 API Key Bearer 鉴权；网站嵌入按[独立访问策略](#网站嵌入)签发限时凭据。其余接口使用登录 Bearer，且需完成初始改密（`require_password_changed`）。
-- API 文档：后端 `/docs` 与 `/openapi.json` 保留完整 FastAPI 文档。应用概览的专属文档入口使用 `/agent-api/{agent_id}/documentation` 或 `/workflow-api/{workflow_id}/documentation`，验证对应 API Key 后只展示该应用的 Run 创建、查询和流式订阅接口。
-- 流式：登录态 Agent 先 `POST /runs` 持久提交，再 `GET /runs/{run_id}/stream?after={sequence}&live_after={redis_stream_id}` 订阅 NDJSON。`after` 重放 PostgreSQL 过程/终态事件，`live_after` 补发短期 Redis 答案/推理增量；实时事件的 `stream_epoch` 变化表示新 worker 已接管，客户端必须清空已累积的答案和推理后重新累积。公开/API Key 流复用同一 durable Run，只输出固定枚举的安全进度摘要、知识片段数量、答案增量、模型思考过程（`reasoning_delta` 增量与 progress 累积文本）和终态白名单，不返回工具名称/参数、检索原文、System Prompt 或 trace。终态 Run 快照始终覆盖实时片段，断线不取消 Run。请求中的旧 `preview` 字段仅为兼容保留并被忽略，所有 Run 都是持久执行。所有 `/api` 响应默认 `no-store`。
+- 鉴权：`/auth/login|refresh|logout`、`/auth/password-reset/request|confirm`、`/auth/invitations/accept`、`/auth/enterprise/*`、`/health` 与已发布应用资料页的 `/public/agents/{agent_id}/*`、`/public/workflows/{workflow_id}/*` 不要求登录；公开资料页之外的应用访问（会话、Run 提交与流式）仍需登录 Bearer，且属于该工作空间的成员，消费方标识即登录用户 id（不存在访客 Cookie）。对外调用统一使用 `/v1/` 和应用级 API Key 进行 Bearer 鉴权。网站嵌入按[独立访问策略](#网站嵌入)签发限时凭据。其余接口使用登录 Bearer，且需完成初始改密（`require_password_changed`）。
+- API 文档：后端 `/docs` 与 `/openapi.json` 保留完整 FastAPI 文档。应用概览的专属文档页支持成员登录或使用应用密钥解锁。后者通过 `GET /v1/models/{model_id}` 验证应用和类型。
+- 流式：登录态 Agent 先 `POST /runs` 持久提交，再 `GET /runs/{run_id}/stream?after={sequence}&live_after={redis_stream_id}` 订阅 NDJSON。`after` 重放 PostgreSQL 过程/终态事件，`live_after` 补发短期 Redis 答案/推理增量；实时事件的 `stream_epoch` 变化表示新 worker 已接管，客户端必须清空已累积的答案和推理后重新累积。站内公开聊天复用同一 durable Run，只输出固定枚举的安全进度摘要、知识片段数量、答案增量、模型思考过程（`reasoning_delta` 增量与 progress 累积文本）和终态白名单，不返回工具名称/参数、检索原文、System Prompt 或 trace。终态 Run 快照始终覆盖实时片段，断线不取消 Run。请求中的旧 `preview` 字段仅为兼容保留并被忽略，所有 Run 都是持久执行。所有 `/api` 和 `/v1` 响应默认 `no-store`。
 - 系统管理员可访问 `/admin/*`，并以管理员上下文治理所有工作空间；工作空间管理员只能治理自己所在空间的成员、团队和空间策略。
 
 ## 接口入口
@@ -36,11 +36,128 @@ HTTP → api/deps.py（Bearer 校验、WorkspaceContext、角色守卫）
 | `/auth`、`/workspaces`、`/admin` | [登录会话、成员、团队、治理与权限](IDENTITY_WORKSPACE.md)，以及[企业登录](ENTERPRISE_IDENTITY.md) |
 | `/workspaces/{workspace_id}/agents`、`workflows` | [Agent](AGENTS_RUNTIME.md) 和 [Workflow](WORKFLOWS.md) 的管理、发布与运行，以及[跨部署 .nf 文件导入导出和草稿复制](APPLICATION_TRANSFER.md) |
 | `/public/agents/{agent_id}`、`/public/workflows/{workflow_id}` | 已发布应用资料、登录成员的会话和安全 Run 流 |
-| `/agent-api/{agent_id}`、`/workflow-api/{workflow_id}` | 对应 API Key 的专属文档、Run 创建、查询与流式订阅 |
 | `/workspaces/{workspace_id}/knowledge-bases` | [文档导入、任务、检索与评测](KNOWLEDGE.md) |
 | 工作空间下的 `tool-sources`、`tools`、`mcp-servers`、`agent-skills` | [MCP](MCP.md)、[第三方集成](INTEGRATIONS.md)和 [Skills](SKILLS.md) 的目录、版本、授权与调用 |
 | 工作空间下的 `automations`、`/hooks/automations/{hook_id}`、`/messages` | [自动化触发、执行记录和个人通知](AUTOMATIONS.md) |
 | `/artifacts` 与应用 Run 下的文件接口 | [对话文件](PROJECT_FILES.md)和[生成物的稳定访问](RUN_RELIABILITY.md#文件身份与授权) |
+
+## OpenAI 兼容对话
+
+已发布的 Agent 和工作流推荐通过 `POST /v1/responses` 调用。将客户端的 Base URL 设为站点地址加 `/v1`，用该应用的 API Key 作为 Bearer 凭据，模型名填写应用 ID。可以在应用专属 API 文档页复制应用 ID，也可以通过 `client.models.list()` 获取。自建反向代理需把 `/v1/` 转发到后端并关闭响应缓冲。
+
+**旧客户端迁移**
+
+原 `/api/v1/agent-api/{id}` 和 `/api/v1/workflow-api/{id}` 下的自定义接口已移除，访问返回 404。原应用密钥和应用 ID 可继续使用。站内聊天、嵌入页面和应用文档页的地址保留。
+
+| 之前的操作 | 当前调用 |
+| --- | --- |
+| 创建 Run，传入 `question` | `client.responses.create(model=应用ID, input=问题)` |
+| 查询或取消 Run | 创建时设置 `background=True`，再用返回的响应 ID 调用 `retrieve` 或 `cancel` |
+| 订阅 NDJSON | 创建时设置 `stream=True`，按 SSE 事件类型处理 |
+| 填写表单或确认工具 | 接收 `function_call` 并用 `previous_response_id` 和 `function_call_output` 续跑 |
+
+旧 Run ID 不能当作响应 ID。当前兼容接口仅接受文本和交互结果，不提供旧协议的运行中追加文本、独立文件下载、详细节点跟踪或 `request_id` 去重。升级前应先处理完旧接口发起的待交互任务。
+
+### Responses API
+
+| 调用 | 用途 |
+| --- | --- |
+| `GET /v1/models`、`GET /v1/models/{model_id}` | 只列出当前密钥对应的已发布应用，不列出其他应用或底层模型 |
+| `POST /v1/responses` | 发起文本请求、继续对话或提交交互结果 |
+| `GET /v1/responses/{response_id}` | 用创建响应的同一把应用密钥查看状态和结果 |
+| `POST /v1/responses/{response_id}/cancel` | 取消当前后台任务及其子任务 |
+
+下面的 Python 示例使用 OpenAI SDK。将 `NEXAFLOW_BASE_URL` 设为站点的 `https://…/v1`，密钥仅保存在服务端。
+
+```python
+import json
+import os
+import time
+from openai import OpenAI
+
+client = OpenAI(
+    base_url=os.environ["NEXAFLOW_BASE_URL"],
+    api_key=os.environ["NEXAFLOW_APP_KEY"],
+    max_retries=0,
+)
+model = os.environ["NEXAFLOW_APP_ID"]
+response = client.responses.create(model=model, input="请处理这条请求", background=True)
+
+while True:
+    if response.status in ("queued", "in_progress"):
+        time.sleep(2)
+        response = client.responses.retrieve(response.id)
+        continue
+    if response.status != "completed":
+        print(response.status, response.error)
+        break
+    call = next((x for x in response.output if x.type == "function_call"), None)
+    if call is None:
+        print(response.output_text)
+        break
+
+    args = json.loads(call.arguments)
+    if call.name == "submit_form":
+        print(args["content"], args["fields"])
+        result = json.loads(input("请以字段的 variable 为键填写 JSON 对象 "))
+    elif call.name == "approve_tool":
+        print(args["name"], args["server_label"], args["argument_types"])
+        result = {"approve": input("确认执行该工具？输入 yes 批准 ") == "yes"}
+    else:
+        raise ValueError(call.name)
+    response = client.responses.create(
+        model=model,
+        previous_response_id=response.id,
+        input=[{
+            "type": "function_call_output",
+            "call_id": call.call_id,
+            "output": json.dumps(result),
+        }],
+        background=True,
+    )
+```
+
+- 默认同步等待本轮结果。后台请求可通过 `client.responses.cancel(response.id)` 取消。任务状态包括 `queued`、`in_progress`、`completed`、`failed` 和 `cancelled`。已完成的交互轮会返回一个 `function_call`，原任务暂停等待提交，不能只检查 `output_text`。
+- 交互采用 [OpenAI 函数调用](https://developers.openai.com/api/docs/guides/function-calling)的消息结构。`submit_form` 和 `approve_tool` 是 NexaFlow 定义的函数名，客户端负责展示和收集输入。表单直接回传字段值对象。审批只接受布尔值 `{"approve":true}` 或 `{"approve":false}`，不自动同意。外部读取和 MCP 的确认只适用于顶层 Agent 或工作流中 API 原本获准执行的工具。只提供工具名、类型和参数类型摘要，不公开参数值或凭据。需要用户本人授权的工具仍受原 API 限制。
+- 每次提交一个结果，必须匹配当前响应及其 `call_id`。提交后得到新响应 ID，原 Run 在原期限和预算内继续执行。旧 ID 仍可回查。等待交互超时后，查询当前响应会返回 `failed`。错误字段返回 400，重复、过期或错配提交返回 409。不同密钥不能互查、取消或代答。密钥撤销后无法继续访问。
+- 最终回答后可用 `previous_response_id` 和新的文本输入继续最近一轮成功的对话。新问题创建新 Run，沿用原会话和应用自身的上下文策略。工作流仍由图定义决定如何处理输入。历史分支不支持。断开连接不会撤销已提交的执行，避免自动重发。
+- `input` 支持文本或最多 100 条文本消息，最后一条为 `user`。多条消息按角色合并，客户提供的 `instructions` 作为普通输入一并传递，合计最多 4000 字符。运行记录持久化，不支持 `store=false`、任意客户端工具定义、图像输入或覆盖已发布模型的参数。
+- 使用 `stream=True` 接收有序 SSE 事件，可读取 `response.output_text.delta` 或 `response.function_call_arguments.delta`。流式与后台模式分开使用。用量在最终回答时汇总，模型上报不完整时返回 `null`。
+
+### 实时输出
+
+两个对话接口都支持 `stream=True`。普通 Agent 边生成边返回正文。工作流在结束节点直接采用唯一前驱 LLM 的文本时可实时返回，例如 `outputs.result` 为 `{{answer.text}}`，其中 `answer` 是开启了结果输出的 LLM 节点。未指定 `result` 且只有这一个回答来源时也支持。
+
+- 有业务工具、知识库或技能的 Agent，以及需工具决策、重试、错误分支、循环或多节点拼接的输出，等本轮结果确定后发送。表单与审批在任务暂停后立即以函数调用返回。
+- 实时流只发送对应任务的公开正文。推理、工具参数草稿和命令日志不会转发。Redis 不可用或增量缺失时，服务端根据已发送的前缀从持久化结果补齐。
+- 增量在收到成功结束事件前都是暂定内容。若重试后正文与已发送的前缀冲突，流会报错并停止。Responses 客户端可用 `response.created` 中的 ID 查询实际结果。未收到结束事件时，请勿把局部输出当成完整回答或自动重发请求。
+
+### Chat Completions
+
+传统文本客户端可继续调用 `POST /v1/chat/completions`。
+
+```python
+import os
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="https://nexaflow.example.com/v1",
+    api_key=os.environ["NEXAFLOW_APP_KEY"],
+    max_retries=0,
+)
+result = client.chat.completions.create(
+    model=os.environ["NEXAFLOW_APP_ID"],
+    messages=[{"role": "user", "content": "请介绍一下你能做什么。"}],
+)
+print(result.choices[0].message.content)
+```
+
+- 每次请求创建独立的持久 Run，沿用应用发布版本、API 工具权限、队列、配额和限流。断线后 Run 可能继续执行，重发请求可能产生重复操作。响应 ID 为 `chatcmpl-{run_id}`，仅用于关联该次调用。需要查询请使用 Responses。
+- 支持文本对话。最多 100 条消息，最后一条须为 `user`。单条消息直接作为问题，多条消息按角色标注后合并成普通用户输入，合计最多 4000 字符。`system`、`developer`、`assistant` 只作为上下文，不能覆盖应用的系统指令。多轮对话由客户端携带历史。
+- 支持 `n=1`。可传 `user`、`temperature` 和 `top_p`，身份仍由 API Key 决定，采样参数沿用发布配置。工具定义、图片、`max_tokens`、`max_completion_tokens` 等未支持的字段返回 400。
+- 默认返回 `chat.completion`。工作流优先使用字符串 `outputs.result`，其他情况把整个输出对象序列化成 JSON 文本。用量取当前 Run 的模型调用汇总，缺少上报时返回 `null`。
+- `stream=true` 返回 SSE。先发送角色，等待期间每 15 秒保活。正文通过 `choices[0].delta.content` 返回，适用条件见[实时输出](#实时输出)。设置 `stream_options={"include_usage": true}` 可在结束前收到额外的用量帧。成功流以 `data: [DONE]` 结束。
+- 失败使用 `error` 对象。需要表单或审批时取消该次 Run 并返回 `interaction_required`，交互式调用请使用 `/v1/responses`。流开始后的运行错误通过 SSE 错误帧返回。
 
 ## 网站嵌入
 
@@ -61,4 +178,4 @@ HTTP → api/deps.py（Bearer 校验、WorkspaceContext、角色守卫）
 
 ## Run 请求身份与文件稳定访问
 
-Agent Console、公开聊天与 Agent API 创建请求，以及 Console/公开聊天重新生成请求，支持可选 `request_id`。客户端对同一次请求重用同一个键；内容冲突返回 `409`。授权范围、分页历史读取、`recovering` 流事件与 API 凭据下载路径见 [运行可靠性与资源准入](RUN_RELIABILITY.md)。
+Agent Console 与站内公开聊天的创建及重新生成请求支持可选 `request_id`。客户端对同一次请求重用同一个键；内容冲突返回 `409`。授权范围、分页历史读取、`recovering` 流事件与站内文件下载路径见 [运行可靠性与资源准入](RUN_RELIABILITY.md)。

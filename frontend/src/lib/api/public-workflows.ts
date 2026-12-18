@@ -1,4 +1,5 @@
 import type { RunWaiting, RunWaitingEvent } from "@/lib/api/agents"
+import { getApplicationModel } from "@/lib/api/application-model"
 import {
   fetchApi,
   listQuery,
@@ -101,7 +102,6 @@ export type WorkflowApiDocumentation = {
   workflow_id: string
   workflow_name: string
   base_path: string
-  interaction_config: AgentInteractionConfig
 }
 
 const path = (workflowId: string, suffix = "") =>
@@ -390,14 +390,12 @@ export function observePublicWorkflowRun(
  * @param apiKey - The API key used to authenticate the request
  * @returns The workflow's API documentation
  */
-export function getWorkflowApiDocumentation(
+export async function getWorkflowApiDocumentation(
   workflowId: string,
   apiKey: string
 ) {
-  return request<WorkflowApiDocumentation>(
-    `/api/v1/workflow-api/${workflowId}/documentation`,
-    { token: apiKey }
-  )
+  const model = await getApplicationModel(workflowId, "workflow", apiKey)
+  return { workflow_id: model.id, workflow_name: model.name, base_path: "/v1" }
 }
 
 /**

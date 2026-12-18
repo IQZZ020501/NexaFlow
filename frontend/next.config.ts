@@ -42,6 +42,7 @@ const nextConfig: NextConfig = {
   async rewrites() {
     return [
       { source: "/api/:path*", destination: `${BACKEND_ORIGIN}/api/:path*` },
+      { source: "/v1/:path*", destination: `${BACKEND_ORIGIN}/v1/:path*` },
       ...(isDevelopment
         ? [
             { source: "/docs", destination: `${BACKEND_ORIGIN}/docs` },

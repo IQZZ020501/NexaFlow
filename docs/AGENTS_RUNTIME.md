@@ -9,7 +9,8 @@ Agent 业务领域与运行时：Agent CRUD、发布与应用、外部访问身�
 ## 分层关系
 
 ```text
-api/v1/agents/routes.py + access.py（工作区 CRUD/监控 + 公开/API 访问）
+api/v1/agents/routes.py + access.py（工作区 CRUD/监控 + 站内公开聊天）
+api/v1/responses.py + chat_completions.py → application/chat_completions（应用密钥调用）
    → application/agents/__init__.py（用例门面，重导出 CRUD 与 Run/工具用例）
        → runs/service.py（提交/读取/审批/再生/反馈、可重放与实时事件订阅）
        → runs/executor.py（租约执行、checkpoint、工具账本与终态/恢复）
@@ -38,7 +39,7 @@ api/v1/agents/routes.py + access.py（工作区 CRUD/监控 + 公开/API 访问�
 - `backend/app/domain/agents/evaluation.py` — 无副作用的 Agent 评测数据集契约、单样本断言与发布门禁聚合规则。
 - `backend/app/domain/agents/access/permissions.py` — Agent 资源权限规则：`AGENT_RESOURCE_TYPE`、view/edit 判定与授权/撤销用例。
 - `backend/app/domain/agents/access/publications.py` — 规范化不可变发布快照：schema 版本、定义哈希、配置/资源快照构造与从快照还原。
-- `backend/app/domain/agents/approval.py` — 每次 Run 的交互式同意模式（`always_ask`/`ask_risky`/`full_access`，交互入口默认 `always_ask`）与 Tool/MCP 审批判定；`access_source=api` 固定按 `ask_risky` 执行，预检拒绝非自动审批或不安全的工具。
+- `backend/app/domain/agents/approval.py` — 每次 Run 的交互式同意模式（`always_ask`/`ask_risky`/`full_access`）与 Tool/MCP 审批判定。API 预检拒绝非自动审批或不安全的工具。顶层 Responses 调用使用 `always_ask` 额外确认获准的外部读取，其他 API 调用使用 `ask_risky`。
 
 ### domain/agents/runtime/（LangGraph 执行内核）
 
@@ -60,7 +61,7 @@ api/v1/agents/routes.py + access.py（工作区 CRUD/监控 + 公开/API 访问�
 - `backend/app/application/agents/runs/service.py` — Run 编排：创建/准备/入队、列表与读取、工具审批解析、取消与 run 树取消、从源再生（regenerate）、反馈、canonical 工具调用列表、可重放执行消息与实时流订阅。
 - `backend/app/application/agents/runs/executor.py` — durable Run 执行（原 agent_executor 职责）：Run 租约/心跳/接管（`maintain_agent_run_lease`）、节点 checkpoint 落库、工具幂等账本（`DurableToolLedger`）与终态/失败收尾，并导出 legacy/unified 恢复候选查询。
 - `backend/app/application/agents/runs/memory.py` — 会话记忆准备与压缩：按 `conversation_id` 读取历史成功 Run、token 预算估算、摘要消息与最近轮次保留。
-- `backend/app/application/agents/runs/session.py` — Console/公开/API Key Run 的授权输入追加；消费逻辑在 domain session，队列在既有事件表。
+- `backend/app/application/agents/runs/session.py` — Console 和站内公开聊天的授权输入追加；消费逻辑在 domain session，队列在既有事件表。
 - `backend/app/application/agents/runs/children.py` — Workflow Agent 子运行的 durable 续延：子运行创建/恢复、等待父运行 reconcile、过期父运行失败收尾。
 - `backend/app/application/agents/runs/snapshots.py` — 创建 Run 时冻结运行预算、非敏感模型配置指纹和知识资源版本信息（含可检索文档/分块内容指纹）；执行前检查模型或知识漂移。
 - `backend/app/application/agents/tools/builder.py` — 工具构造与纯映射（原 agent_tools 职责）：知识检索工具、统一 ToolSnapshot → StructuredTool 包装、MCP 工具构造、Run → response 与错误/输出脱敏。
@@ -71,7 +72,7 @@ api/v1/agents/routes.py + access.py（工作区 CRUD/监控 + 公开/API 访问�
 ### api/v1/agents/
 
 - `backend/app/api/v1/agents/routes.py` — 工作区 Agent 路由器：CRUD、权限授予/撤销、API 凭据管理、指令生成、附件上传、Run 提交/读取/取消/再生/反馈/审批/流式与重连、日志与会话监控。
-- `backend/app/api/v1/agents/access.py` — 公开与 API 路由器：公开 profile/会话管理、外部 Run CRUD/流式 NDJSON、工具审批与 API 文档入口。
+- `backend/app/api/v1/agents/access.py` — 站内公开应用资料、成员会话、Run 管理、NDJSON、工具审批和成员文档入口。
 
 ### 共享运行时、任务入口与持久化（Agent/Workflow/测试共用）
 
@@ -144,7 +145,7 @@ Agent feature 测试并入 `backend/tests/agents/` 包，从 `backend/` 以 `uv 
 - 等待审批、输入、子任务或模型准入超过两分钟且沙箱空闲时，Beat 可回收与持久文件一致且无依赖锁的沙箱。有临时文件或依赖的沙箱可原地暂停，恢复前核对实例状态。暂停期间继续占用容量，保留原生过期时间和 Run 截止时间。
 - 会话生成文件独立于沙箱保存：有持久 Run 的生成物随会话保留，独立工具测试等无 Run 文件仍按 24 小时清理；下载链接保持 24 小时有效期。bash 执行前，按工作空间、应用、访问来源、consumer、执行用户和会话筛选文件，将此前成功轮次（及本轮已导出文件）的最新版本恢复到 `/workspace/outputs/`，保留子目录；旧数据没有路径时使用文件名。每个路径在单个沙箱内只恢复一次，不覆盖本轮编辑，沙箱重建后重新恢复已保存版本。每次修改导出新生成物，历史版本和链接不被替换；重新生成已取代的历史轮次和失败轮次不作为后续编辑来源。删除会话或应用时在同一事务内删除对应文件，工作空间删除沿用级联清理。沙箱仍在每轮结束后销毁，不跨用户共享，也不提供多人共同编辑。
 - 每次新建或重连 Run 沙箱只占用单个容器槽位（独立工具测试使用临时沙箱）；公开/API 消费方在并发 Run 间最多同时占两台，SDK 预热池默认关闭，启用时扣减按需容量。本地 stdio MCP 与桥接容器已退役。
-- 运行中的后续任务通过各来源 `POST runs/{run_id}/inputs` 追加到既有事件表，并只在当前任务产生普通答案后继续执行；`input_id` 幂等、最大 32 条/每条 4000 字符，消费 ID 随 checkpoint 保存。输入与成功终态共用 RunState 行锁，已接受但未消费的任务阻止成功收尾；失败/取消仍保留可读任务。它们不会重置整次执行预算或解除工具审批。Console 与公开聊天在运行中按回车发送后续任务，API Key 使用同一输入接口。
+- 站内运行中的后续任务通过 `POST runs/{run_id}/inputs` 追加到既有事件表，并只在当前任务产生普通答案后继续执行；`input_id` 幂等、最大 32 条/每条 4000 字符，消费 ID 随 checkpoint 保存。输入与成功终态共用 RunState 行锁，已接受但未消费的任务阻止成功收尾；失败/取消仍保留可读任务。它们不会重置整次执行预算或解除工具审批。Console 与公开聊天在运行中按回车发送后续任务。使用应用密钥的客户端在回答完成后通过 `previous_response_id` 续聊。
 - 执行中的消息在每轮前检查窗口：先在非活跃末尾工具组内清理重复工具结果，或把可回查的旧工具输出（保留 `result_id` 的命令/MCP 预览、`read_tool_result`、`read_conversation_history`、`load_skill`、`read_skill_file`）精简为带定位与回读指令的引用存根，绝不清理有效错误或对用户消息去重；清理后仍超预算时再执行摘要。叠加层目录、运行时状态、个人画像与精确引用单独计费，不占用近期原文槽位；近期保留以 6 条消息为目标按完整工具调用组动态收缩，必要时超出目标以保留最新完整工具组，被压缩的全部旧历史按连续分块进入摘要模型，长消息在块边界重叠，不再先裁掉中段。目标、用户约束、关键决策、文件位置、待办、已完成工作和重要结果分别写入 `checkpoint.harness.context_memory`，跨次压缩按变更指令与已完成项确定性覆盖/消解旧约束和旧待办，接近上限时自动执行滚动合并；摘要调用沿用按供应商的安全输出上限与思考关闭参数。系统协议、精确引用和最近工具消息组保持完整。摘要无效、被供应商截断、结构化记忆或当前交互无法容纳时显式失败，原消息和检查点不被替换；这与历史轮次准备阶段的最佳努力摘要是两个不同边界。
 - 工具输出清理按结果所属的工具调用组匹配声明，兼容不同轮次复用同一调用 ID；每个提取片段根据最新合并的记忆重算记忆头，并随记忆头增长重新划分未处理原文，仍保留完整来源覆盖及工具声明；完整记忆占用过多空间时，记忆头退为当前约束与待办，再不足时不附带记忆头。重新打开的待办移除对应旧完成状态，只有后续新的完成记录才能再次关闭它。全部来源处理完且记忆已能放入窗口时，主动合并失败或超时沿用可用结果；必需压缩失败、来源尚未覆盖完时超时、Run 截止或租约取消仍会终止。所有提取与合并共用原截止时间，已返回的合并用量保留计数。
 - 模型适配层统一 OpenAI-compatible、Anthropic、Gemini、Bedrock、Ollama 等结束字段，`length`、`max_tokens`、`MAX_TOKENS`、`model_context_window_exceeded` 等均表示截断。Harness 不接受残缺答案为最终成功结果，已流出的残缺正文发送 reset；截断的工具调用沿用未执行错误反馈，让模型缩小参数后重试，不会执行部分参数或重放已经执行的动作。
@@ -161,6 +162,7 @@ Agent feature 测试并入 `backend/tests/agents/` 包，从 `backend/` 以 `uv 
 - MCP 聊天审批统一由每次 Run 冻结的对话模式决定：请求批准（`always_ask`）在每次 MCP 调用前确认；按策略自动执行（`ask_risky`）由当前模型结合用户请求和调用参数选择直接执行或请求确认，授权或影响不明确时请求确认；完全访问（`full_access`）自动通过已授权工具的交互审批。新 Run 冻结 `mcp_approval_version=2`；中间档的模型决策随工具调用一起保存，缺失或无效决策默认确认，不增加辅助模型请求，审批恢复不重新决策或重复派发。执行参数与审批决策分离，远端 MCP 只收到原始业务参数。旧 Run/checkpoint 保留原策略语义。工具页不再提供 MCP「管理工具」及逐工具执行策略入口，连接、刷新、来源启停和删除继续保留。刷新产生新定义时，把策略版本同步到新定义并清除旧的自动/只读授权、保留禁用；旧 Run 快照仍因定义或策略漂移被拦截。数据迁移 `202611190003` 为既有工作区补齐同样的同步：只更新上游可用且未归档工具中版本或哈希已漂移的策略，保留显式禁用，不改写工具定义、应用绑定或历史 Run 快照；已经同步的策略保持原状。API Key 不采用模型自动决策，继续要求已授权的自动只读工具；Workflow 沿用冻结的工具策略与既有审批机制。远端 `readOnlyHint` 等注解不能单独授予权限。副作用调用携带稳定幂等键；传输超时、worker 在外部调用后崩溃或结果未落账时在调用账本中标记 `uncertain`。Agent 本轮失败，禁止自动重试。用户再次发起请求前应先核对外部结果。远端 MCP 若不兑现幂等键，系统提供的是保守恢复而非跨系统 exactly-once。
 - 发布和 API 凭据写操作仅工作空间管理员可执行。发布固化当时的模型、知识库和 ToolSnapshot；后续草稿变化不撤销既有发布，公开/API 继续运行上一发布版本，直到重新发布、取消发布或停用应用。登录后的分享页和自动化保留调用者身份，按发布者身份执行。请在分享前核对[已绑定的个人集成](INTEGRATIONS.md)。机器 API 仅允许仍有效、无需逐次审批的只读工具，不开放交互审批。
 - 公开访客 Cookie 和 API Key 都使用高熵随机值，数据库只保存 SHA-256 派生标识或密钥哈希。外部提交同时受 Agent 总量桶和来源主体桶限流；Redis 不可用时成本型请求失败关闭，不先排队后补跑。
-- 公开/API Key Run 复用内部 durable 事件链，HTTP 契约只投影固定枚举的分析、知识检索、工具调用、回答生成状态、知识片段数量与模型思考过程（`reasoning_delta` 增量及 progress 上的累积文本）；工具名称/参数、检索原文、System Prompt 和 trace 不离开内部边界。
+- 站内公开聊天复用内部 durable 事件链，HTTP 契约只投影固定枚举的分析、知识检索、工具调用、回答生成状态、知识片段数量与模型思考过程（`reasoning_delta` 增量及 progress 上的累积文本）；工具名称/参数、检索原文、System Prompt 和 trace 不离开内部边界。
+- 应用密钥调用统一使用 [OpenAI 兼容接口](API.md#openai-兼容对话)。两个 SSE 入口仅转发可公开的回答，不推送内部推理或命令日志。Responses 还会在表单或已授权只读工具需要确认时返回函数调用。
 
 - 退役字段：数据库及 Run API 的 `grounding_status` / `grounding_meta` 尚未做删列迁移，新运行固定为 `skipped` / `{}`，不显示或投影核验事件。Skill 升级 schema-v2，拒绝旧 retrieval/stop/evaluation/budgets；旧测试包重新创建，不保留全局预算钳制。知识/工具引用仍受授权与审批；脚本只允许绑定版本的 .py/.js，执行镜像/网络指纹随 Run 冻结。可执行 Skills 通过 `install_skill_dependencies`（隐式绑定，`application/agent_skills/dependencies.py`，含 egress 域名校验与 OpenSandbox 执行）与 `run_skill_script` 参与同一 ledger；内置 `generate_image` 工具按调用冻结 image 模型资源快照并写入 artifact store；Agent 可在设置页选定一个生图模型（`agents.image_model_id`，冻结进运行配置快照，重试不会静默换模型），未选定或非 Agent 调用（Workflow/测试工具）回退到工作空间唯一启用的生图模型；工具接受可选的 `filename`（模型依据用户原话起名，缺省用提示词首个分句），由 `domain/artifacts/services.py::artifact_filename_from_label` 清洗与截断，下载文件名与聊天展示都用它。内置工具定义变更（例如新增参数）通过一次性 Alembic 数据迁移前滚已有工作区：新版本按定义哈希生成，迁移同时把 `tools.current_version_id` 与 policy 的 `tool_version_id`/`definition_hash` 指向它，已绑定旧版本的 Agent 继续执行其固定版本。

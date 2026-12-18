@@ -1,8 +1,15 @@
 /* @jsxImportSource react */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+} from "@testing-library/react"
 
 import { AgentApiDocumentation } from "@/components/agents/agent-api-documentation"
+import { OpenAiApiReference } from "@/components/apps/api-reference"
 import { WorkflowApiDocumentation } from "@/components/workflows/workflow-api-documentation"
 
 import {
@@ -16,7 +23,18 @@ import {
 const session = makeSession()
 mockUseSession(session)
 
+async function copyFrom(name: string) {
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name }))
+  })
+  return navigator.clipboard.readText()
+}
+
 beforeEach(() => {
+  const testWindow = window as unknown as {
+    happyDOM: { setURL: (url: string) => void }
+  }
+  testWindow.happyDOM.setURL("https://nexaflow.example/agent-api/agent-1")
   Object.assign(session, {
     token: "session-token",
     isSessionRestored: true,
@@ -43,12 +61,14 @@ describe("API documentation browser session", () => {
       jsonResponse({
         agent_id: "agent-1",
         agent_name: "Support Agent",
-        base_path: "/api/v1/agent-api/agent-1",
+        base_path: "/v1",
       })
     )
     try {
       renderPage(<AgentApiDocumentation agentId="agent-1" />)
-      fireEvent.click(await screen.findByRole("button", { name: "复制地址" }))
+      fireEvent.click(
+        await screen.findByRole("button", { name: "复制 Base URL" })
+      )
       fireEvent.click(await screen.findByRole("button", { name: "复制失败" }))
       await screen.findByRole("button", { name: "已复制" })
       expect(attempts).toBe(2)
@@ -69,7 +89,7 @@ describe("API documentation browser session", () => {
       return jsonResponse({
         agent_id: "agent-1",
         agent_name: "Support Agent",
-        base_path: "/api/v1/agent-api/agent-1",
+        base_path: "/v1",
       })
     })
 
@@ -78,32 +98,37 @@ describe("API documentation browser session", () => {
     await waitFor(() => expect(screen.getByText("Support Agent")).toBeTruthy())
     expect(requestedUrl).toBe("/api/v1/public/agents/agent-1/documentation")
     expect(authorization).toBe("Bearer session-token")
-    expect(screen.getByText("基础地址")).toBeTruthy()
-    expect(
-      screen.getByText("/api/v1/agent-api/agent-1", { selector: "code" })
-    ).toBeTruthy()
-    expect(screen.getByRole("heading", { name: "创建运行" })).toBeTruthy()
-    expect(screen.getAllByText("conversation_id").length).toBeGreaterThan(0)
-    expect(screen.getByText("429")).toBeTruthy()
+    expect(screen.getByText("POST /v1/responses")).toBeTruthy()
+    const example = screen.getByRole("tabpanel", { name: "Responses API" })
+    expect(example.textContent).toContain(
+      'base_url="https://nexaflow.example/v1"'
+    )
+    expect(example.textContent).toContain('model="agent-1"')
+    expect(example.textContent).toContain(
+      'api_key=os.environ["NEXAFLOW_APP_KEY"]'
+    )
+    expect(example.textContent).not.toContain("session-token")
+    expect(example.textContent).toContain("stream=True")
+    expect(example.textContent).toContain("response.output_text.delta")
+    expect(example.textContent).toContain(
+      'print(event.delta, end="", flush=True)'
+    )
+    expect(await copyFrom("复制代码")).toBe(example.textContent)
+    expect(document.body.textContent).not.toMatch(
+      /NDJSON|\/runs|原生 API|\/agent-api\//
+    )
     expect(screen.queryByText("使用 API Key 查看文档")).toBeNull()
     expect(screen.queryByText("更换 API Key")).toBeNull()
   })
 
-  test("opens workflow documentation without asking for an API key", async () => {
+  test("copies the workflow SDK configuration without asking for an API key", async () => {
     let requestedUrl = ""
     withFetch((url) => {
       requestedUrl = url
       return jsonResponse({
         workflow_id: "workflow-1",
         workflow_name: "Release Workflow",
-        base_path: "/api/v1/workflow-api/workflow-1",
-        interaction_config: {
-          prologue: "",
-          tts_type: "BROWSER",
-          file_upload: false,
-          file_upload_setting: { file_upload_type: [] },
-          user_input_title: "",
-        },
+        base_path: "/v1",
       })
     })
 
@@ -116,28 +141,128 @@ describe("API documentation browser session", () => {
       "/api/v1/public/workflows/workflow-1/documentation"
     )
     expect(screen.queryByText("使用 API Key 查看文档")).toBeNull()
+    expect(document.body.textContent).not.toMatch(
+      /NDJSON|\/runs|原生 API|\/workflow-api\//
+    )
+    const sdk = screen.getByRole("tabpanel", { name: "Responses API" })
+    expect(sdk.textContent).toContain('model="workflow-1"')
+    expect(sdk.textContent).toContain("client.responses.create(")
+    expect(await copyFrom("复制 Base URL")).toBe("https://nexaflow.example/v1")
+    expect(await copyFrom("复制应用 ID")).toBe("workflow-1")
+  })
+
+  test("switches SDK examples and copies the interactive flow with explicit approval", async () => {
+    renderPage(<OpenAiApiReference applicationId="workflow-1" />)
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Responses API" }), {
+      key: "ArrowRight",
+    })
+    expect(screen.getByText("GET /v1/responses/{response_id}")).toBeTruthy()
+    expect(
+      screen.getByText("POST /v1/responses/{response_id}/cancel")
+    ).toBeTruthy()
+    const background = screen.getByRole("tabpanel", { name: "后台任务" })
+    expect(screen.getByText(/不能同时传入 stream=True/)).toBeTruthy()
+    expect(background.textContent).toContain("background=True")
+    expect(background.textContent).toContain(
+      "client.responses.retrieve(response.id)"
+    )
+    expect(background.textContent).toContain(
+      "client.responses.cancel(response.id)"
+    )
+
+    fireEvent.click(screen.getByRole("tab", { name: "交互续跑" }))
+    const resume = screen.getByRole("tabpanel", { name: "交互续跑" })
+    expect(resume.textContent).toContain('call.name == "submit_form"')
+    expect(resume.textContent).toContain("fields 中的 variable")
+    expect(resume.textContent).toContain('call.name == "approve_tool"')
+    expect(resume.textContent).toContain(
+      'print(args["name"], args["server_label"], args["argument_types"])'
+    )
+    expect(resume.textContent).toContain("approved = input(")
+    expect(resume.textContent).toContain('{"approve": approved}')
+    expect(resume.textContent).toContain("previous_response_id=response.id")
+    expect(resume.textContent).toContain('"type": "function_call_output"')
+    expect(resume.textContent).toContain('"call_id": call.call_id')
+    expect(resume.textContent).toContain('"output": json.dumps(result)')
+    expect(await copyFrom("复制代码")).toBe(resume.textContent)
+
+    fireEvent.click(screen.getByRole("tab", { name: "Chat Completions" }))
+    expect(screen.getByText("POST /v1/chat/completions")).toBeTruthy()
+    const chat = screen.getByRole("tabpanel", { name: "Chat Completions" })
+    expect(chat.textContent).toContain("client.chat.completions.create(")
+    expect(chat.textContent).toContain('model="workflow-1"')
+    expect(chat.textContent).toContain("stream=True")
+    expect(chat.textContent).toContain("chunk.choices[0].delta.content")
+    fireEvent.click(screen.getByRole("tab", { name: "应用信息" }))
+    expect(screen.getByText("GET /v1/models")).toBeTruthy()
+    expect(screen.getByText("GET /v1/models/{model_id}")).toBeTruthy()
+    const models = screen.getByRole("tabpanel", { name: "应用信息" })
+    expect(models.textContent).toContain('client.models.retrieve("workflow-1")')
   })
 
   test("keeps the API key change button named after unlocking without a session", async () => {
     Object.assign(session, { token: null, isSessionRestored: true })
-    withFetch(() =>
-      jsonResponse({
-        agent_id: "agent-1",
-        agent_name: "Support Agent",
-        base_path: "/api/v1/agent-api/agent-1",
+    withFetch((url, init) => {
+      expect(url).toBe("/v1/models/agent-1")
+      expect(init?.credentials).toBe("omit")
+      expect(new Headers(init?.headers).get("Authorization")).toBe(
+        "Bearer test-key"
+      )
+      return jsonResponse({
+        id: "agent-1",
+        name: "Support Agent",
+        application_type: "agent",
       })
-    )
+    })
 
     renderPage(<AgentApiDocumentation agentId="agent-1" />)
 
+    expect(screen.queryByText("POST /v1/responses")).toBeNull()
     fireEvent.change(screen.getByPlaceholderText("nxf_..."), {
       target: { value: "test-key" },
     })
     fireEvent.click(screen.getByRole("button", { name: "验证并查看" }))
     const change = await screen.findByRole("button", { name: "更换 API Key" })
     expect(change.getAttribute("aria-label")).toBe("更换 API Key")
+    expect(screen.getByText("POST /v1/responses")).toBeTruthy()
+    expect(document.body.textContent).not.toContain("test-key")
     fireEvent.click(change)
     expect(screen.getByText("使用 API Key 查看文档")).toBeTruthy()
+    expect(screen.queryByText("POST /v1/responses")).toBeNull()
+  })
+
+  test("requires a matching published workflow before revealing its examples", async () => {
+    Object.assign(session, { token: null })
+    const model = {
+      id: "workflow-1",
+      name: "Release",
+      application_type: "workflow",
+    }
+    const replies = [
+      { ...model, id: "another" },
+      { ...model, application_type: "agent" },
+      { ...model, name: "" },
+      model,
+    ]
+    withFetch((url) => {
+      expect(url).toBe("/v1/models/workflow-1")
+      return jsonResponse(replies.shift())
+    })
+    renderPage(<WorkflowApiDocumentation workflowId="workflow-1" />)
+    fireEvent.change(screen.getByPlaceholderText("nxf_..."), {
+      target: { value: "workflow-key" },
+    })
+    const submit = screen.getByRole("button", { name: "验证并查看" })
+    for (let i = 0; i < 3; i++) {
+      fireEvent.click(submit)
+      await screen.findByRole("alert")
+      expect(screen.queryByText("POST /v1/responses")).toBeNull()
+      expect(screen.queryByText("Release")).toBeNull()
+    }
+    fireEvent.click(submit)
+    await screen.findByText("Release")
+    expect(screen.getByText("POST /v1/responses")).toBeTruthy()
+    expect(document.body.textContent).not.toContain("workflow-key")
   })
 
   test("falls back to API-key unlock when the session has no access", async () => {

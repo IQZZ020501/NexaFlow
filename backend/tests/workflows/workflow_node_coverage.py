@@ -3689,56 +3689,53 @@ def test_public_and_api_workflow_access_end_to_end() -> None:
             json={"name": "Integration"},
         )
         assert credential.status_code == 201, credential.text
-        api_headers = {"Authorization": f"Bearer {credential.json()['token']}"}
+        api_headers = auth_headers(credential.json()["token"])
 
         # missing/invalid API credentials -> 401
-        unauthorized = client.get(
-            f"/api/v1/workflow-api/{workflow_id}/documentation",
-        )
+        unauthorized = client.get("/v1/models")
         assert unauthorized.status_code == 401, unauthorized.text
-        bad_scheme = client.get(
-            f"/api/v1/workflow-api/{workflow_id}/documentation",
-            headers={"Authorization": "Basic abc"},
-        )
+        bad_scheme = client.get("/v1/models", headers={"Authorization": "Basic abc"})
         assert bad_scheme.status_code == 401, bad_scheme.text
 
-        documentation = client.get(
-            f"/api/v1/workflow-api/{workflow_id}/documentation",
-            headers=api_headers,
-        )
-        assert documentation.status_code == 200, documentation.text
-        assert documentation.json()["workflow_id"] == workflow_id
+        models = client.get("/v1/models", headers=api_headers)
+        assert models.status_code == 200, models.text
+        assert [model["id"] for model in models.json()["data"]] == [workflow_id]
 
         api_run = client.post(
-            f"/api/v1/workflow-api/{workflow_id}/runs",
+            "/v1/responses",
             headers=api_headers,
-            json={"question": "api-workflow"},
+            json={"model": workflow_id, "input": "api-workflow"},
         )
-        assert api_run.status_code == 201, api_run.text
-        assert api_run.json()["status"] == "succeeded"
-        api_run_id = api_run.json()["id"]
+        assert api_run.status_code == 200, api_run.text
+        assert api_run.json()["status"] == "completed"
 
         # api runs cannot use public upload ids
         api_file_run = client.post(
-            f"/api/v1/workflow-api/{workflow_id}/runs",
+            "/v1/responses",
             headers=api_headers,
-            json={"question": "api-file", "file_ids": [upload_id]},
+            json={"model": workflow_id, "input": "api-file", "file_ids": [upload_id]},
         )
-        assert api_file_run.status_code == 422, api_file_run.text
+        assert api_file_run.status_code == 400, api_file_run.text
 
         api_detail = client.get(
-            f"/api/v1/workflow-api/{workflow_id}/runs/{api_run_id}",
-            headers=api_headers,
+            f"/v1/responses/{api_run.json()['id']}", headers=api_headers
         )
         assert api_detail.status_code == 200, api_detail.text
-        assert api_detail.json()["outputs"] == {"result": "api-workflow"}
+        assert api_detail.json()["output"][0]["content"][0]["text"] == "api-workflow"
 
-        api_stream = client.get(
-            f"/api/v1/workflow-api/{workflow_id}/runs/{api_run_id}/stream",
+        api_stream = client.post(
+            "/v1/responses",
             headers=api_headers,
+            json={"model": workflow_id, "input": "api-stream", "stream": True},
         )
         assert api_stream.status_code == 200, api_stream.text
-        assert json.loads(api_stream.text.splitlines()[-1])["type"] == "complete"
+        events = [
+            json.loads(line.removeprefix("data: "))
+            for line in api_stream.text.splitlines()
+            if line.startswith("data: ")
+        ]
+        assert events[-1]["type"] == "response.completed"
+        assert events[-1]["response"]["output"][0]["content"][0]["text"] == "api-stream"
 
         # workspace upload endpoint (upload_workspace_workflow_files)
         workspace_upload = client.post(
@@ -3868,22 +3865,35 @@ def test_public_and_api_workflow_access_end_to_end() -> None:
 
         # api form submit
         api_form_run = client.post(
-            f"/api/v1/workflow-api/{workflow_id}/runs",
+            "/v1/responses",
             headers=api_headers,
-            json={"question": "api-form"},
+            json={"model": workflow_id, "input": "api-form"},
         )
-        assert api_form_run.status_code == 201, api_form_run.text
-        assert api_form_run.json()["status"] == "awaiting_input"
+        assert api_form_run.status_code == 200, api_form_run.text
+        (call,) = api_form_run.json()["output"]
+        assert call["type"] == "function_call" and call["name"] == "submit_form"
+        assert json.loads(call["arguments"])["fields"][0]["variable"] == "email"
         api_form_submit = client.post(
-            f"/api/v1/workflow-api/{workflow_id}/runs/{api_form_run.json()['id']}/form",
+            "/v1/responses",
             headers=api_headers,
             json={
-                "runtime_node_id": "form",
-                "form_data": {"email": "api@example.com"},
+                "model": workflow_id,
+                "previous_response_id": api_form_run.json()["id"],
+                "input": [
+                    {
+                        "type": "function_call_output",
+                        "call_id": call["call_id"],
+                        "output": json.dumps({"email": "api@example.com"}),
+                    }
+                ],
             },
         )
         assert api_form_submit.status_code == 200, api_form_submit.text
-        assert api_form_submit.json()["status"] == "succeeded"
+        assert api_form_submit.json()["status"] == "completed"
+        assert (
+            api_form_submit.json()["output"][0]["content"][0]["text"]
+            == "api@example.com"
+        )
 
         # failed run: node output over budget -> error response surfaces message
         huge_graph = _simple_graph(
@@ -3956,7 +3966,7 @@ def test_public_and_api_workflow_access_end_to_end() -> None:
 
 
 def test_api_endpoint_functions_direct() -> None:
-    """Call the public/api endpoint functions directly with mocked deps."""
+    """Call the public endpoint functions directly with mocked deps."""
     from app.api.v1.workflows import access as endpoints
 
     async def run() -> None:
@@ -3967,7 +3977,6 @@ def test_api_endpoint_functions_direct() -> None:
             agent=SimpleNamespace(id="wf-1"),
             publisher=SimpleNamespace(id="user-1"),
         )
-        credential = SimpleNamespace(id="credential-1")
 
         async def empty_stream(run_id, settings, *, after=0, live_after="0-0"):
             return
@@ -4054,17 +4063,6 @@ def test_api_endpoint_functions_direct() -> None:
             assert db.rollback.await_count >= 1
 
         with patch(
-            "app.api.v1.workflows.access._api_context",
-            new=AsyncMock(return_value=(context, credential)),
-        ), patch(
-            "app.api.v1.workflows.access."
-            "get_workflow_api_documentation",
-            new=AsyncMock(return_value=SimpleNamespace(workflow_id="wf-1")),
-        ):
-            result = await endpoints.get_api_workflow_documentation("wf-1", db, None)
-            assert result.workflow_id == "wf-1"
-
-        with patch(
             "app.api.v1.workflows.access."
             "get_workspace_published_workflow_context",
             new=AsyncMock(return_value=context),
@@ -4077,58 +4075,6 @@ def test_api_endpoint_functions_direct() -> None:
                 "wf-1", db, user
             )
             assert result.workflow_id == "wf-1"
-
-        with patch(
-            "app.api.v1.workflows.access._api_context",
-            new=AsyncMock(return_value=(context, credential)),
-        ), patch(
-            "app.api.v1.workflows.access."
-            "create_external_workflow_run",
-            new=AsyncMock(return_value=SimpleNamespace(id="run-1")),
-        ):
-            await endpoints.create_api_workflow_run(
-                "wf-1", SimpleNamespace(question="q"), settings, db, None
-            )
-
-        with patch(
-            "app.api.v1.workflows.access._api_context",
-            new=AsyncMock(return_value=(context, credential)),
-        ), patch(
-            "app.api.v1.workflows.access."
-            "get_external_workflow_run",
-            new=AsyncMock(return_value=SimpleNamespace(id="run-1")),
-        ):
-            await endpoints.get_api_workflow_run("wf-1", "run-1", db, None)
-
-        with patch(
-            "app.api.v1.workflows.access._api_context",
-            new=AsyncMock(return_value=(context, credential)),
-        ), patch(
-            "app.api.v1.workflows.access."
-            "submit_external_workflow_form",
-            new=AsyncMock(return_value=SimpleNamespace(id="run-1")),
-        ):
-            await endpoints.submit_api_workflow_form(
-                "wf-1", "run-1", SimpleNamespace(runtime_node_id="form", form_data={}),
-                settings, db, None,
-            )
-
-        with patch(
-            "app.api.v1.workflows.access._api_context",
-            new=AsyncMock(return_value=(context, credential)),
-        ), patch(
-            "app.api.v1.workflows.access."
-            "get_external_workflow_run",
-            new=AsyncMock(return_value=SimpleNamespace(id="run-1")),
-        ), patch(
-            "app.api.v1.workflows.access."
-            "stream_external_workflow_run",
-            new=empty_stream,
-        ):
-            response = await endpoints.stream_api_workflow_run(
-                "wf-1", "run-1", settings, db, None
-            )
-            assert response.status_code == 200
 
     asyncio.run(run())
 
@@ -4189,6 +4135,7 @@ def test_workflow_access_application_functions_direct() -> None:
         version = SimpleNamespace(graph=graph, version_number=1)
         run = SimpleNamespace(
             waiting=None,
+            pending_form=None,
             id="run-1",
             conversation_id="conv-1",
             inputs={"question": "q"},

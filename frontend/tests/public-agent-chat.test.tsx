@@ -909,10 +909,9 @@ describe("public workflow API", () => {
     fetchHandler = (url, init) => {
       auth = new Headers(init?.headers).get("Authorization") ?? ""
       return jsonResponse({
-        workflow_id: "wf-1",
-        workflow_name: "公开流程",
-        base_path: "/api/v1/workflow-api/wf-1",
-        interaction_config: workflowProfile().interaction_config,
+        id: "wf-1",
+        name: "公开流程",
+        application_type: "workflow",
       })
     }
 

@@ -2276,41 +2276,43 @@ export const en = {
   "API Key 无效、已撤销或 Agent 未发布。":
     "The API key is invalid or revoked, or the Agent is unpublished.",
   验证并查看: "Verify and view",
-  创建运行: "Create run",
-  "创建新的 Agent 运行；省略 conversation_id 时开始新对话。":
-    "Create an Agent run. Omit conversation_id to start a new conversation.",
-  请求与响应示例: "Request and response example",
-  查询运行: "Get run",
-  "按运行 ID 查询当前状态和最终回答。":
-    "Get the current status and final answer by run ID.",
-  响应示例: "Response example",
-  订阅运行流: "Stream run",
-  "以 NDJSON 订阅安全执行进度、回答增量和终态事件。":
-    "Stream safe execution progress, answer deltas, and terminal events as NDJSON.",
-  流事件示例: "Stream event example",
   认证方式: "Authentication",
-  "每个请求都必须携带该请求头。": "Every request must include this header.",
   "更换 API Key": "Change API key",
-  "API Reference": "API Reference",
-  "稳定的 v1 Agent 运行接口": "Stable v1 Agent run API",
-  内容导航: "Contents",
-  基础地址: "Base URL",
-  复制地址: "Copy URL",
-  "通过 HTTP 创建 Agent 运行、查询执行状态，并使用 NDJSON 实时接收结果。":
-    "Create Agent runs over HTTP, check execution status, and receive live results over NDJSON.",
-  "所有 API 请求都使用 Bearer API Key 认证。":
-    "All API requests use Bearer API key authentication.",
+  "OpenAI 兼容 API": "OpenAI-compatible API",
+  "将应用的 API Key 保存到服务端环境变量 NEXAFLOW_APP_KEY。使用下方地址配置 OpenAI Python SDK，并将 model 设为应用 ID。":
+    "Save the app’s API key in the NEXAFLOW_APP_KEY environment variable on your server. Configure the OpenAI Python SDK with the base URL below and use the app ID as model.",
+  "Base URL": "Base URL",
+  "复制 Base URL": "Copy base URL",
+  "复制应用 ID": "Copy app ID",
+  "Responses API": "Responses API",
+  "使用 stream=True 逐段读取回答。收到 function_call 时，按「交互续跑」示例提交表单或审批结果。":
+    "Set stream=True to read the answer as it arrives. For a function_call, follow the Resume a run example to submit a form or an approval decision.",
+  "普通 Agent 和直接返回大模型文本的工作流支持实时输出。涉及工具调用草稿或多个节点汇总时，正文会在结果确定后发送。":
+    "Agents and workflows that return model text directly can stream as they generate it. If tool calls may change a draft or the workflow combines multiple outputs, the text arrives once the result is final.",
+  "应用信息": "App details",
+  "每把 API Key 只能查询它所属的已发布应用。":
+    "Each API key can only retrieve its own published app.",
+  后台任务: "Background tasks",
+  "传入 background=True 时不能同时传入 stream=True。保存响应 ID，用它查询进度或取消排队中、执行中的后台任务。":
+    "When using background=True, omit stream=True. Save the response ID to check progress or cancel a queued or running task.",
+  "取消后台任务？输入 yes 确认。": "Cancel the background task? Type yes to confirm.",
+  交互续跑: "Resume a run",
+  "状态为 completed 时，output 中仍可能有一个 function_call。请根据 content 和 fields 填写表单，或由人工确认工具调用，再用原响应 ID 和 call_id 提交结果。":
+    "Even when the status is completed, output may contain a function_call. Fill in the form using content and fields, or ask a person to review the tool call. Submit the result with the original response ID and call_id.",
+  "请输入 JSON 对象，以 fields 中的 variable 为键。":
+    "Enter a JSON object using the variable of each field as its key.",
+  "确认执行工具？输入 yes 批准，其他输入均拒绝。":
+    "Run this tool? Type yes to approve. Any other input denies the request.",
+  "Chat Completions": "Chat Completions",
+  "适用于只支持 Chat Completions 的文本客户端。需要表单或审批的应用请使用 Responses API。":
+    "For text clients that only support Chat Completions. Use the Responses API for apps that need forms or approvals.",
   请求头: "Request header",
   安全提示: "Security",
-  "当前登录状态仅用于查看文档；调用接口时仍需使用 Agent API Key。":
-    "Your current browser session only unlocks this documentation. API calls still require an Agent API key.",
   "请勿在浏览器前端代码或公开仓库中暴露 API Key。":
     "Do not expose API keys in browser code or public repositories.",
   位置: "Location",
   说明: "Description",
   参数: "Parameters",
-  请求体: "Request body",
-  请求示例: "Request example",
   响应: "Responses",
   状态码: "Status",
   含义: "Meaning",
@@ -2319,35 +2321,6 @@ export const en = {
   JavaScript: "JavaScript",
   "请总结客户反馈中的主要问题。":
     "Summarize the main issues in the customer feedback.",
-  "创建一个异步运行，并立即返回当前运行快照。":
-    "Create an asynchronous run and immediately return its current snapshot.",
-  "要交给 Agent 的任务，长度为 1–4000 个字符。":
-    "The task for the Agent, between 1 and 4,000 characters.",
-  "已有对话 ID；省略时创建新对话，最长 36 个字符。":
-    "An existing conversation ID. Omit it to start a new conversation. Maximum 36 characters.",
-  "运行已创建。": "Run created.",
-  "认证失败或 API Key 已撤销。":
-    "Authentication failed or the API key was revoked.",
-  "Agent 未发布，或运行不属于当前 API Key。":
-    "The Agent is unpublished, or the run does not belong to the current API key.",
-  "Agent 当前发布配置无法执行（例如 Tool 定义已变更）。":
-    "The Agent's current published configuration is not executable, for example because a Tool definition changed.",
-  "请求字段或查询参数无效。": "A request field or query parameter is invalid.",
-  "超过运行频率限制；请根据 Retry-After 重试。":
-    "The run rate limit was exceeded. Retry according to Retry-After.",
-  "运行服务暂时不可用。": "The run service is temporarily unavailable.",
-  "读取运行的当前状态、最终回答和安全执行进度。":
-    "Read the run's current status, final answer, and safe execution progress.",
-  "运行 ID，由创建运行接口返回。":
-    "The run ID returned by the create run endpoint.",
-  "请求成功。": "Request succeeded.",
-  "通过 NDJSON 持续接收进度、回答增量和最终状态。":
-    "Continuously receive progress, answer deltas, and the terminal state over NDJSON.",
-  "历史事件序号，从该序号之后继续读取。":
-    "Historical event sequence. Resume reading after this sequence.",
-  "实时流游标，格式为 partition-sequence。":
-    "Live stream cursor in partition-sequence format.",
-  "NDJSON 事件流已建立。": "The NDJSON event stream is open.",
   开始节点: "Start",
   结束节点: "End",
   问题分类器: "Classifier",
@@ -2578,12 +2551,6 @@ export const en = {
     "The API key is invalid or revoked, or the workflow is unpublished.",
   "输入该工作流的有效 API Key 后查看专属接口文档。":
     "Enter a valid API key for this workflow to view its API documentation.",
-  "创建新的工作流运行；省略 conversation_id 时开始新对话。":
-    "Create a workflow run; omit conversation_id to start a new conversation.",
-  "按运行 ID 查询节点进度和最终输出。":
-    "Query node progress and final outputs by run ID.",
-  "以 NDJSON 订阅节点进度和终态事件。":
-    "Subscribe to node progress and terminal events over NDJSON.",
   开场白: "Opening message",
   对话设置: "Conversation settings",
   添加附件: "Add attachment",

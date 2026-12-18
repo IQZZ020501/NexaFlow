@@ -10,7 +10,7 @@
 
 - 根 `docker-compose.yml` — 唯一 Compose 文件，内置单机设置、应用与数据库/执行镜像 digest 和必选的 OpenSandbox 控制面。`docker compose pull` 拉取全部镜像，控制面通过鉴权检查且一次性 `migrate` 成功后启动独立的 `api`、`worker`、`agent-worker` 与 `frontend` 服务
 - `deploy/opensandbox/README.md` / `configure.py` — 可选独立执行主机与私有配置生成；该生成器默认 Kata + dns+nft，缺少 Kata 不自动回退
-- `deploy/nginx/default.conf` — 可选反向代理：`/api/` 与 `/health` 到 API，前端静态资源带缓存头转发 Next.js
+- `deploy/nginx/default.conf` — 可选反向代理：`/api/`、`/v1/` 与 `/health` 到 API，前端静态资源带缓存头转发 Next.js
 - `deploy/dockerfiles/app.Dockerfile` — 多阶段业务镜像，API/两个 Worker/前端复用；不含沙箱源码
 - `deploy/dockerfiles/sandbox.Dockerfile` — 独立构建 Python/Node 执行镜像，由 OpenSandbox 按需创建隔离执行容器
 - `deploy/dockerfiles/postgres.Dockerfile` — PostgreSQL 17 + `pg_search` 0.25.2 + `pgvector` 0.8.6 定制镜像；扩展安装包按架构校验 SHA256，pgvector 的固定包版本从 PostgreSQL 官方归档获取，避免滚动 APT 索引淘汰旧版本导致重建失败
@@ -120,9 +120,10 @@ HTTP 网站使用 `environment: development`，前端仍运行已经构建的镜
 
 **反向代理、`X-Forwarded-For` 与来源限流边界**：
 
-- `frontend` 在专用 `frontend-api` 网络中通过 `http://api:8000` 转发 `/api/*` 与 `/health`。`api` 的 `FORWARDED_ALLOW_IPS` 只信任 `frontend-proxy-ip`。前端启动时加载 `forwarded-peer.cjs`，按 TCP 对端或明确配置的代理重写 `X-Forwarded-For`，并清除 `X-Real-IP` 与 `Forwarded`。API 先于前端启动，两个服务在此网络上使用不同的固定地址。如子网冲突，请在 `x-settings` 同时调整 `frontend-proxy-subnet`、`frontend-proxy-ip` 和 `api-ip`，避开网关和其他容器地址。
+- `frontend` 在专用 `frontend-api` 网络中通过 `http://api:8000` 转发 `/api/*`、`/v1/*` 与 `/health`。`api` 的 `FORWARDED_ALLOW_IPS` 只信任 `frontend-proxy-ip`。前端启动时加载 `forwarded-peer.cjs`，按 TCP 对端或明确配置的代理重写 `X-Forwarded-For`，并清除 `X-Real-IP` 与 `Forwarded`。API 先于前端启动，两个服务在此网络上使用不同的固定地址。如子网冲突，请在 `x-settings` 同时调整 `frontend-proxy-subnet`、`frontend-proxy-ip` 和 `api-ip`，避开网关和其他容器地址。
 - 若前置了外部反向代理（如 Nginx、Caddy、ALB），反向代理必须覆写 `X-Forwarded-For` 为一个真实客户端地址，例如 `proxy_set_header X-Forwarded-For $remote_addr;`。在 `frontend` 环境将 `NEXAFLOW_TRUSTED_PROXY_IP` 设为该反向代理连接 `frontend` 时呈现的单个精确源 IP。
 - **严禁**将 `NEXAFLOW_TRUSTED_PROXY_IP` 或 `FORWARDED_ALLOW_IPS` 设为所有来源（`*`）、宽泛私网网段或多人共享的 NAT/网关出口地址，否则攻击者可伪造来源绕过限流，或导致所有用户共享同一限流桶而互相阻断。
+- 自建代理需要将整个 `/v1/` 路径转发到 API，并为事件流关闭响应缓冲。仅转发 `/v1/chat/completions` 的部署还需覆盖 Responses、查询、取消和模型发现路径。
 - 容器化 Nginx 使用 `deploy/nginx/default.conf` 直连 `api` 和 `frontend` 时，接入 `frontend-api` 网络，并将 Nginx 的精确源 IP 加入 `api` 的 `FORWARDED_ALLOW_IPS`。保留示例中的访问日志脱敏与错误日志配置，避免下载、邀请或 OAuth 令牌落入代理日志。
 
 云安全组/外部防火墙仅开放网站和必要运维端口。控制面不发布 `8088`，但上游 OpenSandbox 动态映射宿主 `40000–60000` 沙箱端口，须阻止公网访问该范围。普通 Docker 共享宿主内核。需要 VM 隔离时，可在当前任务结束后将执行平面迁到[独立 Kata 主机](../deploy/opensandbox/README.md)。改用受信任的外部 HTTPS `OPENSANDBOX_URL` 和对应 API Key，设置 `OPENSANDBOX_ALLOW_INSECURE_HTTP=0`。单机模板始终启动本地控制面，仅修改 URL 仍会保留本地控制面及 Docker socket。独立主机部署需在私有编排中将本地控制面、镜像预拉取和相关就绪依赖一起迁到执行主机，确保外部控制面通过鉴权检查后再启动业务服务。

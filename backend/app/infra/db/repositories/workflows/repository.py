@@ -38,6 +38,7 @@ from app.entities.workflows import (
     WorkflowVersion as WorkflowVersionEntity,
 )
 from app.infra.db.mapping import refresh_entity, save, to_entity, to_orm
+from app.infra.db.repositories.runs.responses import response_snapshot_exists
 
 
 async def create_upload(
@@ -406,9 +407,11 @@ async def set_first_run_deadline(
                 AgentRunState.run_id == run_id,
                 AgentRunState.worker_task_id == worker_task_id,
                 # Waiting releases the retry attempt, so attempts == 1 alone
-                # cannot distinguish an automation's first claim from a resume.
+                # cannot distinguish the first claim from a resume. Automations
+                # and Responses keep the original wall-clock deadline.
                 or_(
-                    AgentRunState.access_source != "automation",
+                    (AgentRunState.access_source != "automation")
+                    & ~response_snapshot_exists(),
                     WorkflowRunDetail.deadline_at <= AgentRunState.started_at,
                 ),
             )

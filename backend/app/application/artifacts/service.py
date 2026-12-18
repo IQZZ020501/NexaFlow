@@ -259,31 +259,10 @@ async def list_authorized_run_artifacts(
     return links
 
 
-async def get_run_artifact(db, artifact_id, run):
-    """Caller must first authorize the Run with its current API credential."""
-    from fastapi import HTTPException
-
-    artifact = await repository.get_artifact(db, artifact_id)
-    if artifact is None or artifact.workspace_id != run.workspace_id:
-        raise HTTPException(404, "Artifact not found.")
-    if artifact.run_id != run.id:
-        from app.infra.db.repositories.agents import repository as runs
-
-        source = await runs.get_agent_run_by_id(db, artifact.run_id)
-        if (
-            source is None
-            or source.workspace_id != run.workspace_id
-            or source.root_run_id != run.id
-        ):
-            raise HTTPException(404, "Artifact not found.")
-    return artifact
-
-
 __all__ = [
     "GeneratedArtifactLink",
     "create_generated_artifact",
     "get_authorized_artifact",
     "get_generated_artifact",
-    "get_run_artifact",
     "list_authorized_run_artifacts",
 ]

@@ -2177,6 +2177,9 @@ def test_workflow_api_definition_publish_run_and_audit() -> None:
             authenticated_documentation.text
         )
         assert authenticated_documentation.json()["workflow_id"] == workflow_id
+        assert authenticated_documentation.json()["workflow_name"] == "Release Workflow"
+        assert authenticated_documentation.json()["base_path"] == "/v1"
+        assert "inputs" not in authenticated_documentation.json()
         wrong_public_runtime = client.get(
             f"/api/v1/public/agents/{workflow_id}/profile",
             headers=member_headers,
@@ -2346,29 +2349,38 @@ def test_workflow_api_definition_publish_run_and_audit() -> None:
             json={"name": "Workflow integration"},
         )
         assert credential.status_code == 201, credential.text
-        api_headers = {
-            "Authorization": f"Bearer {credential.json()['token']}"
-        }
-        documentation = client.get(
-            f"/api/v1/workflow-api/{workflow_id}/documentation",
+        api_headers = auth_headers(credential.json()["token"])
+        # An application key cannot open the member-only documentation.
+        denied = client.get(
+            f"/api/v1/public/workflows/{workflow_id}/documentation",
             headers=api_headers,
         )
-        assert documentation.status_code == 200, documentation.text
-        assert "inputs" not in documentation.json(), documentation.json()
+        assert denied.status_code == 401, denied.text
+        for method, path in (
+            ("GET", "/documentation"),
+            ("POST", "/runs"),
+            ("GET", "/runs/sample"),
+            ("GET", "/runs/sample/stream"),
+            ("POST", "/runs/sample/form"),
+            ("POST", "/runs/sample/cancel"),
+        ):
+            retired = client.request(
+                method, f"/api/v1/workflow-api/{workflow_id}{path}", headers=api_headers
+            )
+            assert retired.status_code == 404, retired.text
         api_run = client.post(
-            f"/api/v1/workflow-api/{workflow_id}/runs",
+            "/v1/chat/completions",
             headers=api_headers,
-            json={"question": "api-workflow"},
+            json={
+                "model": workflow_id,
+                "messages": [{"role": "user", "content": "api-workflow"}],
+            },
         )
-        assert api_run.status_code == 201, api_run.text
-        assert api_run.json()["inputs"] == {"question": "api-workflow"}
-        assert api_run.json()["outputs"] == {"result": "api-workflow"}
-        wrong_api_runtime = client.post(
-            f"/api/v1/agent-api/{workflow_id}/runs",
-            headers=api_headers,
-            json={"goal": "must not run as an agent"},
-        )
-        assert wrong_api_runtime.status_code == 404, wrong_api_runtime.text
+        assert api_run.status_code == 200, api_run.text
+        assert api_run.json()["model"] == workflow_id
+        assert api_run.json()["choices"][0]["message"]["content"] == "api-workflow"
+        wrong_app = client.get("/v1/models/another-app", headers=api_headers)
+        assert wrong_app.status_code == 404, wrong_app.text
 
 
 class _FakeLlmMessage:

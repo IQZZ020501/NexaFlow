@@ -89,9 +89,9 @@ LLM 节点只可加载自己选择的 Skill，不能使用其他节点的 Skill�
 
 节点转换时，在同一个租约检查事务内保存节点记录、引擎 checkpoint、运行详情和事件。Worker 重试从 checkpoint 恢复；首次认领建立的整体 deadline 不会重置。流式观察断开不取消 Run。
 
-Form 等待、Agent 子运行和工具审批分别保存为可恢复状态。LLM 工具循环会先保存模型决策再执行工具，审批恢复沿用原决策和调用身份。多个节点同时请求审批时，全部决定后才恢复。API Key 消费者不能执行需要交互审批的工具；依赖安装器也不会向 API 模型开放。
+Form 等待、Agent 子运行和工具审批分别保存为可恢复状态。LLM 工具循环会先保存模型决策再执行工具，审批恢复沿用原决策和调用身份。多个节点同时请求审批时，全部决定后才恢复。应用密钥只可调用 API 已授权的工具。Responses 支持通过 `approve_tool` 确认允许的外部读取，仍然禁止需要用户本人授权的工具和依赖安装器。
 
-调用者必须保有当前工作空间和应用访问权。公开应用的资料可匿名读取，提交和观察 Run 仍需登录成员身份；系统集成使用应用级 API Key。工具的副作用不确定状态不会被自动当作安全重试。
+调用者必须保有当前工作空间和应用访问权。公开应用的资料可匿名读取，提交和观察 Run 仍需登录成员身份；系统集成使用应用级 API Key 和 [OpenAI 兼容接口](API.md#openai-兼容对话)。工具的副作用不确定状态不会被自动当作安全重试。
 
 ## 代码入口与检查
 
@@ -104,7 +104,7 @@ Form 等待、Agent 子运行和工具审批分别保存为可恢复状态。LLM
 | `backend/app/application/workflows/runs/` | 提交、租约执行、暂停恢复和终态 |
 | `backend/app/application/workflows/nodes/` | 节点执行与能力组合 |
 | `backend/app/application/workflows/tools/runtime.py` | 统一工具账本适配 |
-| `backend/app/api/v1/workflows/` | 工作空间、公开和 API Key 接口 |
+| `backend/app/api/v1/workflows/` | 工作空间与站内公开接口 |
 | `frontend/src/components/workflows/` | 画布、配置、运行面板与公开对话 |
 
 从 `backend/` 按影响范围运行：

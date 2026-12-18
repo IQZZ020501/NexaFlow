@@ -994,7 +994,56 @@ def test_import_rebinds_only_explicit_resource_fields() -> None:
     assert document.application.model_id == "base"
 
 
+def test_stream_only_the_direct_workflow_result() -> None:
+    from app.domain.workflows.runtime.engine import streaming_result_node
+    from app.schemas.workflows.contracts import WorkflowGraph
+
+    def node(name, kind, **config):
+        return {
+            "id": name,
+            "position": {"x": 0, "y": 0},
+            "data": {"type": kind, "title": name, "config": config},
+        }
+
+    draft = node("draft", "llm", prompt="Private", is_result=False)
+    answer = node("answer", "llm", prompt="Public")
+    outputs = {}
+    edges = [
+        {"id": "e1", "source": "start", "target": "draft"},
+        {"id": "e2", "source": "draft", "target": "answer"},
+        {"id": "e3", "source": "answer", "target": "end"},
+    ]
+
+    def selected():
+        graph = WorkflowGraph.model_validate({
+            "nodes": [node("start", "start"), draft, answer, node("end", "end", outputs=outputs)],
+            "edges": edges,
+        })
+        return streaming_result_node(graph)
+
+    assert selected() == "answer"
+    draft["data"]["config"]["is_result"] = True
+    assert selected() is None
+    for value in ("{{draft.text}}", "Answer: {{answer.text}}", "{{answer}}", {}):
+        outputs["result"] = value
+        assert selected() is None
+    outputs["result"] = "{{ answer.text }}"
+    assert selected() == "answer"
+    for field, value in (
+        ("is_result", False),
+        ("tools", [{"tool_id": "tool", "version_id": "version"}]),
+        ("retry_count", 1),
+        ("error_branch", True),
+    ):
+        answer["data"]["config"][field] = value
+        assert selected() is None
+        del answer["data"]["config"][field]
+    edges.append({"id": "e4", "source": "draft", "target": "end"})
+    assert selected() is None
+
+
 def main() -> None:
+    test_stream_only_the_direct_workflow_result()
     test_import_rebinds_only_explicit_resource_fields()
     test_keyword_workflow_does_not_require_private_embedding_access()
     test_workflow_uses_canonical_tool_refs()

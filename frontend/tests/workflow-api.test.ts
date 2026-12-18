@@ -294,7 +294,7 @@ describe("workflow API", () => {
     })
   })
 
-  test("uses workflow-specific public and API routes", async () => {
+  test("uses the member route for chat and model lookup for API keys", async () => {
     const requests: Array<{
       url: string
       body?: string
@@ -310,7 +310,11 @@ describe("workflow API", () => {
         authorization:
           new Headers(init?.headers).get("Authorization") ?? undefined,
       })
-      return Response.json({})
+      return Response.json({
+        id: "workflow-1",
+        name: "Onboarding",
+        application_type: "workflow",
+      })
     }) as typeof fetch
 
     await createPublicWorkflowRun(
@@ -326,7 +330,7 @@ describe("workflow API", () => {
       question: "release",
       conversation_id: "conversation-1",
     })
-    expect(requests[1]?.url).toContain("/workflow-api/workflow-1/documentation")
+    expect(requests[1]?.url).toBe("/v1/models/workflow-1")
     expect(requests[1]?.authorization).toBe("Bearer nxf_key")
   })
 

@@ -3343,9 +3343,14 @@ def assert_external_agent_access() -> None:
                 "/api/v1/workspaces/{workspace_id}/agents/{agent_id}",
                 "/api/v1/public/agents/{agent_id}/profile",
                 "/api/v1/public/agents/{agent_id}/documentation",
-                "/api/v1/agent-api/{agent_id}/documentation",
-                "/api/v1/agent-api/{agent_id}/runs",
+                "/v1/models",
+                "/v1/responses",
+                "/v1/chat/completions",
             }.issubset(openapi_payload["paths"])
+            assert not any(
+                path.startswith("/api/v1/agent-api/")
+                for path in openapi_payload["paths"]
+            )
             public_create_schema = openapi_payload["components"]["schemas"][
                 "PublicAgentRunCreateRequest"
             ]
@@ -3364,10 +3369,10 @@ def assert_external_agent_access() -> None:
                 "/api/v1/public/agents/{agent_id}/runs"
             ]["post"]["requestBody"]["content"]["application/json"]["schema"]["$ref"]
             assert public_schema_ref.endswith("/PublicAgentRunCreateRequest")
-            api_schema_ref = openapi_payload["paths"][
-                "/api/v1/agent-api/{agent_id}/runs"
-            ]["post"]["requestBody"]["content"]["application/json"]["schema"]["$ref"]
-            assert api_schema_ref.endswith("/ExternalAgentRunCreateRequest")
+            api_schema_ref = openapi_payload["paths"]["/v1/responses"]["post"][
+                "requestBody"
+            ]["content"]["application/json"]["schema"]["$ref"]
+            assert api_schema_ref.endswith("/ResponseCreate")
 
             second_agent = client.post(
                 agents_url(workspace_id),
@@ -3564,9 +3569,9 @@ def assert_external_agent_access() -> None:
             token_b = credential_b["token"]
             assert token_a.startswith("nxf_") and token_b.startswith("nxf_")
             cross_agent_key = client.post(
-                f"/api/v1/agent-api/{second_agent_id}/runs",
-                headers={"Authorization": f"Bearer {token_a}"},
-                json={"goal": "Wrong agent"},
+                "/v1/responses",
+                headers=auth_headers(token_a),
+                json={"model": second_agent_id, "input": "Wrong agent"},
             )
             assert cross_agent_key.status_code == 401, cross_agent_key.text
             assert "token_hash" not in credential_a["credential"]
@@ -3586,58 +3591,104 @@ def assert_external_agent_access() -> None:
             assert "token" not in listed_credentials.text
             assert "token_hash" not in listed_credentials.text
 
-            documentation_url = f"/api/v1/agent-api/{agent_id}/documentation"
+            documentation_url = f"{public_base}/documentation"
             assert client.get(documentation_url).status_code == 401
-            invalid_documentation = client.get(
-                documentation_url,
-                headers={"Authorization": "Bearer nxf_invalid"},
+            assert (
+                client.get(documentation_url, headers=auth_headers(token_a)).status_code
+                == 401
             )
-            assert invalid_documentation.status_code == 401
-            cross_agent_documentation = client.get(
-                f"/api/v1/agent-api/{second_agent_id}/documentation",
-                headers={"Authorization": f"Bearer {token_a}"},
-            )
-            assert cross_agent_documentation.status_code == 401
             documentation = client.get(
-                documentation_url,
-                headers={"Authorization": f"Bearer {token_a}"},
+                documentation_url, headers=auth_headers(admin_token)
             )
             assert documentation.status_code == 200, documentation.text
             assert documentation.json() == {
                 "agent_id": agent_id,
                 "agent_name": "Public Support",
-                "base_path": f"/api/v1/agent-api/{agent_id}",
+                "base_path": "/v1",
             }
+            assert (
+                client.get(
+                    f"/v1/models/{agent_id}", headers=auth_headers("nxf_invalid")
+                ).status_code
+                == 401
+            )
+            assert (
+                client.get(
+                    f"/v1/models/{second_agent_id}", headers=auth_headers(token_a)
+                ).status_code
+                == 404
+            )
 
-            api_conversation = "shared-api-conversation"
+            async def latest_api_run(credential):
+                async with get_session_factory()() as db:
+                    (run,) = await agent_repository.list_agent_runs(
+                        db, agent_id, "api", credential["credential"]["id"], limit=1
+                    )
+                    return run
+
             api_run_a = client.post(
-                f"/api/v1/agent-api/{agent_id}/runs",
-                headers={"Authorization": f"Bearer {token_a}"},
-                json={"goal": "Key A", "conversation_id": api_conversation},
+                "/v1/responses",
+                headers=auth_headers(token_a),
+                json={"model": agent_id, "input": "Key A"},
             )
             api_run_b = client.post(
-                f"/api/v1/agent-api/{agent_id}/runs",
-                headers={"Authorization": f"Bearer {token_b}"},
-                json={"goal": "Key B", "conversation_id": api_conversation},
+                "/v1/responses",
+                headers=auth_headers(token_b),
+                json={"model": agent_id, "input": "Key B"},
             )
-            assert api_run_a.status_code == 201, api_run_a.text
-            assert api_run_b.status_code == 201, api_run_b.text
+            assert api_run_a.status_code == 200, api_run_a.text
+            assert api_run_b.status_code == 200, api_run_b.text
+            assert (
+                api_run_a.json()["status"] == api_run_b.json()["status"] == "completed"
+            )
             assert "suggested_questions" not in api_run_a.json()
             assert "suggested_questions" not in api_run_b.json()
-            stored_api_a = asyncio.run(run_snapshot(api_run_a.json()["id"]))
-            stored_api_b = asyncio.run(run_snapshot(api_run_b.json()["id"]))
-            assert stored_api_a is not None and stored_api_b is not None
+            stored_api_a = asyncio.run(latest_api_run(credential_a))
+            stored_api_b = asyncio.run(latest_api_run(credential_b))
+            assert stored_api_a.conversation_id != stored_api_b.conversation_id
             assert stored_api_a.requested_by_user_id is None
-            assert stored_api_a.execution_user_id == published.json()[
-                "published_by_user_id"
-            ]
+            assert (
+                stored_api_a.execution_user_id
+                == published.json()["published_by_user_id"]
+            )
             assert stored_api_a.consumer_id == credential_a["credential"]["id"]
             assert stored_api_b.consumer_id == credential_b["credential"]["id"]
             cross_key_read = client.get(
-                f"/api/v1/agent-api/{agent_id}/runs/{api_run_b.json()['id']}",
+                f"/v1/responses/{api_run_b.json()['id']}",
                 headers={"Authorization": f"Bearer {token_a}"},
             )
             assert cross_key_read.status_code == 404, cross_key_read.text
+            cross_key_followup = client.post(
+                "/v1/responses",
+                headers=auth_headers(token_a),
+                json={
+                    "model": agent_id,
+                    "input": "Wrong key",
+                    "previous_response_id": api_run_b.json()["id"],
+                },
+            )
+            assert cross_key_followup.status_code == 404, cross_key_followup.text
+
+            # The retired surface stays unavailable even for a valid owner key.
+            legacy = f"/api/v1/agent-api/{agent_id}"
+            key_headers = auth_headers(token_a)
+            assert (
+                client.get(f"{legacy}/documentation", headers=key_headers).status_code
+                == 404
+            )
+            assert (
+                client.post(
+                    f"{legacy}/runs", headers=key_headers, json={"goal": "Retired"}
+                ).status_code
+                == 404
+            )
+            for suffix in ("", "/stream"):
+                assert (
+                    client.get(
+                        f"{legacy}/runs/{stored_api_a.id}{suffix}", headers=key_headers
+                    ).status_code
+                    == 404
+                )
 
             rotated = client.post(
                 f"{management_base}/api-credentials/"
@@ -3650,28 +3701,34 @@ def assert_external_agent_access() -> None:
             assert rotated_payload["credential"]["id"] == credential_a["credential"]["id"]
             assert rotated_token != token_a
             old_token_read = client.get(
-                f"/api/v1/agent-api/{agent_id}/runs/{api_run_a.json()['id']}",
+                f"/v1/responses/{api_run_a.json()['id']}",
                 headers={"Authorization": f"Bearer {token_a}"},
             )
             assert old_token_read.status_code == 401, old_token_read.text
             continued_read = client.get(
-                f"/api/v1/agent-api/{agent_id}/runs/{api_run_a.json()['id']}",
+                f"/v1/responses/{api_run_a.json()['id']}",
                 headers={"Authorization": f"Bearer {rotated_token}"},
             )
             assert continued_read.status_code == 200, continued_read.text
             continued_run = client.post(
-                f"/api/v1/agent-api/{agent_id}/runs",
+                "/v1/responses",
                 headers={"Authorization": f"Bearer {rotated_token}"},
                 json={
-                    "goal": "Key A follow-up",
-                    "conversation_id": api_conversation,
+                    "model": agent_id,
+                    "input": "Key A follow-up",
+                    "previous_response_id": api_run_a.json()["id"],
                 },
             )
-            assert continued_run.status_code == 201, continued_run.text
-            _, rotated_key_memory = asyncio.run(
-                conversation_memory_snapshot(continued_run.json()["id"])
+            assert continued_run.status_code == 200, continued_run.text
+            assert (
+                continued_run.json()["previous_response_id"] == api_run_a.json()["id"]
             )
-            assert [run.id for run in rotated_key_memory] == [api_run_a.json()["id"]]
+            continued_api = asyncio.run(latest_api_run(credential_a))
+            assert continued_api.conversation_id == stored_api_a.conversation_id
+            _, rotated_key_memory = asyncio.run(
+                conversation_memory_snapshot(continued_api.id)
+            )
+            assert [run.id for run in rotated_key_memory] == [stored_api_a.id]
 
             logs = client.get(
                 f"{management_base}/logs",
@@ -3735,8 +3792,8 @@ def assert_external_agent_access() -> None:
             assert len(monitoring.json()["daily"]) == 7
 
             stream = client.get(
-                f"/api/v1/agent-api/{agent_id}/runs/{api_run_a.json()['id']}/stream",
-                headers={"Authorization": f"Bearer {rotated_token}"},
+                f"{public_base}/runs/{public_run_two_payload['id']}/stream",
+                headers=auth_headers(member_token),
             )
             assert stream.status_code == 200, stream.text
             assert stream.headers["content-type"].startswith("application/x-ndjson")
@@ -3795,14 +3852,15 @@ def assert_external_agent_access() -> None:
             agent_executor.run_agent = fail_external_run
             try:
                 failed_external = client.post(
-                    f"/api/v1/agent-api/{agent_id}/runs",
+                    "/v1/responses",
                     headers={"Authorization": f"Bearer {token_b}"},
-                    json={"goal": "Fail safely"},
+                    json={"model": agent_id, "input": "Fail safely"},
                 )
             finally:
                 agent_executor.run_agent = original_run_agent
-            assert failed_external.status_code == 201, failed_external.text
-            assert failed_external.json()["error"] == "Agent execution failed."
+            assert failed_external.status_code == 200, failed_external.text
+            assert failed_external.json()["status"] == "failed"
+            assert failed_external.json()["error"]["code"] == "server_error"
             assert "sensitive external failure" not in failed_external.text
 
             async def exceed_rate_limit(*_args, **_kwargs) -> None:
@@ -3810,9 +3868,9 @@ def assert_external_agent_access() -> None:
 
             agent_access.enforce_external_agent_rate_limit = exceed_rate_limit
             limited = client.post(
-                f"/api/v1/agent-api/{agent_id}/runs",
+                "/v1/responses",
                 headers={"Authorization": f"Bearer {token_b}"},
-                json={"goal": "Limited"},
+                json={"model": agent_id, "input": "Limited"},
             )
             assert limited.status_code == 429, limited.text
             assert limited.headers["retry-after"] == "17"
@@ -3822,9 +3880,9 @@ def assert_external_agent_access() -> None:
 
             agent_access.enforce_external_agent_rate_limit = unavailable_rate_limit
             unavailable = client.post(
-                f"/api/v1/agent-api/{agent_id}/runs",
+                "/v1/responses",
                 headers={"Authorization": f"Bearer {token_b}"},
-                json={"goal": "Unavailable"},
+                json={"model": agent_id, "input": "Unavailable"},
             )
             assert unavailable.status_code == 503, unavailable.text
             agent_access.enforce_external_agent_rate_limit = allow_rate_limit
@@ -3836,15 +3894,14 @@ def assert_external_agent_access() -> None:
             )
             assert revoked.status_code == 204, revoked.text
             revoked_read = client.get(
-                f"/api/v1/agent-api/{agent_id}/runs/{api_run_a.json()['id']}",
+                f"/v1/responses/{api_run_a.json()['id']}",
                 headers={"Authorization": f"Bearer {rotated_token}"},
             )
             assert revoked_read.status_code == 401, revoked_read.text
-            revoked_documentation = client.get(
-                documentation_url,
-                headers={"Authorization": f"Bearer {rotated_token}"},
+            revoked_model = client.get(
+                f"/v1/models/{agent_id}", headers=auth_headers(rotated_token)
             )
-            assert revoked_documentation.status_code == 401
+            assert revoked_model.status_code == 401
 
             unpublished_manually = client.patch(
                 management_base,
@@ -3860,13 +3917,13 @@ def assert_external_agent_access() -> None:
             )
             assert public_run_while_unpublished.status_code == 404
             api_run_while_unpublished = client.post(
-                f"/api/v1/agent-api/{agent_id}/runs",
+                "/v1/responses",
                 headers={"Authorization": f"Bearer {token_b}"},
-                json={"goal": "Unavailable API run"},
+                json={"model": agent_id, "input": "Unavailable API run"},
             )
             assert api_run_while_unpublished.status_code == 404
             api_history_while_unpublished = client.get(
-                f"/api/v1/agent-api/{agent_id}/runs/{api_run_b.json()['id']}",
+                f"/v1/responses/{api_run_b.json()['id']}",
                 headers={"Authorization": f"Bearer {token_b}"},
             )
             assert api_history_while_unpublished.status_code == 404
@@ -3902,7 +3959,7 @@ def assert_external_agent_access() -> None:
             assert unchanged_profile.json()["description"] == "Answers public questions"
             unchanged_documentation = client.get(
                 documentation_url,
-                headers={"Authorization": f"Bearer {token_b}"},
+                headers=auth_headers(admin_token),
             )
             assert unchanged_documentation.status_code == 200
             assert unchanged_documentation.json()["agent_name"] == "Public Support"

@@ -478,36 +478,45 @@ class RequestTests(unittest.TestCase):
             key = client.post(key_url, headers=headers, json={"name": "Reliable API"})
             self.assertEqual(key.status_code, 201, key.text)
             api_headers = auth_headers(key.json()["token"])
-            api_url = f"/api/v1/agent-api/{agent_id}/runs"
-            api_run = client.post(api_url, headers=api_headers, json=public_payload)
-            self.assertEqual(api_run.status_code, 201, api_run.text)
+            # The Responses protocol uses the response ID for subsequent reads.
+            request = {"model": agent_id, "input": payload["goal"], "background": True}
             self.assertEqual(
-                client.post(api_url, headers=api_headers, json=public_payload).json()[
-                    "id"
-                ],
-                api_run.json()["id"],
-            )
-            self.assertNotEqual(api_run.json()["id"], public.json()["id"])
-            self.assertEqual(external_enqueue.await_count, 2)
-            api_file = asyncio.run(expired_file(api_run.json()["id"]))
-            api_file_url = f"{api_url}/{api_run.json()['id']}/artifacts/{api_file.artifact_id}/content"
-            self.assertEqual(
-                client.get(api_file_url, headers=api_headers).status_code, 200
-            )
-            self.assertEqual(
-                client.get(
-                    f"{api_url}/{public.json()['id']}/artifacts/{public_file.artifact_id}/content",
+                client.post(
+                    "/v1/responses",
                     headers=api_headers,
+                    json={**request, "request_id": payload["request_id"]},
                 ).status_code,
-                404,
+                400,
+            )
+            api_run = client.post("/v1/responses", headers=api_headers, json=request)
+            self.assertEqual(api_run.status_code, 200, api_run.text)
+            api_url = f"/v1/responses/{api_run.json()['id']}"
+            self.assertEqual(
+                client.get(api_url, headers=api_headers).json(), api_run.json()
+            )
+            self.assertEqual(external_enqueue.await_count, 2)
+            assert external_enqueue.await_args is not None
+            api_run_id = external_enqueue.await_args.args[0]
+            self.assertNotEqual(api_run_id, public.json()["id"])
+            api_file = asyncio.run(expired_file(api_run_id))
+            api_file_url = f"/api/v1/artifacts/{api_file.artifact_id}/content"
+            self.assertEqual(client.get(api_file.download_url).status_code, 404)
+            self.assertEqual(client.get(api_file_url, headers=headers).status_code, 404)
+            self.assertEqual(
+                client.get(public_file_url, headers=api_headers).status_code, 401
+            )
+            legacy_url = (
+                f"/api/v1/agent-api/{agent_id}/runs/{api_run_id}"
+                f"/artifacts/{api_file.artifact_id}/content"
+            )
+            self.assertEqual(
+                client.get(legacy_url, headers=api_headers).status_code, 404
             )
             revoked = client.delete(
                 f"{key_url}/{key.json()['credential']['id']}", headers=headers
             )
             self.assertEqual(revoked.status_code, 204, revoked.text)
-            self.assertEqual(
-                client.get(api_file_url, headers=api_headers).status_code, 401
-            )
+            self.assertEqual(client.get(api_url, headers=api_headers).status_code, 401)
             unpublished = client.patch(
                 agents_url(workspace_id, f"/{agent_id}"),
                 headers=headers,
