@@ -5,6 +5,11 @@ plus run orchestration and tool construction split into
 ``app.application.agents.runs.service`` and ``app.application.agents.tools.builder``.
 """
 
+from app.application.agents.access.embed import (
+    get_agent_embed_settings,
+    get_embed_policy,
+    update_agent_embed_settings,
+)
 from app.application.agents.access.service import (
     authenticate_agent_api_credential,
     cancel_external_agent_run,
@@ -131,11 +136,13 @@ __all__ = [
     "external_run_to_response",
     "generate_agent_instructions",
     "get_agent",
+    "get_agent_embed_settings",
     "get_agent_model",
     "get_agent_monitoring",
     "get_agent_response",
     "get_agent_run_entity",
     "get_agent_run_response",
+    "get_embed_policy",
     "get_external_agent_run",
     "get_public_agent_profile",
     "get_published_agent_context",
@@ -169,6 +176,7 @@ __all__ = [
     "stream_agent_run",
     "stream_external_agent_run",
     "update_agent",
+    "update_agent_embed_settings",
     "upload_public_agent_files",
     "upload_workspace_agent_files",
     "upsert_agent_permission",

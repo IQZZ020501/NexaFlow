@@ -9,6 +9,7 @@ from app.application.publications.service import (
     PublishedApplicationContext,
     get_published_workflow_context,
     get_workspace_published_workflow_context,
+    is_embed_consumer,
 )
 from app.application.uploads.service import (
     published_interaction_config,
@@ -270,7 +271,8 @@ async def create_external_workflow_run(
     settings: Settings,
 ) -> ExternalWorkflowRunResponse:
     await _rate_limit(settings, context.agent.id, source, consumer_id)
-    if source == "api" and payload.file_ids:
+    embedded = is_embed_consumer(source, consumer_id)
+    if source == "api" and payload.file_ids and not embedded:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             "API workflow runs cannot use public upload ids.",
@@ -284,15 +286,16 @@ async def create_external_workflow_run(
         await resolve_public_workflow_files(
             db,
             context,
-            consumer_id,
+            context.publisher.id if embedded else consumer_id,
             payload.file_ids,
             settings,
+            embed_consumer_id=consumer_id if embedded else None,
             extract_text=any(
                 node.data.type == "document-extract-node"
                 for node in WorkflowGraph.model_validate(version.graph).nodes
             ),
         )
-        if source == "public"
+        if source == "public" or embedded
         else []
     )
     run = await create_workflow_run(
@@ -319,6 +322,7 @@ async def create_external_workflow_run(
         outputs=run.outputs,
         status=run.status,
         waiting=run.waiting,
+        pending_form=run.pending_form,
         error=_external_error(run.status),
         progress=[],
         created_at=run.created_at,

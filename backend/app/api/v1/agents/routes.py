@@ -17,6 +17,7 @@ from app.application.agents import (
     enqueue_prepared_agent_run,
     generate_agent_instructions,
     get_agent,
+    get_agent_embed_settings,
     get_agent_monitoring,
     get_agent_response,
     get_agent_run_entity,
@@ -40,6 +41,7 @@ from app.application.agents import (
     set_agent_run_feedback,
     stream_agent_run,
     update_agent,
+    update_agent_embed_settings,
     upload_workspace_agent_files,
     upsert_agent_permission,
 )
@@ -75,6 +77,7 @@ from app.schemas.agents.contracts import (
     AgentUploadResponse,
     RunFeedbackRequest,
 )
+from app.schemas.agents.embed import EmbedSettings
 
 router = APIRouter(
     prefix="/workspaces/{workspace_id}/agents",
@@ -117,6 +120,29 @@ async def send_workspace_agent_session_input(
         payload,
         context.user,
         context.membership_role,
+    )
+
+
+@router.get("/{agent_id}/embed-settings")
+async def get_workspace_agent_embed_settings(
+    agent_id: str,
+    context: Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> EmbedSettings:
+    return await get_agent_embed_settings(
+        db, context.workspace.id, agent_id, context.user, context.membership_role
+    )
+
+
+@router.put("/{agent_id}/embed-settings")
+async def update_workspace_agent_embed_settings(
+    agent_id: str,
+    payload: EmbedSettings,
+    context: Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> EmbedSettings:
+    return await update_agent_embed_settings(
+        db, context.workspace.id, agent_id, payload, context.user, context.membership_role
     )
 
 

@@ -188,6 +188,9 @@ class Agent(Base):
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
     published: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     published_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    embed_settings: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON(none_as_null=True), nullable=True
+    )
     current_published_version_id: Mapped[str | None] = mapped_column(
         String(36), nullable=True, index=True
     )

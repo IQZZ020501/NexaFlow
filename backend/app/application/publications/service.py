@@ -21,6 +21,12 @@ from app.infra.db.repositories.identity import users as user_repository
 ExternalAccessSource = Literal["public", "api"]
 
 
+def is_embed_consumer(source: str, consumer_id: str) -> bool:
+    # API credentials always have UUID keys. This namespace is reserved for
+    # server-issued embed identities and never accepted from a request body.
+    return source == "api" and consumer_id.startswith("embed:")
+
+
 @dataclass(frozen=True)
 class PublishedApplicationContext:
     agent: Agent
@@ -151,6 +157,7 @@ async def get_workspace_published_application_context(
 
 __all__ = [
     "ExternalAccessSource",
+    "is_embed_consumer",
     "PublishedApplicationContext",
     "get_published_agent_context",
     "get_published_workflow_context",

@@ -95,6 +95,7 @@ class WorkflowUpload:
     size_bytes: int = 0
     category: str = "document"
     object_key: str = ""
+    embed_consumer_id: str | None = None
     expires_at: datetime = field(default_factory=workflow_upload_expires_at)
     created_at: datetime = field(default_factory=utc_now)
 

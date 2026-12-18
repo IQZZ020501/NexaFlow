@@ -366,8 +366,10 @@ not trigger unrelated cleanup.
   prefix-only notice rather than failing an already executed call.
 - `frontend/` is a Next.js (App Router) + TypeScript app using Bun, shadcn/ui,
   and Tailwind CSS. Pages live under the `src/app/` route groups `(auth)`,
-  `(platform)`, `(dashboard)`, and `(public)` (anonymous share pages for
-  published agents and Agent API docs); shared components in `src/components/`,
+  `(platform)`, `(dashboard)`, and `(public)` (member chat, API docs and
+  opt-in embedded chat). Only `/embed/[id]` permits approved cross-origin
+  framing via `src/proxy.ts`. Keep embed credentials separate from login
+  and API credentials. Shared components live in `src/components/`,
   providers in `src/contexts/`, trilingual dictionaries in `src/i18n/`, and
   feature API modules in `src/lib/api/`.
 - Agent file cards preview HTML, PDF, DOCX, XLSX, and PPTX in a right-side
@@ -672,6 +674,7 @@ examples.
 - `backend/` Python changes: use the project's Python tooling. Run `compileall`
   over the touched packages, then run the affected suite from `backend/` with
   `uv run python -m tests.<suite>` (agents.agents, agents.unit, agents.evaluation, agents.harness, agents.admission, agents.agent_access,
+  agents.embed_settings, agents.embed_runtime,
   agents.agent_services_coverage, agents.agent_runtime_coverage, workflows.workflows,
   workflows.unit, workflows.workflow_run_coverage, workflows.workflow_node_coverage,
   knowledge.knowledge, knowledge.unit, knowledge.graph_removal,

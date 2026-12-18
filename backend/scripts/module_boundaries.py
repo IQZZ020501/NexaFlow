@@ -35,6 +35,7 @@ PUBLIC_INTERFACES = {
     "automations": {
         "app.application.automations",
     },
+    "embeds": {"app.application.embeds.service"},
     "email": {
         "app.application.email.delivery",
         "app.application.email.smtp",
@@ -125,6 +126,7 @@ MODULE_DEPENDENCIES = {
         "workflows",
         "workspaces",
     },
+    "embeds": {"agents", "publications", "uploads", "workflows", "workspaces"},
     "email": set(),
     "governance": set(),
     "identity": {"email"},

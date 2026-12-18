@@ -1,27 +1,14 @@
 import { networkInterfaces } from "node:os"
 import type { NextConfig } from "next"
 
+import { hostCsp } from "./src/lib/host-csp"
+
 // Dev proxy target; production deployments route /api through a reverse proxy.
 // Use 127.0.0.1, not localhost: the dev backend binds IPv4 only, and Node's
 // happy-eyeballs may pick ::1 for `localhost`, making proxied requests fail
 // with ECONNRESET/500.
 const BACKEND_ORIGIN = process.env.NEXAFLOW_API_PROXY ?? "http://127.0.0.1:8000"
 const isDevelopment = process.env.NODE_ENV === "development"
-
-const HOST_CSP = [
-  "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${isDevelopment ? " 'unsafe-eval'" : ""}`,
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https:",
-  "font-src 'self' data:",
-  "connect-src 'self'",
-  "worker-src 'self' blob:",
-  "frame-src 'self'",
-  "frame-ancestors 'self'",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-].join("; ")
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
@@ -73,7 +60,6 @@ const nextConfig: NextConfig = {
         source: "/:path*",
         headers: [
           { key: "X-Content-Type-Options", value: "nosniff" },
-          { key: "X-Frame-Options", value: "SAMEORIGIN" },
           {
             key: "Referrer-Policy",
             value: "strict-origin-when-cross-origin",
@@ -82,8 +68,13 @@ const nextConfig: NextConfig = {
             key: "Permissions-Policy",
             value: "camera=(), microphone=(), geolocation=()",
           },
-          { key: "Content-Security-Policy", value: HOST_CSP },
+          { key: "Content-Security-Policy", value: hostCsp() },
         ],
+      },
+      {
+        // /embed/[id] receives a per-request frame-ancestors policy from proxy.ts.
+        source: "/((?!embed/[^/]+/?$).*)",
+        headers: [{ key: "X-Frame-Options", value: "SAMEORIGIN" }],
       },
       {
         // Only public viewer assets are readable by the opaque preview iframe.

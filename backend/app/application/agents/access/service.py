@@ -34,6 +34,7 @@ from app.application.publications.service import (
     get_published_agent_context,
     get_published_application_context,
     get_workspace_published_agent_context,
+    is_embed_consumer,
 )
 from app.application.uploads.service import resolve_public_agent_files
 from app.domain.agents.access.permissions import require_agent_edit, require_agent_ops
@@ -898,7 +899,8 @@ async def create_external_agent_run(
     input_files = []
     attachments: list[dict[str, Any]] = []
     if file_ids:
-        if access_source != "public":
+        embedded = is_embed_consumer(access_source, consumer_id)
+        if access_source != "public" and not embedded:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
                 "Agent API runs do not accept public upload ids.",
@@ -906,9 +908,10 @@ async def create_external_agent_run(
         attachment_context, attachments, input_files = await resolve_public_agent_files(
             db,
             context,
-            consumer_id,
+            context.publisher.id if embedded else consumer_id,
             file_ids,
             settings,
+            embed_consumer_id=consumer_id if embedded else None,
         )
     run, _ = await prepare_agent_run(
         db,
@@ -983,7 +986,7 @@ async def cancel_external_agent_run(
     consumer_id: str,
 ) -> ExternalAgentRunResponse:
     """Cancel an externally accessible public run owned by the consumer."""
-    if access_source != "public":
+    if access_source != "public" and not is_embed_consumer(access_source, consumer_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent run not found.")
     run = await get_external_agent_run(
         db,
@@ -1314,6 +1317,8 @@ async def _consumer_display_names(
         if source == "public":
             user_name = user_names.get(consumer_id)
             names[(source, consumer_id)] = user_name or f"Visitor {consumer_id[:8]}"
+        elif is_embed_consumer(source, consumer_id):
+            names[(source, consumer_id)] = f"Embed {consumer_id[6:14]}"
         elif source == "api":
             credential_name = api_names.get(consumer_id)
             names[(source, consumer_id)] = (

@@ -1,7 +1,7 @@
 # ruff: noqa: F401
 import hashlib
 import json
-from dataclasses import fields
+from dataclasses import fields, replace
 from datetime import date, datetime
 from typing import Any
 
@@ -76,6 +76,7 @@ from app.entities.runs import AgentRunEvent as AgentRunEventEntity
 from app.entities.tools import ToolEffect
 from app.entities.tools import ToolInvocation as ToolInvocationEntity
 from app.infra.db.mapping import (
+    apply_to_orm,
     refresh_entity,
     save,
     to_entity,
@@ -243,13 +244,32 @@ async def lock_agent(db: AsyncSession, agent_id: str) -> AgentEntity | None:
 
 
 async def create_agent(db: AsyncSession, entity: AgentEntity) -> AgentEntity:
-    orm = await save(db, Agent, entity)
+    orm = to_orm(Agent, replace(entity, embed_settings=None))
+    db.add(orm)
+    await db.flush()
     return to_entity(AgentEntity, orm)
 
 
 async def save_agent(db: AsyncSession, entity: AgentEntity) -> AgentEntity:
-    orm = await save(db, Agent, entity)
+    # A stale draft or publication must never restore a revoked embed policy.
+    orm = await db.get(Agent, entity.id)
+    if orm is None:
+        return await create_agent(db, entity)
+    apply_to_orm(orm, replace(entity, embed_settings=orm.embed_settings))
+    await db.flush()
     return to_entity(AgentEntity, orm)
+
+
+async def update_agent_embed_settings(
+    db: AsyncSession, workspace_id: str, agent_id: str, settings: dict[str, Any]
+) -> bool:
+    result = await db.scalar(
+        update(Agent)
+        .where(Agent.workspace_id == workspace_id, Agent.id == agent_id)
+        .values(embed_settings=settings)
+        .returning(Agent.id)
+    )
+    return result is not None
 
 
 async def refresh_agent(db: AsyncSession, entity: AgentEntity) -> AgentEntity:

@@ -144,6 +144,20 @@ async def get_active_refresh_session_with_user(
     return mapping.to_entity(RefreshSession, row[0]), mapping.to_entity(User, row[1])
 
 
+async def get_active_session_user(db: AsyncSession, session_id: str) -> User | None:
+    row = await db.scalar(
+        select(UserOrm)
+        .join(RefreshSessionOrm, RefreshSessionOrm.user_id == UserOrm.id)
+        .where(
+            RefreshSessionOrm.id == session_id,
+            RefreshSessionOrm.expires_at > utc_now(),
+            RefreshSessionOrm.revoked_at.is_(None),
+            UserOrm.is_active.is_(True),
+        )
+    )
+    return mapping.to_entity(User, row) if row is not None else None
+
+
 async def remember_rotated_refresh_token(
     db: AsyncSession, session: RefreshSession
 ) -> None:

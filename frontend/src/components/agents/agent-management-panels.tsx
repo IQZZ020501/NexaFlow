@@ -4,6 +4,7 @@ import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import {
   ClipboardIcon,
+  CodeXmlIcon,
   CopyIcon,
   EyeIcon,
   ExternalLinkIcon,
@@ -16,6 +17,7 @@ import {
   ThumbsUpIcon,
 } from "lucide-react"
 
+import { EmbedSettingsDialog } from "@/components/agents/embed-settings-dialog"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { MarkdownContent } from "@/components/knowledge/markdown-content"
 import { Badge } from "@/components/ui/badge"
@@ -218,6 +220,7 @@ export function AgentOverviewPanel({
   const [confirmAction, confirmDialog] = useConfirmDialog()
   const [origin, setOrigin] = React.useState("")
   const [credentials, setCredentials] = React.useState<AgentApiCredential[]>([])
+  const [isEmbedOpen, setIsEmbedOpen] = React.useState(false)
   const [isKeyDialogOpen, setIsKeyDialogOpen] = React.useState(false)
   const [isLoadingKeys, setIsLoadingKeys] = React.useState(false)
   const [isKeySaving, setIsKeySaving] = React.useState(false)
@@ -378,7 +381,7 @@ export function AgentOverviewPanel({
           </Badge>
         </div>
 
-        <div className="mt-5 divide-y overflow-hidden rounded-lg border xl:grid xl:grid-cols-2 xl:divide-x xl:divide-y-0">
+        <div className="mt-5 divide-y overflow-hidden rounded-lg border xl:grid xl:grid-cols-3 xl:divide-x xl:divide-y-0">
           <div className="min-w-0 p-4 sm:p-5">
             <div className="flex items-center gap-2 text-sm font-medium">
               <ExternalLinkIcon className="size-4 text-primary" />
@@ -412,6 +415,42 @@ export function AgentOverviewPanel({
                 </a>
               </Button>
             </div>
+          </div>
+
+          <div className="min-w-0 p-4 sm:p-5">
+            <div className="flex items-center gap-2 text-sm font-medium">
+              <CodeXmlIcon className="size-4 text-primary" />
+              {t("嵌入网站")}
+            </div>
+            <p className="mt-3 rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+              {t(
+                canManageCredentials
+                  ? "在网页中直接显示对话或添加悬浮窗口。"
+                  : "仅有应用编辑权限的工作空间管理员可设置嵌入。"
+              )}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-3"
+              disabled={!canManageCredentials}
+              onClick={() => setIsEmbedOpen(true)}
+            >
+              <CodeXmlIcon data-icon="inline-start" />
+              {t("获取嵌入代码")}
+            </Button>
+            {isEmbedOpen && canManageCredentials ? (
+              <EmbedSettingsDialog
+                key={agent.id}
+                agent={agent}
+                token={token}
+                workspaceId={workspaceId}
+                onClose={() => setIsEmbedOpen(false)}
+                onCopy={handleCopy}
+                notify={notify}
+              />
+            ) : null}
           </div>
 
           <div className="min-w-0 p-4 sm:p-5">

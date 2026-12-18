@@ -54,6 +54,8 @@ async def list_uploads(
     agent_id: str,
     uploaded_by_user_id: str,
     upload_ids: list[str],
+    *,
+    embed_consumer_id: str | None = None,
 ) -> list[WorkflowUploadEntity]:
     if not upload_ids:
         return []
@@ -62,6 +64,7 @@ async def list_uploads(
             WorkflowUpload.workspace_id == workspace_id,
             WorkflowUpload.agent_id == agent_id,
             WorkflowUpload.uploaded_by_user_id == uploaded_by_user_id,
+            WorkflowUpload.embed_consumer_id == embed_consumer_id,
             WorkflowUpload.id.in_(upload_ids),
             WorkflowUpload.expires_at > utc_now(),
         ).with_for_update()

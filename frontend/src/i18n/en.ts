@@ -2041,6 +2041,53 @@ export const en = {
   公开访问: "Public access",
   "公开访问与 API": "Public access and API",
   公开访问链接: "Public access link",
+  "https://example.com": "https://example.com",
+  嵌入网站: "Embed on a website",
+  获取嵌入代码: "Get embed code",
+  "在网页中直接显示对话或添加悬浮窗口。":
+    "Add a chat to the page or use a floating widget.",
+  "仅有应用编辑权限的工作空间管理员可设置嵌入。":
+    "Only workspace admins who can edit this app can configure embedding.",
+  "访问设置对所有嵌入生效。外观随代码复制。":
+    "Access settings apply to every embed. Appearance is included in the copied code.",
+  启用嵌入: "Enable embedding",
+  访问方式: "Access",
+  登录访问: "Workspace members",
+  匿名访问: "Anonymous access",
+  "任何人都可以匿名使用此应用，消耗发布者的资源。网站白名单只限制网页嵌入，无法阻止直接调用。":
+    "Anyone can use this app and consume the publisher’s resources. The website allowlist only restricts framing. It cannot prevent direct requests.",
+  允许嵌入的网站: "Allowed websites",
+  "每行填写一个 HTTPS 来源，最多 20 个。本机测试可用 HTTP。":
+    "Enter one HTTPS origin per line, up to 20. HTTP is allowed on localhost.",
+  "启用嵌入前请添加网站。": "Add a website to enable embedding.",
+  "请检查网站地址，仅填写协议、域名和可选端口。":
+    "Check the websites. Use only a scheme, host and optional port.",
+  显示历史对话: "Show chat history",
+  允许文件上传: "Allow file uploads",
+  "文件上传还需在应用中开启并发布。":
+    "Also enable file uploads in the app and publish it.",
+  嵌入方式: "Embed type",
+  页面内嵌: "Inline",
+  悬浮窗口: "Floating widget",
+  左下角: "Bottom left",
+  右下角: "Bottom right",
+  "宽度（像素）": "Width (px)",
+  "高度（像素）": "Height (px)",
+  实时预览: "Live preview",
+  嵌入代码: "Embed code",
+  "发布后可复制嵌入代码。": "Publish the app to copy the embed code.",
+  "启用嵌入并保存设置后即可复制代码。":
+    "Enable embedding and save the settings to copy the code.",
+  嵌入设置已保存: "Embed settings saved",
+  "请登录后开始对话。": "Sign in to start chatting.",
+  "无法在此网站打开对话，请检查嵌入设置。":
+    "Chat is unavailable on this website. Check the embed settings.",
+  "当前会话已失效，请重新连接。":
+    "This session has expired. Reconnect to continue.",
+  "无法登录，请允许弹出窗口后重试。":
+    "Could not sign in. Allow pop-ups and try again.",
+  "不支持上传文件夹或 ZIP 文件。":
+    "Folders and ZIP files cannot be uploaded here.",
   关闭: "Close",
   "创建 Key": "Create key",
   "创建、轮换或撤销用于 API 访问的凭据。":
