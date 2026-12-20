@@ -1,17 +1,9 @@
 "use client"
-import {
-  AgentQuestions,
-  AnsweredQuestionStep,
-  useAgentQuestions,
-  type AnswerQuestion,
-} from "./agent-questions"
+import { AgentChatTurn } from "./agent-chat-turn"
+import { useAgentQuestions, type AnswerQuestion } from "./agent-questions"
 
 import * as React from "react"
-import {
-  mergeRunWaiting,
-  resumeRunFromEvent,
-  runWaitingLabel,
-} from "@/lib/run-waiting"
+import { mergeRunWaiting, resumeRunFromEvent } from "@/lib/run-waiting"
 import { createUuid } from "@/lib/uuid"
 import { useAutoFollowScroll } from "@/lib/use-auto-follow-scroll"
 import { PublicChatHistory as ConversationHistory } from "@/components/agents/public-chat-history"
@@ -28,18 +20,13 @@ import {
   updateChatProject,
   type ChatProject,
 } from "@/lib/api/public-chat-projects"
-import {
-  hasOlderQuestions,
-  mergeAgentQuestion,
-  questionSteps,
-} from "@/lib/agent-questions"
+import { hasOlderQuestions, mergeAgentQuestion } from "@/lib/agent-questions"
 import { isStaleRunSnapshot, isTerminalRunStatus } from "@/lib/run-state"
 import {
   applyToolDecision,
   mergeToolCallApprovals,
 } from "@/lib/agent-tool-approval"
 import {
-  agentCallKey,
   includesAgentProcessDelta,
   mergeAgentProcessEvent,
   mergeAgentProcessSnapshot,
@@ -47,59 +34,29 @@ import {
 import { useRouter } from "next/navigation"
 import {
   BotIcon,
-  ChevronDownIcon,
-  CircleCheckIcon,
   CircleAlertIcon,
-  CircleXIcon,
   LoaderCircleIcon,
   MenuIcon,
-  PencilIcon,
-  SendIcon,
-  UserIcon,
 } from "lucide-react"
 
-import {
-  feedbackConfirmationLabel,
-  RunActionBar,
-} from "@/components/app/run-action-bar"
+import { feedbackConfirmationLabel } from "@/components/app/run-action-bar"
 import { AgentApprovalModeMenu } from "@/components/agents/agent-approval-mode-menu"
 import { AgentChatSubmitButton } from "@/components/agents/agent-chat-submit-button"
 import {
   AgentPromptBar,
   AgentPromptInput,
 } from "@/components/agents/agent-prompt-bar"
-import { AgentContextCard } from "@/components/agents/agent-context-card"
-import {
-  AgentToolCallRow,
-  renderProcessSteps,
-} from "@/components/agents/agent-tool-call-row"
-import { InlineToolApproval } from "@/components/agents/inline-tool-approval"
-import { AgentSuggestedQuestions } from "@/components/agents/agent-suggested-questions"
 import { InterestSuggestionPrompt } from "@/components/agents/interest-suggestion-prompt"
 import { AgentFilePicker } from "@/components/agents/agent-file-picker"
-import {
-  AgentReasoningStep,
-  useAgentProcessDisclosure,
-} from "@/components/agents/agent-reasoning-step"
 import { useAgentFileDrop } from "@/components/agents/use-agent-file-drop"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
-import { BuiltinToolIcon } from "@/components/tools/builtin-tool-icon"
 import { Button } from "@/components/ui/button"
-import { CopyButton } from "@/components/ui/copy-button"
 import {
   appendAttachmentFiles,
   AgentAttachmentList,
-  RunAttachmentCards,
   runAttachmentFromFile,
   transferredFiles,
 } from "@/components/agents/agent-attachment-list"
-import { MessageTimestamp } from "@/components/agents/message-timestamp"
-import {
-  AgentAnswer,
-  agentSourcesForEvents,
-  stripAgentSourceLinks,
-} from "@/components/agents/agent-source-references"
-import { ToolInputPreview } from "@/components/agents/tool-input-preview"
 import {
   AgentArtifactPreviewContext,
   useAgentArtifactPreview,
@@ -151,13 +108,6 @@ import {
 import { latestRunVersions } from "@/lib/run-versions"
 import { createStreamEventBatcher } from "@/lib/stream-batcher"
 import { useVisualViewportShellStyle } from "@/lib/visual-viewport"
-import {
-  toolActivityName,
-  toolOutputText,
-  withAgentAnswerLinks,
-  executionWaitSummary,
-  commandFailure,
-} from "@/lib/tool-display"
 
 type PublicAgentChatProps = {
   agentId: string
@@ -166,129 +116,7 @@ type PublicAgentChatProps = {
   initialProfile?: PublicAgentProfile | null
 }
 
-export function publicToolName(
-  event: ExternalAgentProgressEvent,
-  t?: TFunction
-) {
-  const fallback = event.tool_label || event.tool_name || ""
-  return t
-    ? toolActivityName(
-        {
-          tool_name: event.tool_name,
-          tool_label: event.tool_label,
-          tool_kind: event.type === "knowledge" ? "knowledge" : event.tool_kind,
-        },
-        t
-      )
-    : fallback
-}
-
-export function hasPublicToolDetails(event: ExternalAgentProgressEvent) {
-  if (event.type === "knowledge") return event.status === "succeeded"
-  if (event.type !== "tool") return false
-  return (
-    Object.keys(event.input ?? {}).length > 0 ||
-    (event.output !== null && event.output !== undefined)
-  )
-}
-
-/**
- * Renders a knowledge retrieval or tool execution event with its status and optional expandable details.
- *
- * @param event - The progress event to display.
- * @param title - The event title.
- * @param detail - Optional secondary event detail.
- * @param statusIcon - The status indicator to display.
- */
-function PublicToolEventRow({
-  event,
-  title,
-  detail,
-  statusIcon,
-  defaultOpen,
-}: {
-  event: ExternalAgentProgressEvent
-  title: string
-  detail: string | null
-  statusIcon: React.ReactNode
-  defaultOpen?: boolean
-}) {
-  const { t } = useLanguage()
-  const isPreparing = event.stage === "preparing"
-  return (
-    <AgentToolCallRow
-      title={title}
-      functionName={event.tool_name}
-      sourceName={event.server_name}
-      input={event.input}
-      detail={detail}
-      statusIcon={statusIcon}
-      defaultOpen={defaultOpen}
-      expandable={hasPublicToolDetails(event)}
-      icon={
-        <BuiltinToolIcon
-          functionName={event.tool_name}
-          toolKind={event.type === "knowledge" ? "knowledge" : event.tool_kind}
-          provider={event.input?.provider}
-          className="size-3.5"
-        />
-      }
-    >
-      {() => (
-        <>
-          {Object.keys(event.input ?? {}).length > 0 ? (
-            <div>
-              <p className="mb-1 font-medium text-muted-foreground">
-                {t("调用输入")}
-                {event.input_truncated ? (
-                  <span className="ml-1">({t("内容过长已截断")})</span>
-                ) : null}
-              </p>
-              <ToolInputPreview
-                input={event.input ?? {}}
-                streaming={isPreparing}
-              />
-            </div>
-          ) : null}
-          {event.type === "knowledge" ? (
-            <div>
-              <p className="mb-1 font-medium text-muted-foreground">
-                {t("调用结果")}
-              </p>
-              {event.hits.length > 0 ? (
-                <div className="bui-context-grid">
-                  {event.hits.map((hit, index) => (
-                    <AgentContextCard
-                      key={index}
-                      title={t("片段 {value}", { value: index + 1 })}
-                      content={hit.content}
-                      document={hit.document || t("未知文档")}
-                      meta={hit.knowledge_base}
-                      t={t}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <p className="text-muted-foreground">
-                  {t("未检索到相关知识片段")}
-                </p>
-              )}
-            </div>
-          ) : event.output !== null && event.output !== undefined ? (
-            <div>
-              <p className="mb-1 font-medium text-muted-foreground">
-                {t("调用结果")}
-              </p>
-              <pre className="rounded-md bg-background p-3 font-mono leading-5 [overflow-wrap:anywhere] whitespace-pre-wrap">
-                {toolOutputText(event, t)}
-              </pre>
-            </div>
-          ) : null}
-        </>
-      )}
-    </AgentToolCallRow>
-  )
-}
+export { hasPublicToolDetails, publicToolName } from "./agent-execution-process"
 
 export function unrenderedPublicToolCalls(
   progress: ExternalAgentProgressEvent[],
@@ -345,262 +173,11 @@ export function visiblePublicToolProgress(
   )
 }
 
-function PublicPendingToolCall({
-  call,
-  t,
-}: {
-  call: AgentToolCall
-  t: TFunction
-}) {
-  const event: ExternalAgentProgressEvent = {
-    id: call.call_id,
-    type: call.tool_kind === "knowledge" ? "knowledge" : "tool",
-    status: "running",
-    stage: "running",
-    turn: call.turn,
-    count: null,
-    tool_name: call.tool_name,
-    tool_kind:
-      call.tool_kind === "knowledge" ||
-      call.tool_kind === "builtin" ||
-      call.tool_kind === "mcp" ||
-      call.tool_kind === "integration"
-        ? call.tool_kind
-        : "unknown",
-    server_name: call.server_name,
-    input: call.arguments,
-    output: null,
-    hits: [],
-  }
-  const title = publicToolName(event, t) || t("工具")
-  return (
-    <PublicToolEventRow
-      event={event}
-      title={title}
-      detail={
-        call.status === "approved" || call.status === "pending"
-          ? t("等待执行")
-          : t("运行中")
-      }
-      statusIcon={
-        <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none" />
-      }
-    />
-  )
-}
-
 export function splitPublicRunProgress(run: ExternalAgentRun) {
   return splitAgentSessionEvents(
     run.progress,
     run.session_inputs,
     (event) => event.type === "answer"
-  )
-}
-
-function PublicExecutionProcess({
-  run,
-  progress = run.progress,
-  completed = false,
-  children,
-}: {
-  run: ExternalAgentRun
-  progress?: ExternalAgentProgressEvent[]
-  completed?: boolean
-  children?: React.ReactNode
-}) {
-  const { t } = useLanguage()
-  const { isOpen, onToggle } = useAgentProcessDisclosure(
-    completed ? "succeeded" : run.status
-  )
-  const timeline = React.useMemo(() => {
-    if (progress.some((event) => event.type === "analysis")) {
-      return progress
-    }
-    const firstAnswer = progress.find((event) => event.type === "answer")
-    if (!firstAnswer) return progress
-    return progress.flatMap((event) =>
-      event.id === firstAnswer.id
-        ? [
-            {
-              ...firstAnswer,
-              id: `${firstAnswer.id}-analysis`,
-              type: "analysis" as const,
-              status: "succeeded" as const,
-              stage: "completed" as const,
-              count: null,
-            },
-            event,
-          ]
-        : [event]
-    )
-  }, [progress])
-  const steps = questionSteps(timeline, run.progress, run.questions, completed)
-  const runCancelled = run.status === "cancelled"
-  const terminal = completed || isTerminalRunStatus(run.status)
-  const hasToolCalls = React.Children.count(children) > 0
-
-  function effectiveStatus(event: ExternalAgentProgressEvent) {
-    if (commandFailure(event, t)) return "failed"
-    if (completed && (event.type === "answer" || event.status === "running"))
-      return "succeeded"
-    if (
-      (run.status === "failed" || runCancelled) &&
-      (event.type === "answer" || event.status === "running")
-    )
-      return "failed"
-    if (event.status === "running" && run.status === "succeeded")
-      return "succeeded"
-    return event.status
-  }
-
-  function title(event: ExternalAgentProgressEvent) {
-    if (
-      !completed &&
-      runCancelled &&
-      (event.status !== "succeeded" || event.type === "answer")
-    )
-      return t("已停止")
-    if (event.type === "environment")
-      return t("执行环境已重建，已保存文件将恢复，未保存的临时状态可能丢失")
-    if (event.type === "compaction") {
-      const status = effectiveStatus(event)
-      return t(
-        status === "running"
-          ? "正在压缩历史对话"
-          : status === "succeeded"
-            ? "历史对话已压缩"
-            : "历史对话压缩未完成"
-      )
-    }
-    if (event.type === "knowledge") return t("查阅知识库")
-    if (event.type === "tool") return publicToolName(event, t) || t("工具")
-    if (event.type === "answer" && effectiveStatus(event) === "failed")
-      return t("Agent 回答失败")
-    if (event.type === "answer")
-      return t(
-        effectiveStatus(event) === "succeeded" ? "回答已生成" : "正在生成回答"
-      )
-    if (terminal && event.status === "running")
-      return t(effectiveStatus(event) === "succeeded" ? "已完成分析" : "已停止")
-    if (event.stage === "preparing") return t("正在准备工具调用")
-    if (event.stage === "running") return t("正在分析问题")
-    if (event.stage === "reviewing") return t("正在整理工具结果")
-    if (event.stage === "completed") return t("已完成分析")
-    return t("正在分析问题")
-  }
-
-  function detail(event: ExternalAgentProgressEvent) {
-    const status = effectiveStatus(event)
-    if (event.status === "running" && status !== "running") return null
-    if (event.type === "analysis" || event.type === "answer") return null
-    if (
-      event.tool_name === "ask_user" &&
-      run.status === "awaiting_input" &&
-      status === "running"
-    )
-      return t("等待回答")
-    if (event.stage === "preparing") return null
-    if (event.stage === "waiting_resources" && status === "running")
-      return executionWaitSummary(event.output, t)
-    if (status === "running") {
-      return t("运行中")
-    }
-    if (status === "failed") {
-      const failure = commandFailure(event, t)
-      if (failure) return failure
-      return typeof event.output === "string" && event.output
-        ? getErrorMessage(new Error(event.output), t)
-        : t("调用失败")
-    }
-    if (event.type === "knowledge" && event.count !== null) {
-      return t("已检索 {value} 个知识片段", { value: event.count })
-    }
-    return t("完成")
-  }
-
-  function statusIcon(event: ExternalAgentProgressEvent) {
-    const status = effectiveStatus(event)
-    if (status === "running") {
-      return (
-        <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none" />
-      )
-    }
-    if (status === "failed") {
-      return <CircleXIcon className="size-3.5 shrink-0 text-destructive" />
-    }
-    return <CircleCheckIcon className="size-3.5 shrink-0" />
-  }
-
-  const empty = steps.length === 0 && !hasToolCalls
-  if (empty && terminal) return null
-
-  const waitLabel =
-    !terminal && run.waiting
-      ? runWaitingLabel(run.waiting, t)
-      : empty && run.status === "queued"
-        ? t("等待执行")
-        : null
-  const statusRow =
-    empty || waitLabel ? (
-      <div
-        role="status"
-        className="flex items-center gap-2 py-1 text-xs text-muted-foreground"
-      >
-        {run.status !== "awaiting_input" && (
-          <LoaderCircleIcon className="size-4 animate-spin" />
-        )}
-        {waitLabel ??
-          t(run.status === "awaiting_input" ? "等待回答" : "正在生成回答")}
-      </div>
-    ) : null
-
-  return (
-    <>
-      <details
-        className="agent-beautiful bui-process group mb-4 text-sm"
-        open={isOpen}
-        onToggle={onToggle}
-      >
-        <summary className="bui-process-summary">
-          <ChevronDownIcon aria-hidden="true" />
-          <span className="flex-1">{t("执行过程")}</span>
-        </summary>
-        <div className="mt-2 space-y-0.5">
-          {renderProcessSteps(steps, t, (event, _, defaultOpen) => {
-            if ("question" in event)
-              return (
-                <AnsweredQuestionStep key={event.id} question={event} t={t} />
-              )
-            const eventDetail = detail(event)
-            return event.type === "knowledge" || event.type === "tool" ? (
-              <PublicToolEventRow
-                key={event.id}
-                event={event}
-                defaultOpen={defaultOpen}
-                title={title(event)}
-                detail={eventDetail}
-                statusIcon={statusIcon(event)}
-              />
-            ) : (
-              <AgentReasoningStep
-                key={event.id}
-                title={title(event)}
-                status={effectiveStatus(event)}
-                reasoning={event.reasoning}
-              />
-            )
-          })}
-          {isOpen ? children : null}
-          {isOpen ? statusRow : null}
-        </div>
-      </details>
-      {!isOpen && (hasToolCalls || waitLabel) ? (
-        <div className="mb-3 space-y-1.5">
-          {children}
-          {statusRow}
-        </div>
-      ) : null}
-    </>
   )
 }
 
@@ -1168,268 +745,39 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
   t: TFunction
 }) {
   const progressSegments = splitPublicRunProgress(run)
-  const currentProgress = progressSegments.at(-1) ?? []
-  const visibleCurrentProgress = visiblePublicToolProgress(
-    currentProgress,
-    toolCalls
-  )
-  const completedProgress = progressSegments.slice(0, -1)
-  const hasAnswerHandoffs = completedProgress.length > 0
-  const sourcesForProgress = (progress: ExternalAgentProgressEvent[]) =>
-    hasAnswerHandoffs
-      ? agentSourcesForEvents(run.sources, progress)
-      : run.sources
-  let completedProgressIndex = 0
-  const sessionInputs = (run.session_inputs ?? []).map((input) => {
-    const inputProgress = input.previous_answer
-      ? (completedProgress[completedProgressIndex++] ?? [])
-      : []
-    return {
-      input,
-      progress: inputProgress,
-      sources: sourcesForProgress(inputProgress),
-    }
-  })
-  const currentSources = sourcesForProgress(currentProgress)
-  const pendingFollowUpIds = new Set(
-    sessionInputs
-      .filter(
-        ({ input }) => input.status !== "applied" && !input.previous_answer
-      )
-      .map(({ input }) => input.input_id)
-  )
-  const answerStartedAt = currentProgress.findLast(
-    (event) => event.type === "answer"
-  )?.created_at
-
+  const segments = progressSegments.map((events, index) => ({
+    events,
+    visible:
+      index < progressSegments.length - 1
+        ? events
+        : visiblePublicToolProgress(events, toolCalls),
+  }))
+  const regenerateDisabled =
+    projectUnavailable || isSending || isRunsLoading || hasAnyRegenerating
   return (
-    <article className="space-y-4">
-      <div className="flex items-start justify-end gap-2">
-        <div className="flex max-w-[85%] min-w-0 flex-col items-end gap-1">
-          <RunAttachmentCards attachments={run.attachments} t={t} />
-          {isEditing ? (
-            <form
-              className="w-full max-w-[min(32rem,100%)] rounded-2xl rounded-tr-md border bg-background p-2 shadow-sm"
-              onSubmit={(event) => {
-                event.preventDefault()
-                const goal = editDraft.trim()
-                if (!goal || isSending || isRunsLoading || hasAnyRegenerating) {
-                  return
-                }
-                onRegenerateRun(run.id, goal)
-              }}
-            >
-              <textarea
-                autoFocus
-                aria-label={t("编辑消息")}
-                className="min-h-20 w-full resize-none bg-transparent px-2 py-1 text-base leading-6 outline-none sm:text-sm"
-                maxLength={4000}
-                value={editDraft}
-                onChange={(event) => onEditDraftChange(event.target.value)}
-              />
-              <div className="flex justify-end gap-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={isRegenerating}
-                  onClick={onCancelEdit}
-                >
-                  {t("取消")}
-                </Button>
-                <Button
-                  type="submit"
-                  size="sm"
-                  disabled={
-                    !editDraft.trim() ||
-                    isSending ||
-                    isRunsLoading ||
-                    hasAnyRegenerating
-                  }
-                >
-                  {isRegenerating ? (
-                    <LoaderCircleIcon className="animate-spin" />
-                  ) : (
-                    <SendIcon />
-                  )}
-                  {t("重新发送")}
-                </Button>
-              </div>
-            </form>
-          ) : (
-            <div className="rounded-2xl rounded-tr-md bg-primary px-4 py-2.5 text-sm leading-6 [overflow-wrap:anywhere] break-words whitespace-pre-wrap text-primary-foreground">
-              {run.question}
-            </div>
-          )}
-          <div className="flex items-start gap-1">
-            <CopyButton t={t} value={run.question} />
-            {canEdit && !isEditing ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                className="text-muted-foreground"
-                aria-label={t("编辑消息")}
-                title={t("编辑消息")}
-                disabled={isSending || isRunsLoading || hasAnyRegenerating}
-                onClick={() => onStartEdit(run.id, run.question)}
-              >
-                <PencilIcon />
-              </Button>
-            ) : null}
-          </div>
-        </div>
-        <span className="hidden size-8 shrink-0 items-center justify-center rounded-full bg-foreground text-background sm:flex">
-          <UserIcon className="size-3.5" />
-        </span>
-      </div>
-      {sessionInputs
-        .filter(({ input }) => !pendingFollowUpIds.has(input.input_id))
-        .map(({ input, progress, sources }) => (
-          <React.Fragment key={input.input_id}>
-            {input.previous_answer ? (
-              <div className="flex items-start gap-3">
-                <span className="mt-0.5 hidden size-8 shrink-0 items-center justify-center rounded-lg bg-foreground text-background shadow-sm sm:flex">
-                  <BotIcon className="size-4" />
-                </span>
-                <div className="min-w-0 flex-1 rounded-2xl rounded-tl-md border bg-background p-3 shadow-xs sm:p-4">
-                  <PublicExecutionProcess
-                    run={run}
-                    progress={progress}
-                    completed
-                  />
-                  <AgentAnswer
-                    events={progress}
-                    content={withAgentAnswerLinks(
-                      input.previous_answer,
-                      progress,
-                      t
-                    )}
-                    sources={sources}
-                    t={t}
-                    className="text-sm leading-6"
-                  />
-                </div>
-              </div>
-            ) : null}
-            <div className="flex flex-col items-end gap-1.5">
-              <span className="text-xs text-muted-foreground">
-                {t("后续任务")}
-              </span>
-              <div className="max-w-[85%] rounded-2xl rounded-tr-md bg-primary px-4 py-2.5 text-sm break-words whitespace-pre-wrap text-primary-foreground">
-                {input.content}
-              </div>
-              <CopyButton t={t} value={input.content} />
-            </div>
-          </React.Fragment>
-        ))}
-      <div className="flex items-start gap-3">
-        <span className="mt-0.5 hidden size-8 shrink-0 items-center justify-center rounded-lg bg-foreground text-background shadow-sm sm:flex">
-          <BotIcon className="size-4" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="rounded-2xl rounded-tl-md border bg-background p-3 shadow-xs sm:p-4">
-            <PublicExecutionProcess run={run} progress={visibleCurrentProgress}>
-              {unrenderedPublicToolCalls(run.progress, toolCalls).map((call) =>
-                call.status === "uncertain" ? (
-                  <p
-                    key={agentCallKey(call)}
-                    className="text-sm text-destructive"
-                  >
-                    {t("工具执行结果无法确认，请先核对外部服务的结果。")}
-                  </p>
-                ) : call.status === "awaiting_approval" ? (
-                  <InlineToolApproval
-                    key={agentCallKey(call)}
-                    runId={run.id}
-                    call={call}
-                    resolvingCallId={resolvingCallId}
-                    onDecision={(callId, decision) =>
-                      onToolCallDecision(run.id, callId, decision)
-                    }
-                    t={t}
-                  />
-                ) : (
-                  <PublicPendingToolCall
-                    key={agentCallKey(call)}
-                    call={call}
-                    t={t}
-                  />
-                )
-              )}
-            </PublicExecutionProcess>
-            <AgentQuestions run={run} onAnswer={onAnswer} t={t} />
-            {run.status === "failed" ? (
-              <p className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
-                {run.error
-                  ? getErrorMessage(new Error(run.error), t)
-                  : t("回答失败，请稍后重试。")}
-              </p>
-            ) : null}
-            {run.result ? (
-              <AgentAnswer
-                events={currentProgress}
-                content={withAgentAnswerLinks(run.result, currentProgress, t)}
-                sources={currentSources}
-                t={t}
-                className="text-sm leading-6"
-              />
-            ) : run.status === "failed" ? null : run.status === "cancelled" ? (
-              <p className="text-sm text-muted-foreground">{t("运行已取消")}</p>
-            ) : null}
-          </div>
-          {answerStartedAt || (run.status === "succeeded" && run.result) ? (
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <MessageTimestamp value={answerStartedAt} />
-              {run.status === "succeeded" && run.result ? (
-                <RunActionBar
-                  result={stripAgentSourceLinks(run.result)}
-                  feedback={run.feedback}
-                  regenerateDisabled={
-                    projectUnavailable ||
-                    isSending ||
-                    isRunsLoading ||
-                    hasAnyRegenerating
-                  }
-                  regenerating={isRegenerating}
-                  feedbackPending={isFeedbackPending}
-                  onRegenerate={() => onRegenerateRun(run.id)}
-                  onFeedback={(value) => onRunFeedback(run.id, value)}
-                  t={t}
-                />
-              ) : null}
-            </div>
-          ) : null}
-          {run.status === "succeeded" && run.result && showSuggestions ? (
-            <AgentSuggestedQuestions
-              questions={run.suggested_questions}
-              onSelect={onSelectSuggestion}
-              disabled={
-                projectUnavailable ||
-                isSending ||
-                isRunsLoading ||
-                hasAnyRegenerating ||
-                isReadingFiles
-              }
-              t={t}
-            />
-          ) : null}
-        </div>
-      </div>
-      {sessionInputs
-        .filter(({ input }) => pendingFollowUpIds.has(input.input_id))
-        .map(({ input }) => (
-          <div key={input.input_id} className="flex flex-col items-end gap-1.5">
-            <span className="text-xs text-muted-foreground">
-              {t("后续任务")}
-            </span>
-            <div className="max-w-[85%] rounded-2xl rounded-tr-md bg-primary px-4 py-2.5 text-sm break-words whitespace-pre-wrap text-primary-foreground">
-              {input.content}
-            </div>
-            <CopyButton t={t} value={input.content} />
-          </div>
-        ))}
-    </article>
+    <AgentChatTurn
+      run={run}
+      segments={segments}
+      inline={{
+        calls: unrenderedPublicToolCalls(run.progress, toolCalls),
+        resolvingCallId,
+        onToolCallDecision,
+      }}
+      editDraft={isEditing ? editDraft : null}
+      canEdit={canEdit}
+      regenerateDisabled={regenerateDisabled}
+      suggestionsDisabled={regenerateDisabled || isReadingFiles}
+      isRegenerating={isRegenerating}
+      isFeedbackPending={isFeedbackPending}
+      onStartEdit={onStartEdit}
+      onCancelEdit={onCancelEdit}
+      onEditDraftChange={onEditDraftChange}
+      onRegenerateRun={onRegenerateRun}
+      onRunFeedback={onRunFeedback}
+      onAnswer={onAnswer}
+      onSelectSuggestion={showSuggestions ? onSelectSuggestion : undefined}
+      t={t}
+    />
   )
 })
 

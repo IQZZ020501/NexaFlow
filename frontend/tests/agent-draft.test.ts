@@ -17,7 +17,6 @@ import {
 } from "../src/components/agents/agents-page"
 import {
   agentPublicationAction,
-  collapsedProcessStatusKey,
   isNearScrollBottom,
   processTimeline,
   unrenderedAgentToolCalls,
@@ -308,16 +307,6 @@ describe("Agent preview state", () => {
     expect(unrenderedAgentToolCalls(withTool, [call])).toEqual([])
     const nextCall = { ...call, turn: 2 }
     expect(unrenderedAgentToolCalls(withTool, [nextCall])).toEqual([nextCall])
-  })
-
-  test("keeps tool progress visible when the process panel is collapsed", () => {
-    expect(
-      collapsedProcessStatusKey("awaiting_approval", true, true)
-    ).toBeNull()
-    expect(collapsedProcessStatusKey("awaiting_approval", true, false)).toBe(
-      "等待工具调用确认"
-    )
-    expect(collapsedProcessStatusKey("running", true, false)).toBe("执行过程")
   })
 
   test("keeps optimistic progress until the stream reports progress", () => {

@@ -10,7 +10,6 @@ import { cleanup } from "@testing-library/react"
 
 import {
   AgentDetailWorkspace,
-  collapsedProcessStatusKey,
   isNearScrollBottom,
   processTimeline,
   splitAgentRunTimeline,
@@ -1132,6 +1131,11 @@ describe("AgentDetailWorkspace preview", () => {
     const onAsk = mock((event: unknown) => (event as Event).preventDefault())
     renderPage(<Harness activeView="settings" runs={[run]} onAsk={onAsk} />)
     const card = screen.getByRole("button", { name: "预览文件：console.html" })
+    expect(screen.getByText("Another question").className).toContain(
+      "bg-primary"
+    )
+    expect(screen.queryByText("Exported page")).toBeNull()
+    expect(screen.getByText("完成").closest("details")).toBeTruthy()
     expect(
       screen.getByText("Page generated").closest(".rounded-2xl")?.contains(card)
     ).toBe(true)
@@ -1345,7 +1349,7 @@ describe("AgentDetailWorkspace preview", () => {
     }
   )
 
-  test("preserves and wraps multiline user messages", () => {
+  test("uses the public chat bubbles and responsive avatars for multiline messages", () => {
     const goal = [
       "scc .",
       "───────────────────────────────────────────────────────────────────────────────",
@@ -1355,12 +1359,18 @@ describe("AgentDetailWorkspace preview", () => {
       <Harness activeView="settings" runs={[makeRun({ goal })]} />
     )
     const message = Array.from(
-      container.querySelectorAll(".bg-foreground")
+      container.querySelectorAll("article .bg-primary")
     ).find((element) => element.textContent === goal)
 
     expect(message).toBeTruthy()
     expect(message!.className).toContain("whitespace-pre-wrap")
     expect(message!.className).toContain("[overflow-wrap:anywhere]")
+    expect(message!.className).toContain("rounded-tr-md")
+    const turn = message!.closest("article")!
+    expect(turn.querySelectorAll("span.hidden.sm\\:flex")).toHaveLength(2)
+    const answer = within(turn).getByText("Here is the summary.")
+    expect(answer.closest(".rounded-tl-md")?.className).toContain("p-3")
+    expect(answer.closest(".rounded-tl-md")?.className).toContain("sm:p-4")
   })
 
   test("renders unified result actions and disables regeneration while busy", () => {
@@ -1491,7 +1501,7 @@ describe("AgentDetailWorkspace preview", () => {
   )
 
   test("renders queued and cancelled runs", () => {
-    const { container } = renderPage(
+    renderPage(
       <Harness
         activeView="settings"
         runs={[
@@ -1534,9 +1544,11 @@ describe("AgentDetailWorkspace preview", () => {
         ]}
       />
     )
-    expect(screen.getByText("等待执行")).toBeTruthy()
-    expect(screen.getAllByText("运行已取消").length).toBeGreaterThan(0)
-    expect(container.querySelectorAll(".animate-spin")).toHaveLength(0)
+    const waiting = screen.getByText("等待执行")
+    expect(waiting.getAttribute("role")).toBe("status")
+    expect(waiting.querySelectorAll(".animate-spin")).toHaveLength(1)
+    const cancelled = screen.getByText("运行已取消").closest("article")!
+    expect(cancelled.querySelectorAll(".animate-spin")).toHaveLength(0)
     expect(screen.queryByText("正在生成回答")).toBeNull()
   })
 
@@ -1556,7 +1568,7 @@ describe("AgentDetailWorkspace preview", () => {
     ["running", "model_capacity", "等待模型调用名额"],
   ] as const)(
     "renders a single waiting notice for %s runs with %s waiting state",
-    (status, reason, label) => {
+    async (status, reason, label) => {
       const run = makeRun({
         id: `run-${status}-${reason}`,
         status,
@@ -1580,7 +1592,17 @@ describe("AgentDetailWorkspace preview", () => {
         ],
       })
       renderPage(<Harness activeView="settings" runs={[run]} />)
-      expect(screen.getAllByText(label)).toHaveLength(1)
+      const heading = screen.getByText("执行过程")
+      const process = heading.closest("details")!
+      expect(within(process).getByRole("status").textContent).toBe(label)
+      fireEvent.click(heading)
+      await waitFor(() =>
+        expect(screen.getByText(label).closest("details")).toBeNull()
+      )
+      fireEvent.click(heading)
+      await waitFor(() =>
+        expect(screen.getByText(label).closest("details")).toBe(process)
+      )
       expect(screen.queryByText("正在生成回答")).toBeNull()
     }
   )
@@ -2198,7 +2220,7 @@ describe("AgentDetailWorkspace preview", () => {
     expect(screen.queryByText("等待工具调用确认")).toBeNull()
   })
 
-  test("renders pending tool calls as running events", () => {
+  test("keeps a pending tool visible once when the process is collapsed", async () => {
     const run = makeRun({ status: "running", result: "", events: [] })
     renderPage(
       <Harness
@@ -2207,7 +2229,16 @@ describe("AgentDetailWorkspace preview", () => {
         toolCallsByRun={{ "run-1": [makeToolCall({ status: "pending" })] }}
       />
     )
-    expect(screen.getAllByText(/execute_sql/).length).toBeGreaterThan(0)
+    const heading = screen.getByText("执行过程")
+    expect(screen.getByText("等待执行").closest("details")).toBe(
+      heading.closest("details")
+    )
+    fireEvent.click(heading)
+    await waitFor(() =>
+      expect(screen.getByText("等待执行").closest("details")).toBeNull()
+    )
+    expect(screen.getByText("execute_sql")).toBeTruthy()
+    expect(screen.getByText("执行过程")).toBe(heading)
   })
 
   test("renders an approved call in place of its preparing thought", () => {
@@ -2242,7 +2273,7 @@ describe("AgentDetailWorkspace preview", () => {
     expect(screen.queryByText("正在准备工具调用")).toBeNull()
   })
 
-  test("shows collapsed process status for approvals", async () => {
+  test("keeps the approval card outside the collapsed process without a duplicate prompt", async () => {
     const run = makeRun({ status: "awaiting_approval", result: "", events: [] })
     const { container } = renderPage(
       <Harness
@@ -2251,15 +2282,14 @@ describe("AgentDetailWorkspace preview", () => {
         toolCallsByRun={{ "run-1": [makeToolCall()] }}
       />
     )
-    const details = container.querySelector("details") as HTMLDetailsElement
-    expect(details).toBeTruthy()
-    details.open = false
-    details.dispatchEvent(new Event("toggle", { bubbles: true }))
-    await waitFor(() =>
-      expect(screen.getByText("等待工具调用确认")).toBeTruthy()
-    )
+    const details = container.querySelector("details")!
+    await act(async () => {
+      details.open = false
+      details.dispatchEvent(new Event("toggle", { bubbles: true }))
+    })
     const approve = screen.getByRole("button", { name: "批准并执行" })
     expect(approve.closest("details")).toBeNull()
+    expect(screen.queryByText("等待工具调用确认")).toBeNull()
   })
 
   test("typing and submitting the ask form calls onAsk", () => {
@@ -3378,15 +3408,6 @@ describe("AgentDetailWorkspace edge behavior", () => {
         [call]
       )
     ).toHaveLength(0)
-  })
-
-  test("collapsedProcessStatusKey covers the collapsed states", () => {
-    expect(collapsedProcessStatusKey("running", true, false)).toBe("执行过程")
-    expect(collapsedProcessStatusKey("running", false, false)).toBeNull()
-    expect(collapsedProcessStatusKey("awaiting_approval", false, false)).toBe(
-      "等待工具调用确认"
-    )
-    expect(collapsedProcessStatusKey("running", true, true)).toBeNull()
   })
 
   test("copies the answer message and handles clipboard failures", async () => {
