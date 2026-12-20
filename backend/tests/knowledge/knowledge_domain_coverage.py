@@ -354,6 +354,7 @@ def test_parse_task_options() -> None:
     from fastapi import HTTPException
 
     expected_defaults = {
+        "recognize_scans": False,
         "strategy": "hierarchical",
         "chunk_size": 1200,
         "chunk_overlap": 150,
@@ -5196,7 +5197,7 @@ async def run_direct_shareddomain_tests(
         # run_knowledge_task failure path (outer except handler)
         failing_task_id = await enqueue_parse(
             direct_kb.id,
-            direct_doc.id,
+            created_docs[1].id,
             "alice",
             {"auto_index": False},
         )
@@ -5204,7 +5205,7 @@ async def run_direct_shareddomain_tests(
             # remove the file so extraction fails
             doc2 = await knowledge_repository.get_knowledge_document_by_id(
                 db2,
-                direct_doc.id,
+                created_docs[1].id,
             )
             assert doc2 is not None
             path = settings.knowledge_storage_dir / doc2.storage_path

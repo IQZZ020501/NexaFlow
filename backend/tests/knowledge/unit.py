@@ -21,7 +21,7 @@ import asyncio
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
 
@@ -193,6 +193,7 @@ def test_clean_upload_filename_sanitizes_paths_and_allows_classification_words()
 
 def test_parse_task_options_validates_boundaries() -> None:
     assert parse_task_options() == {
+        "recognize_scans": False,
         "strategy": "hierarchical",
         "chunk_size": 1200,
         "chunk_overlap": 150,
@@ -614,7 +615,7 @@ def test_supported_document_formats_are_accepted() -> None:
             else:
                 raise AssertionError(f"Unsupported format accepted: {extension}")
 
-def test_pdf_documents_extract_only_the_text_layer() -> None:
+def test_pdf_documents_extract_only_the_text_layer_by_default() -> None:
     from pathlib import Path
     from tempfile import TemporaryDirectory
 
@@ -651,6 +652,41 @@ def test_pdf_documents_extract_only_the_text_layer() -> None:
                 assert "no extractable text" in str(exc)
             else:
                 raise AssertionError("Scanned PDF without a text layer was accepted")
+
+
+def test_pdf_scans_use_vision_only_for_nonblank_image_pages() -> None:
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    from PIL import Image, ImageDraw
+
+    from app.domain.knowledge.documents import parsing as pipeline
+
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "mix.pdf"
+        blank = Image.new("RGB", (320, 180), "white")
+        scan = blank.copy()
+        ImageDraw.Draw(scan).text((20, 30), "Knowledge", fill="black")
+        scan.save(path, format="PDF", save_all=True, append_images=[blank, scan])
+        page = SimpleNamespace(extract_text=lambda: "Existing text")
+        empty = SimpleNamespace(extract_text=lambda: "")
+        vision = Mock(return_value="Scanned text")
+        with (
+            patch("pypdf.PdfReader", return_value=SimpleNamespace(pages=[page, empty, empty])),
+            patch.object(pipeline, "_render_scan", wraps=pipeline._render_scan) as render,
+        ):
+            text, _ = pipeline.extract_document(path.name, "application/pdf", path)
+            assert text == "# mix\n\nExisting text"
+            render.assert_not_called()
+            text, _ = pipeline.extract_document(
+                path.name, "application/pdf", path, scan_extractor=vision
+            )
+            assert text.index("Existing text") < text.index("Scanned text")
+            assert [call.args[1] for call in render.call_args_list] == [1, 2]
+            vision.assert_called_once()
+            media_type, content = vision.call_args.args
+            assert media_type == "image/jpeg" and content.startswith(b"\xff\xd8")
+
 
 def test_image_documents_use_the_configured_vision_extractor() -> None:
     from pathlib import Path
@@ -2047,7 +2083,8 @@ def main() -> None:
     test_docx_image_mime_cannot_shape_asset_paths()
     test_archive_limits_run_before_document_conversion()
     test_supported_document_formats_are_accepted()
-    test_pdf_documents_extract_only_the_text_layer()
+    test_pdf_documents_extract_only_the_text_layer_by_default()
+    test_pdf_scans_use_vision_only_for_nonblank_image_pages()
     test_image_documents_use_the_configured_vision_extractor()
     test_reciprocal_rank_fusion_merges_and_ranks()
     test_reciprocal_rank_fusion_reports_named_rankings_deterministically()

@@ -98,7 +98,7 @@ docker compose logs -f opensandbox api frontend worker agent-worker
 
 ## 使用边界
 
-- **知识库格式**：DOCX、MD、MARKDOWN、PDF、TXT、PPTX、XLSX、XLS、HTML、CSV、JSON、XML、ZIP。PDF 只提取已有文本层，不做 OCR。QA 导入需主动选择，支持带问题 / 答案表头的 XLSX 与 UTF-8、UTF-16、GB18030 CSV。
+- **知识库格式**：DOCX、MD、MARKDOWN、PDF、TXT、PPTX、XLSX、XLS、HTML、CSV、JSON、XML、ZIP。PDF 默认提取文本层。扫描件可在自定义导入或重新分段时开启「识别 PDF 扫描页」，由已配置的视觉模型识别无文本的非空白页，可能产生模型费用。QA 导入需主动选择，支持带问题 / 答案表头的 XLSX 与 UTF-8、UTF-16、GB18030 CSV。
 - **文件保存与预览**：单个生成文件最多 5 MiB，关联持久对话的文件随对话保留，独立工具测试生成的文件保留 24 小时；下载链接有效期为 24 小时。支持 HTML、PDF、DOCX、XLSX、PPTX 预览，旧版 DOC / XLS / PPT 仅下载，复杂排版以原生应用打开的效果为准。
 - **应用访问**：访问已发布应用需要登录并具有相应权限，外部系统使用应用专属 API Key。分享页和自动化使用发布版本绑定的个人集成时，操作的是发布者的账号。分享前请核对[账号和操作范围](docs/INTEGRATIONS.md)，移除不适合共享的绑定。
 - **执行隔离**：bash、技能脚本、办公文件处理和集成 CLI 通过 OpenSandbox 运行。执行容器按需创建，沙箱不可用时不会回退到业务宿主机。

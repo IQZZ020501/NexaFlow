@@ -541,6 +541,65 @@ async def assert_query_skips_stale_vector(knowledge_base_id: str, indexed_chunk_
         knowledge_retrieval_application.query_vectors = original_query_vectors
 
 
+def test_vector_limit_applies_after_document_and_chunk_visibility() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    async def run(workspace_id: str) -> None:
+        settings = test_settings()
+        async with get_session_factory()() as db:
+            base = KnowledgeBase(workspace_id=workspace_id, name="Visibility", created_by_user_id="owner")
+            db.add(base)
+            await db.flush()
+            vectors = []
+            for name, status, active, meta in (
+                ("trashed", "trashed", False, {}),
+                ("old", "indexed", False, {"version_group": "group"}),
+                ("incompatible", "indexed", True, {"indexed_model_id": "other"}),
+                ("edited", "indexed", True, {"edited_chunks": True}),
+                ("legacy", "indexed", True, {}),
+            ):
+                doc = KnowledgeDocument(
+                    workspace_id=workspace_id, knowledge_base_id=base.id, filename=name,
+                    status=status, is_active=active, meta=meta, storage_path=name,
+                    size_bytes=10, created_by_user_id="owner",
+                )
+                db.add(doc)
+                await db.flush()
+                for index in range(1 if name == "legacy" else 6):
+                    chunk = KnowledgeDocumentChunk(
+                        workspace_id=workspace_id, knowledge_base_id=base.id, document_id=doc.id,
+                        chunk_index=index, status="indexed", content=name, char_count=len(name),
+                        token_count=1, meta={"disabled": name == "edited"},
+                    )
+                    db.add(chunk)
+                    await db.flush()
+                    chunk.vector_id = chunk.id
+                    vectors.append(VectorChunk(chunk.id, doc.id, name, index, name, {}))
+            await db.commit()
+            kb = await knowledge_repository.get_knowledge_base_by_id(db, base.id)
+            kb.embedding_model_id = "current"
+            knowledge_vector_store._write_vectors(
+                knowledge_vector_store._client(settings), kb.id, workspace_id, vectors,
+                [[1.0, 0.0] for _ in vectors[:-1]] + [[0.8, 0.6]],
+            )
+            try:
+                with patch.object(
+                    knowledge_retrieval_application, "resolve_embedding_model", AsyncMock(return_value=object())
+                ):
+                    result = await knowledge_retrieval_application.retrieve_knowledge_base(
+                        db, kb, KnowledgeQueryRequest(query="q", limit=1, search_mode="embedding"),
+                        settings, query_vector=[1.0, 0.0],
+                    )
+                assert [hit.content for hit in result.hits] == ["legacy"], result.hits
+                assert result.trace.vector_candidates == 1
+            finally:
+                knowledge_vector_store.delete_vector_collection(settings, kb.id)
+
+    with test_client() as client:
+        _, workspace_id = activate_admin(client)
+        asyncio.run(run(workspace_id))
+
+
 def test_keyword_query_does_not_require_embedding_model() -> None:
     from unittest.mock import AsyncMock, Mock, patch
 
@@ -1210,6 +1269,7 @@ def main() -> None:
     from tests.knowledge.batch_indexing import main as test_batch_indexing
 
     test_batch_indexing()
+    test_vector_limit_applies_after_document_and_chunk_visibility()
     test_keyword_query_does_not_require_embedding_model()
     assert_vector_store_mmr_and_metadata()
     hierarchical_drafts = build_hierarchical_chunks(
@@ -2978,6 +3038,54 @@ def main() -> None:
         )
         assert transferred_back.status_code == 200, transferred_back.text
         assert transferred_back.json()["created_by_user_id"] == alice_id
+
+        # Quick imports publish only after successful indexing. A failed replacement
+        # must leave the active document searchable.
+        base = knowledge_url(default_workspace_id, f"/{knowledge_base_id}")
+        headers = auth_headers(alice_token)
+
+        def quick_import(content, target_id=None):
+            attachment = client.post(
+                f"{base}/attachments", headers=headers,
+                files={"file": ("version.txt", content, "text/plain")},
+            )
+            attachment_id = attachment.json()["id"]
+            return client.post(
+                f"{base}/documents", headers=headers,
+                json={
+                    "attachment_ids": [attachment_id],
+                    "staged": False,
+                    "quick_import": True,
+                    "replacements": {attachment_id: target_id} if target_id else {},
+                },
+            )
+
+        def read_version(version_id):
+            return client.get(f"{base}/documents/{version_id}", headers=headers).json()
+
+        original = quick_import(b"Original document")
+        assert original.status_code == 201, original.text
+        original_id = original.json()[0]["id"]
+        assert read_version(original_id)["status"] == "indexed"
+        assert quick_import(b"Wrong target", document_id).status_code == 409
+        failed_version = quick_import(b"   ", original_id).json()[0]
+        assert read_version(failed_version["id"])["status"] == "parse_failed"
+        assert not read_version(failed_version["id"])["is_active"]
+        assert read_version(original_id)["is_active"]
+        ModelTestHandler.fail_next = True
+        replacement = quick_import(b"Updated document", original_id).json()[0]
+        assert not replacement["is_active"]
+        replacement_id = replacement["id"]
+        assert read_version(replacement_id)["status"] == "index_failed"
+        assert not read_version(replacement_id)["is_active"]
+        assert read_version(original_id)["is_active"]
+        retry = client.post(f"{base}/documents/{replacement_id}/index", headers=headers)
+        assert retry.status_code == 202, retry.text
+        published = read_version(replacement_id)
+        assert published["is_active"] and published["status"] == "indexed"
+        assert "replaces_document_id" not in published["meta"]
+        assert not read_version(original_id)["is_active"]
+        assert quick_import(b"Stale replacement", original_id).status_code == 409
 
         deleted = client.delete(
             knowledge_url(default_workspace_id, f"/{knowledge_base_id}"),

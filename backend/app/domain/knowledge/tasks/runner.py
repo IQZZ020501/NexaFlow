@@ -8,15 +8,19 @@ from datetime import UTC, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.audit.services import record_audit_log
+from app.domain.knowledge.bases.permissions import require_knowledge_base_permission
 
 # ponytail: fixed lease window; make it configurable if task recovery needs a different budget.
 from app.domain.knowledge.documents.parsing import (
     EMBED_BATCH_SIZE,
     SEGMENTATION_VERSION,
+    ImageTextExtractor,
     KnowledgePipelineError,
 )
+from app.domain.knowledge.documents.service import replacement_target
 from app.domain.knowledge.service import (
     RESOURCE_TYPE,
+    get_default_knowledge_model,
     knowledge_object_storage,
 )
 from app.domain.knowledge.storage.cleanup import (
@@ -62,6 +66,7 @@ from app.entities.knowledge import (
 from app.infra.config.settings import Settings
 from app.infra.db.repositories.identity import users as user_repository
 from app.infra.db.repositories.knowledge import repository as knowledge_base_repository
+from app.infra.db.repositories.workspaces import repository as workspace_repository
 from app.infra.db.session import get_session_factory
 from app.infra.models.embedding_cooldown import (
     embedding_cooldown_seconds,
@@ -69,7 +74,12 @@ from app.infra.models.embedding_cooldown import (
 )
 from app.infra.observability.errors import log_error
 from app.infra.observability.logger import get_logger, log_event
-from app.ports.llm import ModelProviderStatusError
+from app.ports.llm import (
+    VISION_MODEL_REQUIRED_MESSAGE,
+    ModelProviderError,
+    ModelProviderStatusError,
+    extract_image_text,
+)
 from app.ports.vector_store import (
     VectorChunk,
     upsert_vectors,
@@ -176,6 +186,43 @@ async def get_task_scope(
     return knowledge_base, actor, document
 
 
+async def _scan_extractor(
+    db: AsyncSession,
+    task: KnowledgeTask,
+    knowledge_base: KnowledgeBase,
+    actor: User,
+    settings: Settings,
+    lease_lost: asyncio.Event,
+) -> ImageTextExtractor:
+    scan_user_id = task.options.get("scan_user_id", actor.id)
+    requester = actor if scan_user_id == actor.id else await user_repository.get_user_by_id(db, scan_user_id)
+    if requester is None or not requester.is_active:
+        raise KnowledgePipelineError("Knowledge base access denied.")
+    if not requester.is_global_admin and not await workspace_repository.get_workspace_membership(
+        db, knowledge_base.workspace_id, requester.id
+    ):
+        raise KnowledgePipelineError("Knowledge base access denied.")
+    await require_knowledge_base_permission(db, knowledge_base, requester, {"edit"})
+    model = await get_default_knowledge_model(
+        db, knowledge_base.workspace_id, "VISION", user_id=requester.id
+    )
+
+    def recognize(media_type: str, image_bytes: bytes) -> str:
+        ensure_knowledge_task_lease(lease_lost)
+        if model is None:
+            raise KnowledgePipelineError(VISION_MODEL_REQUIRED_MESSAGE)
+        try:
+            return extract_image_text(settings, model, media_type, image_bytes)
+        except ModelProviderError as exc:
+            if str(exc) == "Vision model returned no extractable text.":
+                return ""
+            raise KnowledgePipelineError("PDF scan recognition failed.") from exc
+        except Exception as exc:
+            raise KnowledgePipelineError("PDF scan recognition failed.") from exc
+
+    return recognize
+
+
 async def run_parse_task(
     db: AsyncSession,
     task: KnowledgeTask,
@@ -197,10 +244,14 @@ async def run_parse_task(
     await knowledge_base_repository.save_knowledge_document(db, document)
 
     options = parse_task_options_from_task(task)
+    scan_extractor = None
+    if options["recognize_scans"] and document.filename.lower().endswith(".pdf"):
+        scan_extractor = await _scan_extractor(db, task, knowledge_base, actor, settings, lease_lost)
     chunks = await extract_document_chunk_contents(
         document,
         settings,
         options,
+        scan_extractor=scan_extractor,
     )
     ensure_knowledge_task_lease(lease_lost)
     vector_ids, stale_object_keys, written_object_keys = await replace_document_chunks(
@@ -214,6 +265,7 @@ async def run_parse_task(
     task.total_items = len(chunks.children)
     task.processed_items = len(chunks.children)
     document.status = DOCUMENT_PARSED_STATUS
+    document.meta.pop("edited_chunks", None)
     document.meta = {
         **(document.meta or {}),
         "segmentation_version": (
@@ -288,6 +340,11 @@ async def run_index_task(
         document.id if document else None,
         {CHUNK_INDEXED_STATUS} if task.task_type == TASK_REBUILD_INDEX else None,
     )
+    if task.task_type == TASK_INDEX and task.options.get("changed_chunk_ids"):
+        affected = set(task.options["changed_chunk_ids"])
+        chunks = [chunk for chunk in chunks if chunk.id in affected]
+        if len(chunks) != len(affected):
+            raise KnowledgePipelineError("Document changed during edit.")
     if not chunks:
         raise KnowledgePipelineError("Knowledge task has no chunks to index.")
 
@@ -425,8 +482,38 @@ async def run_index_task(
         await db.commit()
 
     ensure_knowledge_task_lease(lease_lost)
-    if task.task_type != TASK_REBUILD_INDEX:
+    if task.task_type == TASK_REBUILD_INDEX:
         for chunk_document in documents.values():
+            if chunk_document.status == DOCUMENT_INDEXED_STATUS:
+                chunk_document.meta = {**chunk_document.meta, "indexed_model_id": embedding_model.id}
+                await knowledge_base_repository.save_knowledge_document(db, chunk_document)
+    else:
+        for chunk_document in documents.values():
+            target_id = (chunk_document.meta or {}).get("replaces_document_id")
+            if target_id:
+                # Switch visibility in the same lease-checked transaction as task success.
+                if not await knowledge_base_repository.lock_knowledge_base(db, knowledge_base):
+                    raise KnowledgePipelineError("Knowledge base not found.")
+                previous = await replacement_target(
+                    db, knowledge_base, target_id, chunk_document.filename
+                )
+                if previous is None or previous.meta.get("folder", "") != chunk_document.meta.get("folder", ""):
+                    raise KnowledgePipelineError("Replacement target is unavailable.")
+                previous.is_active = False
+                group = previous.meta.get("version_group", previous.id)
+                previous.meta = {**previous.meta, "version_group": group}
+                chunk_document.meta = {**chunk_document.meta, "version_group": group}
+                await knowledge_base_repository.save_knowledge_document(db, previous)
+                chunk_document.is_active = True
+                chunk_document.meta = dict(chunk_document.meta)
+                del chunk_document.meta["replaces_document_id"]
+                record_audit_log(
+                    db, actor, "knowledge_document.replace", "knowledge_document",
+                    previous.id, previous.filename,
+                    {"knowledge_base_id": knowledge_base.id, "replacement_id": chunk_document.id},
+                    workspace_id=knowledge_base.workspace_id,
+                )
+            chunk_document.meta = {**chunk_document.meta, "indexed_model_id": embedding_model.id}
             chunk_document.status = DOCUMENT_INDEXED_STATUS
             chunk_document.last_error = None
             await knowledge_base_repository.save_knowledge_document(
@@ -787,12 +874,14 @@ async def run_knowledge_task(
                     await db.rollback()
                     if document is None:
                         raise KnowledgePipelineError("Knowledge task document no longer exists.") from exc
-                    document.last_error = task_error_message(exc)
-                    await knowledge_base_repository.save_knowledge_document(
-                        db,
-                        document,
-                    )
-                    await db.commit()
+                    if await knowledge_base_repository.lock_knowledge_base(db, knowledge_base):
+                        current = await knowledge_base_repository.get_knowledge_document_by_id(
+                            db, document.id
+                        )
+                        if current is not None and current.status == DOCUMENT_PARSED_STATUS:
+                            current.last_error = task_error_message(exc)
+                            await knowledge_base_repository.save_knowledge_document(db, current)
+                        await db.commit()
         except Exception as exc:
             await db.rollback()
             if lease_lost.is_set():

@@ -48,7 +48,9 @@ async def enqueue_index_knowledge_documents(
             raise HTTPException(
                 status.HTTP_409_CONFLICT, "Knowledge task is already running."
             )
-    statuses = {DOCUMENT_PARSED_STATUS, DOCUMENT_INDEX_FAILED_STATUS}
+    statuses = {DOCUMENT_INDEX_FAILED_STATUS}
+    if scope != "failed":
+        statuses.add(DOCUMENT_PARSED_STATUS)
     if scope == "all":
         statuses.add(DOCUMENT_INDEXED_STATUS)
     candidates = await indexing.list_batch_index_documents(db, knowledge_base, statuses)

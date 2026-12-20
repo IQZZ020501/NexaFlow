@@ -22,7 +22,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import tests.support as support_module
-from fastapi import HTTPException, UploadFile
+from fastapi import BackgroundTasks, HTTPException, UploadFile
 from tests.models.llm import model_payload, model_test_server, models_url
 from tests.support import (
     activate_admin,
@@ -396,6 +396,8 @@ def exercise_direct_endpoint_calls(
                             attachment_ids=[second_upload.id],
                             staged=False,
                         ),
+                        BackgroundTasks(),
+                        settings,
                         alice_ctx,
                         db,
                     )
@@ -949,6 +951,10 @@ def test_query_application_vector_only_branch() -> None:
             "resolve_embedding_model",
             new=AsyncMock(return_value=embedding_model),
         ) as resolve_model, patch.object(
+            knowledge_retrieval_application,
+            "vector_exclusions",
+            new=AsyncMock(return_value=([], [])),
+        ), patch.object(
             knowledge_retrieval_application,
             "query_vectors",
             new=vector_query,

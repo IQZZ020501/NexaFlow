@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.application.knowledge.retrieval.service import (
     precompute_query_vectors,
+    record_retrieval_usage,
     retrieve_knowledge_base,
 )
 from app.domain.agents.approval import run_agent_approval_mode
@@ -676,6 +677,12 @@ def build_knowledge_search_tool(
                     )
                 )
 
+            await record_retrieval_usage(
+                tool_db,
+                list(zip(available_knowledge_bases, results, strict=True)),
+                request_payload.query,
+                retrieval_user_id,
+            )
             for knowledge_base, result in zip(
                 available_knowledge_bases, results, strict=True
             ):

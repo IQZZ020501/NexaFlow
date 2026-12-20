@@ -21,13 +21,17 @@ async def get_knowledge_document_options(db, knowledge_base):
 
 
 async def get_knowledge_document_page(db, knowledge_base, **options):
-    documents, total, statuses = await repository.document_page(
+    documents, total, counts_by_state = await repository.document_page(
         db, knowledge_base, **options
     )
     ids = [document.id for document in documents]
     counts = await count_document_chunks(db, knowledge_base, ids)
     tasks = await repository.document_tasks(db, knowledge_base, ids)
     rebuild = await get_open_knowledge_task(db, knowledge_base, "rebuild_index", None)
+    statuses: dict[str, int] = {}
+    for (state, _active), count in counts_by_state.items():
+        statuses[state] = statuses.get(state, 0) + count
+    stale = statuses.get("stale", 0)
     indexed = statuses.get("indexed", 0)
     indexing = statuses.get("index_queued", 0) + statuses.get("indexing", 0)
     failed = sum(
@@ -35,6 +39,7 @@ async def get_knowledge_document_page(db, knowledge_base, **options):
     )
     all_documents = sum(statuses.values())
     return KnowledgeDocumentPageResponse(
+        folders=knowledge_base.document_folders,
         items=[
             document_to_response(document, chunk_count=counts.get(document.id, 0))
             for document in documents
@@ -43,7 +48,15 @@ async def get_knowledge_document_page(db, knowledge_base, **options):
         summary=KnowledgeDocumentSummaryResponse(
             total=all_documents,
             indexed=indexed,
+            stale=stale,
+            uploaded=statuses.get("uploaded", 0),
+            ready=counts_by_state.get(("indexed", True), 0),
+            inactive=counts_by_state.get(("indexed", False), 0),
+            parsed=statuses.get("parsed", 0),
+            parse_failed=statuses.get("parse_failed", 0),
+            index_failed=statuses.get("index_failed", 0),
             indexing=indexing,
+            queued=statuses.get("index_queued", 0),
             failed=failed,
             pending=all_documents - indexed - indexing - failed,
             processing=indexing

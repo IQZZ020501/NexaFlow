@@ -32,6 +32,12 @@ class VectorHit:
     distance: float | None
 
 
+@dataclass(frozen=True)
+class VectorExclusions:
+    document_ids: list[str]
+    point_ids: list[str]
+
+
 class VectorStore(Protocol):
 
     def check_health(self) -> None: ...
@@ -42,6 +48,15 @@ class VectorStore(Protocol):
         self,
         knowledge_base_id: str,
         vector_ids: list[str],
+    ) -> None: ...
+
+    def copy_vectors(
+        self,
+        workspace_id: str,
+        source_base_id: str,
+        source_document_id: str,
+        target_base_id: str,
+        chunks_by_vector_id: dict[str, VectorChunk],
     ) -> None: ...
 
     def upsert_vectors(
@@ -62,6 +77,7 @@ class VectorStore(Protocol):
         document_ids: set[str] | None = None,
         *,
         query_embedding: list[float] | None = None,
+        exclusions: VectorExclusions | None = None,
     ) -> list[VectorHit]: ...
 
 
@@ -112,6 +128,7 @@ def query_vectors(
     document_ids: set[str] | None = None,
     *,
     query_embedding: list[float] | None = None,
+    exclusions: VectorExclusions | None = None,
 ) -> list[VectorHit]:
     return build_vector_store(settings).query_vectors(
         knowledge_base_id,
@@ -121,11 +138,13 @@ def query_vectors(
         score_threshold,
         document_ids,
         query_embedding=query_embedding,
+        exclusions=exclusions,
     )
 
 
 __all__ = [
     "VectorChunk",
+    "VectorExclusions",
     "VectorHit",
     "VectorStore",
     "build_vector_store",

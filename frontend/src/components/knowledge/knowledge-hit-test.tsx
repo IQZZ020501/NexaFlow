@@ -28,6 +28,7 @@ import type { TFunction, TranslationKey } from "@/i18n"
 import { MarkdownContent } from "@/components/knowledge/markdown-content"
 
 type KnowledgeHitTestProps = {
+  initialQuery?: string
   token: AccessToken
   workspaceId: string
   knowledgeBaseId: string
@@ -116,12 +117,13 @@ function rerankStatusLabel(
 export function KnowledgeHitTest({
   token,
   workspaceId,
+  initialQuery,
   knowledgeBaseId,
   reportError,
   onTested,
 }: KnowledgeHitTestProps) {
   const { t } = useLanguage()
-  const [queryText, setQueryText] = React.useState("")
+  const [queryText, setQueryText] = React.useState(initialQuery ?? "")
   const [queryLimit, setQueryLimit] = React.useState("5")
   const [searchMode, setSearchMode] =
     React.useState<KnowledgeSearchMode>("blend")
@@ -308,8 +310,10 @@ export function KnowledgeHitTest({
       </section>
 
       {trace ? (
-        <section className="mt-4 rounded-lg border bg-background p-4">
-          <h2 className="text-sm font-semibold">{t("检索追踪")}</h2>
+        <details key={trace.trace_id} className="mt-4 rounded-lg border bg-background p-4">
+          <summary className="cursor-pointer text-sm font-semibold">
+            {t("检索追踪")}
+          </summary>
           <div className="mt-3 grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-3 [&>span]:min-w-0 [&>span]:break-words">
             <span>
               {t("{label}：{value}", {
@@ -367,7 +371,7 @@ export function KnowledgeHitTest({
               }
             )}
           </div>
-        </section>
+        </details>
       ) : null}
 
       <section className="mt-4 rounded-lg border bg-background">
@@ -430,7 +434,7 @@ export function KnowledgeHitTest({
           </div>
         ) : (
           <div className="flex min-h-40 items-center justify-center px-4 text-sm text-muted-foreground">
-            {t("暂无测试结果")}
+            {result ? t("未命中。请检查文档是否启用并已向量化，或降低相似度后重试。") : t("暂无测试结果")}
           </div>
         )}
       </section>
@@ -478,7 +482,9 @@ export function KnowledgeHitTest({
                 </DialogDescription>
               </DialogHeader>
               <div className="min-h-0 overflow-y-auto px-4 py-5 sm:px-6">
-                <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
+                <details>
+                  <summary className="cursor-pointer text-sm text-muted-foreground">{t("技术详情")}</summary>
+                  <dl className="mt-3 grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
                   <div className="min-w-0">
                     <dt className="text-xs text-muted-foreground">
                       {t("分段 ID")}
@@ -535,7 +541,8 @@ export function KnowledgeHitTest({
                       {formatNumber(selectedHit.rerank_score)}
                     </dd>
                   </div>
-                </dl>
+                  </dl>
+                </details>
                 <div className="mt-6 border-t pt-5">
                   <h3 className="text-sm font-semibold">{t("内容")}</h3>
                   <MarkdownContent
@@ -545,6 +552,11 @@ export function KnowledgeHitTest({
                 </div>
               </div>
               <DialogFooter className="border-t px-4 py-4 sm:px-6">
+                <Button asChild>
+                  <a href={`/app/knowledge/${knowledgeBaseId}/documents/${selectedHit.document_id}#chunk-${selectedHit.chunk_id}`}>
+                    {t("定位到分段")}
+                  </a>
+                </Button>
                 <Button
                   type="button"
                   variant="outline"

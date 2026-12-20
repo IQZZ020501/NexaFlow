@@ -315,6 +315,20 @@ async def list_versions(
     return [to_entity(WorkflowVersionEntity, row) for row in rows.all()]
 
 
+async def list_draft_graphs(
+    db: AsyncSession, workspace_id: str, agent_ids: list[str],
+) -> dict[str, dict[str, Any]]:
+    if not agent_ids:
+        return {}
+    rows = await db.execute(
+        select(WorkflowDefinition.agent_id, WorkflowDefinition.graph).where(
+            WorkflowDefinition.workspace_id == workspace_id,
+            WorkflowDefinition.agent_id.in_(agent_ids),
+        )
+    )
+    return dict(rows.all())
+
+
 async def map_graph_hashes(
     db: AsyncSession,
     workspace_id: str,

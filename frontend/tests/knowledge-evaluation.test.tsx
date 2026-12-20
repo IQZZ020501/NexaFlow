@@ -189,9 +189,11 @@ describe("knowledge evaluation", () => {
     )
 
     await screen.findByText("暂无评测用例")
-    expect(screen.getByText("检索模式：混合检索")).toBeTruthy()
-    expect(screen.getByText("返回数量：5")).toBeTruthy()
-    expect(screen.getByText("相似度：0.6")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "批量评测" }))
+    expect(screen.getByRole("button", { name: "批量评测检索模式" }).textContent).toContain("混合检索")
+    expect((screen.getByRole("spinbutton", { name: "返回数量" }) as HTMLInputElement).value).toBe("5")
+    expect((screen.getByRole("spinbutton", { name: "相似度" }) as HTMLInputElement).value).toBe("0.6")
+    fireEvent.click(screen.getByRole("button", { name: "检索测试" }))
     const queryInput = screen.getByLabelText("查询内容") as HTMLTextAreaElement
     fireEvent.change(queryInput, {
       target: { value: "如何回滚？" },
@@ -206,10 +208,10 @@ describe("knowledge evaluation", () => {
 
     await waitFor(() => expect(inspectRequests).toBe(1))
     expect(inspectBodies[0]?.search_mode).toBe("keywords")
-    await screen.findByText("检索模式：关键词检索")
     await screen.findByText("保存当前检索")
     fireEvent.click(screen.getByRole("button", { name: "添加用例" }))
     await screen.findByRole("checkbox", { name: "选择用例：如何回滚？" })
+    expect(screen.getByRole("button", { name: "批量评测检索模式" }).textContent).toContain("关键词检索")
     expect(requestBodies[0]).toEqual({
       question: "如何回滚？",
       expected_document_ids: ["doc-1"],
@@ -313,6 +315,7 @@ describe("knowledge evaluation", () => {
       />,
     )
 
+    fireEvent.click(screen.getByRole("button", { name: "批量评测" }))
     await screen.findByText("P95 延迟")
     expect(screen.getByText("知识库暂无已索引的内容，请先完成索引")).toBeTruthy()
     expect(screen.queryByText("Knowledge base has no indexed chunks.")).toBeNull()
@@ -375,6 +378,7 @@ describe("knowledge evaluation", () => {
       />,
     )
 
+    fireEvent.click(screen.getByRole("button", { name: "批量评测" }))
     await screen.findByRole("button", { name: "删除用例：如何回滚？" })
     fireEvent.click(screen.getByRole("button", { name: "删除用例：如何回滚？" }))
     await screen.findByText("删除后无法恢复。")

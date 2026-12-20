@@ -19,6 +19,7 @@ import {
   listKnowledgeTasks,
   loadKnowledgeDocumentMarkdown,
 } from "@/lib/api/knowledge"
+import { KnowledgeChunkEditor } from "./knowledge-chunk-editor"
 import { ChunkPreviewList } from "@/components/knowledge/chunk-preview-list"
 import { MarkdownContent } from "@/components/knowledge/markdown-content"
 import {
@@ -115,6 +116,9 @@ function DocumentDetailPageContent({
   const [knowledgeBase, setKnowledgeBase] =
     React.useState<KnowledgeBase | null>(null)
   const [document, setDocument] = React.useState<KnowledgeDocument | null>(null)
+  const [showEditor, setShowEditor] = React.useState(() =>
+    typeof window !== "undefined" && window.location.hash.startsWith("#chunk-")
+  )
   const [chunks, setChunks] = React.useState<KnowledgeDocumentChunk[]>([])
   const [tasks, setTasks] = React.useState<KnowledgeTask[]>([])
   const [markdownContent, setMarkdownContent] = React.useState<string | null>(
@@ -344,7 +348,19 @@ function DocumentDetailPageContent({
       </div>
 
       <div className="px-4 py-4 lg:px-8">
-        {isFailed ? (
+        {chunks.length ? (
+          <div className="mb-4 flex flex-wrap gap-2">
+            <Button size="sm" aria-pressed={!showEditor} variant={showEditor ? "ghost" : "secondary"} onClick={() => setShowEditor(false)}>{t("原文预览")}</Button>
+            <Button size="sm" aria-pressed={showEditor} variant={showEditor ? "secondary" : "ghost"} onClick={() => setShowEditor(true)}>{t("检索分段")}</Button>
+          </div>
+        ) : null}
+        {showEditor && chunks.length ? (
+          <KnowledgeChunkEditor
+            token={token} document={document} chunks={chunks}
+            canEdit={knowledgeBase.permission === "edit" && knowledgeBase.status === "active" && !isDocumentProcessing}
+            onChanged={() => load()}
+          />
+        ) : isFailed ? (
           <div className="flex flex-col items-center gap-3 rounded-lg border border-destructive/40 bg-destructive/5 p-8 text-center text-sm text-destructive">
             <AlertCircleIcon className="size-5" />
             <p className="break-words">

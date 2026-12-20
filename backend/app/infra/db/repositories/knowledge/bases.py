@@ -136,6 +136,7 @@ async def lock_knowledge_base(
     row = await db.scalar(
         select(KnowledgeBaseORM)
         .where(KnowledgeBaseORM.id == knowledge_base.id)
+        .execution_options(populate_existing=True)
         .with_for_update()
     )
     return to_entity(KnowledgeBase, row) if row else None
@@ -152,6 +153,28 @@ async def save_knowledge_base(
     entity: KnowledgeBase,
 ) -> None:
     await save(db, KnowledgeBaseORM, entity)
+
+async def remember_legacy_embedding_model(db: AsyncSession, base: KnowledgeBase) -> None:
+    """Preserve vector provenance before the first model change after upgrade."""
+    doc = KnowledgeDocumentORM
+    rows = await db.stream_scalars(
+        select(doc)
+        .where(
+            doc.workspace_id == base.workspace_id,
+            doc.knowledge_base_id == base.id,
+            doc.meta["indexed_model_id"].as_string().is_(None),
+            or_(
+                doc.status == DOCUMENT_INDEXED_STATUS,
+                and_(doc.status == "trashed", doc.meta["trash_status"].as_string() == DOCUMENT_INDEXED_STATUS),
+            ),
+        )
+        .execution_options(yield_per=200)
+    )
+    async for batch in rows.partitions(200):
+        for document in batch:
+            document.meta = {**document.meta, "indexed_model_id": base.embedding_model_id or "unknown"}
+        await db.flush()
+
 
 async def set_knowledge_base_embedding_model_id(
     db: AsyncSession,

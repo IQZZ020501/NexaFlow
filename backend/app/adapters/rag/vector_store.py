@@ -19,6 +19,7 @@ from app.infra.observability.errors import log_error
 from app.infra.observability.logger import get_logger, log_event
 from app.ports.vector_store import (
     VectorChunk,
+    VectorExclusions,
     VectorHit,
 )
 
@@ -252,7 +253,16 @@ def upsert_vectors(
         )
         raise ValueError("Embedding provider returned invalid document vectors.") from exc
 
-    client = _client(settings)
+    _write_vectors(_client(settings), knowledge_base_id, workspace_id, chunks, vectors)
+
+
+def _write_vectors(
+    client: QdrantClient,
+    knowledge_base_id: str,
+    workspace_id: str,
+    chunks: list[VectorChunk],
+    vectors: list[list[float]],
+) -> None:
     collection_name = vector_collection_name(knowledge_base_id)
     _ensure_collection(client, collection_name, len(vectors[0]))
     started = time.monotonic()
@@ -314,6 +324,7 @@ def query_vectors(
     document_ids: set[str] | None = None,
     *,
     query_embedding: list[float] | None = None,
+    exclusions: VectorExclusions | None = None,
 ) -> list[VectorHit]:
     if limit <= 0 or (document_ids is not None and not document_ids):
         return []
@@ -335,15 +346,20 @@ def query_vectors(
         query_kwargs: dict[str, Any] = {}
         if score_threshold is not None:
             query_kwargs["score_threshold"] = score_threshold
+        must = []
+        must_not = []
         if document_ids is not None:
-            query_kwargs["query_filter"] = models.Filter(
-                must=[
-                    models.FieldCondition(
-                        key="document_id",
-                        match=models.MatchAny(any=sorted(document_ids)),
-                    )
-                ]
+            must.append(
+                models.FieldCondition(key="document_id", match=models.MatchAny(any=sorted(document_ids)))
             )
+        if exclusions and exclusions.document_ids:
+            must_not.append(
+                models.FieldCondition(key="document_id", match=models.MatchAny(any=exclusions.document_ids))
+            )
+        if exclusions and exclusions.point_ids:
+            must_not.append(models.HasIdCondition(has_id=exclusions.point_ids))
+        if must or must_not:
+            query_kwargs["query_filter"] = models.Filter(must=must or None, must_not=must_not or None)
         results = client.query_points(
             collection_name,
             # qdrant-client accepts NearestQuery at runtime; older IDE stubs
@@ -429,6 +445,41 @@ class QdrantVectorStore:
     ) -> None:
         delete_vectors(self._settings, knowledge_base_id, vector_ids)
 
+    def copy_vectors(
+        self,
+        workspace_id: str,
+        source_base_id: str,
+        source_document_id: str,
+        target_base_id: str,
+        chunks_by_vector_id: dict[str, VectorChunk],
+    ) -> None:
+        client = _client(self._settings)
+        source = vector_collection_name(source_base_id)
+        ids = list(chunks_by_vector_id)
+        for start in range(0, len(ids), QDRANT_UPLOAD_BATCH_SIZE):
+            batch = ids[start : start + QDRANT_UPLOAD_BATCH_SIZE]
+            points = client.retrieve(source, ids=batch, with_vectors=True, with_payload=True)
+            vectors = {}
+            for point in points:
+                payload = point.payload or {}
+                if (
+                    payload.get("workspace_id") != workspace_id
+                    or payload.get("knowledge_base_id") != source_base_id
+                    or payload.get("document_id") != source_document_id
+                    or payload.get("chunk_id") != str(point.id)
+                    or not isinstance(point.vector, list)
+                ):
+                    raise ValueError("Invalid source document vector.")
+                vectors[str(point.id)] = point.vector
+            if vectors.keys() != set(batch):
+                raise ValueError("Missing source document vector.")
+            ordered = [vectors[key] for key in batch]
+            validate_embedding_vectors(ordered, len(batch))
+            _write_vectors(
+                client, target_base_id, workspace_id,
+                [chunks_by_vector_id[key] for key in batch], ordered,
+            )
+
     def upsert_vectors(
         self,
         knowledge_base_id: str,
@@ -454,6 +505,7 @@ class QdrantVectorStore:
         document_ids: set[str] | None = None,
         *,
         query_embedding: list[float] | None = None,
+        exclusions: VectorExclusions | None = None,
     ) -> list[VectorHit]:
         return query_vectors(
             self._settings,
@@ -464,4 +516,5 @@ class QdrantVectorStore:
             score_threshold,
             document_ids,
             query_embedding=query_embedding,
+            exclusions=exclusions,
         )

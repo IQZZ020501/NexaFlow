@@ -100,6 +100,10 @@ function installFetchStub() {
           ? input.toString()
           : input.url
     return Promise.resolve(fetchHandler(url, init)).then(async (response) => {
+      if (response.ok && url.endsWith("/organize") && init?.method === "POST") {
+        const { action, document_ids } = JSON.parse(String(init.body))
+        if (action === "trash") for (const id of document_ids) deletedFixtureIds.add(id)
+      }
       if (response.ok && init?.method === "DELETE") deletedFixtureIds.add(url.split("/").at(-1)!)
       if (response.ok && init?.method === "POST" && url.endsWith("/tasks/bulk-delete")) {
         const result = await response.clone().json()
@@ -1263,6 +1267,48 @@ function renderDetailPage(
 }
 
 describe("KnowledgeBasePage documents tab", () => {
+  test("opens a personal miss for testing without submitting a query", async () => {
+    routeParams.id = KB_ID
+    fetchHandler = (url) => {
+      if (url.includes("/models")) return jsonResponse(models)
+      if (url.includes("/knowledge-bases?")) return jsonResponse([makeKnowledgeBase()])
+      if (url.endsWith("/usage")) return jsonResponse({
+        queries: 4, hits: 3, average_ms: 20, indexed_tokens: 120,
+        documents: [{ id: "doc-1", filename: "guide.md", count: 3 }],
+        misses: [{ question: "How to start?", count: 1 }],
+        applications: [{ id: "app-1", name: "Support", app_type: "workflow" }],
+      })
+      return jsonResponse([])
+    }
+    renderPage(<KnowledgeBasePage initialDetailTab="usage" />)
+    expect(await screen.findByText("75.0%")).toBeTruthy()
+    expect(screen.getByRole("link", { name: "Support 工作流" }).getAttribute("href")).toBe("/app/apps/app-1")
+    fireEvent.click(screen.getByRole("button", { name: "复测" }))
+    expect((await screen.findByLabelText("查询内容") as HTMLTextAreaElement).value).toBe("How to start?")
+  })
+
+  test("submits one web page from More and reports unchanged content", async () => {
+    routeParams.id = KB_ID
+    let submitted: unknown
+    fetchHandler = (url, init) => {
+      if (url.includes("/models")) return jsonResponse(models)
+      if (url.includes("/knowledge-bases?")) return jsonResponse([makeKnowledgeBase()])
+      if (url.endsWith("/sync-web")) {
+        submitted = JSON.parse(String(init?.body))
+        return jsonResponse({ changed: false, document_id: "doc-1" })
+      }
+      return jsonResponse([])
+    }
+    renderPage(<KnowledgeBasePage />)
+    openMenu(await screen.findByRole("button", { name: "更多操作" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "同步网页" }))
+    const input = await screen.findByLabelText("网页地址")
+    fireEvent.change(input, { target: { value: "https://example.com/docs" } })
+    fireEvent.submit(input.closest("form")!)
+    await waitFor(() => expect(notifications.some(([, msg]) => msg === "网页内容没有变化")).toBe(true))
+    expect(submitted).toEqual({ url: "https://example.com/docs", folder: "" })
+  })
+
   test("keeps the list hidden while resolving a direct link beyond the first page", async () => {
     routeParams.id = KB_ID
     const pending = Promise.withResolvers<Response>()
@@ -1312,8 +1358,9 @@ describe("KnowledgeBasePage documents tab", () => {
   })
 
   test.each([
-    ["向量化未成功的文档", "unsuccessful"],
-    ["向量化全部文档", "all"],
+    ["待向量化及向量化失败项", "unsuccessful"],
+    ["全部重新向量化", "all"],
+    ["重试向量化失败项", "failed"],
   ] as const)("queues the whole knowledge base using %s without a selection", async (label, scope) => {
     const requests: Array<{ url: string; body: unknown }> = []
     let queued = false
@@ -1337,14 +1384,15 @@ describe("KnowledgeBasePage documents tab", () => {
     renderPage(<KnowledgeBasePage />)
     await screen.findByText("请求失败")
     openMenu(screen.getByRole("button", { name: "向量化" }))
-    expect(screen.queryByRole("menuitem", { name: "向量化所选文档" })).toBeNull()
+    expect(screen.queryByRole("menuitem", { name: "所选文档" })).toBeNull()
     fireEvent.click(await screen.findByRole("menuitem", { name: label }))
+    if (scope === "all") await respondToConfirm("全部重新向量化")
     await waitFor(() => expect(requests).toEqual([{
       url: `/api/v1/workspaces/${WS}/knowledge-bases/${KB_ID}/documents/index`, body: { scope },
     }]))
     await waitFor(() => expect(notifications).toContainEqual(["success", "已提交 125 个向量化任务"]))
     await waitFor(() => expect(screen.queryByText("请求失败")).toBeNull())
-    expect(within(screen.getByRole("group", { name: "待向量化" })).getByText("125")).toBeTruthy()
+    expect(within(screen.getByRole("button", { name: "待向量化" })).getByText("125")).toBeTruthy()
   })
 
   test("reports a whole-base indexing error without clearing the document error", async () => {
@@ -1359,7 +1407,7 @@ describe("KnowledgeBasePage documents tab", () => {
     renderPage(<KnowledgeBasePage />)
     await screen.findByText("请求失败")
     openMenu(screen.getByRole("button", { name: "向量化" }))
-    fireEvent.click(await screen.findByRole("menuitem", { name: "向量化未成功的文档" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "待向量化及向量化失败项" }))
     await waitFor(() => expect(notifications.some(([kind]) => kind === "error")).toBe(true))
     expect(screen.getByText("请求失败")).toBeTruthy()
   })
@@ -1401,20 +1449,26 @@ describe("KnowledgeBasePage documents tab", () => {
     expect(screen.getByText("共 1 条")).toBeTruthy()
     expect(screen.getByText("391 / 10827")).toBeTruthy()
 
+    const failed = screen.getByRole("button", { name: "失败" })
+    fireEvent.click(failed)
+    await waitFor(() => expect(requested.at(-1)?.searchParams.get("status")).toBe("failed"))
+    expect(failed.getAttribute("aria-pressed")).toBe("true")
+    fireEvent.click(failed)
+    await waitFor(() => expect(requested.at(-1)?.searchParams.get("status")).toBeNull())
+
     for (const [label, status] of [
-      ["向量化中", "indexing"],
-      ["待向量化", "pending"],
+      ["处理中", "processing"],
+      ["待向量化", "parsed"],
       ["失败", "failed"],
-      ["已向量化", "indexed"],
+      ["可检索", "ready"],
+      ["已停用", "inactive"],
     ] as const) {
-      openMenu(screen.getByRole("button", { name: "文件状态" }))
-      fireEvent.click(await screen.findByRole("menuitem", { name: label }))
+      fireEvent.click(screen.getByRole("button", { name: label }))
       await waitFor(() =>
         expect(requested.at(-1)?.searchParams.get("status")).toBe(status)
       )
     }
-    openMenu(screen.getByRole("button", { name: "文件状态" }))
-    fireEvent.click(await screen.findByRole("menuitem", { name: "全部状态" }))
+    fireEvent.click(screen.getByRole("button", { name: "全部文档" }))
     await waitFor(() =>
       expect(requested.at(-1)?.searchParams.get("status")).toBeNull()
     )
@@ -1449,7 +1503,7 @@ describe("KnowledgeBasePage documents tab", () => {
     expect(row.isConnected).toBe(true)
     expect(row.closest("[inert]") !== null).toBe(true)
     expect(row.closest('[aria-busy="true"]') !== null).toBe(true)
-    expect(screen.getByRole("button", { name: /删除\(1\)/ }).hasAttribute("disabled")).toBe(true)
+    expect(screen.queryByRole("button", { name: /删除\(1\)/ })).toBeNull()
     refresh.resolve(jsonResponse([makeDocument({ id: "new", filename: "new.md" })]))
     const updated = await screen.findByText("new.md")
     expect(updated.closest("[inert]")).toBeNull()
@@ -1556,16 +1610,124 @@ describe("KnowledgeBasePage documents tab", () => {
       expect(screen.getByText("guide.md")).toBeTruthy()
     })
     expect(screen.getByText("notes.txt")).toBeTruthy()
-    expect(screen.getAllByText("已向量化").length).toBe(2)
+    expect(screen.getAllByText("已向量化").length).toBe(1)
     expect(screen.getByText("解析失败")).toBeTruthy()
     expect(screen.getByText("2.0 KB")).toBeTruthy()
     expect(screen.getByText("请求失败")).toBeTruthy()
     expect(screen.getByText("已启用")).toBeTruthy()
-    expect(screen.getByText("已停用")).toBeTruthy()
+    expect(screen.getAllByText("已停用")).toHaveLength(2)
     // Header labels
     expect(screen.getByText("文件名称")).toBeTruthy()
     expect(screen.getByText("文件状态")).toBeTruthy()
     expect(screen.getByText("启用状态")).toBeTruthy()
+  })
+
+  test("moves one document with its vectors to an editable knowledge base", async () => {
+    const requests: unknown[] = []
+    fetchHandler = (url, init) => {
+      if (url.includes("/knowledge-bases?")) return jsonResponse([
+        makeKnowledgeBase(),
+        makeKnowledgeBase({ id: "view", name: "Read only", permission: "view" }),
+        makeKnowledgeBase({ id: "archive", name: "Archived", status: "archived" }),
+        makeKnowledgeBase({ id: "other", name: "Elsewhere", workspace_id: "elsewhere" }),
+        makeKnowledgeBase({ id: "b", name: "KB Beta" }),
+      ])
+      if (url.endsWith("/documents/doc-1/move") && init?.method === "POST") {
+        requests.push(JSON.parse(String(init.body)))
+        return jsonResponse(makeDocument({ id: "new", knowledge_base_id: "b" }))
+      }
+      if (url.includes("/documents")) return jsonResponse(requests.length ? [] : [makeDocument()])
+      return jsonResponse([])
+    }
+    routeParams.id = KB_ID
+    renderPage(<KnowledgeBasePage />)
+    openMenu(await screen.findByRole("button", { name: "操作 guide.md" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "迁移到知识库" }))
+    const dialog = within(await screen.findByRole("dialog", { name: "迁移文档" }))
+    const destination = await dialog.findByRole("radio", { name: "KB Beta" })
+    expect(dialog.getAllByRole("radio")).toHaveLength(1)
+    fireEvent.click(destination)
+    expect(dialog.getByText("向量模型相同，已有向量会一起迁移。")).toBeTruthy()
+    fireEvent.click(dialog.getByRole("button", { name: "确认迁移" }))
+    await waitFor(() => expect(requests).toEqual([
+      { target_knowledge_base_id: "b", allow_vector_reset: false },
+    ]))
+    await waitFor(() => expect(screen.queryAllByText("guide.md")).toHaveLength(0))
+    expect(notifications).toContainEqual(["success", "已迁移 1 个文档到“KB Beta”"])
+  })
+
+  test("warns before a cross-model move and leaves duplicates in the source", async () => {
+    const requests: unknown[] = []
+    const items = [makeDocument(), makeDocument({ id: "doc-2", filename: "beta.md" })]
+    fetchHandler = (url, init) => {
+      if (url.includes("/knowledge-bases?")) return jsonResponse([
+        makeKnowledgeBase(),
+        makeKnowledgeBase({ id: "b", name: "KB Beta", embedding_model_id: "other" }),
+      ])
+      if (url.endsWith("/move")) {
+        requests.push(JSON.parse(String(init?.body)))
+        if (url.endsWith("/doc-1/move")) {
+          return jsonResponse({ detail: "Target document already exists." }, 409)
+        }
+        return jsonResponse(makeDocument({ id: "new", status: "parsed" }))
+      }
+      if (url.includes("/documents")) return jsonResponse(requests.length ? items.slice(0, 1) : items)
+      return jsonResponse([])
+    }
+    routeParams.id = KB_ID
+    renderPage(<KnowledgeBasePage />)
+    await screen.findByText("guide.md")
+    fireEvent.click(screen.getByLabelText("选择所有文档"))
+    fireEvent.click(screen.getByRole("button", { name: "迁移到知识库" }))
+    const dialog = within(await screen.findByRole("dialog", { name: "迁移文档" }))
+    fireEvent.click(await dialog.findByRole("radio", { name: "KB Beta" }))
+    expect(dialog.getByRole("alert").textContent).toContain("手动向量化")
+    expect(requests).toHaveLength(0)
+    fireEvent.click(dialog.getByRole("button", { name: "确认迁移" }))
+    await dialog.findByText("guide.md：目标知识库已有同名文档，已跳过")
+    expect(requests).toEqual(Array(2).fill({ target_knowledge_base_id: "b", allow_vector_reset: true }))
+    expect(notifications.some(([, message]) => message.includes("手动向量化"))).toBe(true)
+    fireEvent.click(dialog.getByRole("button", { name: "关闭" }))
+    await waitFor(() => expect(screen.queryAllByText("beta.md")).toHaveLength(0))
+    expect(screen.getByText("guide.md")).toBeTruthy()
+  })
+
+  test("only stops selected queued and running indexing tasks", async () => {
+    const stopped: string[] = []
+    const tasks = [
+      makeTask({ id: "queued", task_type: "index", status: "queued" }),
+      makeTask({ id: "running", document_id: "doc-2", task_type: "index", status: "running" }),
+      makeTask({ id: "parsing", document_id: "doc-3", status: "running" }),
+      makeTask({ id: "unselected", document_id: "doc-4", task_type: "index", status: "running" }),
+    ]
+    fetchHandler = (url, init) => {
+      if (url.includes("/models")) return jsonResponse(models)
+      if (url.includes("/knowledge-bases?")) return jsonResponse([makeKnowledgeBase()])
+      if (url.endsWith("/stop") && init?.method === "POST") {
+        stopped.push(url.split("/").at(-2)!)
+        return jsonResponse(makeTask({ status: "cancelled" }))
+      }
+      if (url.includes("/documents/page?")) return jsonResponse({
+        items: tasks.map((task) => makeDocument({
+          id: task.document_id, filename: task.id + ".md", status: "indexing",
+        })),
+        total: 4,
+        summary: { total: 4, indexed: 0, indexing: 3, queued: 1, failed: 0, pending: 1, processing: 4 },
+        active_rebuild_task: null, document_tasks: tasks,
+      })
+      return jsonResponse([])
+    }
+    routeParams.id = KB_ID
+    renderPage(<KnowledgeBasePage />)
+    await screen.findByText("1 个排队中")
+    expect(screen.queryAllByRole("button", { name: "删除" })).toHaveLength(0)
+    for (const name of ["queued", "running", "parsing"]) {
+      fireEvent.click(screen.getByLabelText("选择 " + name + ".md"))
+    }
+    openMenu(screen.getByRole("button", { name: "向量化(3)" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "停止所选任务" }))
+    await respondToConfirm("停止")
+    await waitFor(() => expect(stopped).toEqual(["queued", "running"]))
   })
 
   test("summarizes document indexing progress", async () => {
@@ -1583,16 +1745,16 @@ describe("KnowledgeBasePage documents tab", () => {
     expect(progress.getAttribute("aria-valuenow")).toBe("40")
     expect(screen.getByText("40%")).toBeTruthy()
     expect(
-      within(screen.getByRole("group", { name: "已向量化" })).getByText("2")
+      within(screen.getByRole("button", { name: "可检索" })).getByText("2")
     ).toBeTruthy()
     expect(
-      within(screen.getByRole("group", { name: "向量化中" })).getByText("1")
+      within(screen.getByRole("button", { name: "处理中" })).getByText("1")
     ).toBeTruthy()
     expect(
-      within(screen.getByRole("group", { name: "待向量化" })).getByText("1")
+      within(screen.getByRole("button", { name: "待向量化" })).getByText("1")
     ).toBeTruthy()
     expect(
-      within(screen.getByRole("group", { name: "失败" })).getByText("1")
+      within(screen.getByRole("button", { name: "失败" })).getByText("1")
     ).toBeTruthy()
   })
 
@@ -1642,7 +1804,9 @@ describe("KnowledgeBasePage documents tab", () => {
 
     const progress = await screen.findByRole("progressbar", { name: "进度" })
     expect(progress.getAttribute("aria-valuenow")).toBe("100")
-    fireEvent.click(screen.getByText("重建索引"))
+    openMenu(screen.getByRole("button", { name: "更多操作" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "重建索引" }))
+    await respondToConfirm("重建索引")
 
     await waitFor(() => expect(taskFetches).toBe(2))
     expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe(
@@ -1650,10 +1814,10 @@ describe("KnowledgeBasePage documents tab", () => {
     )
     expect(screen.getByText("0 / 28")).toBeTruthy()
     expect(
-      within(screen.getByRole("group", { name: "已向量化" })).getByText("0")
+      within(screen.getByRole("button", { name: "可检索" })).getByText("7")
     ).toBeTruthy()
     expect(
-      within(screen.getByRole("group", { name: "向量化中" })).getByText("7")
+      within(screen.getByRole("button", { name: "处理中" })).getByText("0")
     ).toBeTruthy()
     await waitFor(() => expect(screen.getByText("7 / 28")).toBeTruthy(), {
       timeout: 4000,
@@ -1775,8 +1939,8 @@ describe("KnowledgeBasePage documents tab", () => {
       })
     )
     const deletes: string[] = []
-    fetchHandler = (url, init) => {
-      if (init?.method === "DELETE") deletes.push(url)
+    fetchHandler = (url) => {
+      if (url.endsWith("/organize")) deletes.push(url)
       if (url.includes("/models")) return jsonResponse(models)
       if (url.includes("/knowledge-bases?"))
         return jsonResponse([makeKnowledgeBase()])
@@ -1892,7 +2056,7 @@ describe("KnowledgeBasePage documents tab", () => {
     expect(screen.getByText("删除(2)")).toBeTruthy()
 
     openMenu(screen.getByText("向量化(2)"))
-    fireEvent.click(await screen.findByRole("menuitem", { name: "向量化所选文档" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "所选文档" }))
     await waitFor(() => {
       expect(
         notifications.some(([, msg]) => msg === "已提交 2 个向量化任务")
@@ -1906,16 +2070,46 @@ describe("KnowledgeBasePage documents tab", () => {
     fireEvent.click(screen.getByText("删除(2)"))
     await respondToConfirm("删除")
     await waitFor(() => {
-      expect(notifications.some(([, msg]) => msg === "已删除 2 个文档")).toBe(
+      expect(notifications.some(([, msg]) => msg === "已将 2 个文档移入回收站")).toBe(
         true
       )
     })
     expect(
-      requests.filter((request) => request.method === "DELETE")
+      requests.filter((request) => request.url.endsWith("/organize"))
     ).toHaveLength(2)
     await waitFor(() => {
       expect(screen.getByText("暂无文档")).toBeTruthy()
     })
+  })
+
+  test("selects matching documents across pages and applies bulk status", async () => {
+    const documents = Array.from({ length: 12 }, (_, index) =>
+      makeDocument({ id: String(index), filename: "doc-" + index + ".md" })
+    )
+    const changed: string[] = []
+    fetchHandler = (url, init) => {
+      if (url.includes("/knowledge-bases?")) return jsonResponse([makeKnowledgeBase()])
+      if (init?.method === "PATCH") {
+        const id = url.split("/documents/")[1].split("/")[0]
+        changed.push(id)
+        const item = documents[Number(id)]
+        item.is_active = JSON.parse(String(init.body)).is_active
+        return jsonResponse(item)
+      }
+      if (url.includes("/documents")) return jsonResponse(documents)
+      return jsonResponse([])
+    }
+    routeParams.id = KB_ID
+    renderPage(<KnowledgeBasePage />)
+    fireEvent.click(await screen.findByLabelText("选择 doc-0.md"))
+    fireEvent.click(screen.getByText("跨页全选 12 个"))
+    await screen.findByText("已选择 12 个文档")
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }))
+    await screen.findByText("doc-11.md")
+    fireEvent.click(screen.getByText("批量停用"))
+    await screen.findByText("doc-11.md")
+    await waitFor(() => expect(new Set(changed).size).toBe(12))
+    await waitFor(() => expect(screen.queryByText("批量停用")).toBeNull())
   })
 
   test("toggles a document active state", async () => {
@@ -1956,6 +2150,34 @@ describe("KnowledgeBasePage documents tab", () => {
     })
   })
 
+  test("opts in to PDF recognition for a single re-segmentation only", async () => {
+    const documents = [makeDocument({ id: "doc-1", filename: "scan.PDF" })]
+    const calls: unknown[] = []
+    fetchHandler = (url, init) => {
+      if (init?.method === "POST" && url.endsWith("/parse")) {
+        calls.push(JSON.parse(String(init.body)))
+        return jsonResponse(makeTask())
+      }
+      if (url.includes("/models")) return jsonResponse(models)
+      if (url.includes("/knowledge-bases?")) return jsonResponse([makeKnowledgeBase()])
+      if (url.includes("/documents")) return jsonResponse(documents)
+      return jsonResponse([])
+    }
+    routeParams.id = KB_ID
+    renderPage(<KnowledgeBasePage />)
+    fireEvent.click(await screen.findByRole("button", { name: "重新分段 scan.PDF" }))
+    const dialog = await screen.findByRole("dialog")
+    const toggle = within(dialog).getByRole("switch", { name: "识别 PDF 扫描页" })
+    expect(toggle.getAttribute("aria-checked")).toBe("false")
+    fireEvent.click(toggle)
+    fireEvent.click(within(dialog).getByRole("button", { name: "开始导入" }))
+    await waitFor(() => expect(notifications).toContainEqual(["success", "已提交解析任务"]))
+    expect(calls[0]).toMatchObject({ recognize_scans: true, auto_index: true })
+    fireEvent.click(await screen.findByRole("button", { name: "重新分段 scan.PDF" }))
+    const next = await screen.findByRole("switch", { name: "识别 PDF 扫描页" })
+    expect(next.getAttribute("aria-checked")).toBe("false")
+  })
+
   test("submits a smart segmentation task from the re-segment dialog", async () => {
     const documents = [makeDocument({ id: "doc-1", filename: "a.md" })]
     const parseCalls: Array<{ body: string }> = []
@@ -1983,6 +2205,7 @@ describe("KnowledgeBasePage documents tab", () => {
       within(dialog).getByText("先用智能规则生成预览，需要时再精调。")
     ).toBeTruthy()
     expect(within(dialog).getByText("智能分段")).toBeTruthy()
+    expect(within(dialog).queryByRole("switch", { name: "识别 PDF 扫描页" })).toBeNull()
 
     fireEvent.click(within(dialog).getByRole("button", { name: "开始导入" }))
 
@@ -2140,9 +2363,8 @@ describe("KnowledgeBasePage documents tab", () => {
   test("deletes a single document from the row menu", async () => {
     const documents = [makeDocument({ id: "doc-1", filename: "a.md" })]
     const deletes: string[] = []
-    fetchHandler = (url, init) => {
-      const method = init?.method ?? "GET"
-      if (method === "DELETE") deletes.push(url)
+    fetchHandler = (url) => {
+      if (url.endsWith("/organize")) deletes.push(url)
       if (url.includes("/models")) return jsonResponse(models)
       if (url.includes("/knowledge-bases?"))
         return jsonResponse([makeKnowledgeBase()])
@@ -2161,7 +2383,7 @@ describe("KnowledgeBasePage documents tab", () => {
     await waitFor(() => {
       expect(deletes).toHaveLength(1)
     })
-    expect(notifications.some(([, msg]) => msg === "文档已删除")).toBe(true)
+    expect(notifications.some(([, msg]) => msg === "文档已移入回收站")).toBe(true)
     await waitFor(() => expect(screen.getByText("暂无文档")).toBeTruthy())
   })
 
@@ -2172,6 +2394,36 @@ describe("KnowledgeBasePage documents tab", () => {
 
     fireEvent.click(screen.getByText("a.md"))
     expect(pushes).toContain(`/app/knowledge/${KB_ID}/documents/doc-1`)
+  })
+
+  test("opens permissions from the compact knowledge menu for the owner", async () => {
+    renderDetailPage()
+    openMenu(await screen.findByRole("button", { name: "更多操作" }))
+    const menu = await screen.findByRole("menu")
+    expect(menu.classList.contains("min-w-56")).toBe(false)
+    const items = within(menu).getAllByRole("menuitem")
+    expect(items.map((item) => item.textContent)).toEqual([
+      "编辑知识库",
+      "资源授权",
+      "同步网页",
+      "回收站",
+      "重建索引",
+    ])
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "资源授权" }))
+    expect(await screen.findByRole("dialog", { name: "资源授权" })).toBeTruthy()
+  })
+
+  test("lets a shared editor edit from tasks without granting access", async () => {
+    renderDetailPage({
+      knowledgeBases: [makeKnowledgeBase({ created_by_user_id: "u-other" })],
+      initialDetailTab: "tasks",
+    })
+    openMenu(await screen.findByRole("button", { name: "更多操作" }))
+    const edit = await screen.findByRole("menuitem", { name: "编辑知识库" })
+    expect(screen.queryByRole("menuitem", { name: "资源授权" })).toBeNull()
+    fireEvent.click(edit)
+    const dialog = await screen.findByRole("dialog")
+    expect(within(dialog).getByDisplayValue("KB Alpha")).toBeTruthy()
   })
 
   test("disables document actions without edit permission", async () => {
@@ -2190,7 +2442,7 @@ describe("KnowledgeBasePage documents tab", () => {
     expect((screen.getByText("上传文档") as HTMLButtonElement).disabled).toBe(
       true
     )
-    expect((screen.getByText("重建索引") as HTMLButtonElement).disabled).toBe(
+    expect((screen.getByRole("button", { name: "更多操作" }) as HTMLButtonElement).disabled).toBe(
       true
     )
     expect(
@@ -2367,17 +2619,17 @@ describe("KnowledgeBasePage documents tab", () => {
     await waitFor(() => expect(visibleFilenames()).toEqual(["c.md", "b.md", "a.md"]))
   })
 
-  test("opens the document preview from the row menu", async () => {
+  test("keeps document preview on the file name only", async () => {
     const documents = [makeDocument({ id: "doc-1", filename: "a.md" })]
     renderDetailPage({ documents })
     await waitFor(() => expect(screen.getByText("a.md")).toBeTruthy())
 
     openMenu(screen.getByRole("button", { name: "操作 a.md" }))
-    fireEvent.click(await screen.findByRole("menuitem", { name: "预览切片" }))
-    expect(pushes).toContain(`/app/knowledge/${KB_ID}/documents/doc-1`)
+    await screen.findByRole("menuitem", { name: "下载原文" })
+    expect(screen.queryByRole("menuitem", { name: "预览切片" })).toBeNull()
   })
 
-  test("indexes a single document from the row menu", async () => {
+  test("indexes a single document from the inline action", async () => {
     const documents = [makeDocument({ id: "doc-1", filename: "a.md" })]
     const indexCalls: string[] = []
     fetchHandler = (url, init) => {
@@ -2394,8 +2646,7 @@ describe("KnowledgeBasePage documents tab", () => {
     renderPage(<KnowledgeBasePage />)
 
     await waitFor(() => expect(screen.getByText("a.md")).toBeTruthy())
-    openMenu(screen.getByRole("button", { name: "操作 a.md" }))
-    fireEvent.click(await screen.findByRole("menuitem", { name: "向量化" }))
+    fireEvent.click(screen.getByRole("button", { name: "向量化 a.md" }))
 
     await waitFor(() => {
       expect(indexCalls).toHaveLength(1)
@@ -2443,9 +2694,8 @@ describe("KnowledgeBasePage documents tab", () => {
   test("keeps the page when the bulk delete confirmation is declined", async () => {
     const documents = [makeDocument({ id: "doc-1", filename: "a.md" })]
     const deletes: string[] = []
-    fetchHandler = (url, init) => {
-      const method = init?.method ?? "GET"
-      if (method === "DELETE") deletes.push(url)
+    fetchHandler = (url) => {
+      if (url.endsWith("/organize")) deletes.push(url)
       if (url.includes("/models")) return jsonResponse(models)
       if (url.includes("/knowledge-bases?"))
         return jsonResponse([makeKnowledgeBase()])
@@ -2468,7 +2718,7 @@ describe("KnowledgeBasePage documents tab", () => {
     const documents = [makeDocument({ id: "doc-1", filename: "a.md" })]
     fetchHandler = (url, init) => {
       const method = init?.method ?? "GET"
-      if (method === "DELETE" && url.includes("/documents")) {
+      if (method === "POST" && url.endsWith("/organize")) {
         return jsonResponse({ detail: "bulk delete boom" }, 500)
       }
       if (url.includes("/models")) return jsonResponse(models)
@@ -2569,7 +2819,9 @@ describe("KnowledgeBasePage documents tab", () => {
     renderPage(<KnowledgeBasePage />)
 
     await waitFor(() => expect(screen.getByText("a.md")).toBeTruthy())
-    fireEvent.click(screen.getByText("重建索引"))
+    openMenu(screen.getByRole("button", { name: "更多操作" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "重建索引" }))
+    await respondToConfirm("重建索引")
 
     await waitFor(() => {
       expect(notifications.some(([kind]) => kind === "error")).toBe(true)
@@ -2610,7 +2862,7 @@ describe("KnowledgeBasePage documents tab", () => {
     const documents = [makeDocument({ id: "doc-1", filename: "a.md" })]
     fetchHandler = (url, init) => {
       const method = init?.method ?? "GET"
-      if (method === "DELETE" && url.includes("/documents")) {
+      if (method === "POST" && url.endsWith("/organize")) {
         return jsonResponse({ detail: "delete doc boom" }, 500)
       }
       if (url.includes("/models")) return jsonResponse(models)
@@ -2870,7 +3122,7 @@ describe("KnowledgeBasePage tasks tab", () => {
 
     fireEvent.click(await screen.findByText("任务"))
     await waitFor(() => {
-      expect(screen.getByText("重建索引")).toBeTruthy()
+      expect(screen.getByRole("button", { name: "更多操作" })).toBeTruthy()
     })
     expect(screen.getByText("失败")).toBeTruthy()
     expect(screen.getByText("排队中")).toBeTruthy()
@@ -3023,7 +3275,9 @@ describe("KnowledgeBasePage tasks tab", () => {
 
     fireEvent.click(await screen.findByText("任务"))
     await waitFor(() => expect(screen.getByText("暂无任务")).toBeTruthy())
-    fireEvent.click(screen.getByText("重建索引"))
+    openMenu(screen.getByRole("button", { name: "更多操作" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "重建索引" }))
+    await respondToConfirm("重建索引")
 
     await waitFor(() => {
       expect(rebuildCalls).toHaveLength(1)
@@ -3278,6 +3532,9 @@ describe("KnowledgeBasePage retrieval evaluation hit test", () => {
     expect(within(firstCard).getByText("关键词检索")).toBeTruthy()
     expect(screen.queryByText("chunk-1", { exact: true })).toBeNull()
     expect(screen.queryByText("正文内容", { exact: true })).toBeNull()
+    const trace = screen.getByText("检索追踪")
+    expect(trace.closest("details")?.open).toBe(false)
+    fireEvent.click(trace)
     expect(screen.getByText("追踪 ID：trace-123")).toBeTruthy()
     expect(screen.getByText("向量候选：4")).toBeTruthy()
     expect(screen.getByText("关键词候选：3")).toBeTruthy()

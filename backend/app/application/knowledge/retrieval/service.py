@@ -3,11 +3,13 @@
 import asyncio
 import logging
 import time
+from datetime import timedelta
 from typing import Literal, cast
 
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.agents.access.permissions import AGENT_RESOURCE_TYPE
 from app.domain.knowledge.retrieval import (
     MAX_EVIDENCE_CONTENT_CHARS,
     MAX_RERANK_CHILDREN,
@@ -20,22 +22,28 @@ from app.domain.knowledge.retrieval import (
 )
 from app.domain.knowledge.service import get_knowledge_model
 from app.domain.knowledge.tasks.orchestration import resolve_embedding_model
-from app.entities.defaults import new_id
+from app.entities.defaults import new_id, utc_now
 from app.entities.knowledge import (
     KnowledgeBase,
     KnowledgeDocumentChunk,
 )
+from app.entities.knowledge.models import KnowledgeQueryUsage
 from app.infra.config.settings import Settings
+from app.infra.db.repositories.agents import repository as agents
 from app.infra.db.repositories.knowledge import repository as knowledge_base_repository
+from app.infra.db.repositories.knowledge import usage
+from app.infra.db.repositories.knowledge.documents import vector_exclusions
+from app.infra.db.repositories.workflows import repository as workflows
 from app.infra.observability.logger import get_logger, log_event
 from app.ports.llm import build_embeddings, build_reranker
-from app.ports.vector_store import query_vectors
+from app.ports.vector_store import VectorExclusions, query_vectors
 from app.schemas.knowledge import (
     KnowledgeQueryHitResponse,
     KnowledgeQueryInspectResponse,
     KnowledgeQueryRequest,
     KnowledgeRetrievalTraceResponse,
 )
+from app.schemas.knowledge.contracts import KnowledgeUsageResponse
 
 logger = get_logger(__name__)
 RerankStatus = Literal["not_configured", "applied", "fallback", "skipped"]
@@ -64,6 +72,7 @@ async def _query_candidates(
     document_ids: set[str] | None = None,
     *,
     query_vector: list[float] | None = None,
+    exclusions: VectorExclusions | None = None,
 ):
     vector_task = None
     if use_vector:
@@ -77,11 +86,11 @@ async def _query_candidates(
         )
         if document_ids is not None:
             vector_args += (document_ids,)
-        vector_kwargs = (
-            {"query_embedding": query_vector}
-            if query_vector is not None
-            else {}
-        )
+        vector_kwargs = {}
+        if query_vector is not None:
+            vector_kwargs["query_embedding"] = query_vector
+        if exclusions is not None:
+            vector_kwargs["exclusions"] = exclusions
         vector_task = asyncio.to_thread(
             query_vectors,
             *vector_args,
@@ -211,6 +220,7 @@ async def retrieve_knowledge_base(
 
     candidate_started_at = time.perf_counter()
     embedding_model = None
+    exclusions = None
     if use_vector:
         embedding_model = await resolve_embedding_model(
             db, knowledge_base, user_id=user_id
@@ -220,6 +230,9 @@ async def retrieve_knowledge_base(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
                 "Embedding model is required.",
             )
+        hidden_documents, disabled_points = await vector_exclusions(db, knowledge_base)
+        if hidden_documents or disabled_points:
+            exclusions = VectorExclusions(hidden_documents, disabled_points)
 
     await db.rollback()
     qdrant_score_threshold = (
@@ -238,6 +251,7 @@ async def retrieve_knowledge_base(
         qdrant_score_threshold,
         settings,
         query_vector=query_vector,
+        exclusions=exclusions,
     )
     stage_duration_ms["candidates"] = _elapsed_ms(candidate_started_at)
     entity_started_at = time.perf_counter()
@@ -486,7 +500,66 @@ async def query_knowledge_base(
     ).hits
 
 
+async def record_retrieval_usage(
+    db: AsyncSession,
+    results: list[tuple[KnowledgeBase, KnowledgeQueryInspectResponse | None]],
+    query: str,
+    user_id: str | None,
+) -> None:
+    """Finish an API/tool retrieval session. Never store public interaction text."""
+    try:
+        events = [
+            KnowledgeQueryUsage(
+                id=result.trace.trace_id,
+                workspace_id=base.workspace_id,
+                knowledge_base_id=base.id,
+                duration_ms=result.trace.duration_ms,
+                first_document_id=result.hits[0].document_id if result.hits else None,
+                user_id=user_id if not result.hits else None,
+                missed_query=query[:512] if user_id and not result.hits else None,
+            )
+            for base, result in results if result is not None
+        ]
+        if events:
+            await usage.append_usage(db, events, utc_now() - timedelta(days=30))
+            await db.commit()
+    except Exception:
+        await db.rollback()
+        log_event(logger, logging.WARNING, "Knowledge usage recording failed.")
+
+
+async def knowledge_usage(db: AsyncSession, base: KnowledgeBase, user_id: str) -> KnowledgeUsageResponse:
+    summary = await usage.usage_summary(db, base, user_id, utc_now() - timedelta(days=30))
+    linked = []
+    offset = 0
+    while True:
+        visible = await agents.list_agents(db, base.workspace_id, user_id, AGENT_RESOURCE_TYPE, False, 100, offset)
+        bindings = await agents.list_binding_map(db, [app.id for app in visible])
+        graphs = await workflows.list_draft_graphs(
+            db, base.workspace_id, [app.id for app in visible if app.app_type == "workflow"]
+        )
+        for app in visible:
+            if base.id in bindings[app.id] or _uses_knowledge(graphs.get(app.id, {}), base.id):
+                linked.append({"id": app.id, "name": app.name, "app_type": app.app_type})
+        if len(visible) < 100:
+            break
+        offset += len(visible)
+    return KnowledgeUsageResponse(**summary, applications=linked)
+
+
+def _uses_knowledge(graph: dict, base_id: str) -> bool:
+    for node in graph.get("nodes", []):
+        data = node.get("data") or {}
+        if data.get("type") == "knowledge":
+            config = data.get("config") or {}
+            if config.get("knowledge_base_id") == base_id or base_id in (config.get("knowledge_base_ids") or []):
+                return True
+    return False
+
+
 __all__ = [
+    "knowledge_usage",
+    "record_retrieval_usage",
     "precompute_query_vectors",
     "query_knowledge_base",
     "retrieve_knowledge_base",

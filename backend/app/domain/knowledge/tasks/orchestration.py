@@ -14,6 +14,7 @@ from app.domain.knowledge.documents.parsing import (
     SPLIT_SEPARATORS,
     ChildChunkDraft,
     DocumentChunkDrafts,
+    ImageTextExtractor,
     KnowledgePipelineError,
     build_flat_chunks,
     build_hierarchical_chunks,
@@ -144,6 +145,7 @@ def chunk_to_response(
     assets: list[KnowledgeAsset] | None = None,
 ) -> KnowledgeDocumentChunkResponse:
     return KnowledgeDocumentChunkResponse(
+        disabled=bool((chunk.meta or {}).get("disabled")),
         id=chunk.id,
         workspace_id=chunk.workspace_id,
         knowledge_base_id=chunk.knowledge_base_id,
@@ -208,6 +210,7 @@ async def get_knowledge_document(
     document_id: str,
     *,
     include_staged: bool = False,
+    include_trash: bool = False,
 ) -> KnowledgeDocument:
     document = await knowledge_base_repository.get_knowledge_document_by_id(db, document_id)
     if (
@@ -215,6 +218,7 @@ async def get_knowledge_document(
         or document.workspace_id != knowledge_base.workspace_id
         or document.knowledge_base_id != knowledge_base.id
         or document.status == DOCUMENT_DELETED_STATUS
+        or (not include_trash and document.status == "trashed")
         or (not include_staged and bool((document.meta or {}).get(DOCUMENT_STAGED_META_KEY)))
     ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Knowledge document not found.")
@@ -325,6 +329,8 @@ async def extract_document_chunk_contents(
     document: KnowledgeDocument,
     settings: Settings,
     options: dict[str, Any],
+    *,
+    scan_extractor: ImageTextExtractor | None = None,
 ) -> DocumentChunkDrafts:
     if (document.meta or {}).get("import_mode") == "qa":
         rows = await asyncio.to_thread(
@@ -352,6 +358,7 @@ async def extract_document_chunk_contents(
         with_local_file, knowledge_object_storage(settings), document.storage_path, extract_document,
         document.filename,
         document.content_type,
+        scan_extractor=scan_extractor,
     )
     return await asyncio.to_thread(segment_extracted_document, text, assets, options)
 
@@ -555,14 +562,14 @@ async def replace_document_chunks(
     return vector_ids, stale_object_keys, written_object_keys
 
 
-async def create_knowledge_task(
+async def queue_knowledge_task(
     db: AsyncSession,
     knowledge_base: KnowledgeBase,
     document: KnowledgeDocument | None,
     task_type: str,
     actor: User,
     options: dict[str, Any] | None = None,
-) -> KnowledgeTaskResponse:
+) -> KnowledgeTask:
     knowledge_base = await knowledge_base_repository.lock_knowledge_base(
         db,
         knowledge_base,
@@ -570,6 +577,13 @@ async def create_knowledge_task(
     if knowledge_base is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Knowledge base not found.")
     require_knowledge_base_active(knowledge_base)
+    if document is not None:
+        # A concurrent move may have retired the document while we waited on the base.
+        current = await get_knowledge_document(
+            db, knowledge_base, document.id, include_staged=True
+        )
+        if current.status != document.status:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Knowledge task is already running.")
     document_id = document.id if document else None
     task_options = options or {}
     conflict = await get_conflicting_open_task(
@@ -602,7 +616,7 @@ async def create_knowledge_task(
         chunks = await knowledge_base_repository.list_document_chunks(db, knowledge_base, document.id)
         if not chunks:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Document has no preview chunks.")
-        total_items = len(chunks)
+        total_items = len(task_options.get("changed_chunk_ids") or chunks)
         document.status = DOCUMENT_INDEX_QUEUED_STATUS
         document.meta = {
             **(document.meta or {}),
@@ -662,6 +676,18 @@ async def create_knowledge_task(
         {"knowledge_base_id": knowledge_base.id, "document_id": document_id},
         workspace_id=knowledge_base.workspace_id,
     )
+    return task
+
+
+async def create_knowledge_task(
+    db: AsyncSession,
+    knowledge_base: KnowledgeBase,
+    document: KnowledgeDocument | None,
+    task_type: str,
+    actor: User,
+    options: dict[str, Any] | None = None,
+) -> KnowledgeTaskResponse:
+    task = await queue_knowledge_task(db, knowledge_base, document, task_type, actor, options)
     await db.commit()
     task = await knowledge_base_repository.refresh_knowledge_task(db, task)
     return task_to_response(task)
@@ -776,12 +802,17 @@ async def retry_knowledge_task(
         raise HTTPException(status.HTTP_409_CONFLICT, "Knowledge task is already running.")
 
     task.processed_items = 0
+    if task.task_type == TASK_INDEX and "changed_chunk_ids" in task.options:
+        task.options = {}  # Retry current document state, including any subsequent edits.
 
     if task.document_id is not None:
         document = await get_knowledge_document(
             db, knowledge_base, task.document_id, include_staged=True
         )
         if task.task_type == TASK_PARSE:
+            if task.options.get("recognize_scans"):
+                # A different editor may be retrying the task with a personal model.
+                task.options = {**task.options, "scan_user_id": actor.id}
             document.status = DOCUMENT_PARSE_QUEUED_STATUS
         elif task.task_type == TASK_INDEX:
             document.status = DOCUMENT_INDEX_QUEUED_STATUS

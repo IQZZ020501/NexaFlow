@@ -319,7 +319,9 @@ not trigger unrelated cleanup.
   encrypted `email_deliveries` and recovered by Celery Beat; password-reset
   links store only a token hash and expire after 30 minutes.
 - Knowledge parsing uses MarkItDown for DOCX, PPTX, XLSX, XLS, HTML, CSV, and
-  ZIP; PDF parsing uses pypdf to extract existing text layers without OCR. The
+  ZIP. PDF parsing uses pypdf for text layers. Only an explicit
+  `recognize_scans` request renders non-text pages with pypdfium2 and Pillow
+  and sends nonblank pages to an authorized VISION model. The
   knowledge upload UI and API accept exactly DOCX, MD, MARKDOWN, PDF, TXT,
   PPTX, XLSX, XLS, HTML, CSV, JSON, XML, and ZIP. Every parsed document,
   including QA-table imports, persists a canonical UTF-8 Markdown artifact;
@@ -683,6 +685,7 @@ examples.
   agents.agent_services_coverage, agents.agent_runtime_coverage, workflows.workflows,
   workflows.unit, workflows.control_flow, workflows.workflow_run_coverage, workflows.workflow_node_coverage,
   knowledge.knowledge, knowledge.unit, knowledge.graph_removal,
+  knowledge.organization, knowledge.move, knowledge.pagination, knowledge.batch_indexing,
   knowledge.knowledge_domain_coverage,
   knowledge.knowledge_api_coverage, tools.tools, tools.unit, tools.shell_unit,
   tools.integrations, tools.integration_providers, tools.cli, tools.feishu,

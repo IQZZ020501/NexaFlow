@@ -1,17 +1,19 @@
-import asyncio
-
 """Knowledge documents and attachments."""
 
+import asyncio
+import hashlib
 from pathlib import Path
 
 from fastapi import HTTPException, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.audit.services import record_audit_log
+from app.domain.knowledge.bases.permissions import require_knowledge_base_active
 from app.domain.knowledge.documents.parsing import SUPPORTED_DOCUMENT_EXTENSIONS
 from app.entities.defaults import new_id
 from app.entities.identity.user import User
 from app.entities.knowledge import (
+    DOCUMENT_DELETED_STATUS,
     DOCUMENT_STAGED_META_KEY,
     KnowledgeAttachment,
     KnowledgeBase,
@@ -133,8 +135,11 @@ async def upload_knowledge_attachment(
     )
     storage = knowledge_object_storage(settings)
 
+    digest = hashlib.sha256()
+
     async def chunks():
         while chunk := await upload.read(UPLOAD_CHUNK_BYTES):
+            digest.update(chunk)
             yield chunk
 
     try:
@@ -159,6 +164,7 @@ async def upload_knowledge_attachment(
         content_type=upload.content_type or "application/octet-stream",
         size_bytes=size,
         object_key=object_key,
+        content_hash=digest.hexdigest(),
         status="available",
         created_by_user_id=actor.id,
     )
@@ -218,12 +224,71 @@ async def delete_knowledge_attachment(
     await asyncio.to_thread(knowledge_object_storage(settings).delete, object_key)
 
 
-async def create_knowledge_documents_from_attachments(
+async def replacement_target(
+    db: AsyncSession,
+    knowledge_base: KnowledgeBase,
+    document_id: str,
+    filename: str,
+) -> KnowledgeDocument | None:
+    document = await knowledge_base_repository.get_knowledge_document_by_id(db, document_id)
+    if (
+        document is None
+        or document.workspace_id != knowledge_base.workspace_id
+        or document.knowledge_base_id != knowledge_base.id
+        or document.filename != filename
+        or document.status == DOCUMENT_DELETED_STATUS
+        or not document.is_active
+        or (document.meta or {}).get(DOCUMENT_STAGED_META_KEY)
+        or await knowledge_base_repository.get_open_document_task(db, knowledge_base, document_id)
+    ):
+        return None
+    return document
+
+
+def folder_paths(path: str) -> set[str]:
+    if not path:
+        return set()
+    parts = path.split("/")
+    if len(path) > 512 or len(parts) > 32 or any(
+        not part.strip() or part in {".", ".."} or "\\" in part
+        or any(ord(char) < 32 for char in part) for part in parts
+    ):
+        raise HTTPException(422, "Invalid folder path.")
+    return {"/".join(parts[:end]) for end in range(1, len(parts) + 1)}
+
+
+async def ensure_folders(db: AsyncSession, base: KnowledgeBase, paths: set[str]) -> None:
+    folders = set(base.document_folders)
+    for path in paths:
+        folders.update(folder_paths(path))
+    if len(folders) != len(base.document_folders):
+        base.document_folders = sorted(folders)
+        await knowledge_base_repository.save_knowledge_base(db, base)
+
+
+async def prepare_knowledge_documents(
     db: AsyncSession,
     knowledge_base: KnowledgeBase,
     payload: KnowledgeDocumentCreateRequest,
     actor: User,
-) -> list[KnowledgeDocumentResponse]:
+) -> list[KnowledgeDocument]:
+    if payload.replacements:
+        targets = payload.replacements.values()
+        if (
+            not payload.replacements.keys() <= set(payload.attachment_ids)
+            or len(set(targets)) != len(payload.replacements)
+        ):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Invalid document replacements.")
+    if not payload.folders.keys() <= set(payload.attachment_ids):
+        raise HTTPException(422, "Invalid folder path.")
+    if payload.quick_import or payload.replacements or payload.folders:
+        # Acquire the base before locking attachments, also for quick imports
+        # that will queue tasks in this transaction.
+        locked = await knowledge_base_repository.lock_knowledge_base(db, knowledge_base)
+        if locked is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Knowledge base not found.")
+        require_knowledge_base_active(locked)
+        await ensure_folders(db, locked, set(payload.folders.values()))
     attachment_ids = list(dict.fromkeys(payload.attachment_ids))
     if len(attachment_ids) != len(payload.attachment_ids):
         raise HTTPException(
@@ -253,8 +318,15 @@ async def create_knowledge_documents_from_attachments(
                 status.HTTP_409_CONFLICT,
                 "Knowledge attachment is unavailable.",
             )
+        target_id = payload.replacements.get(attachment_id)
+        if target_id is not None:
+            target = await replacement_target(db, knowledge_base, target_id, attachment.filename)
+            if not target or target.meta.get("folder", "") != payload.folders.get(attachment_id, ""):
+                await db.rollback()
+                raise HTTPException(status.HTTP_409_CONFLICT, "Replacement target is unavailable.")
         document = KnowledgeDocument(
             id=new_id(),
+            is_active=target_id is None,
             workspace_id=knowledge_base.workspace_id,
             knowledge_base_id=knowledge_base.id,
             attachment_id=attachment.id,
@@ -266,6 +338,9 @@ async def create_knowledge_documents_from_attachments(
                 **DEFAULT_DOCUMENT_META,
                 DOCUMENT_STAGED_META_KEY: payload.staged,
                 "import_mode": payload.import_mode,
+                **({"folder": payload.folders[attachment_id]} if attachment_id in payload.folders else {}),
+                **({"content_hash": attachment.content_hash} if attachment.content_hash else {}),
+                **({"replaces_document_id": target_id} if target_id else {}),
             },
             status=DOCUMENT_UPLOADED_STATUS,
             last_error=None,
@@ -290,6 +365,16 @@ async def create_knowledge_documents_from_attachments(
         },
         workspace_id=knowledge_base.workspace_id,
     )
+    return documents
+
+
+async def create_knowledge_documents_from_attachments(
+    db: AsyncSession,
+    knowledge_base: KnowledgeBase,
+    payload: KnowledgeDocumentCreateRequest,
+    actor: User,
+) -> list[KnowledgeDocumentResponse]:
+    documents = await prepare_knowledge_documents(db, knowledge_base, payload, actor)
     await db.commit()
     refreshed = [
         await knowledge_base_repository.refresh_knowledge_document(db, document)

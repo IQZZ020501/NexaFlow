@@ -10,9 +10,12 @@ from app.api.deps import (
 )
 from app.application.knowledge.documents.service import (
     get_knowledge_base,
-    query_knowledge_base,
     require_knowledge_base_permission,
     retrieve_knowledge_base,
+)
+from app.application.knowledge.retrieval.service import (
+    knowledge_usage,
+    record_retrieval_usage,
 )
 from app.infra.config.settings import Settings
 from app.infra.db.session import get_db
@@ -21,6 +24,7 @@ from app.schemas.knowledge import (
     KnowledgeQueryInspectResponse,
     KnowledgeQueryRequest,
 )
+from app.schemas.knowledge.contracts import KnowledgeUsageResponse
 
 router = APIRouter(
     prefix="/workspaces/{workspace_id}/knowledge-bases",
@@ -50,9 +54,22 @@ async def query_workspace_knowledge_base(
         context.user,
         {"view", "edit"},
     )
-    return await query_knowledge_base(
+    result = await retrieve_knowledge_base(
         db, knowledge_base, payload, settings, user_id=context.user.id
     )
+    await record_retrieval_usage(db, [(knowledge_base, result)], payload.query, context.user.id)
+    return result.hits
+
+
+@router.get("/{knowledge_base_id}/usage")
+async def workspace_knowledge_usage(
+    knowledge_base_id: str,
+    context: Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> KnowledgeUsageResponse:
+    base = await get_knowledge_base(db, context.workspace.id, knowledge_base_id)
+    await require_knowledge_base_permission(db, base, context.user, {"view", "edit"})
+    return await knowledge_usage(db, base, context.user.id)
 
 
 @router.post(

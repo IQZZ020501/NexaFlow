@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from functools import cache
 from io import BytesIO
 from pathlib import Path
+from threading import Lock
 from zipfile import BadZipFile, LargeZipFile, ZipFile, is_zipfile
 
 import mammoth
@@ -318,10 +319,41 @@ def normalize_document_markdown(filename: str, extension: str, text: str) -> str
     return normalized
 
 
-def extract_pdf_text(filename: str, path: Path) -> str:
+# PDFium is not thread-safe. Release the lock before contacting the model.
+_pdfium_lock = Lock()
+
+
+def _render_scan(path: Path, index: int) -> bytes | None:
+    import pypdfium2 as pdfium
+
+    with _pdfium_lock, pdfium.PdfDocument(path) as pdf:
+        page = pdf[index]
+        size = max(page.get_size())
+        if size <= 0:
+            return None
+        bitmap = page.render(scale=min(2.5, 2048 / size))
+        try:
+            image = bitmap.to_pil().convert("RGB")
+        finally:
+            bitmap.close()
+    if all(low == high for low, high in image.getextrema()):
+        return None
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG", quality=90)
+    return buffer.getvalue()
+
+
+def extract_pdf_text(
+    filename: str, path: Path, scan_extractor: ImageTextExtractor | None = None
+) -> str:
     from pypdf import PdfReader
 
-    text = "\n\n".join(page.extract_text() or "" for page in PdfReader(path).pages)
+    pages = [page.extract_text() or "" for page in PdfReader(path).pages]
+    if scan_extractor is not None:
+        for index, text in enumerate(pages):
+            if not text.strip() and (image := _render_scan(path, index)):
+                pages[index] = scan_extractor("image/jpeg", image)
+    text = "\n\n".join(pages)
     return normalize_extracted_text(filename, text)
 
 
@@ -338,6 +370,7 @@ def extract_document(
     path: Path,
     *,
     image_text_extractor: ImageTextExtractor | None = None,
+    scan_extractor: ImageTextExtractor | None = None,
     supported_extensions: frozenset[str] = SUPPORTED_DOCUMENT_EXTENSIONS,
 ) -> tuple[str, list[DocumentAssetDraft]]:
     if not path.exists():
@@ -397,7 +430,7 @@ def extract_document(
                 extracted_text,
             )
         elif extension == ".pdf":
-            extracted_text = extract_pdf_text(filename, path)
+            extracted_text = extract_pdf_text(filename, path, scan_extractor)
         elif extension in IMAGE_DOCUMENT_EXTENSIONS:
             extracted_text = normalize_extracted_text(
                 filename,
@@ -438,6 +471,8 @@ def extract_document(
                     f"`{filename}`",
                     1,
                 )
+    except KnowledgePipelineError:
+        raise
     except Exception as exc:
         raise KnowledgePipelineError("Document text extraction failed.") from exc
 

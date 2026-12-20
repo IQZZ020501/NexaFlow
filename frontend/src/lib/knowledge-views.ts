@@ -4,6 +4,7 @@ const KNOWLEDGE_BASE_DETAIL_TABS = [
   "documents",
   "tasks",
   "evaluation",
+  "usage",
   "settings",
 ] as const satisfies readonly KnowledgeBaseDetailTab[]
 
