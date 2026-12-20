@@ -2,7 +2,7 @@
 
 from fastapi import HTTPException
 
-from app.domain.tools.integrations import service
+from app.domain.tools.integrations import mailbox, service
 from app.domain.tools.integrations.catalog import PROVIDERS
 from app.ports import integrations as provider_api
 
@@ -10,11 +10,15 @@ from app.ports import integrations as provider_api
 async def list_integrations(db, workspace_id, actor, settings):
     return [
         {
-            **await service.status(db, workspace_id, actor.id, provider),
-            "configured": settings.execution_enabled,
+            **await service.status(db, workspace_id, actor.id, provider, settings=settings),
+            "configured": provider == "mailbox" or settings.execution_enabled,
         }
         for provider in PROVIDERS
     ]
+
+
+async def connect_mailbox(db, workspace_id, actor, payload, settings):
+    return await mailbox.connect(db, workspace_id, actor, payload, settings)
 
 
 async def authorize(
@@ -44,10 +48,12 @@ async def cancel(db, workspace_id, actor, provider, state):
 
 async def uninstall(db, workspace_id, actor, provider, settings):
     result = await service.uninstall(db, workspace_id, actor, provider)
-    return {**result, "configured": settings.execution_enabled}
+    return {**result, "configured": provider == "mailbox" or settings.execution_enabled}
 
 
 async def sync_tools(db, workspace_id, actor, provider, settings):
+    if provider == "mailbox":
+        return await service.sync_tools(db, workspace_id, actor, provider, settings=settings)
     if not settings.execution_enabled:
         raise HTTPException(503, provider_api.CLI_REQUIRED)
     state = await service.status(db, workspace_id, actor.id, provider)
@@ -67,6 +73,7 @@ __all__ = [
     "authorize",
     "callback",
     "cancel",
+    "connect_mailbox",
     "list_integrations",
     "reauthorize_feishu",
     "sync_tools",

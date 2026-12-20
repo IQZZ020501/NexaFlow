@@ -89,6 +89,8 @@ SUITES = (
     "tools.feishu",
     "tools.github",
     "tools.notion",
+    "tools.mailbox",
+    "tools.mailbox_transport",
     "tools.tencent_meeting",
     "tools.retirement",
     "smoke.test_main",

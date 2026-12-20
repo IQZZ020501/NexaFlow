@@ -31,6 +31,7 @@ import {
   listIntegrations,
   syncIntegrationTools,
   uninstallIntegration,
+  type CliIntegrationProvider,
   type Integration,
   type IntegrationProvider,
 } from "@/lib/api/integrations"
@@ -38,6 +39,7 @@ import { getErrorMessage } from "@/lib/errors"
 import { integrationCatalog, integrationName } from "@/lib/integrations"
 
 import { IntegrationDeviceCode } from "./integration-device-code"
+import { MailboxDialog } from "./mailbox-dialog"
 import {
   authorizationInstructions,
   useIntegrationAuthorization,
@@ -70,6 +72,7 @@ export function IntegrationsCatalog({
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [query, setQuery] = React.useState("")
+  const [mailbox, setMailbox] = React.useState<Integration | null>(null)
   const [busy, setBusy] = React.useState<{
     provider: IntegrationProvider
     action: "install" | "reauthorize" | "update" | "remove"
@@ -134,6 +137,10 @@ export function IntegrationsCatalog({
 
   function authorize(integration: Integration) {
     if (!integration.configured || actionPending.current) return
+    if (integration.provider === "mailbox") {
+      setMailbox(integration)
+      return
+    }
     const action =
       integration.provider === "feishu" && integration.status === "connected"
         ? "reauthorize"
@@ -143,7 +150,7 @@ export function IntegrationsCatalog({
     void start(integration.provider, action)
   }
 
-  function cancelAuthorization(provider: IntegrationProvider) {
+  function cancelAuthorization(provider: CliIntegrationProvider) {
     cancel(provider)
     setBusy(null)
     actionPending.current = false
@@ -212,8 +219,10 @@ export function IntegrationsCatalog({
         <h1 className="text-2xl font-semibold">{t("工具")}</h1>
         <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
           {t(
-            integrations.some((entry) => !entry.configured)
-              ? "安装、更新和运行集成需要 OpenSandbox，请联系管理员启用。"
+            integrations.some(
+              (entry) => entry.provider !== "mailbox" && !entry.configured
+            )
+              ? "除邮箱外，其他集成需要 OpenSandbox，请联系管理员启用。"
               : "连接你的第三方账号，为 Agent 安装所需的集成。"
           )}
         </p>
@@ -281,6 +290,13 @@ export function IntegrationsCatalog({
                 <p className="mt-3 min-h-10 text-sm leading-5 text-muted-foreground">
                   {t(entry.description)}
                 </p>
+                {entry.provider === "mailbox" &&
+                installed &&
+                integration.mailbox_email ? (
+                  <p className="mt-2 text-sm break-all">
+                    {integration.mailbox_email}
+                  </p>
+                ) : null}
                 {action === "install" && !device ? (
                   <p
                     role="status"
@@ -301,7 +317,9 @@ export function IntegrationsCatalog({
                     )}
                   </Badge>
                   <div className="flex flex-wrap items-center gap-2">
-                    {installed && entry.provider === "feishu" ? (
+                    {installed &&
+                    (entry.provider === "feishu" ||
+                      entry.provider === "mailbox") ? (
                       <Button
                         variant="ghost"
                         size="sm"
@@ -311,7 +329,9 @@ export function IntegrationsCatalog({
                         {action === "reauthorize" ? (
                           <LoaderCircleIcon className="animate-spin" />
                         ) : null}
-                        {t("重新授权")}
+                        {t(
+                          entry.provider === "mailbox" ? "重新绑定" : "重新授权"
+                        )}
                       </Button>
                     ) : null}
                     {installed ? (
@@ -363,6 +383,19 @@ export function IntegrationsCatalog({
             </p>
           ) : null}
         </div>
+      )}
+      {mailbox && (
+        <MailboxDialog
+          token={token}
+          workspaceId={workspaceId}
+          integration={mailbox}
+          onClose={() => setMailbox(null)}
+          onConnected={(result) => {
+            replaceIntegration(result)
+            setMailbox(null)
+            notify("success", t("邮箱已绑定"))
+          }}
+        />
       )}
       {device ? (
         <Dialog

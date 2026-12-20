@@ -35,7 +35,18 @@ async def require_automation_caller_access(db: AsyncSession, run) -> None:
         raise HTTPException(403, "Automation owner is unavailable.")
     await build_workspace_context(db, owner, run.workspace_id)
     agent = await agent_repository.get_agent_by_id(db, run.agent_id)
-    if agent is None or agent.status != "active" or not agent.published:
+    if agent is None or agent.status != "active" or agent.workspace_id != run.workspace_id:
+        raise HTTPException(403, "Automation application is unavailable.")
+    if run.application_snapshot.get("resources", {}).get("personal_mailbox") is True:
+        if (
+            run.parent_run_id
+            or agent.app_type != "agent"
+            or agent.created_by_user_id != owner.id
+            or run.execution_user_id != owner.id
+            or run.requested_by_user_id != owner.id
+        ):
+            raise HTTPException(403, "Mailbox access requires the account owner.")
+    elif not agent.published:
         raise HTTPException(403, "Automation application is unavailable.")
     await require_agent_view(db, agent, owner)
 

@@ -836,6 +836,19 @@ def test_agent_approval_modes_only_change_interactive_consent() -> None:
     assert agent_mcp_requires_approval("always_ask", "disabled") is False
 
     mcp = replace(risky, kind="mcp")
+    mailbox = replace(
+        risky, kind="integration", execution_spec={"provider": "mailbox"}
+    )
+    for mode in ("always_ask", "ask_risky", "full_access"):
+        assert agent_tool_requires_approval(
+            mode, mailbox, model_decides_mcp=True, model_requires_approval=False
+        )
+        assert agent_tool_requires_approval(
+            mode,
+            replace(mailbox, approval="auto", effect="external_read"),
+            model_decides_mcp=True,
+            model_requires_approval=False,
+        ) is (mode == "always_ask")
     for decision in (True, False, None):
         options = {
             "model_decides_mcp": True,

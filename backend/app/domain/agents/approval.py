@@ -3,7 +3,7 @@
 from typing import Literal, TypeAlias
 
 from app.domain.tools.catalog.visibility import INTERACTIVE_SANDBOX_TOOLS
-from app.domain.tools.runtime import TOOL_APPROVAL_EACH_CALL
+from app.domain.tools.runtime import TOOL_APPROVAL_EACH_CALL, is_mailbox_tool
 from app.entities.runs import AgentRun
 from app.entities.tools import ToolSnapshot
 
@@ -112,6 +112,8 @@ def agent_tool_requires_approval(
 ) -> bool:
     """Apply interactive consent without weakening the frozen Tool policy."""
     if snapshot.execution_spec.get("builtin") in (*INTERACTIVE_SANDBOX_TOOLS, "skill_dependency_install"):
+        return True
+    if is_mailbox_tool(snapshot) and snapshot.effect != "external_read":
         return True
     if mode == "full_access":
         return False

@@ -18,7 +18,7 @@ from app.domain.agents.models import (
     AGENT_RUN_FAILED_STATUS,
     AGENT_RUN_SUCCEEDED_STATUS,
 )
-from app.domain.tools.runtime import tool_snapshot_from_payload
+from app.domain.tools.runtime import is_mailbox_tool, tool_snapshot_from_payload
 from app.entities.agents import AgentPublicationVersion
 from app.entities.defaults import new_id, utc_now
 from app.entities.identity.user import User
@@ -118,6 +118,10 @@ async def _validated_snapshot_tools(
         ]
     except ValueError as exc:
         raise ValueError("Workflow Agent Tool snapshot is invalid.") from exc
+    if version.resource_snapshot.get("personal_mailbox") is True or any(
+        is_mailbox_tool(tool) for tool in tools
+    ):
+        raise ValueError("Mailbox access requires the account owner.")
     if any(
         tool.approval != "auto" or tool.effect not in SAFE_CHILD_EFFECTS
         for tool in tools

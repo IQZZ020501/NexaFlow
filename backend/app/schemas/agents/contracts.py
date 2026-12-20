@@ -13,7 +13,7 @@ from pydantic import (
 from app.schemas.identity.contracts import UserResponse
 from app.schemas.time import AppDateTime
 from app.schemas.tools.contracts import ToolRefSchema
-from app.schemas.tools.integrations import IntegrationProvider
+from app.schemas.tools.integrations import CliIntegrationProvider
 
 
 class AgentMcpToolRef(BaseModel):
@@ -89,6 +89,7 @@ class AgentResponse(BaseModel):
     knowledge_base_ids: list[str]
     tools: list[ToolRefSchema] = Field(default_factory=list)
     tool_group_count: int = Field(default=0, ge=0)
+    is_personal_mailbox: bool = Field(default=False, exclude_if=lambda value: not value)
     skills: list[AgentSkillRefSchema] = Field(default_factory=list)
     mcp_tools: list[AgentMcpToolRef] = Field(default_factory=list, deprecated=True)
     status: str
@@ -225,11 +226,11 @@ class AgentQuestionPrompt(BaseModel):
 class IntegrationPrompt(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    provider: IntegrationProvider
+    provider: CliIntegrationProvider
 
 
 class AgentQuestion(AgentQuestionPrompt):
-    integration: IntegrationProvider | None = Field(
+    integration: CliIntegrationProvider | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     id: str

@@ -10,7 +10,28 @@ function tFor(language: Language): TFunction {
 }
 
 describe("API error localization", () => {
+  test("explains mailbox policy failures without exposing other forbidden resources", () => {
+    const t = tFor("zh-Hans")
+    expect(
+      getErrorMessage(new ApiError(403, "Mailbox server is not allowed."), t)
+    ).toBe("不允许连接该邮箱服务器，请检查主机名或联系管理员。")
+    expect(
+      getErrorMessage(
+        new ApiError(403, "Mailbox access requires the account owner."),
+        t
+      )
+    ).toBe("仅限邮箱绑定者本人使用。")
+    expect(getErrorMessage(new ApiError(403, "private"), t)).toBe(
+      "资源不存在或无权访问"
+    )
+  })
+
   test.each([
+    [
+      "Reply recipient does not match the message.",
+      "收件人与原邮件的回复地址不一致。",
+      "收件者與原郵件的回覆地址不符。",
+    ],
     [
       "Feishu user permission is missing. Ask the integration owner to reauthorize Feishu under Tools > Integrations. (code 99991676)",
       "飞书用户授权不足，请联系集成所有者在「工具 → 集成」中重新授权飞书。（错误码 99991676）",

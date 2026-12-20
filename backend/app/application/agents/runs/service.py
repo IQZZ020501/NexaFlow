@@ -28,7 +28,10 @@ from app.application.governance.service import enforce_workspace_run_quota
 from app.application.tools.runtime.service import preflight_tool_snapshot
 from app.domain.agent_skills.contracts import agent_skill_snapshot_payload
 from app.domain.agent_skills.service import resolve_application_agent_skill_snapshots
-from app.domain.agents.access.permissions import require_agent_view
+from app.domain.agents.access.permissions import (
+    require_agent_view,
+    require_mailbox_access,
+)
 from app.domain.agents.access.publications import (
     AGENT_PUBLICATION_SCHEMA_VERSION,
     agent_publication_hash,
@@ -73,6 +76,7 @@ from app.domain.tools.catalog.sandbox import (
 from app.domain.tools.catalog.service import build_shell_tool
 from app.domain.tools.runtime import (
     TOOL_APPROVAL_EACH_CALL,
+    is_mailbox_tool,
     tool_snapshot_from_payload,
     tool_snapshot_payload,
 )
@@ -1349,13 +1353,24 @@ async def prepare_agent_run(
     _require_agent_run_application(agent)
     if agent.status != ACTIVE_STATUS:
         raise HTTPException(status.HTTP_409_CONFLICT, "Agent is disabled.")
+    personal_mailbox = False
     if publication_version is not None:
         if (
             publication_version.workspace_id != workspace_id
             or publication_version.agent_id != agent.id
         ):
             raise HTTPException(status.HTTP_409_CONFLICT, "Agent publication is invalid.")
-        if access_source != "console" and (
+        personal_mailbox = publication_version.resource_snapshot.get("personal_mailbox") is True
+        if personal_mailbox and (
+            access_source != "automation"
+            or not allow_pinned_publication
+            or authorized_by_parent
+            or consumer_id != actor.id
+            or agent.created_by_user_id != actor.id
+            or publication_version.published_by_user_id != actor.id
+        ):
+            raise HTTPException(403, "Mailbox access requires the account owner.")
+        if access_source != "console" and not personal_mailbox and (
             not agent.published
             or not agent.published_by_user_id
             or agent.published_at is None
@@ -1368,13 +1383,15 @@ async def prepare_agent_run(
                 status.HTTP_409_CONFLICT,
                 "Agent publication changed before the run was created.",
             )
-        publication = agent_publication_from_version(publication_version)
+        publication = agent_publication_from_version(
+            publication_version, personal_mailbox=personal_mailbox
+        )
     model_id = publication.model_id if publication else agent.model_id
     model = await get_agent_model(
         db,
         workspace_id,
         model_id,
-        user_id=actor.id if access_source == "console" else None,
+        user_id=actor.id if access_source == "console" or personal_mailbox else None,
     )
     runtime_settings = settings or Settings.from_env(require_bootstrap=False)
     execution_enabled = runtime_settings.execution_enabled
@@ -1488,6 +1505,13 @@ async def prepare_agent_run(
         if existing is None:
             tools_by_id[implicit_tool.tool_id] = implicit_tool
     tool_snapshots = list(tools_by_id.values())
+    require_mailbox_access(
+        tool_snapshots,
+        access_source=access_source,
+        execution_user_id=actor.id,
+        consumer_id=consumer_id,
+        authorized_by_parent=authorized_by_parent,
+    )
     knowledge_bases = await accessible_agent_knowledge_bases(
         db,
         workspace_id,
@@ -1522,6 +1546,7 @@ async def prepare_agent_run(
         if (
             restricted_operations is not None
             and snapshot.kind == "integration"
+            and not is_mailbox_tool(snapshot)
             and snapshot.bound_by_user_id == actor.id
         ):
             spec = snapshot.execution_spec

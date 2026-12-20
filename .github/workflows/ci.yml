@@ -161,6 +161,8 @@ jobs:
           uv run python -m tests.tools.feishu
           uv run python -m tests.tools.github
           uv run python -m tests.tools.notion
+          uv run python -m tests.tools.mailbox_transport
+          uv run python -m tests.tools.mailbox
           uv run python -m tests.tools.tencent_meeting
 
       - name: Run Skill package and invocation tests

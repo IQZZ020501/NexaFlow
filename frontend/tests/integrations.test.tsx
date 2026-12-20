@@ -54,7 +54,7 @@ const requests: Array<{ url: string; method: string; body: unknown }> = []
 let installations: Integration[]
 
 beforeEach(() => {
-  installations = ["dida", "feishu", "tencent_meeting", "github", "notion"].map(
+  installations = ["dida", "feishu", "tencent_meeting", "github", "notion", "mailbox"].map(
     (provider) => ({
       provider,
       status: "disconnected",
@@ -77,6 +77,14 @@ beforeEach(() => {
       method,
       body: init?.body ? JSON.parse(String(init.body)) : null,
     })
+    if (url.endsWith("/mailbox/connect")) {
+      const mailbox = installations.find(
+        (entry) => entry.provider === "mailbox"
+      )!
+      mailbox.status = "connected"
+      mailbox.mailbox_email = JSON.parse(String(init?.body)).email
+      return jsonResponse(mailbox)
+    }
     if (url.endsWith("/authorize"))
       return jsonResponse({
         authorization_url:
@@ -164,14 +172,15 @@ test("places a stable integration link to the right of MCP without authorizing a
   view.unmount()
   catalog()
   await card()
-  expect(screen.getAllByText("未安装")).toHaveLength(5)
+  expect(screen.getAllByText("未安装")).toHaveLength(6)
   expect(screen.queryByRole("button", { name: "重新授权" })).toBeNull()
   expect(requests[0]?.url).toBe(`/api/v1/workspaces/${workspace}/integrations`)
   expect(requests.every((request) => request.method === "GET")).toBe(true)
 })
 
 test("missing OpenSandbox blocks CLI installation and updates but allows uninstall", async () => {
-  for (const entry of installations) entry.configured = false
+  for (const entry of installations)
+    entry.configured = entry.provider === "mailbox"
   installations[1]!.status = "connected"
   installations[2]!.status = "reauthorization_required"
   catalog()
@@ -179,8 +188,13 @@ test("missing OpenSandbox blocks CLI installation and updates but allows uninsta
   const feishu = within(await card("飞书"))
   const meeting = within(await card("腾讯会议"))
   expect(
-    screen.getByText("安装、更新和运行集成需要 OpenSandbox，请联系管理员启用。")
+    screen.getByText("除邮箱外，其他集成需要 OpenSandbox，请联系管理员启用。")
   ).toBeTruthy()
+  expect(
+    within(await card("邮箱"))
+      .getByRole("button", { name: "安装" })
+      .hasAttribute("disabled")
+  ).toBe(false)
   for (const button of [
     dida.getByRole("button", { name: "安装" }),
     feishu.getByRole("button", { name: "更新工具" }),
@@ -204,6 +218,186 @@ test("missing OpenSandbox blocks CLI installation and updates but allows uninsta
   expect(
     feishu.getByRole("button", { name: "安装" }).hasAttribute("disabled")
   ).toBe(true)
+})
+
+function fillMailboxField(label: string, value: string) {
+  fireEvent.change(screen.getByLabelText(label), { target: { value } })
+}
+
+async function openMailbox(email: string) {
+  const mailbox = within(await card("邮箱"))
+  fireEvent.click(mailbox.getByRole("button", { name: "安装" }))
+  await screen.findByRole("dialog", { name: "绑定邮箱" })
+  expect(screen.getByText(/邮件和附件内容可能会发送给所选模型/)).toBeTruthy()
+  fillMailboxField("邮箱地址", email)
+  return mailbox
+}
+
+test.each(["qq.com", "foxmail.com", "163.com", "126.com"])(
+  "connects %s with TLS presets and no OAuth",
+  async (suffix) => {
+    catalog()
+    const email = `user@${suffix}`
+    const mailbox = await openMailbox(email)
+    const domain = suffix === "foxmail.com" ? "qq.com" : suffix
+    expect(screen.queryByLabelText("IMAP 主机")).toBeNull()
+    const link = screen.getByRole("link", { name: "获取授权码" })
+    expect(link.getAttribute("href")).toBe(`https://mail.${domain}/`)
+    expect(link.getAttribute("target")).toBe("_blank")
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer")
+    expect(
+      screen.getByText(domain === "qq.com" ? /登录 QQ 邮箱/ : /POP\/SMTP\/IMAP/)
+    ).toBeTruthy()
+    expect(screen.getByLabelText("邮箱授权码").getAttribute("type")).toBe(
+      "password"
+    )
+    fillMailboxField("邮箱授权码", "test-code")
+    fireEvent.click(screen.getByRole("button", { name: "验证并绑定" }))
+    await mailbox.findByText(email)
+    expect(requests.slice(1)).toEqual([
+      {
+        url: `/api/v1/workspaces/${workspace}/integrations/mailbox/connect`,
+        method: "POST",
+        body: {
+          email,
+          password: "test-code",
+          imap_host: `imap.${domain}`,
+          smtp_host: `smtp.${domain}`,
+          smtp_port: 465,
+        },
+      },
+    ])
+    expect(window.open).not.toHaveBeenCalled()
+    expect(window.location.assign).not.toHaveBeenCalled()
+    expect(notifications).toEqual([["success", "邮箱已绑定"]])
+    expect(screen.queryByRole("dialog")).toBeNull()
+    fireEvent.click(mailbox.getByRole("button", { name: "重新绑定" }))
+    expect(screen.getByDisplayValue(email)).toBeTruthy()
+    expect(
+      screen.getByRole("link", { name: "获取授权码" }).getAttribute("href")
+    ).toBe(`https://mail.${domain}/`)
+    expect(
+      (screen.getByLabelText("邮箱授权码") as HTMLInputElement).value
+    ).toBe("")
+    expect(screen.getByText(/重新创建相关自动化/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "取消" }))
+    expect(requests).toHaveLength(2)
+  }
+)
+
+test("updates the authorization link only for recognized mailbox domains", async () => {
+  catalog()
+  await openMailbox("")
+  const link = () => screen.queryByRole("link", { name: "获取授权码" })
+  expect(link()).toBeNull()
+  fillMailboxField("邮箱地址", "user@QQ.COM")
+  expect(link()?.getAttribute("href")).toBe("https://mail.qq.com/")
+  fillMailboxField("邮箱地址", "user@126.com")
+  expect(link()?.getAttribute("href")).toBe("https://mail.126.com/")
+  for (const email of ["user@qq.com@example.com", "user@163.com.example"]) {
+    fillMailboxField("邮箱地址", email)
+    expect(link()).toBeNull()
+    expect(screen.getByText(/生成客户端授权码或应用专用密码/)).toBeTruthy()
+  }
+  expect(requests).toHaveLength(1)
+})
+
+test("custom servers support STARTTLS and changing a server clears the code", async () => {
+  catalog()
+  const mailbox = await openMailbox("user@163.com.example")
+  fillMailboxField("IMAP 主机", "imap.example.org")
+  fillMailboxField("邮箱授权码", "stale")
+  fillMailboxField("SMTP 主机", "smtp.example.org")
+  expect((screen.getByLabelText("邮箱授权码") as HTMLInputElement).value).toBe(
+    ""
+  )
+  fireEvent.pointerDown(
+    screen.getByRole("button", { name: "SMTP 端口和加密方式" })
+  )
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "587 · STARTTLS" })
+  )
+  fillMailboxField("邮箱授权码", "new-code")
+  fireEvent.click(screen.getByRole("button", { name: "验证并绑定" }))
+  await mailbox.findByText("已安装")
+  expect(requests[1]?.body).toEqual({
+    email: "user@163.com.example",
+    password: "new-code",
+    imap_host: "imap.example.org",
+    smtp_host: "smtp.example.org",
+    smtp_port: 587,
+  })
+  fireEvent.click(mailbox.getByRole("button", { name: "更新工具" }))
+  await waitFor(() => expect(requests.at(-1)?.url).toEndWith("/mailbox/sync"))
+  fireEvent.click(mailbox.getByRole("button", { name: "卸载" }))
+  fireEvent.click(
+    within(await screen.findByRole("dialog")).getByRole("button", {
+      name: "卸载",
+    })
+  )
+  await mailbox.findByText("未安装")
+  expect(mailbox.queryByText("user@163.com.example")).toBeNull()
+})
+
+test("failed verification clears the code and leaves the existing account in place", async () => {
+  const mailbox = installations.find((entry) => entry.provider === "mailbox")!
+  mailbox.status = "connected"
+  mailbox.mailbox_email = "existing@qq.com"
+  catalog()
+  const entry = within(await card("邮箱"))
+  fireEvent.click(entry.getByRole("button", { name: "重新绑定" }))
+  withFetch(() => jsonResponse({ detail: "Mailbox verification failed." }, 400))
+  fillMailboxField("邮箱地址", "new@qq.com")
+  fillMailboxField("邮箱授权码", "test-code")
+  fireEvent.click(screen.getByRole("button", { name: "验证并绑定" }))
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "邮箱验证失败"
+  )
+  expect((screen.getByLabelText("邮箱授权码") as HTMLInputElement).value).toBe(
+    ""
+  )
+  fireEvent.click(screen.getByRole("button", { name: "取消" }))
+  expect(entry.getByText("existing@qq.com")).toBeTruthy()
+})
+
+test("switching workspaces aborts verification and ignores late account data", async () => {
+  const view = renderPage(<IntegrationsPage />)
+  await openMailbox("user@qq.com")
+  let finish!: (response: Response) => void
+  let signal: AbortSignal | null | undefined
+  const fetch = globalThis.fetch
+  globalThis.fetch = ((input, init) =>
+    String(input).endsWith("/mailbox/connect")
+      ? new Promise<Response>((resolve) => {
+          signal = init?.signal
+          finish = resolve
+        })
+      : fetch(input, init)) as typeof fetch
+  fillMailboxField("邮箱授权码", "test-code")
+  fireEvent.click(screen.getByRole("button", { name: "验证并绑定" }))
+  expect(
+    screen
+      .getByRole("button", { name: "正在验证邮箱…" })
+      .hasAttribute("disabled")
+  ).toBe(true)
+  session.selectedWorkspaceId = "other"
+  view.rerender(
+    <LanguageProvider defaultLanguage="zh-Hans">
+      <IntegrationsPage />
+    </LanguageProvider>
+  )
+  expect(signal?.aborted).toBe(true)
+  finish(
+    jsonResponse({
+      provider: "mailbox",
+      status: "connected",
+      mailbox_email: "user@qq.com",
+    })
+  )
+  await card("邮箱")
+  expect(screen.queryByRole("dialog")).toBeNull()
+  expect(screen.queryByText("user@qq.com")).toBeNull()
+  expect(notifications).toEqual([])
 })
 
 test("CLI installation progress appears before OAuth and clears on failure", async () => {
@@ -927,6 +1121,13 @@ test.each([
     operations: ["search", "append_paragraph"],
     icon: "/integration-icons/notion.svg",
   },
+  {
+    provider: "mailbox",
+    name: "Mailbox",
+    label: "邮箱",
+    operations: ["read_email", "send_email"],
+    icon: "/integration-icons/mailbox.svg",
+  },
 ])("selects installed operations as one capability with its icon", async ({
   provider,
   name,
@@ -995,8 +1196,10 @@ test("integration operation labels follow all three interface languages", () => 
   }
 })
 
-test("GitHub and Notion reads and writes have localized labels", () => {
+test("GitHub, Notion and mailbox reads and writes have localized labels", () => {
   for (const [name, hans, hant, en] of [
+    ["mailbox_read_email", "阅读邮件", "閱讀郵件", "Read email"],
+    ["mailbox_send_email", "发送邮件", "傳送郵件", "Send email"],
     [
       "github_list_runs",
       "查看 GitHub Actions 运行记录",

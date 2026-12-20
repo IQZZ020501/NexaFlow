@@ -246,6 +246,8 @@ class UnifiedAgentToolRuntime:
             snapshot.kind == "integration"
             and result.error_code == "integration_unavailable"
             and can_connect(self.run)
+            and snapshot.execution_spec["provider"]
+            in self.run.application_snapshot["interactive_tools"]["integrations"]
         ):
             return AgentToolResult(
                 content=(

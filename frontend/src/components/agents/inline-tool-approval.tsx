@@ -24,7 +24,12 @@ function AutomationPreview({
   const rows = [
     [t("名称"), input.current_name ?? input.name],
     [t("任务 ID"), input.automation_id],
-    [t("目标应用"), `${input.target_app_name} v${input.target_version_number}`],
+    [
+      t("目标应用"),
+      input.is_personal_mailbox
+        ? `${input.target_app_name} ${t("个人快照")}`
+        : `${input.target_app_name} v${input.target_version_number}`,
+    ],
     [t("新名称"), input.current_name ? input.name : undefined],
     [
       t("自动化确认时间"),

@@ -1384,6 +1384,12 @@ async def list_agent_logs(
     items = []
     for run in runs:
         display_name = display_names[(run.access_source, run.consumer_id)]
+        # Operators can monitor execution without reading another user's inbox.
+        private_mail = actor.id != run.execution_user_id and any(
+            item.get("kind") == "integration"
+            and item.get("execution_spec", {}).get("provider") == "mailbox"
+            for item in run.tool_snapshots
+        )
         items.append(
             AgentLogResponse(
                 id=run.id,
@@ -1393,10 +1399,10 @@ async def list_agent_logs(
                 display_name=display_name,
                 requested_by_user_id=run.requested_by_user_id,
                 execution_user_id=run.execution_user_id,
-                question=run.goal,
+                question="" if private_mail else run.goal,
                 status=agent_run_display_status(run.status),
-                result=clean_model_text(str(run.result or "")),
-                last_error=run.last_error,
+                result="" if private_mail else clean_model_text(str(run.result or "")),
+                last_error=None if private_mail else run.last_error,
                 model_usage=run.model_usage,
                 feedback=run.feedback,
                 feedback_updated_at=run.feedback_updated_at,

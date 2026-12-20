@@ -140,7 +140,8 @@ not trigger unrelated cleanup.
   Loading an authorized Skill with `.py` or `.js` files automatically activates
   `run_skill_script` only when that Tool is already in the Run's capability
   catalog; the active loadout persists in the checkpoint.
-- Workspace automations pin published Agent/Workflow versions and freeze inputs at
+- Workspace automations pin published Agent/Workflow versions or the immutable
+  private snapshot of an owner's unpublished mailbox Agent. Freeze inputs at
   receipt time. `automation_executions` is the deduplicated receipt/dispatch ledger;
   the existing four Run tables remain authoritative for execution. Lock the
   automation before its execution receipt. Background Beat recovers dispatches
@@ -339,6 +340,12 @@ not trigger unrelated cleanup.
   selected upstream field. Linux enforces `RLIMIT_AS`/`RLIMIT_CPU`, Darwin
   restricts syntax to a non-amplifying subset, and Windows fails closed via a
   Job Object memory limit.
+- The personal mailbox integration uses native IMAP/SMTP over verified TLS on
+  public destinations only. Keep mailbox credentials out of system SMTP, model
+  inputs, CLI jobs and logs. Mailbox tools run only in the owner's console and
+  private scheduled Agent. Require the owner's explicit approval on every write,
+  including in full access mode. Keep private snapshots out of public versions.
+  See `docs/INTEGRATIONS.md` and `docs/AUTOMATIONS.md`.
 - Personal Dida, Feishu, Tencent Meeting, GitHub and Notion integrations require OpenSandbox
   for installation, catalog updates and business calls. Use isolated, single-use
   guests with fixed commands and per-action network domains. Only a credential-free
@@ -689,7 +696,8 @@ examples.
   knowledge.knowledge_domain_coverage,
   knowledge.knowledge_api_coverage, tools.tools, tools.unit, tools.shell_unit,
   tools.integrations, tools.integration_providers, tools.cli, tools.feishu,
-  tools.dida, tools.github, tools.notion, tools.tencent_meeting, artifacts.conversations, identity.identity,
+  tools.dida, tools.github, tools.notion, tools.tencent_meeting, tools.mailbox,
+  tools.mailbox_transport, artifacts.conversations, identity.identity,
   identity.enterprise_identity, identity.email, identity.smtp,
   platform.workspaces, platform.unit, platform.workspace_admin_coverage,
   platform.teams, platform.system_governance, platform.resource_folders,

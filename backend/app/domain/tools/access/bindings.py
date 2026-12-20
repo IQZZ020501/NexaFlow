@@ -161,6 +161,8 @@ async def resolve_application_tool_snapshots(
                 version = await repository.get_tool_version(db, workspace_id, binding.tool_version_id)
                 if version and version.tool_id == tool.id:
                     spec = version.execution_spec
+                    if spec["provider"] == "mailbox":
+                        raise HTTPException(409, "Tool binding changed; save the application again.")
                     deferred_integrations.setdefault(spec["provider"], set()).add(spec["operation"])
                     continue
         detail = await get_tool_catalog_detail(

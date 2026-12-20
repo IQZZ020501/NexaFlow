@@ -281,7 +281,14 @@ async def _load_execution_scope(run_id: str) -> ExecutionScope:
             db,
             run.workspace_id,
             run.model_id,
-            user_id=run.execution_user_id if run.access_source == "console" else None,
+            user_id=run.execution_user_id
+            if run.access_source == "console"
+            or (
+                run.access_source == "automation"
+                and run.application_snapshot.get("resources", {}).get("personal_mailbox")
+                is True
+            )
+            else None,
         )
         try:
             require_model_runtime_snapshot(model, run.model_runtime_snapshot)

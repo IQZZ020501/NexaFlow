@@ -2,6 +2,43 @@ import { ApiError } from "@/lib/api-client"
 import { zhHans, type TFunction, type TranslationKey } from "@/i18n"
 
 const INTEGRATION_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
+  "Mailbox authentication failed.": "邮箱认证失败，请检查授权码并重新绑定。",
+  "Mailbox request rejected.": "邮箱服务器拒绝了请求。",
+  "Mailbox operation failed.": "邮箱操作失败，请检查服务器连接和授权。",
+  "Specify the drafts folder.": "请指定草稿箱文件夹。",
+  "Mailbox changed. List messages again.":
+    "邮箱内容已变更，请重新获取邮件列表。",
+  "Mailbox server rejected the email.": "邮箱服务器拒绝发送该邮件。",
+  "Mailbox message not found.": "未找到该邮件。",
+  "Mailbox server does not support MOVE.": "该邮箱服务器不支持移动邮件。",
+  "Unsupported mailbox operation.": "不支持该邮箱操作。",
+  "Invalid mailbox address.": "邮箱地址无效。",
+  "Mailbox message has too many parts.": "邮件包含过多内容片段，无法处理。",
+  "Mailbox message exceeds the size limit.": "邮件大小超出限制。",
+  "Mailbox attachment exceeds the size limit.": "邮件附件大小超出限制。",
+  "Mailbox attachment not found.": "未找到该邮件附件。",
+  "Mailbox attachment is unavailable or too large.":
+    "邮件附件不可用或超出大小限制。",
+  "Mailbox attachment is invalid or too large.":
+    "邮件附件无效或超出大小限制。",
+  "Reply recipient does not match the message.":
+    "收件人与原邮件的回复地址不一致。",
+  "Invalid mailbox subject.": "邮件主题无效。",
+  "Mailbox attachments exceed the size limit.": "邮件附件总大小超出限制。",
+  "Mailbox verification failed.":
+    "邮箱验证失败，请检查邮箱地址、授权码和服务器设置。",
+  "Mailbox server is not allowed.":
+    "不允许连接该邮箱服务器，请检查主机名或联系管理员。",
+  "Invalid mailbox settings.": "邮箱设置无效，请检查后重试。",
+  "Mailbox access requires the account owner.": "仅限邮箱绑定者本人使用。",
+  "Mailbox connection has changed.":
+    "邮箱连接已变更，请重新勾选邮箱并保存 Agent。",
+  "Personal mailbox automations do not support webhooks.":
+    "个人邮箱自动化不支持 Webhook 触发。",
+  "Personal mailbox automations cannot switch versions.":
+    "个人邮箱自动化不能更换快照，请重新创建自动化。",
+  "Mailbox agents are private and cannot be published.":
+    "绑定个人邮箱的 Agent 仅限本人使用，无法发布。可直接在自动化中选择该草稿。",
   "Feishu user permission is missing. Ask the integration owner to reauthorize Feishu under Tools > Integrations.":
     "飞书用户授权不足，请联系集成所有者在「工具 → 集成」中重新授权飞书。",
   "The Feishu app lacks the required permission. Contact the app administrator.":
@@ -707,6 +744,12 @@ export function getErrorMessage(error: unknown, t: TFunction) {
       return t("账号或密码错误")
     }
     if (error.status === 401) return t("请重新登录")
+    if (
+      error.status === 403 &&
+      (error.message === "Mailbox server is not allowed." ||
+        error.message === "Mailbox access requires the account owner.")
+    )
+      return localizedMessage(error.message, t)
     if (error.status === 403 || error.status === 404) {
       return t("资源不存在或无权访问")
     }

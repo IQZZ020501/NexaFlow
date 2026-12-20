@@ -126,9 +126,11 @@ function formatToolOutput(output: unknown) {
 
 function ExecutionInput({
   detail,
+  personal,
   t,
 }: {
   detail: AutomationExecutionDetail
+  personal: boolean
   t: TFunction
 }) {
   const { frozen_input: input, frozen_config: config } = detail
@@ -146,7 +148,9 @@ function ExecutionInput({
       <summary className="flex w-fit max-w-full cursor-pointer list-none flex-wrap items-center gap-1.5 rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
         <ChevronRightIcon className="size-3.5 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
         <span>{t("本次执行输入")}</span>
-        {typeof version === "number" ? (
+        {personal ? (
+          <span>{t("个人快照")}</span>
+        ) : typeof version === "number" ? (
           <span>{t("已发布版本 v{version}", { version })}</span>
         ) : null}
       </summary>
@@ -274,6 +278,7 @@ function ToolCallRowItem({
 
 export function AutomationExecutionInspector({
   automationId,
+  personal,
   detail,
   loading,
   locale,
@@ -288,6 +293,7 @@ export function AutomationExecutionInspector({
   t,
 }: {
   automationId: string
+  personal: boolean
   detail: AutomationExecutionDetail | null
   loading: boolean
   locale: string
@@ -574,7 +580,7 @@ export function AutomationExecutionInspector({
               </section>
             ) : null}
 
-            <ExecutionInput detail={detail} t={t} />
+            <ExecutionInput detail={detail} personal={personal} t={t} />
 
             {subTab === "output" ? (
               <AutomationOutputView

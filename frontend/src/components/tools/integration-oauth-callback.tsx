@@ -8,7 +8,7 @@ import { useLanguage } from "@/contexts/language-provider"
 import { useSession } from "@/contexts/session-context"
 import {
   completeIntegrationAuthorization,
-  type IntegrationProvider,
+  type CliIntegrationProvider,
 } from "@/lib/api/integrations"
 import { getErrorMessage } from "@/lib/errors"
 
@@ -40,7 +40,7 @@ export function IntegrationOAuthCallbackPage() {
         const result = await completeIntegrationAuthorization(
           token,
           match[1],
-          match[2] as IntegrationProvider,
+          match[2] as CliIntegrationProvider,
           { state, code }
         )
         if (result.status !== "connected")

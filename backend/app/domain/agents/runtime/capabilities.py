@@ -170,6 +170,8 @@ class CapabilityRegistry:
             if not has_guides
             or name in active
             or (tool.metadata or {}).get("kind") != "integration"
+            # The native mailbox integration has no CLI discovery Skill.
+            or name.startswith("mailbox_")
         ]
         # Budget descriptions, never the capability index. Prefer descriptions
         # for currently usable tools so unrelated MCP entries cannot hide them.

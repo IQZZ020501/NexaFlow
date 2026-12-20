@@ -268,6 +268,81 @@ export const en = {
   全部消息已标为已读: "All messages marked as read",
   "授权范围（空格分隔）": "Scopes (separated by spaces)",
 
+  "连接 QQ、网易 163、126 或其他 IMAP/SMTP 邮箱，定时汇总邮件、整理收件箱并起草回复。":
+    "Connect QQ, NetEase 163, 126, or another IMAP/SMTP mailbox to schedule summaries, organize your inbox, and draft replies.",
+  查看邮箱文件夹: "List mail folders",
+  查看邮件列表: "List emails",
+  搜索邮件: "Search emails",
+  阅读邮件: "Read email",
+  下载邮件附件: "Download email attachment",
+  创建邮件草稿: "Create email draft",
+  发送邮件: "Send email",
+  回复邮件: "Reply to email",
+  将邮件标为已读: "Mark email as read",
+  移动邮件: "Move email",
+  "除邮箱外，其他集成需要 OpenSandbox，请联系管理员启用。":
+    "You can connect a mailbox. Ask your administrator to enable OpenSandbox for other integrations.",
+  绑定邮箱: "Connect mailbox",
+  重新绑定邮箱: "Reconnect mailbox",
+  重新绑定: "Reconnect",
+  邮箱已绑定: "Mailbox connected",
+  "绑定成功后，需重新勾选邮箱并保存 Agent，再重新创建相关自动化。":
+    "After reconnecting, select the mailbox again, save your Agent, and recreate its mailbox automations.",
+  "绑定邮箱的 Agent 仅限本人使用，不能发布。保存 Agent 后，即可在自动化中设置每日任务。":
+    "Agents with a mailbox are private and cannot be published. After saving your Agent, schedule a daily task in Automations.",
+  邮箱地址: "Email address",
+  "收信 imap.{domain}:993 · 发信 smtp.{domain}:465，均使用 SSL/TLS。":
+    "Incoming imap.{domain}:993 · Outgoing smtp.{domain}:465. Both use SSL/TLS.",
+  "QQ、163 和 126 邮箱自动配置服务器，其他邮箱请填写服务商提供的公网主机名。":
+    "Server settings are automatic for QQ, 163, and 126. For other mailboxes, enter the public hostnames from your provider.",
+  "IMAP 主机": "IMAP host",
+  "SMTP 端口和加密方式": "SMTP port and encryption",
+  "993 · SSL/TLS": "993 · SSL/TLS",
+  "465 · SSL/TLS": "465 · SSL/TLS",
+  "587 · STARTTLS": "587 · STARTTLS",
+  邮箱授权码: "Mailbox authorization code",
+  获取授权码: "Get authorization code",
+  "登录 QQ 邮箱，在「设置」中开启 IMAP/SMTP 服务。按提示验证身份，生成授权码并粘贴到这里。":
+    "Sign in to QQ Mail and enable IMAP/SMTP in Settings. Verify your identity, then generate a code and paste it here.",
+  "登录网易邮箱，进入「设置 → POP/SMTP/IMAP」，开启 IMAP/SMTP 服务。验证后立即复制授权码并粘贴到这里，授权码仅显示一次。":
+    "Sign in to NetEase Mail and open Settings → POP/SMTP/IMAP. Enable IMAP/SMTP and verify your identity. Copy the code right away and paste it here. It appears only once.",
+  "在邮箱设置中开启 IMAP 和 SMTP，生成客户端授权码或应用专用密码。授权码将加密保存。":
+    "Enable IMAP and SMTP in your mailbox settings and generate an authorization code or app password. We encrypt it before saving.",
+  "正在验证邮箱…": "Verifying mailbox…",
+  验证并绑定: "Verify and connect",
+  "邮箱验证失败，请检查邮箱地址、授权码和服务器设置。":
+    "Mailbox verification failed. Check your email address, authorization code, and server settings.",
+  "不允许连接该邮箱服务器，请检查主机名或联系管理员。":
+    "This mail server is not allowed. Check the hostname or contact your administrator.",
+  "邮箱设置无效，请检查后重试。": "Check your mailbox settings and try again.",
+  "仅限邮箱绑定者本人使用。": "Only the mailbox owner can use this connection.",
+  "邮箱连接已变更，请重新勾选邮箱并保存 Agent。":
+    "The mailbox connection has changed. Select the mailbox again and save your Agent.",
+  "邮箱认证失败，请检查授权码并重新绑定。": "Mailbox authentication failed.",
+  "邮箱服务器拒绝了请求。": "Mailbox request rejected.",
+  "邮箱操作失败，请检查服务器连接和授权。": "Mailbox operation failed.",
+  "请指定草稿箱文件夹。": "Specify the drafts folder.",
+  "邮箱内容已变更，请重新获取邮件列表。":
+    "Mailbox changed. List messages again.",
+  "邮箱服务器拒绝发送该邮件。": "Mailbox server rejected the email.",
+  "未找到该邮件。": "Mailbox message not found.",
+  "该邮箱服务器不支持移动邮件。": "Mailbox server does not support MOVE.",
+  "不支持该邮箱操作。": "Unsupported mailbox operation.",
+  "邮箱地址无效。": "Invalid mailbox address.",
+  "邮件包含过多内容片段，无法处理。": "Mailbox message has too many parts.",
+  "邮件大小超出限制。": "Mailbox message exceeds the size limit.",
+  "邮件附件大小超出限制。": "Mailbox attachment exceeds the size limit.",
+  "未找到该邮件附件。": "Mailbox attachment not found.",
+  "收件人与原邮件的回复地址不一致。":
+    "Reply recipient does not match the message.",
+  "邮件主题无效。": "Invalid mailbox subject.",
+  "邮件附件总大小超出限制。": "Mailbox attachments exceed the size limit.",
+  "邮件附件不可用或超出大小限制。":
+    "Mailbox attachment is unavailable or too large.",
+  "邮件附件无效或超出大小限制。":
+    "Mailbox attachment is invalid or too large.",
+  "Agent 读取的邮件和附件内容可能会发送给所选模型处理。请仅使用你信任的模型。":
+    "Emails and attachments read by your Agent may be sent to the selected model for processing. Use a model you trust.",
   Notion: "Notion",
   "搜索工作区，读取页面、内容块和数据库，创建页面并追加段落。仅限 Notion 工作区正式成员。":
     "Search your workspace, read pages, blocks and databases, create pages and append paragraphs. Requires full Notion workspace membership.",
@@ -3272,13 +3347,23 @@ export const en = {
   "管理定时触发与 Webhook 事件驱动的后台运行任务。":
     "Manage scheduled and webhook-triggered background runs for published applications.",
   暂无自动化: "No automations yet",
-  "为已发布的应用创建定时或 Webhook 自动化任务后，任务会在后台自动执行。":
-    "Create a schedule or webhook automation for any published app to run tasks in the background.",
+  "为已发布的应用创建定时或 Webhook 任务，也可以为自己的邮箱 Agent 设置定时任务。":
+    "Create scheduled or webhook tasks for published apps, or schedule your personal mailbox Agent.",
   目标应用: "Target app",
-  选择已发布应用: "Select published app",
+  "个人邮箱任务使用创建时的 Agent 快照，仅本人可用。发送邮件或更改邮箱内容需逐次确认。":
+    "Only you can run this task. It uses a snapshot of your Agent taken at creation. Each send or change to your mailbox requires your approval.",
+  "{name}（个人邮箱）": "{name} (personal mailbox)",
+  个人快照: "Private snapshot",
+  "个人邮箱自动化不支持 Webhook 触发。":
+    "Personal mailbox automations do not support webhooks.",
+  "个人邮箱自动化不能更换快照，请重新创建自动化。":
+    "Personal mailbox automations cannot switch versions. Create a new automation.",
+  "绑定个人邮箱的 Agent 仅限本人使用，无法发布。可直接在自动化中选择该草稿。":
+    "Agents connected to personal mailboxes are private and cannot be published. Select the draft directly in Automations.",
+  选择目标应用: "Select target app",
   绑定版本: "Pinned version",
-  "仅可选择已激活且已发布的 Agent 或工作流。":
-    "Only active, published Agents or Workflows can be selected.",
+  "可选择已发布的应用，或已绑定个人邮箱的自有 Agent 草稿。":
+    "Choose a published app or one of your Agent drafts with a connected mailbox.",
   触发方式: "Trigger",
   单次定时: "One-time",
   每天定时: "Daily",
@@ -3346,7 +3431,7 @@ export const en = {
   下载产物: "Download",
   冻结输入: "Frozen inputs",
   自动化名称不能为空: "Automation name is required",
-  请选择已发布应用: "Select a published app",
+  请选择目标应用: "Select a target app",
   请至少选择一个星期: "Select at least one weekday",
   周一: "Mon",
   周二: "Tue",

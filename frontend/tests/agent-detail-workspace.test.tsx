@@ -2022,6 +2022,33 @@ describe("AgentDetailWorkspace preview", () => {
     expect(decision).toHaveBeenCalledWith("run-1", "1:call-1", "approve")
   })
 
+  test("labels a private mailbox schedule without exposing its internal hash", () => {
+    const call = makeToolCall({
+      tool_kind: "builtin",
+      tool_name: "create_automation",
+      server_name: "",
+      arguments: {
+        name: "Inbox",
+        target_app_name: "Assistant",
+        is_personal_mailbox: true,
+        mailbox_hash: "internal-snapshot",
+        approval_mode: "ask_risky",
+        trigger_type: "daily",
+        trigger_config: { hour: 9, minute: 0 },
+        prompt: "Summarize recent emails",
+      },
+    })
+    renderPage(
+      <Harness
+        activeView="settings"
+        runs={[makeRun({ status: "awaiting_approval", result: "" })]}
+        toolCallsByRun={{ "run-1": [call] }}
+      />
+    )
+    expect(screen.getByText("Assistant 个人快照")).toBeTruthy()
+    expect(screen.queryByText(/internal-snapshot|vundefined/)).toBeNull()
+  })
+
   test("shows the irreversible deletion warning and identifies the exact task", () => {
     const call = makeToolCall({
       tool_kind: "builtin",

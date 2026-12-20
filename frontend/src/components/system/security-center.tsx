@@ -443,6 +443,7 @@ function DedicatedDomains({ policy }: { policy: NetworkPolicy }) {
         </dl>
         <div className="grid min-w-0 gap-1">
           {integrationCatalog.map(({ provider, name: label, icon }) => {
+            if (provider === "mailbox") return null
             const group = integration_domains[provider]
             if (!group) return null
             const name = t(label)

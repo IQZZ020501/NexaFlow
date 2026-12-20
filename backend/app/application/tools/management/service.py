@@ -337,6 +337,15 @@ async def revoke_permission(
 
 def _summary_response(item: ToolCatalogItem) -> ToolSummaryResponse:
     definition = item.version
+    sources = None
+    if item.policy:
+        sources = item.policy.allowed_access_sources
+        if not (
+            item.tool.kind == "integration"
+            and definition
+            and definition.execution_spec.get("provider") == "mailbox"
+        ):
+            sources = list(effective_tool_access_sources(sources))
     return ToolSummaryResponse(
         id=item.tool.id,
         workspace_id=item.tool.workspace_id,
@@ -355,11 +364,7 @@ def _summary_response(item: ToolCatalogItem) -> ToolSummaryResponse:
             if item.tool.kind == "mcp" and item.version is not None
             else None
         ),
-        allowed_access_sources=(
-            list(effective_tool_access_sources(item.policy.allowed_access_sources))
-            if item.policy
-            else None
-        ),
+        allowed_access_sources=sources,
         source={
             "id": item.source.id,
             "name": item.source.name,

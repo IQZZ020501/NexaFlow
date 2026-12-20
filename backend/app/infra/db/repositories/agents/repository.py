@@ -309,16 +309,24 @@ async def get_agent_publication_version(
     db: AsyncSession,
     workspace_id: str,
     version_id: str,
+    *,
+    include_personal_mailbox: bool = False,
 ) -> AgentPublicationVersionEntity | None:
-    row = await db.scalar(
-        select(AgentPublicationVersion).where(
-            AgentPublicationVersion.workspace_id == workspace_id,
-            AgentPublicationVersion.id == version_id,
-        )
+    statement = select(AgentPublicationVersion).where(
+        AgentPublicationVersion.workspace_id == workspace_id,
+        AgentPublicationVersion.id == version_id,
     )
+    # Only the existing, owner-checked automation may load its private snapshot.
+    if not include_personal_mailbox:
+        statement = statement.where(_public_version())
+    row = await db.scalar(statement)
     return (
         to_entity(AgentPublicationVersionEntity, row) if row is not None else None
     )
+
+
+def _public_version():
+    return AgentPublicationVersion.resource_snapshot["personal_mailbox"].as_boolean().is_not(True)
 
 
 async def list_agent_publication_versions(
@@ -331,10 +339,30 @@ async def list_agent_publication_versions(
         .where(
             AgentPublicationVersion.workspace_id == workspace_id,
             AgentPublicationVersion.agent_id == agent_id,
+            _public_version(),
         )
         .order_by(AgentPublicationVersion.version_number.desc())
     )
     return [to_entity(AgentPublicationVersionEntity, row) for row in rows.all()]
+
+
+async def personal_mailbox_version_ids(
+    db: AsyncSession, workspace_id: str, version_ids: list[str]
+) -> set[str]:
+    """Read the private marker without loading the full resource catalog for a list."""
+    if not version_ids:
+        return set()
+    return set(
+        await db.scalars(
+            select(AgentPublicationVersion.id).where(
+                AgentPublicationVersion.workspace_id == workspace_id,
+                AgentPublicationVersion.id.in_(version_ids),
+                AgentPublicationVersion.resource_snapshot["personal_mailbox"]
+                .as_boolean()
+                .is_(True),
+            )
+        )
+    )
 
 
 async def list_agent_publication_version_map(
@@ -348,6 +376,7 @@ async def list_agent_publication_version_map(
         select(AgentPublicationVersion).where(
             AgentPublicationVersion.workspace_id == workspace_id,
             AgentPublicationVersion.id.in_(version_ids),
+            _public_version(),
         )
     )
     versions = [to_entity(AgentPublicationVersionEntity, row) for row in rows.all()]

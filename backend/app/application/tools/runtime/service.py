@@ -28,6 +28,7 @@ from app.domain.tools.runtime import (
     TOOL_SAFE_EXTERNAL_EFFECTS,
     TOOL_UNCERTAIN_EFFECTS,
     effective_tool_access_sources,
+    is_mailbox_tool,
     normalize_tool_arguments,
     tool_access_source_allowed,
     tool_arguments_hash,
@@ -143,6 +144,8 @@ async def queue_tool_invocation(
             if builtin == "network_bash"
             else True
         )
+    if is_mailbox_tool(snapshot) and snapshot.effect == "external_write":
+        payload["approval_required"] = True
     if builtin == "skill_dependency_install" and context.origin == "agent":
         payload["approval_required"] = True
     if snapshot.execution_spec.get("builtin") == "image_generation":
@@ -300,6 +303,14 @@ async def execute_tool_invocation(
         live_error, mcp_server = await _validate_live_state(db, invocation, snapshot)
         if live_error is not None:
             return await _fail_pending(db, invocation, live_error)
+        if is_mailbox_tool(snapshot) and snapshot.effect == "external_write" and (
+            context.approval_required is not True
+            or invocation.approved_by_user_id != context.execution_user_id
+            or not invocation.approved_at
+        ):
+            return await _fail_pending(
+                db, invocation, _failure("approval_required", "Tool invocation requires approval.")
+            )
         try:
             validate_tool_arguments(snapshot, invocation.arguments)
         except ValueError as exc:
@@ -707,12 +718,19 @@ async def _validate_live_state(
     if snapshot.kind == "integration":
         from app.infra.db.repositories.tools import integrations
 
+        if is_mailbox_tool(snapshot) and (
+            invocation.origin != "agent"
+            or invocation.access_source not in {"console", "automation"}
+            or invocation.execution_user_id != snapshot.bound_by_user_id
+        ):
+            return _failure("tool_access_source_denied", "Mailbox access requires the account owner."), None
         connection = await integrations.connection_by_id(db, snapshot.execution_spec.get("connection_id"))
         if (
             connection is None
             or connection.workspace_id != invocation.workspace_id
             or connection.user_id != invocation.execution_user_id
             or connection.source_id != source.id
+            or connection.provider != snapshot.execution_spec.get("provider")
             or connection.generation != snapshot.execution_spec.get("generation")
             or connection.status != "connected"
         ):

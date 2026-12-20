@@ -11,6 +11,7 @@ import {
 
 import {
   AutomationStatusBadge,
+  automationVersionLabel,
   formatScheduleSummary,
 } from "@/components/automations/automation-badges"
 import { AutomationDeleteButton } from "@/components/automations/automation-delete"
@@ -206,7 +207,7 @@ export function AutomationDetailHeader({
             className="max-w-full truncate"
             title={automation.target_app_name}
           >
-            {automation.target_app_name} v{automation.target_version_number}
+            {automation.target_app_name} {automationVersionLabel(automation, t)}
           </span>
           <span aria-hidden="true">·</span>
           <span>{formatScheduleSummary(automation, locale, t)}</span>

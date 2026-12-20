@@ -4,8 +4,10 @@ from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.audit.services import record_audit_log
+from app.domain.tools.runtime import is_mailbox_tool
 from app.entities.agents import Agent
 from app.entities.identity.user import User
+from app.entities.tools import ToolSnapshot
 from app.entities.workspaces.resource_permissions import ResourcePermission
 from app.infra.db.repositories.workspaces import (
     resource_permissions as permission_repository,
@@ -46,6 +48,28 @@ def require_agent_edit(agent: Agent, actor: User) -> None:
     if can_edit_agent(agent, actor):
         return
     raise HTTPException(status.HTTP_403_FORBIDDEN, "Agent owner required.")
+
+
+def require_mailbox_access(
+    tools: list[ToolSnapshot],
+    *,
+    access_source: str,
+    execution_user_id: str,
+    consumer_id: str | None,
+    authorized_by_parent: bool = False,
+) -> None:
+    """A publication cannot delegate access to the publisher's personal inbox."""
+    for tool in tools:
+        if is_mailbox_tool(tool) and (
+            authorized_by_parent
+            or access_source not in {"console", "automation"}
+            or not consumer_id
+            or consumer_id != execution_user_id
+            or consumer_id != tool.bound_by_user_id
+        ):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "Mailbox access requires the account owner."
+            )
 
 
 def require_agent_ops(

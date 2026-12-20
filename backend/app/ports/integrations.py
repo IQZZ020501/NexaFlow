@@ -92,6 +92,18 @@ async def feishu_authorization(action, credentials):
     return await request(action, credentials)
 
 
+async def verify_mailbox(account):
+    from app.adapters.integrations.mailbox import verify
+
+    await verify(account)
+
+
+async def call_mailbox(account, operation, arguments):
+    from app.adapters.integrations.mailbox import execute
+
+    return await execute(account, operation, arguments)
+
+
 async def call_integration(
     provider,
     operation,

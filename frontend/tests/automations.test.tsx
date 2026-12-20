@@ -506,7 +506,7 @@ describe("Automations UI", () => {
     expect(
       dialog.queryAllByText(/^(发布版本|输入模式|JSON 载荷)$/).length
     ).toBe(0)
-    const picker = dialog.getByLabelText("选择已发布应用")
+    const picker = dialog.getByLabelText("选择目标应用")
     await waitFor(() => expect(picker.textContent).toContain("Helper Agent"))
     fireEvent.pointerDown(picker)
     const workflow = await screen.findByRole("menuitem", {
@@ -531,12 +531,117 @@ describe("Automations UI", () => {
     expect(submitted[0].input_config).not.toHaveProperty("json_payload")
   })
 
+  test("schedules a personal mailbox draft without publishing or enabling webhooks", async () => {
+    const mail = {
+      id: "mail-1",
+      name: "早间简报",
+      app_type: "agent",
+      status: "active",
+      published: false,
+      is_personal_mailbox: true,
+    }
+    const submitted: Array<Record<string, unknown>> = []
+    withFetch((url, init) => {
+      if (url.includes("/agents?"))
+        return jsonResponse([
+          mail,
+          { ...mail, id: "disabled", status: "disabled" },
+          { ...mail, id: "draft", is_personal_mailbox: false },
+          {
+            ...mail,
+            id: "published",
+            name: "Published",
+            published: true,
+            is_personal_mailbox: false,
+          },
+        ])
+      if (url.endsWith("/automations") && init?.method === "POST") {
+        submitted.push(JSON.parse(String(init.body)))
+        return jsonResponse(sampleAutomation({ is_personal_mailbox: true }))
+      }
+      return jsonResponse({ items: [], total: 0 })
+    })
+    renderPage(<AutomationsPage />)
+    fireEvent.click(screen.getAllByRole("button", { name: "创建自动化" })[0])
+    const dialog = within(await screen.findByRole("dialog"))
+    const picker = dialog.getByLabelText("选择目标应用")
+    await waitFor(() => expect(picker.textContent).toContain("Published"))
+    fireEvent.pointerDown(dialog.getByLabelText("触发方式"))
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Webhook 事件" })
+    )
+    fireEvent.pointerDown(picker)
+    const item = await screen.findByRole("menuitem", {
+      name: "早间简报（个人邮箱）",
+    })
+    expect(screen.getAllByRole("menuitem")).toHaveLength(2)
+    fireEvent.click(item)
+    expect(dialog.getByText(/仅本人可用/)).toBeTruthy()
+    expect(dialog.getByLabelText("触发方式").textContent).toContain("每天定时")
+    fireEvent.pointerDown(dialog.getByLabelText("触发方式"))
+    const daily = await screen.findByRole("menuitem", { name: "每天定时" })
+    expect(screen.queryByRole("menuitem", { name: "Webhook 事件" })).toBeNull()
+    fireEvent.click(daily)
+    fireEvent.change(dialog.getByLabelText("名称"), {
+      target: { value: "每天读信" },
+    })
+    fireEvent.change(dialog.getByLabelText("任务提示词"), {
+      target: { value: "总结未读邮件" },
+    })
+    fireEvent.click(dialog.getByRole("button", { name: "创建" }))
+    await waitFor(() => expect(submitted).toHaveLength(1))
+    expect(submitted[0]).toMatchObject({
+      target_app_id: "mail-1",
+      trigger_type: "daily",
+      approval_mode: "ask_risky",
+      input_config: { mode: "text", text: "总结未读邮件" },
+    })
+    expect(submitted[0]).not.toHaveProperty("publication_version_id")
+  })
+
+  test("keeps private snapshots labeled and schedule-only when viewing or editing", async () => {
+    const task = sampleAutomation({ is_personal_mailbox: true })
+    const detail = sampleExecutionDetail({
+      frozen_input: { goal: "总结未读邮件" },
+    })
+    withFetch((url) => {
+      if (url.endsWith("/automations/auto-1")) return jsonResponse(task)
+      if (url.includes("/executions?"))
+        return jsonResponse({ items: [detail], total: 1, limit: 50, offset: 0 })
+      if (url.endsWith("/executions/exec-1")) return jsonResponse(detail)
+      return jsonResponse({}, 404)
+    })
+    renderPage(<AutomationDetailPage />)
+    expect(await screen.findByText("个人快照")).toBeTruthy()
+    expect(screen.queryByText(/已发布版本/)).toBeNull()
+    expect(
+      within(screen.getByRole("banner")).getByText(/Helper Agent 个人快照/)
+    ).toBeTruthy()
+    fireEvent.click(screen.getByRole("tab", { name: "配置与接入" }))
+    expect(
+      screen.getByText(/Helper Agent 个人快照/, { selector: "a span" })
+    ).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "编辑配置" }))
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(dialog.getByText(/仅本人可用/)).toBeTruthy()
+    fireEvent.pointerDown(dialog.getByLabelText("触发方式"))
+    await screen.findByRole("menuitem", { name: "每天定时" })
+    expect(screen.queryByRole("menuitem", { name: "Webhook 事件" })).toBeNull()
+  })
+
   test("uses the linked workflow directly and discloses the one-time webhook secret", async () => {
     currentSearch = "?create=1&app_id=wf-1"
     let createdBody: Record<string, unknown> | null = null
 
     withFetch((url, init) => {
       const method = init?.method ?? "GET"
+      if (url.endsWith("/agents/wf-1"))
+        return jsonResponse({
+          id: "wf-1",
+          status: "active",
+          app_type: "workflow",
+          published: true,
+        })
       if (url.endsWith("/automations?limit=50&offset=0")) {
         return jsonResponse({ items: [], total: 0, limit: 50, offset: 0 })
       }

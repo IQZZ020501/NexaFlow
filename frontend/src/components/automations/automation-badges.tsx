@@ -87,6 +87,12 @@ const WEEKDAY_LABEL_KEYS: Record<number, TranslationKey> = {
   7: "周日",
 }
 
+export function automationVersionLabel(automation: Automation, t: TFunction) {
+  return automation.is_personal_mailbox
+    ? t("个人快照")
+    : `v${automation.target_version_number}`
+}
+
 export function isAutomationExecutionActive(
   dispatchStatus: AutomationDispatchStatus,
   runStatus: string | null

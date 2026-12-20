@@ -1,17 +1,19 @@
 import { request, type AccessToken } from "@/lib/api-client"
 
-export type IntegrationProvider =
+export type CliIntegrationProvider =
   | "dida"
   | "feishu"
   | "tencent_meeting"
   | "github"
   | "notion"
+export type IntegrationProvider = CliIntegrationProvider | "mailbox"
 export type Integration = {
   provider: IntegrationProvider
   status: "disconnected" | "connected" | "reauthorization_required"
   configured: boolean
   expires_at: string | null
   source_id: string | null
+  mailbox_email?: string | null
   authorization?: IntegrationAuthorization | null
   authorization_pending?: boolean
 }
@@ -33,10 +35,30 @@ export function listIntegrations(token: AccessToken, workspaceId: string) {
   return request<Integration[]>(path(workspaceId), { token })
 }
 
+export function connectMailbox(
+  token: AccessToken,
+  workspaceId: string,
+  payload: {
+    email: string
+    password: string
+    imap_host: string
+    smtp_host: string
+    smtp_port: 465 | 587
+  },
+  signal: AbortSignal
+) {
+  return request<Integration>(path(workspaceId, "/mailbox/connect"), {
+    token,
+    method: "POST",
+    body: JSON.stringify(payload),
+    signal,
+  })
+}
+
 export function authorizeIntegration(
   token: AccessToken,
   workspaceId: string,
-  provider: IntegrationProvider
+  provider: CliIntegrationProvider
 ) {
   return request<IntegrationAuthorization>(
     path(workspaceId, `/${provider}/authorize`),
@@ -54,7 +76,7 @@ export function reauthorizeFeishu(token: AccessToken, workspaceId: string) {
 export function completeIntegrationAuthorization(
   token: AccessToken,
   workspaceId: string,
-  provider: IntegrationProvider,
+  provider: CliIntegrationProvider,
   payload: { state: string; code?: string }
 ) {
   return request<Integration>(path(workspaceId, `/${provider}/callback`), {
@@ -67,7 +89,7 @@ export function completeIntegrationAuthorization(
 export function cancelIntegrationAuthorization(
   token: AccessToken,
   workspaceId: string,
-  provider: IntegrationProvider,
+  provider: CliIntegrationProvider,
   state: string
 ) {
   return request<void>(path(workspaceId, `/${provider}/cancel`), {

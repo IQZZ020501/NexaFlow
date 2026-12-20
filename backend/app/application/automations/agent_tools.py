@@ -26,6 +26,7 @@ def _summary(item: AutomationResponse) -> dict:
         "status": item.status,
         "target_app_name": item.target_app_name,
         "target_version_number": item.target_version_number,
+        **({"is_personal_mailbox": True} if item.is_personal_mailbox else {}),
         "trigger_type": item.trigger_type,
         "trigger_config": item.trigger_config,
         "next_run_at": to_app_timezone(item.next_run_at).isoformat()
@@ -75,17 +76,25 @@ def _changes(arguments):
 async def _preview(db, run, actor, name, arguments):
     if name == "create_automation":
         changes = _changes(arguments)
-        binding = await service._resolve_published_target_binding(
+        binding = await service._resolve_target_binding(
             db, run.workspace_id, run.agent_id, actor,
             publication_version_id=run.agent_publication_version_id,
         )
-        agent, version_id, _, number, _, _ = binding
-        if not version_id:
+        agent, version, _, number = binding
+        if not version:
             raise ValueError("Publish this Agent before scheduling it.")
+        if version.resource_snapshot.get("personal_mailbox") is True:
+            return {
+                **changes,
+                "target_app_name": agent.name,
+                "is_personal_mailbox": True,
+                "mailbox_hash": version.configuration_hash,
+                "approval_mode": "ask_risky",
+            }
         return {
             **changes,
             "target_app_name": agent.name,
-            "publication_version_id": version_id,
+            "publication_version_id": version.id,
             "target_version_number": number,
             "approval_mode": "ask_risky",
         }
@@ -98,6 +107,7 @@ async def _preview(db, run, actor, name, arguments):
         "current_name": item.name,
         "target_app_name": item.target_app_name,
         "target_version_number": item.target_version_number,
+        **({"is_personal_mailbox": True} if item.is_personal_mailbox else {}),
         "updated_at": to_app_timezone(item.updated_at).isoformat(),
         "status": item.status,
     }
@@ -133,12 +143,13 @@ async def _apply(db, run, actor, name, args, settings):
         payload = AutomationCreateRequest(
             **values,
             target_app_id=run.agent_id,
-            publication_version_id=args["publication_version_id"],
+            publication_version_id=args.get("publication_version_id"),
             approval_mode=args["approval_mode"],
         )
         return _summary(
             await service.create_automation(
-                db, workspace, payload, actor, settings, commit=False
+                db, workspace, payload, actor, settings, commit=False,
+                expected_mailbox_hash=args.get("mailbox_hash"),
             )
         )
 
