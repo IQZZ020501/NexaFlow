@@ -99,12 +99,6 @@ export function KnowledgeBaseDialogs({
   handleRevokePermission,
 }: KnowledgeBaseDialogsProps) {
   const { t } = useLanguage()
-  const embeddingModels = registeredModels.filter(
-    (model) => model.model_type === "EMBEDDING" && model.status === "active"
-  )
-  const rerankerModels = registeredModels.filter(
-    (model) => model.model_type === "RERANKER" && model.status === "active"
-  )
   const selectedPermissionTarget = permissionForm
     ? shareTargets.find((member) => member.user.id === permissionForm.userId)
     : null
@@ -119,90 +113,16 @@ export function KnowledgeBaseDialogs({
               {t("配置知识库名称、描述和检索模型。")}
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleCreate}>
-            <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor="knowledge-base-name">
-                  {t("知识库名称")}
-                </FieldLabel>
-                <Input
-                  id="knowledge-base-name"
-                  maxLength={120}
-                  value={form.name}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      name: event.target.value,
-                    }))
-                  }
-                  required
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="knowledge-base-description">
-                  {t("描述")}
-                </FieldLabel>
-                <textarea
-                  id="knowledge-base-description"
-                  maxLength={2000}
-                  className="min-h-24 w-full rounded-lg border bg-background px-3 py-2 text-sm"
-                  value={form.description}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      description: event.target.value,
-                    }))
-                  }
-                />
-              </Field>
-              <KnowledgeModelSelect
-                label={t("Embedding 模型")}
-                value={form.embedding_model_id}
-                models={embeddingModels}
-                onChange={(modelId) =>
-                  setForm((current) => ({
-                    ...current,
-                    embedding_model_id: modelId,
-                  }))
-                }
-              />
-              <KnowledgeModelSelect
-                label={t("Rerank 模型")}
-                value={form.reranker_model_id}
-                models={rerankerModels}
-                optional
-                onChange={(modelId) =>
-                  setForm((current) => ({
-                    ...current,
-                    reranker_model_id: modelId,
-                  }))
-                }
-              />
-            </FieldGroup>
-            <DialogFooter className="pt-5">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setIsDialogOpen(false)}
-              >
-                {t("取消")}
-              </Button>
-              <Button
-                type="submit"
-                disabled={isSaving || !form.name.trim()}
-                aria-busy={isSaving}
-              >
-                {isSaving ? (
-                  <LoaderCircleIcon
-                    data-icon="inline-start"
-                    aria-hidden="true"
-                    className="animate-spin motion-reduce:animate-none"
-                  />
-                ) : null}
-                {t("新建知识库")}
-              </Button>
-            </DialogFooter>
-          </form>
+          <KnowledgeBaseEditor
+            form={form}
+            registeredModels={registeredModels}
+            isSaving={isSaving}
+            onChange={(patch) =>
+              setForm((current) => ({ ...current, ...patch }))
+            }
+            onSubmit={handleCreate}
+            onCancel={() => setIsDialogOpen(false)}
+          />
         </DialogContent>
       </Dialog>
 
@@ -213,97 +133,19 @@ export function KnowledgeBaseDialogs({
             <DialogDescription>{t("更新知识库名称和描述。")}</DialogDescription>
           </DialogHeader>
           {editForm ? (
-            <form onSubmit={handleUpdate}>
-              <FieldGroup>
-                <Field>
-                  <FieldLabel htmlFor="knowledge-base-edit-name">
-                    {t("知识库名称")}
-                  </FieldLabel>
-                  <Input
-                    id="knowledge-base-edit-name"
-                    maxLength={120}
-                    value={editForm.name}
-                    onChange={(event) =>
-                      setEditForm((current) =>
-                        current
-                          ? { ...current, name: event.target.value }
-                          : current
-                      )
-                    }
-                    required
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="knowledge-base-edit-description">
-                    {t("描述")}
-                  </FieldLabel>
-                  <textarea
-                    id="knowledge-base-edit-description"
-                    maxLength={2000}
-                    className="min-h-24 w-full rounded-lg border bg-background px-3 py-2 text-sm"
-                    value={editForm.description}
-                    onChange={(event) =>
-                      setEditForm((current) =>
-                        current
-                          ? {
-                              ...current,
-                              description: event.target.value,
-                            }
-                          : current
-                      )
-                    }
-                  />
-                </Field>
-                <KnowledgeModelSelect
-                  label={t("Embedding 模型")}
-                  value={editForm.embedding_model_id}
-                  models={embeddingModels}
-                  onChange={(modelId) =>
-                    setEditForm((current) =>
-                      current
-                        ? { ...current, embedding_model_id: modelId }
-                        : current
-                    )
-                  }
-                />
-                <KnowledgeModelSelect
-                  label={t("Rerank 模型")}
-                  value={editForm.reranker_model_id}
-                  models={rerankerModels}
-                  optional
-                  onChange={(modelId) =>
-                    setEditForm((current) =>
-                      current
-                        ? { ...current, reranker_model_id: modelId }
-                        : current
-                    )
-                  }
-                />
-              </FieldGroup>
-              <DialogFooter className="pt-5">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setEditForm(null)}
-                >
-                  {t("取消")}
-                </Button>
-                <Button
-                  type="submit"
-                  disabled={isSaving || !editForm.name.trim()}
-                  aria-busy={isSaving}
-                >
-                  {isSaving ? (
-                    <LoaderCircleIcon
-                      data-icon="inline-start"
-                      aria-hidden="true"
-                      className="animate-spin motion-reduce:animate-none"
-                    />
-                  ) : null}
-                  {t("保存")}
-                </Button>
-              </DialogFooter>
-            </form>
+            <KnowledgeBaseEditor
+              editing
+              form={editForm}
+              registeredModels={registeredModels}
+              isSaving={isSaving}
+              onChange={(patch) =>
+                setEditForm((current) =>
+                  current ? { ...current, ...patch } : current
+                )
+              }
+              onSubmit={handleUpdate}
+              onCancel={() => setEditForm(null)}
+            />
           ) : null}
         </DialogContent>
       </Dialog>
@@ -486,6 +328,92 @@ export function KnowledgeBaseDialogs({
         </DialogContent>
       </Dialog>
     </>
+  )
+}
+
+function KnowledgeBaseEditor({
+  editing = false,
+  form,
+  registeredModels,
+  isSaving,
+  onChange,
+  onSubmit,
+  onCancel,
+}: {
+  editing?: boolean
+  form: KnowledgeBaseForm
+  registeredModels: RegisteredModel[]
+  isSaving: boolean
+  onChange: (patch: Partial<KnowledgeBaseForm>) => void
+  onSubmit: React.FormEventHandler<HTMLFormElement>
+  onCancel: () => void
+}) {
+  const { t } = useLanguage()
+  const prefix = editing ? "knowledge-base-edit" : "knowledge-base"
+  const embeddingModels = registeredModels.filter(
+    (model) => model.model_type === "EMBEDDING" && model.status === "active"
+  )
+  const rerankerModels = registeredModels.filter(
+    (model) => model.model_type === "RERANKER" && model.status === "active"
+  )
+
+  return (
+    <form onSubmit={onSubmit}>
+      <FieldGroup>
+        <Field>
+          <FieldLabel htmlFor={`${prefix}-name`}>{t("知识库名称")}</FieldLabel>
+          <Input
+            id={`${prefix}-name`}
+            maxLength={120}
+            value={form.name}
+            onChange={(event) => onChange({ name: event.target.value })}
+            required
+          />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={`${prefix}-description`}>{t("描述")}</FieldLabel>
+          <textarea
+            id={`${prefix}-description`}
+            maxLength={2000}
+            className="min-h-24 w-full rounded-lg border bg-background px-3 py-2 text-sm"
+            value={form.description}
+            onChange={(event) => onChange({ description: event.target.value })}
+          />
+        </Field>
+        <KnowledgeModelSelect
+          label={t("Embedding 模型")}
+          value={form.embedding_model_id}
+          models={embeddingModels}
+          onChange={(modelId) => onChange({ embedding_model_id: modelId })}
+        />
+        <KnowledgeModelSelect
+          label={t("Rerank 模型")}
+          value={form.reranker_model_id}
+          models={rerankerModels}
+          optional
+          onChange={(modelId) => onChange({ reranker_model_id: modelId })}
+        />
+      </FieldGroup>
+      <DialogFooter className="pt-5">
+        <Button type="button" variant="outline" onClick={onCancel}>
+          {t("取消")}
+        </Button>
+        <Button
+          type="submit"
+          disabled={isSaving || !form.name.trim()}
+          aria-busy={isSaving}
+        >
+          {isSaving ? (
+            <LoaderCircleIcon
+              data-icon="inline-start"
+              aria-hidden="true"
+              className="animate-spin motion-reduce:animate-none"
+            />
+          ) : null}
+          {t(editing ? "保存" : "新建知识库")}
+        </Button>
+      </DialogFooter>
+    </form>
   )
 }
 

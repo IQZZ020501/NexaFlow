@@ -11,21 +11,17 @@ import {
   ChevronDownIcon,
   CopyIcon,
   HistoryIcon,
-  LayoutDashboardIcon,
   LoaderCircleIcon,
   Maximize2Icon,
   Minimize2Icon,
   PaperclipIcon,
   PlayIcon,
   SaveIcon,
-  ScrollTextIcon,
   SendIcon,
   SettingsIcon,
   MoreHorizontalIcon,
   Trash2Icon,
   UploadIcon,
-  UsersIcon,
-  ChartNoAxesColumnIcon,
   WorkflowIcon,
   XIcon,
 } from "lucide-react"
@@ -46,18 +42,9 @@ import {
 } from "@/components/agents/agent-attachment-list"
 import { MarkdownContent } from "@/components/knowledge/markdown-content"
 import {
-  AgentConversationUsersPanel,
-  AgentLogsPanel,
-  AgentOverviewPanel,
+  AgentManagementPanel,
+  agentWorkspaceNavigation,
 } from "@/components/agents/agent-management-panels"
-
-const AgentMonitoringPanel = dynamic(
-  () =>
-    import("@/components/agents/agent-monitoring-panel").then(
-      (mod) => mod.AgentMonitoringPanel
-    ),
-  { ssr: false }
-)
 import type { AgentFormState } from "@/components/agents/agents-page"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -422,26 +409,8 @@ export function WorkflowDetailWorkspace({
       return errors
     return Object.assign(errors, draftErrors)
   }, [draftErrors, failedNodes, focusNode, graph, serverIssue, t])
-  const navigationItems = [
-    { view: "overview" as const, label: t("概览"), icon: LayoutDashboardIcon },
-    { view: "settings" as const, label: t("设置"), icon: SettingsIcon },
-    { view: "logs" as const, label: t("对话日志"), icon: ScrollTextIcon },
-    {
-      view: "monitoring" as const,
-      label: t("监控统计"),
-      icon: ChartNoAxesColumnIcon,
-    },
-    { view: "users" as const, label: t("对话用户"), icon: UsersIcon },
-  ].filter(
-    (item) => agent.can_edit || ["overview", "settings"].includes(item.view)
-  )
-  const visibleActiveView =
-    !agent.can_edit && ["logs", "monitoring", "users"].includes(activeView)
-      ? "overview"
-      : activeView
-  const currentViewLabel =
-    navigationItems.find((item) => item.view === visibleActiveView)?.label ??
-    t("概览")
+  const { navigationItems, visibleActiveView, currentViewLabel } =
+    agentWorkspaceNavigation(activeView, agent.can_edit, t)
   const discardChanges = () => {
     if (definition) {
       setGraph(definition.graph)
@@ -1876,47 +1845,15 @@ export function WorkflowDetailWorkspace({
               ) : null}
             </>
           ) : (
-            <div className="min-h-0 flex-1 overflow-y-auto bg-muted/20">
-              {visibleActiveView === "overview" ? (
-                <AgentOverviewPanel
-                  key={`${agent.id}:overview`}
-                  agent={agent}
-                  token={token}
-                  workspaceId={workspaceId}
-                  canViewCredentials={agent.can_edit}
-                  canManageCredentials={canManagePublishing && agent.can_edit}
-                  t={t}
-                  notify={notify}
-                />
-              ) : visibleActiveView === "logs" ? (
-                <AgentLogsPanel
-                  key={`${agent.id}:logs`}
-                  agent={agent}
-                  token={token}
-                  workspaceId={workspaceId}
-                  t={t}
-                  notify={notify}
-                />
-              ) : visibleActiveView === "monitoring" ? (
-                <AgentMonitoringPanel
-                  key={`${agent.id}:monitoring`}
-                  agent={agent}
-                  token={token}
-                  workspaceId={workspaceId}
-                  t={t}
-                  notify={notify}
-                />
-              ) : (
-                <AgentConversationUsersPanel
-                  key={`${agent.id}:users`}
-                  agent={agent}
-                  token={token}
-                  workspaceId={workspaceId}
-                  t={t}
-                  notify={notify}
-                />
-              )}
-            </div>
+            <AgentManagementPanel
+              view={visibleActiveView}
+              agent={agent}
+              token={token}
+              workspaceId={workspaceId}
+              canManagePublishing={canManagePublishing}
+              t={t}
+              notify={notify}
+            />
           )}
         </div>
       </div>

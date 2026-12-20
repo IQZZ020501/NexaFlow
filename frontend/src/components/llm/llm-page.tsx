@@ -9,7 +9,6 @@ import {
   LoaderCircleIcon,
   PencilIcon,
   PlusIcon,
-  SearchIcon,
   Trash2Icon,
   UserRoundIcon,
   UsersRoundIcon,
@@ -26,8 +25,16 @@ import {
   toggleResourceSelection,
 } from "@/components/resource-folders/resource-bulk-move-bar"
 import { ResourceFolderLayout } from "@/components/resource-folders/resource-folder-layout"
-import { ResourceFolderPickerDialog } from "@/components/resource-folders/resource-folder-picker-dialog"
-import { ResourceFolderTree } from "@/components/resource-folders/resource-folder-tree"
+import {
+  ResourceFolderSidebar,
+  ResourceMoveDialog,
+  type ResourceMoveTarget,
+} from "@/components/resource-folders/resource-folder-controls"
+import {
+  ResourceSearchInput,
+  ResourceSortDropdown,
+} from "@/components/resource-folders/resource-list-filters"
+import type { ResourceSortKey } from "@/lib/resource-sort"
 import { useResourceFolders } from "@/components/resource-folders/use-resource-folders"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -173,8 +180,6 @@ type ModelForm = {
   status: string
 }
 
-type ModelSortKey = "updated_at" | "created_at" | "name"
-
 const DEFAULT_LLM_REQUEST_PARAMS = "{}"
 
 const EMPTY_MODEL_FORM: ModelForm = {
@@ -224,12 +229,10 @@ export function LlmPage() {
   >("all")
   const [search, setSearch] = React.useState("")
   const [modelSortKey, setModelSortKey] =
-    React.useState<ModelSortKey>("updated_at")
-  const [moveModelTarget, setMoveModelTarget] =
-    React.useState<RegisteredModel | null>(null)
+    React.useState<ResourceSortKey>("updated_at")
+  const [moveTarget, setMoveTarget] = React.useState<ResourceMoveTarget>(null)
   const [selectedModelIds, setSelectedModelIds] = React.useState<string[]>([])
   const [isBatchManaging, setIsBatchManaging] = React.useState(false)
-  const [isBatchMoveOpen, setIsBatchMoveOpen] = React.useState(false)
   const [modelForm, setModelForm] = React.useState<ModelForm>(EMPTY_MODEL_FORM)
   const [isCatalogLoading, setIsCatalogLoading] = React.useState(false)
   const [isModelsLoading, setIsModelsLoading] = React.useState(
@@ -771,40 +774,22 @@ export function LlmPage() {
       ) : (
         <ResourceFolderLayout
           sidebar={
-            <ResourceFolderTree
-              folders={resourceFolders.folders}
-              selectedFolderId={resourceFolders.selectedFolderId}
-              canManageAllFolders={me?.user.is_global_admin ?? false}
-              currentUserId={me?.user.id ?? null}
-              isLoading={resourceFolders.isLoading}
-              onSelect={resourceFolders.setSelectedFolderId}
-              onCreate={resourceFolders.create}
-              onRename={resourceFolders.rename}
-              onDelete={resourceFolders.remove}
-              onFolderDeleted={(folderId, parentId) =>
-                setModels((current) =>
-                  current.map((model) =>
-                    model.folder_id === folderId
-                      ? { ...model, folder_id: parentId }
-                      : model
-                  )
-                )
-              }
+            <ResourceFolderSidebar
+              state={resourceFolders}
+              user={me.user}
+              setResources={setModels}
             />
           }
         >
           <section className="rounded-lg border bg-background p-3 shadow-sm">
             <div className="flex flex-col gap-3 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between">
               <div className="grid min-w-0 grid-cols-2 gap-2 sm:flex">
-                <div className="relative col-span-full min-w-0 sm:w-[320px]">
-                  <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                    className="pl-9"
-                    placeholder={t("搜索模型、供应商或 API URL...")}
-                  />
-                </div>
+                <ResourceSearchInput
+                  className="col-span-full"
+                  value={search}
+                  onChange={setSearch}
+                  placeholder={t("搜索模型、供应商或 API URL...")}
+                />
                 <DropdownMenu modal={false}>
                   <DropdownMenuTrigger asChild>
                     <Button
@@ -864,16 +849,9 @@ export function LlmPage() {
                     setIsBatchManaging(false)
                   }}
                 />
-                <FilterDropdown
-                  ariaLabel={t("排序")}
+                <ResourceSortDropdown
                   value={modelSortKey}
-                  options={[
-                    { value: "updated_at", label: t("最近更新") },
-                    { value: "created_at", label: t("创建时间") },
-                    { value: "name", label: t("名称") },
-                  ]}
-                  className="h-9 sm:w-32"
-                  onChange={(value) => setModelSortKey(value as ModelSortKey)}
+                  onChange={setModelSortKey}
                 />
                 {isCatalogLoading ? (
                   <LoaderCircleIcon className="size-4 animate-spin self-center text-muted-foreground motion-reduce:animate-none max-sm:self-start" />
@@ -885,7 +863,7 @@ export function LlmPage() {
                 isManaging={isBatchManaging}
                 onSelectedIdsChange={setSelectedModelIds}
                 onManagingChange={setIsBatchManaging}
-                onMove={() => setIsBatchMoveOpen(true)}
+                onMove={() => setMoveTarget("batch")}
               />
             </div>
           </section>
@@ -1022,7 +1000,7 @@ export function LlmPage() {
                             </IconButton>
                             <CardMoreMenu label={t("更多")}>
                               <DropdownMenuItem
-                                onSelect={() => setMoveModelTarget(model)}
+                                onSelect={() => setMoveTarget(model)}
                               >
                                 <FolderInputIcon />
                                 {t("移动到文件夹")}
@@ -1117,44 +1095,16 @@ export function LlmPage() {
         </ResourceFolderLayout>
       )}
 
-      <ResourceFolderPickerDialog
-        open={isBatchMoveOpen}
-        folders={resourceFolders.folders}
-        currentFolderId={resourceFolders.selectedFolderId}
-        onOpenChange={setIsBatchMoveOpen}
-        onMove={async (folderId) => {
-          const resourceIds = selectedModelIds.filter((id) =>
-            movableModelIds.includes(id)
-          )
-          await resourceFolders.moveMany(resourceIds, folderId)
-          setModels((current) =>
-            current.map((model) =>
-              resourceIds.includes(model.id)
-                ? { ...model, folder_id: folderId }
-                : model
-            )
-          )
+      <ResourceMoveDialog
+        state={resourceFolders}
+        setResources={setModels}
+        target={moveTarget}
+        selectedIds={selectedModelIds}
+        movableIds={movableModelIds}
+        onClose={() => setMoveTarget(null)}
+        onBatchMoved={() => {
           setSelectedModelIds([])
           setIsBatchManaging(false)
-        }}
-      />
-
-      <ResourceFolderPickerDialog
-        open={moveModelTarget !== null}
-        folders={resourceFolders.folders}
-        currentFolderId={moveModelTarget?.folder_id ?? null}
-        onOpenChange={(open) => !open && setMoveModelTarget(null)}
-        onMove={async (folderId) => {
-          if (!moveModelTarget) return
-          await resourceFolders.move(moveModelTarget.id, folderId)
-          setModels((current) =>
-            current.map((model) =>
-              model.id === moveModelTarget.id
-                ? { ...model, folder_id: folderId }
-                : model
-            )
-          )
-          setMoveModelTarget(null)
         }}
       />
 

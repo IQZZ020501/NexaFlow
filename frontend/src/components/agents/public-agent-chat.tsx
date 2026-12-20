@@ -40,22 +40,17 @@ import {
 } from "lucide-react"
 
 import { feedbackConfirmationLabel } from "@/components/app/run-action-bar"
-import { AgentApprovalModeMenu } from "@/components/agents/agent-approval-mode-menu"
-import { AgentChatSubmitButton } from "@/components/agents/agent-chat-submit-button"
 import {
-  AgentPromptBar,
-  AgentPromptInput,
-} from "@/components/agents/agent-prompt-bar"
+  AgentChatComposer,
+  type AgentChatComposerApi,
+} from "@/components/agents/agent-chat-composer"
 import { InterestSuggestionPrompt } from "@/components/agents/interest-suggestion-prompt"
-import { AgentFilePicker } from "@/components/agents/agent-file-picker"
 import { useAgentFileDrop } from "@/components/agents/use-agent-file-drop"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { Button } from "@/components/ui/button"
 import {
   appendAttachmentFiles,
-  AgentAttachmentList,
   runAttachmentFromFile,
-  transferredFiles,
 } from "@/components/agents/agent-attachment-list"
 import {
   AgentArtifactPreviewContext,
@@ -686,11 +681,6 @@ export function cancelPublicAgentStream(streamControllerRef: {
 
 const EMPTY_TOOL_CALLS: AgentToolCall[] = []
 
-type PublicAgentComposerApi = {
-  setDraft: (value: string) => void
-  clearMatchingDraft: (expected: string) => void
-}
-
 const PublicRunTurn = React.memo(function PublicRunTurn({
   run,
   toolCalls,
@@ -781,142 +771,6 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
   )
 })
 
-const PublicAgentComposer = React.memo(function PublicAgentComposer({
-  composerApiRef,
-  files,
-  setFiles,
-  answering,
-  isSending,
-  isRunsLoading,
-  isReadingFiles,
-  projectUnavailable,
-  approvalMode,
-  onApprovalModeChange,
-  onDrop,
-  onClearSendError,
-  onSubmitDraft,
-  onCancelAsk,
-  t,
-}: {
-  composerApiRef: React.RefObject<PublicAgentComposerApi | null>
-  files: File[]
-  setFiles: React.Dispatch<React.SetStateAction<File[]>>
-  answering: boolean
-  isSending: boolean
-  isRunsLoading: boolean
-  isReadingFiles: boolean
-  projectUnavailable: boolean
-  approvalMode: AgentApprovalMode
-  onApprovalModeChange: (value: AgentApprovalMode) => void
-  onDrop: React.DragEventHandler<HTMLFormElement>
-  onClearSendError: () => void
-  onSubmitDraft: (draftText: string) => void
-  onCancelAsk: () => void
-  t: TFunction
-}) {
-  const [question, setQuestion] = React.useState("")
-
-  React.useImperativeHandle(
-    composerApiRef,
-    () => ({
-      setDraft(nextValue: string) {
-        setQuestion(nextValue)
-      },
-      clearMatchingDraft(expected: string) {
-        setQuestion((current) => (current.trim() === expected ? "" : current))
-      },
-    }),
-    []
-  )
-
-  return (
-    <AgentPromptBar
-      aria-busy={isReadingFiles}
-      onSubmit={(event) => {
-        event.preventDefault()
-        if (isReadingFiles) return
-        onSubmitDraft(question)
-      }}
-      onDragOver={(event) => {
-        if (event.dataTransfer.types.includes("Files")) {
-          event.preventDefault()
-        }
-      }}
-      onDrop={onDrop}
-    >
-      <AgentPromptInput
-        value={question}
-        onChange={(event) => setQuestion(event.target.value)}
-        onPaste={(event) => {
-          if (isSending) return
-          const pasted = transferredFiles(event.clipboardData)
-          if (!pasted.length) return
-          event.preventDefault()
-          onClearSendError()
-          setFiles((current) => appendAttachmentFiles(current, pasted))
-        }}
-        onKeyDown={(event) => {
-          if (
-            event.key === "Enter" &&
-            !event.shiftKey &&
-            !event.nativeEvent.isComposing
-          ) {
-            event.preventDefault()
-            event.currentTarget.form?.requestSubmit()
-          }
-        }}
-        placeholder={t(answering ? "输入你的回答" : "请输入问题")}
-        aria-label={t(answering ? "输入你的回答" : "请输入问题")}
-        enterKeyHint="send"
-        autoComplete="off"
-        maxLength={4000}
-        rows={1}
-      />
-      {files.length > 0 ? (
-        <div className="bui-prompt-files">
-          <AgentAttachmentList
-            files={files}
-            onRemove={(indexToRemove) =>
-              setFiles((current) =>
-                current.filter((_, index) => index !== indexToRemove)
-              )
-            }
-            t={t}
-          />
-        </div>
-      ) : null}
-      <div className="bui-prompt-toolbar justify-between">
-        <div className="bui-prompt-attach">
-          <AgentFilePicker
-            disabled={isSending || isRunsLoading || isReadingFiles}
-            onFiles={(selected) => {
-              onClearSendError()
-              setFiles((current) => appendAttachmentFiles(current, selected))
-            }}
-            t={t}
-          />
-        </div>
-        <div className="bui-prompt-actions">
-          <AgentApprovalModeMenu
-            value={approvalMode}
-            onChange={onApprovalModeChange}
-            disabled={isSending}
-            t={t}
-          />
-          <AgentChatSubmitButton
-            answering={answering}
-            isRunning={isSending}
-            hasInput={Boolean(question.trim())}
-            sendDisabled={isReadingFiles || projectUnavailable}
-            onStop={onCancelAsk}
-            t={t}
-          />
-        </div>
-      </div>
-    </AgentPromptBar>
-  )
-})
-
 /**
  * Renders the public Agent chat interface with conversation history, streaming responses, tool approvals, attachments, feedback, and run regeneration.
  *
@@ -957,7 +811,7 @@ export function PublicAgentChat({
   const [projectBusy, setProjectBusy] = React.useState(false)
   const hasArtifactPreview = !!artifactPreview.selection
   const [runs, setRuns] = React.useState<ExternalAgentRun[]>([])
-  const composerApiRef = React.useRef<PublicAgentComposerApi | null>(null)
+  const composerApiRef = React.useRef<AgentChatComposerApi | null>(null)
   const [approvalMode, setApprovalMode] =
     React.useState<AgentApprovalMode>("always_ask")
   const [files, setFiles] = React.useState<File[]>([])
@@ -2318,7 +2172,8 @@ export function PublicAgentChat({
                     {sendError}
                   </p>
                 ) : null}
-                <PublicAgentComposer
+                <AgentChatComposer
+                  mode="public"
                   composerApiRef={composerApiRef}
                   files={files}
                   setFiles={setFiles}

@@ -10,7 +10,6 @@ import { ConversationTurnWindow } from "./conversation-turn-window"
 import type { AccessToken } from "@/lib/api-client"
 
 import * as React from "react"
-import dynamic from "next/dynamic"
 import { useAutoFollowScroll } from "@/lib/use-auto-follow-scroll"
 import { LazyModelIcon as ModelIcon } from "@/components/llm/lazy-model-icon"
 import {
@@ -20,29 +19,21 @@ import {
   LoaderCircleIcon,
   MessageSquareIcon,
   MessageSquarePlusIcon,
-  ChartNoAxesColumnIcon,
-  LayoutDashboardIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
   RocketIcon,
   SaveIcon,
-  ScrollTextIcon,
-  SettingsIcon,
   Trash2Icon,
   Undo2Icon,
-  UsersIcon,
   WrenchIcon,
 } from "lucide-react"
 import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 
 import { InterestSuggestionPrompt } from "@/components/agents/interest-suggestion-prompt"
-import { AgentApprovalModeMenu } from "@/components/agents/agent-approval-mode-menu"
-import { AgentChatSubmitButton } from "@/components/agents/agent-chat-submit-button"
 import {
-  AgentPromptBar,
-  AgentPromptInput,
-} from "@/components/agents/agent-prompt-bar"
-import { AgentFilePicker } from "@/components/agents/agent-file-picker"
+  AgentChatComposer,
+  type AgentChatComposerApi,
+} from "@/components/agents/agent-chat-composer"
 import { useAgentFileDrop } from "@/components/agents/use-agent-file-drop"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -64,24 +55,11 @@ import { isRegularTool } from "@/lib/tool-visibility"
 import { toolBindingGroups } from "@/lib/tool-groups"
 
 import { AgentConfigFields } from "./agent-config-fields"
+import { appendAttachmentFiles } from "./agent-attachment-list"
 import {
-  appendAttachmentFiles,
-  AgentAttachmentList,
-  transferredFiles,
-} from "./agent-attachment-list"
-import {
-  AgentConversationUsersPanel,
-  AgentLogsPanel,
-  AgentOverviewPanel,
-} from "./agent-management-panels"
-
-const AgentMonitoringPanel = dynamic(
-  () =>
-    import("@/components/agents/agent-monitoring-panel").then(
-      (mod) => mod.AgentMonitoringPanel
-    ),
-  { ssr: false }
-)
+  AgentManagementPanel,
+  agentWorkspaceNavigation,
+} from "@/components/agents/agent-management-panels"
 import type { AgentFormState } from "./agents-page"
 import {
   AgentArtifactPreviewContext,
@@ -92,11 +70,6 @@ import { AgentArtifactPreviewPanel } from "./artifacts/agent-artifact-previews"
 export { isNearScrollBottom } from "@/lib/use-auto-follow-scroll"
 
 const EMPTY_TOOL_CALLS: AgentToolCall[] = []
-
-export type AgentWorkspaceComposerApi = {
-  setDraft: (value: string) => void
-  clearMatchingDraft: (expected: string) => void
-}
 
 type AgentDetailWorkspaceProps = {
   agent: Agent
@@ -113,7 +86,7 @@ type AgentDetailWorkspaceProps = {
   resolvingCallId: string | null
   question?: string
   setQuestion?: React.Dispatch<React.SetStateAction<string>>
-  composerApiRef?: React.RefObject<AgentWorkspaceComposerApi | null>
+  composerApiRef?: React.RefObject<AgentChatComposerApi | null>
   approvalMode: AgentApprovalMode
   onApprovalModeChange: (value: AgentApprovalMode) => void
   files: File[]
@@ -310,207 +283,6 @@ const RunExchange = React.memo(function RunExchange({
   )
 })
 
-const AgentWorkspaceComposer = React.memo(function AgentWorkspaceComposer({
-  controlledQuestion,
-  onControlledQuestionChange,
-  composerApiRef,
-  files,
-  setFiles,
-  isReadingFiles,
-  onDrop,
-  approvalMode,
-  onApprovalModeChange,
-  answering,
-  authorizing,
-  isAsking,
-  isDirty,
-  isRunsLoading,
-  agentStatus,
-  followOutput,
-  onAsk,
-  onCancelAsk,
-  t,
-}: {
-  controlledQuestion?: string
-  onControlledQuestionChange?: React.Dispatch<React.SetStateAction<string>>
-  composerApiRef?: React.RefObject<AgentWorkspaceComposerApi | null>
-  files: File[]
-  setFiles: React.Dispatch<React.SetStateAction<File[]>>
-  isReadingFiles: boolean
-  onDrop: React.DragEventHandler<HTMLFormElement>
-  approvalMode: AgentApprovalMode
-  onApprovalModeChange: (value: AgentApprovalMode) => void
-  answering: boolean
-  authorizing: boolean
-  isAsking: boolean
-  isDirty: boolean
-  isRunsLoading: boolean
-  agentStatus: Agent["status"]
-  followOutput: () => void
-  onAsk: (event: React.FormEvent<HTMLFormElement>, draftText?: string) => void
-  onCancelAsk: () => void | Promise<void>
-  t: TFunction
-}) {
-  const [localQuestion, setLocalQuestion] = React.useState("")
-  const isControlled =
-    controlledQuestion !== undefined && onControlledQuestionChange !== undefined
-  const value = isControlled ? controlledQuestion : localQuestion
-
-  React.useImperativeHandle(
-    composerApiRef,
-    () => ({
-      setDraft(nextValue: string) {
-        if (onControlledQuestionChange) {
-          onControlledQuestionChange(nextValue)
-        } else {
-          setLocalQuestion(nextValue)
-        }
-      },
-      clearMatchingDraft(expected: string) {
-        const updater = (current: string) =>
-          current.trim() === expected ? "" : current
-        if (onControlledQuestionChange) {
-          onControlledQuestionChange(updater)
-        } else {
-          setLocalQuestion(updater)
-        }
-      },
-    }),
-    [onControlledQuestionChange]
-  )
-
-  return (
-    <AgentPromptBar
-      aria-busy={isReadingFiles}
-      onSubmit={(event) => {
-        if (isReadingFiles || authorizing) {
-          event.preventDefault()
-          return
-        }
-        followOutput()
-        const draft = value
-        if (
-          !isControlled &&
-          !isAsking &&
-          draft.trim() &&
-          !isDirty &&
-          !isRunsLoading &&
-          agentStatus === "active"
-        ) {
-          setLocalQuestion("")
-        }
-        onAsk(event, draft)
-      }}
-      onDragOver={(event) => {
-        if (event.dataTransfer.types.includes("Files")) {
-          event.preventDefault()
-        }
-      }}
-      onDrop={onDrop}
-    >
-      <AgentPromptInput
-        value={value}
-        onChange={(event) => {
-          const nextValue = event.target.value
-          if (onControlledQuestionChange) {
-            onControlledQuestionChange(nextValue)
-          } else {
-            setLocalQuestion(nextValue)
-          }
-        }}
-        onPaste={(event) => {
-          if (isAsking) return
-          const pasted = transferredFiles(event.clipboardData)
-          if (!pasted.length) return
-          event.preventDefault()
-          setFiles((current) => appendAttachmentFiles(current, pasted))
-        }}
-        onKeyDown={(event) => {
-          if (
-            event.key === "Enter" &&
-            !event.shiftKey &&
-            !event.nativeEvent.isComposing
-          ) {
-            event.preventDefault()
-            event.currentTarget.form?.requestSubmit()
-          }
-        }}
-        placeholder={
-          authorizing
-            ? t("请在上方确认是否使用集成")
-            : isDirty
-              ? t("请先保存配置后再调试")
-              : answering
-                ? t("输入你的回答")
-                : t("向 Agent 提问...")
-        }
-        aria-label={t(
-          authorizing ? "请在上方确认是否使用集成" : answering ? "输入你的回答" : "向 Agent 提问"
-        )}
-        enterKeyHint="send"
-        autoComplete="off"
-        disabled={authorizing || isDirty || isRunsLoading || agentStatus !== "active"}
-        maxLength={4000}
-        rows={1}
-      />
-      {files.length > 0 ? (
-        <div className="bui-prompt-files">
-          <AgentAttachmentList
-            files={files}
-            onRemove={(indexToRemove) =>
-              setFiles((current) =>
-                current.filter((_, index) => index !== indexToRemove)
-              )
-            }
-            t={t}
-          />
-        </div>
-      ) : null}
-      <div className="bui-prompt-toolbar justify-between">
-        <div className="bui-prompt-attach">
-          <AgentFilePicker
-            disabled={
-              isDirty ||
-              isAsking ||
-              isRunsLoading ||
-              isReadingFiles ||
-              agentStatus !== "active"
-            }
-            onFiles={(selected) =>
-              setFiles((current) => appendAttachmentFiles(current, selected))
-            }
-            t={t}
-          />
-        </div>
-        <div className="bui-prompt-actions">
-          <AgentApprovalModeMenu
-            value={approvalMode}
-            onChange={onApprovalModeChange}
-            disabled={
-              isDirty || isAsking || isRunsLoading || agentStatus !== "active"
-            }
-            t={t}
-          />
-          <AgentChatSubmitButton
-            answering={answering}
-            isRunning={isAsking}
-            hasInput={!authorizing && Boolean(value.trim())}
-            sendDisabled={
-              !isAsking &&
-              (isDirty ||
-                isRunsLoading ||
-                isReadingFiles ||
-                agentStatus !== "active")
-            }
-            onStop={onCancelAsk}
-            t={t}
-          />
-        </div>
-      </div>
-    </AgentPromptBar>
-  )
-})
-
 /**
  * Renders the Agent detail workspace with configuration, preview, navigation, and management views.
  *
@@ -588,26 +360,8 @@ export function AgentDetailWorkspace({
 
   const selectedModel = models.find((model) => model.id === form.modelId)
   const visibleRuns = [...runs].reverse()
-  const navigationItems = [
-    { view: "overview" as const, label: t("概览"), icon: LayoutDashboardIcon },
-    { view: "settings" as const, label: t("设置"), icon: SettingsIcon },
-    { view: "logs" as const, label: t("对话日志"), icon: ScrollTextIcon },
-    {
-      view: "monitoring" as const,
-      label: t("监控统计"),
-      icon: ChartNoAxesColumnIcon,
-    },
-    { view: "users" as const, label: t("对话用户"), icon: UsersIcon },
-  ].filter(
-    (item) => agent.can_edit || ["overview", "settings"].includes(item.view)
-  )
-  const visibleActiveView =
-    !agent.can_edit && ["logs", "monitoring", "users"].includes(activeView)
-      ? "overview"
-      : activeView
-  const currentViewLabel =
-    navigationItems.find((item) => item.view === visibleActiveView)?.label ??
-    t("概览")
+  const { navigationItems, visibleActiveView, currentViewLabel } =
+    agentWorkspaceNavigation(activeView, agent.can_edit, t)
   const publicationAction = agentPublicationAction(agent)
   const renderNavItems = (
     itemClassName: string,
@@ -1090,7 +844,8 @@ export function AgentDetailWorkspace({
                     </div>
 
                     <div className="shrink-0 bg-background p-2 sm:p-4">
-                      <AgentWorkspaceComposer
+                      <AgentChatComposer
+                        mode="debug"
                         controlledQuestion={question}
                         onControlledQuestionChange={setQuestion}
                         composerApiRef={composerApiRef}
@@ -1106,7 +861,7 @@ export function AgentDetailWorkspace({
                         answering={runs.some(
                           (run) => run.status === "awaiting_input"
                         )}
-                        isAsking={isAsking}
+                        isSending={isAsking}
                         isDirty={isDirty}
                         isRunsLoading={isRunsLoading}
                         agentStatus={agent.status}
@@ -1121,47 +876,15 @@ export function AgentDetailWorkspace({
                 </div>
               </>
             ) : (
-              <div className="min-h-0 flex-1 overflow-y-auto bg-muted/20">
-                {visibleActiveView === "overview" ? (
-                  <AgentOverviewPanel
-                    key={`${agent.id}:overview`}
-                    agent={agent}
-                    token={token}
-                    workspaceId={workspaceId}
-                    canViewCredentials={agent.can_edit}
-                    canManageCredentials={canManagePublishing && agent.can_edit}
-                    t={t}
-                    notify={notify}
-                  />
-                ) : visibleActiveView === "logs" ? (
-                  <AgentLogsPanel
-                    key={`${agent.id}:logs`}
-                    agent={agent}
-                    token={token}
-                    workspaceId={workspaceId}
-                    t={t}
-                    notify={notify}
-                  />
-                ) : visibleActiveView === "monitoring" ? (
-                  <AgentMonitoringPanel
-                    key={`${agent.id}:monitoring`}
-                    agent={agent}
-                    token={token}
-                    workspaceId={workspaceId}
-                    t={t}
-                    notify={notify}
-                  />
-                ) : (
-                  <AgentConversationUsersPanel
-                    key={`${agent.id}:users`}
-                    agent={agent}
-                    token={token}
-                    workspaceId={workspaceId}
-                    t={t}
-                    notify={notify}
-                  />
-                )}
-              </div>
+              <AgentManagementPanel
+                view={visibleActiveView}
+                agent={agent}
+                token={token}
+                workspaceId={workspaceId}
+                canManagePublishing={canManagePublishing}
+                t={t}
+                notify={notify}
+              />
             )}
           </div>
         </div>

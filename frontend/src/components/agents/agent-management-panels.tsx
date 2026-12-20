@@ -1,20 +1,27 @@
 "use client"
 
 import type { AccessToken } from "@/lib/api-client"
+import type { AgentDetailView } from "@/lib/agent-views"
 import * as React from "react"
+import dynamic from "next/dynamic"
 import {
+  ChartNoAxesColumnIcon,
   ClipboardIcon,
   CodeXmlIcon,
   CopyIcon,
   EyeIcon,
   ExternalLinkIcon,
   KeyRoundIcon,
+  LayoutDashboardIcon,
   LoaderCircleIcon,
   RefreshCwIcon,
+  ScrollTextIcon,
+  SettingsIcon,
   ShieldCheckIcon,
   Trash2Icon,
   ThumbsDownIcon,
   ThumbsUpIcon,
+  UsersIcon,
 } from "lucide-react"
 
 import { EmbedSettingsDialog } from "@/components/agents/embed-settings-dialog"
@@ -63,6 +70,72 @@ type PanelProps = {
 type AgentOverviewPanelProps = PanelProps & {
   canViewCredentials: boolean
   canManageCredentials: boolean
+}
+
+const AgentMonitoringPanel = dynamic(
+  () =>
+    import("@/components/agents/agent-monitoring-panel").then(
+      (mod) => mod.AgentMonitoringPanel
+    ),
+  { ssr: false }
+)
+
+export function agentWorkspaceNavigation(
+  activeView: AgentDetailView,
+  canEdit: boolean,
+  t: TFunction
+) {
+  const navigationItems = [
+    { view: "overview" as const, label: t("概览"), icon: LayoutDashboardIcon },
+    { view: "settings" as const, label: t("设置"), icon: SettingsIcon },
+    { view: "logs" as const, label: t("对话日志"), icon: ScrollTextIcon },
+    {
+      view: "monitoring" as const,
+      label: t("监控统计"),
+      icon: ChartNoAxesColumnIcon,
+    },
+    { view: "users" as const, label: t("对话用户"), icon: UsersIcon },
+  ].filter(
+    (item) => canEdit || ["overview", "settings"].includes(item.view)
+  )
+  const active =
+    navigationItems.find((item) => item.view === activeView) ?? navigationItems[0]
+  return {
+    navigationItems,
+    visibleActiveView: active.view,
+    currentViewLabel: active.label,
+  }
+}
+
+export function AgentManagementPanel({
+  view,
+  canManagePublishing,
+  ...props
+}: PanelProps & {
+  view: Exclude<AgentDetailView, "settings">
+  canManagePublishing: boolean
+}) {
+  const { agent } = props
+  const key = `${agent.id}:${view}`
+
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto bg-muted/20">
+      {view === "overview" ? (
+        <AgentOverviewPanel
+          key={key}
+          {...props}
+          canViewCredentials={agent.can_edit}
+          canManageCredentials={canManagePublishing && agent.can_edit}
+        />
+      ) : view === "logs" ? (
+        <AgentLogsPanel key={key} {...props} />
+      ) : view === "monitoring" ? (
+        <AgentMonitoringPanel key={key} {...props} />
+      ) : (
+        <AgentConversationUsersPanel key={key} {...props} />
+      )}
+    </div>
+  )
 }
 
 const EMPTY_PAGINATION = { limit: 20, offset: 0 }

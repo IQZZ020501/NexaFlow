@@ -133,6 +133,10 @@ describe("phone list layout", () => {
     const cards = screen.getAllByRole("listitem")
     expect(cards).toHaveLength(1)
     expect(cards[0].textContent).toContain("Workspace 2")
+    const [actor, details] = cards[0].querySelectorAll("dd")
+    expect(actor.title).toBe("Admin (admin)")
+    expect(actor.classList.contains("truncate")).toBe(true)
+    expect(details.classList.contains("break-all")).toBe(true)
   })
 
   test("omits the phone card list when the wide layout matches", () => {

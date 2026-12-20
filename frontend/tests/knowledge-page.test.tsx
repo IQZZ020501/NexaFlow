@@ -451,32 +451,76 @@ describe("KnowledgeBasePage list view", () => {
     expect(await screen.findByText("我的目录")).toBeTruthy()
   })
 
-  test("batch moves selected knowledge bases into a folder", async () => {
+  const destinationFolder = {
+    id: "folder-1",
+    workspace_id: WS,
+    resource_type: "knowledge",
+    parent_id: null,
+    name: "制度资料",
+    created_by_user_id: "u-admin",
+    created_at: "2026-09-05T00:00:00Z",
+    updated_at: "2026-09-05T00:00:00Z",
+  }
+
+  test("keeps a single resource in place on move failure and retries the same target", async () => {
+    const moves: unknown[] = []
+    fetchHandler = (url, init) => {
+      if (url.endsWith("/resource-folders/resources/move")) {
+        moves.push(JSON.parse(String(init?.body)))
+        return moves.length === 1
+          ? jsonResponse({ detail: "move failed" }, 400)
+          : new Response(null, { status: 204 })
+      }
+      if (url.includes("/resource-folders"))
+        return jsonResponse([destinationFolder])
+      if (url.includes("/models")) return jsonResponse(models)
+      if (url.includes("/knowledge-bases?"))
+        return jsonResponse([makeKnowledgeBase()])
+      return jsonResponse([])
+    }
+    renderPage(<KnowledgeBasePage />)
+
+    await screen.findByText("KB Alpha")
+    openMenu(within(cardElement("KB Alpha")).getByTitle("更多"))
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "移动到文件夹" })
+    )
+    const dialog = await screen.findByRole("dialog", { name: "移动到文件夹" })
+    const destination = within(dialog).getByRole("button", { name: "制度资料" })
+    fireEvent.click(destination)
+    expect(
+      await within(dialog).findByText("输入参数无效，请检查后重试")
+    ).toBeTruthy()
+    expect(screen.getByText("KB Alpha")).toBeTruthy()
+
+    fireEvent.click(destination)
+    await screen.findByText("没有匹配的知识库")
+    expect(screen.queryByRole("dialog", { name: "移动到文件夹" })).toBeNull()
+    const request = {
+      resource_type: "knowledge",
+      resource_id: "kb-1",
+      folder_id: "folder-1",
+    }
+    expect(moves).toEqual([request, request])
+    fireEvent.click(screen.getByText("制度资料"))
+    expect(await screen.findByText("KB Alpha")).toBeTruthy()
+  })
+
+  test("batch moves only selected knowledge bases matching the current filter", async () => {
     const moves: unknown[] = []
     fetchHandler = (url, init) => {
       if (url.includes("/resource-folders/resources/move-batch")) {
         moves.push(JSON.parse(String(init?.body)))
         return new Response(null, { status: 204 })
       }
-      if (url.includes("/resource-folders")) {
-        return jsonResponse([
-          {
-            id: "folder-1",
-            workspace_id: WS,
-            resource_type: "knowledge",
-            parent_id: null,
-            name: "制度资料",
-            created_by_user_id: "u-admin",
-            created_at: "2026-09-05T00:00:00Z",
-            updated_at: "2026-09-05T00:00:00Z",
-          },
-        ])
-      }
+      if (url.includes("/resource-folders"))
+        return jsonResponse([destinationFolder])
       if (url.includes("/models")) return jsonResponse(models)
       if (url.includes("/knowledge-bases?")) {
         return jsonResponse([
           makeKnowledgeBase(),
           makeKnowledgeBase({ id: "kb-2", name: "KB Beta" }),
+          makeKnowledgeBase({ id: "kb-3", name: "HR Handbook" }),
         ])
       }
       return jsonResponse([])
@@ -501,6 +545,10 @@ describe("KnowledgeBasePage list view", () => {
 
     fireEvent.click(alphaCard)
     fireEvent.keyDown(cardElement("KB Beta"), { key: " " })
+    fireEvent.click(cardElement("HR Handbook"))
+    expect(screen.getByText("已选择 3 项")).toBeTruthy()
+    const search = screen.getByPlaceholderText("搜索知识库...")
+    fireEvent.change(search, { target: { value: "KB" } })
     expect(screen.getByText("已选择 2 项")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "移动到文件夹" }))
     const dialog = await screen.findByRole("dialog", { name: "移动到文件夹" })
@@ -515,6 +563,9 @@ describe("KnowledgeBasePage list view", () => {
         },
       ])
     )
+    await screen.findByText("没有匹配的知识库")
+    fireEvent.change(search, { target: { value: "" } })
+    expect(visibleKnowledgeBaseNames()).toEqual(["HR Handbook"])
   })
 
   test("renders knowledge base cards with stats and badges", async () => {
@@ -1241,6 +1292,19 @@ describe("KnowledgeBasePage list view", () => {
 // ---------------------------------------------------------------------------
 // Detail view — documents tab
 // ---------------------------------------------------------------------------
+
+function setPhoneListLayout(phone: boolean) {
+  window.matchMedia = (query) => ({
+    matches: phone && query === PHONE_LIST_QUERY,
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => false,
+  })
+}
 
 function renderDetailPage(
   options: {
@@ -2112,6 +2176,29 @@ describe("KnowledgeBasePage documents tab", () => {
     await waitFor(() => expect(screen.queryByText("批量停用")).toBeNull())
   })
 
+  test.each([false, true])(
+    "shows stale indexing and prevents toggling a replacement (phone: %s)",
+    async (phone) => {
+      setPhoneListLayout(phone)
+      renderDetailPage({
+        documents: [
+          makeDocument({
+            filename: "replacement.md",
+            meta: { replaces_document_id: "old", indexed_model_id: "other" },
+          }),
+        ],
+      })
+
+      const toggle = await screen.findByRole("switch", {
+        name: "停用 replacement.md",
+      })
+      expect(toggle.getAttribute("aria-checked")).toBe("true")
+      expect((toggle as HTMLButtonElement).disabled).toBe(true)
+      expect(toggle.classList.contains("after:-inset-2")).toBe(phone)
+      expect(screen.getByText("需重新向量化")).toBeTruthy()
+    }
+  )
+
   test("toggles a document active state", async () => {
     const documents = [
       makeDocument({ id: "doc-1", filename: "a.md", is_active: true }),
@@ -2950,16 +3037,7 @@ describe("KnowledgeBasePage tasks tab", () => {
   test.each([false, true])(
     "shows linked documents, unavailable documents and execution time (phone: %s)",
     async (phone) => {
-      window.matchMedia = (query) => ({
-        matches: phone && query === PHONE_LIST_QUERY,
-        media: query,
-        onchange: null,
-        addEventListener() {},
-        removeEventListener() {},
-        addListener() {},
-        removeListener() {},
-        dispatchEvent: () => false,
-      })
+      setPhoneListLayout(phone)
       const filename = "法律条文第一册及相关司法解释汇编.pdf"
       const tasks = [
         makeTask({

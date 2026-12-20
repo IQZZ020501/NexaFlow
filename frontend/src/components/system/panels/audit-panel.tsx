@@ -42,6 +42,7 @@ import {
   type SystemPageSize,
 } from "@/components/system/pagination-footer"
 import { PHONE_LIST_QUERY, useMediaQuery } from "@/lib/use-media-query"
+import { MobileCardField } from "./mobile-card-field"
 
 const RETENTION_PRESET_DAYS = [30, 90, 180, 365] as const
 
@@ -409,11 +410,11 @@ export function AuditPanel({
                         />
                       </div>
                       <dl className="mt-2 grid gap-1 text-sm">
-                        <AuditCardField
+                        <MobileCardField
                           label={t("操作者")}
                           value={`${log.actor_name} (${log.actor_username})`}
                         />
-                        <AuditCardField
+                        <MobileCardField
                           breakAll
                           label={t("详情")}
                           value={formatAuditDetails(log.details, t)}
@@ -597,34 +598,5 @@ function AuditActionBadge({
     >
       {label}
     </span>
-  )
-}
-
-/**
- * Renders one `label: value` line of a phone audit card.
- *
- * @param label - Localized field label.
- * @param value - Field value; truncated unless `breakAll` is set.
- * @param breakAll - Wraps long unbroken values such as identifiers.
- */
-function AuditCardField({
-  label,
-  value,
-  breakAll = false,
-}: {
-  label: string
-  value: string
-  breakAll?: boolean
-}) {
-  return (
-    <div className="flex min-w-0 items-start gap-1.5">
-      <dt className="shrink-0 text-muted-foreground">{label}</dt>
-      <dd
-        className={cn("min-w-0 flex-1", breakAll ? "break-all" : "truncate")}
-        title={value}
-      >
-        {value}
-      </dd>
-    </div>
   )
 }

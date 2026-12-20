@@ -124,7 +124,7 @@ import { listRegisteredModels } from "@/lib/api/llm"
 import type { RegisteredModel } from "@/lib/api/llm"
 import { listWorkspaceMembers } from "@/lib/api/system"
 import type { WorkspaceMember } from "@/lib/api/system"
-import { languageLocales, type TFunction, type TranslationKey } from "@/i18n"
+import { languageLocales, type TranslationKey } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { formatDateTime, formatUserIdentity, modelLabel } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
@@ -138,6 +138,11 @@ import {
 import { knowledgeBaseDetailPath } from "@/lib/knowledge-views"
 import { KnowledgeBaseDialogs } from "@/components/knowledge/knowledge-base-dialogs"
 import { KnowledgeUploadFlow } from "@/components/knowledge/knowledge-upload-flow"
+import {
+  DocumentActiveSwitch,
+  DocumentStatus,
+  PROCESSING_DOCUMENT_STATUSES,
+} from "./document-list-controls"
 import { isPdfFile, PdfScanOption } from "./pdf-scan-option"
 import { runDocumentBatch, useDocumentSelection } from "./use-document-selection"
 import { DocumentOrganizationDialog, type OrganizationDialog } from "./document-organization-dialog"
@@ -149,16 +154,22 @@ import {
   toggleResourceSelection,
 } from "@/components/resource-folders/resource-bulk-move-bar"
 import { ResourceFolderLayout } from "@/components/resource-folders/resource-folder-layout"
-import { ResourceFolderPickerDialog } from "@/components/resource-folders/resource-folder-picker-dialog"
-import { ResourceFolderTree } from "@/components/resource-folders/resource-folder-tree"
+import {
+  ResourceFolderSidebar,
+  ResourceMoveDialog,
+  type ResourceMoveTarget,
+} from "@/components/resource-folders/resource-folder-controls"
+import {
+  ResourceSearchInput,
+  ResourceSortDropdown,
+} from "@/components/resource-folders/resource-list-filters"
+import { sortResources, type ResourceSortKey } from "@/lib/resource-sort"
 import { useResourceFolders } from "@/components/resource-folders/use-resource-folders"
 import {
   getDocumentFileIcon,
   getDocumentFileIconColor,
 } from "@/components/knowledge/document-file-icon"
 import {
-  documentStatusDotClassName,
-  documentStatusLabel,
   formatBytes,
   taskDurationLabel,
   taskStatusDotClassName,
@@ -181,8 +192,6 @@ type DocumentSortKey =
   "name" | "size_bytes" | "chunk_count" | "created_at" | "updated_at"
 
 type DocumentStatusFilterKey = "all" | KnowledgeDocumentStatusFilter
-
-type KnowledgeBaseSortKey = "updated_at" | "created_at" | "name"
 
 const TaskElapsedDuration = React.memo(function TaskElapsedDuration({
   task,
@@ -208,24 +217,6 @@ const TaskElapsedDuration = React.memo(function TaskElapsedDuration({
   return <>{taskDurationLabel(task, now, t)}</>
 })
 
-function sortKnowledgeBases(
-  knowledgeBases: KnowledgeBaseListItem[],
-  sortKey: KnowledgeBaseSortKey,
-  locale: string
-) {
-  const collator = new Intl.Collator(locale, {
-    numeric: true,
-    sensitivity: "base",
-  })
-  return [...knowledgeBases].sort((left, right) => {
-    if (sortKey === "name") return collator.compare(left.name, right.name)
-    return (
-      Date.parse(right[sortKey]) - Date.parse(left[sortKey]) ||
-      collator.compare(left.name, right.name)
-    )
-  })
-}
-
 const DOCUMENT_SORT_OPTIONS: Array<{
   key: DocumentSortKey
   label: TranslationKey
@@ -243,13 +234,6 @@ const DOCUMENT_SORT_FIELDS: Record<DocumentSortKey, KnowledgeDocumentSort> = {
   chunk_count: "chunk_count",
   created_at: "created_at",
   updated_at: "updated_at",
-}
-
-const PROCESSING_DOCUMENT_STATUSES: Record<string, true> = {
-  parse_queued: true,
-  parsing: true,
-  index_queued: true,
-  indexing: true,
 }
 
 const PROCESSING_TASK_STATUSES: Record<string, true> = {
@@ -403,33 +387,6 @@ const SPLIT_SEPARATOR_OPTIONS: Array<{
   { value: ".", labelKey: "英文句号（.）" },
 ]
 
-function documentStatusText(
-  document: KnowledgeDocument,
-  tasks: KnowledgeTask[],
-  modelId: string | null,
-  t: TFunction
-) {
-  if (document.status === "indexed" && document.meta.indexed_model_id && document.meta.indexed_model_id !== modelId) {
-    return t("需重新向量化")
-  }
-  if (document.status === "indexing") {
-    const indexTask = tasks.find(
-      (task) =>
-        task.document_id === document.id &&
-        task.task_type === "index" &&
-        task.total_items > 0
-    )
-    if (indexTask) {
-      return t("向量化中 {done}/{total}", {
-        done: indexTask.processed_items,
-        total: indexTask.total_items,
-      })
-    }
-  }
-
-  return documentStatusLabel(document.status, t)
-}
-
 /**
  * Renders the workspace-aware knowledge-base management page for the authenticated user.
  *
@@ -557,7 +514,7 @@ function KnowledgeBasePageContent({
   >([])
   const [knowledgeSearch, setKnowledgeSearch] = React.useState("")
   const [knowledgeBaseSortKey, setKnowledgeBaseSortKey] =
-    React.useState<KnowledgeBaseSortKey>("updated_at")
+    React.useState<ResourceSortKey>("updated_at")
   const [webSource, setWebSource] = React.useState<{ url: string; folder: string }>()
   const [testQuestion, setTestQuestion] = React.useState("")
   const [folders, setFolders] = React.useState<string[]>([])
@@ -637,12 +594,10 @@ function KnowledgeBasePageContent({
   )
   const [isSaving, setIsSaving] = React.useState(false)
   const [isDialogOpen, setIsDialogOpen] = React.useState(false)
-  const [moveKnowledgeBaseTarget, setMoveKnowledgeBaseTarget] =
-    React.useState<KnowledgeBaseListItem | null>(null)
+  const [moveTarget, setMoveTarget] = React.useState<ResourceMoveTarget>(null)
   const [selectedKnowledgeBaseIds, setSelectedKnowledgeBaseIds] =
     React.useState<string[]>([])
   const [isBatchManaging, setIsBatchManaging] = React.useState(false)
-  const [isBatchMoveOpen, setIsBatchMoveOpen] = React.useState(false)
   const selectAllDocumentsRef = React.useRef<HTMLInputElement>(null)
   const selectAllKnowledgeTasksRef = React.useRef<HTMLInputElement>(null)
 
@@ -673,10 +628,11 @@ function KnowledgeBasePageContent({
           )
         )
       : inFolder
-    return sortKnowledgeBases(
+    return sortResources(
       matched,
       knowledgeBaseSortKey,
-      languageLocales[language]
+      languageLocales[language],
+      (base) => base.name
     )
   }, [
     knowledgeBases,
@@ -728,6 +684,7 @@ function KnowledgeBasePageContent({
     () => notify("error", t("文档列表已变化，请刷新后重新选择"))
   )
   const selectedDocumentCount = selectedDocuments.length
+  const isDocumentActionDisabled = !canEditDocuments || isSubmittingDocumentTask
   const batchBusy = isDocumentLoading || isSubmittingDocumentTask || selectingAll
   const documentIndexProgressCompleted = activeRebuildIndexTask
     ? activeRebuildIndexTask.processed_items
@@ -2031,7 +1988,7 @@ function KnowledgeBasePageContent({
             variant="ghost"
             size="icon-sm"
             className="text-muted-foreground hover:text-foreground"
-            disabled={!canEditDocuments || isSubmittingDocumentTask}
+            disabled={isDocumentActionDisabled}
             aria-label={t("操作 {value}", {
               value: document.filename,
             })}
@@ -2696,8 +2653,6 @@ function KnowledgeBasePageContent({
                           const isSelected = selection.has(
                             document.id
                           )
-                          const isDocumentActionDisabled =
-                            !canEditDocuments || isSubmittingDocumentTask
 
                           return (
                             <li
@@ -2761,28 +2716,13 @@ function KnowledgeBasePageContent({
                                 <div className="min-w-0">
                                   <dt className="sr-only">{t("文件状态")}</dt>
                                   <dd className="inline-flex w-fit max-w-full items-center gap-1.5 rounded-full border bg-background px-2.5 py-1 font-medium text-foreground">
-                                    {PROCESSING_DOCUMENT_STATUSES[
-                                      document.status
-                                    ] ? (
-                                      <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-primary" />
-                                    ) : (
-                                      <span
-                                        className={cn(
-                                          "size-2 shrink-0 rounded-full",
-                                          documentStatusDotClassName(
-                                            document.status
-                                          )
-                                        )}
-                                      />
-                                    )}
-                                    <span className="truncate">
-                                      {documentStatusText(
-                                        document,
-                                        documentTasks,
-                                        selectedKnowledgeBase.embedding_model_id,
-                                        t
-                                      )}
-                                    </span>
+                                    <DocumentStatus
+                                      document={document}
+                                      tasks={documentTasks}
+                                      modelId={
+                                        selectedKnowledgeBase.embedding_model_id
+                                      }
+                                    />
                                   </dd>
                                 </div>
                                 <div className="flex items-center gap-1">
@@ -2800,43 +2740,12 @@ function KnowledgeBasePageContent({
                                 <div className="flex items-center gap-2">
                                   <dt>{t("启用状态")}</dt>
                                   <dd className="flex items-center gap-2">
-                                    <button
-                                      type="button"
-                                      role="switch"
-                                      aria-checked={document.is_active}
-                                      aria-label={t(
-                                        document.is_active
-                                          ? "停用 {value}"
-                                          : "启用 {value}",
-                                        { value: document.filename }
-                                      )}
-                                      disabled={isDocumentActionDisabled || Boolean(document.meta.replaces_document_id)}
-                                      onClick={() =>
-                                        void handleToggleDocumentActive(
-                                          document
-                                        )
-                                      }
-                                      className={cn(
-                                        "relative h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors outline-none after:absolute after:-inset-2 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-                                        document.is_active
-                                          ? "bg-primary"
-                                          : "bg-muted-foreground/35"
-                                      )}
-                                    >
-                                      <span
-                                        className={cn(
-                                          "block size-4 rounded-full bg-background shadow-sm transition-transform",
-                                          document.is_active
-                                            ? "translate-x-[18px]"
-                                            : "translate-x-0.5"
-                                        )}
-                                      />
-                                    </button>
-                                    <span>
-                                      {t(
-                                        document.is_active ? "已启用" : "已停用"
-                                      )}
-                                    </span>
+                                    <DocumentActiveSwitch
+                                      phone
+                                      document={document}
+                                      disabled={isDocumentActionDisabled}
+                                      onToggle={handleToggleDocumentActive}
+                                    />
                                   </dd>
                                 </div>
                                 <div className="flex w-full items-center gap-1">
@@ -3071,28 +2980,13 @@ function KnowledgeBasePageContent({
                                 </div>
                               </div>
                               <span className="inline-flex w-fit max-w-[132px] items-center gap-1.5 justify-self-center rounded-full border bg-background px-2.5 py-1 text-xs font-medium">
-                                {PROCESSING_DOCUMENT_STATUSES[
-                                  document.status
-                                ] ? (
-                                  <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-primary" />
-                                ) : (
-                                  <span
-                                    className={cn(
-                                      "size-2 shrink-0 rounded-full",
-                                      documentStatusDotClassName(
-                                        document.status
-                                      )
-                                    )}
-                                  />
-                                )}
-                                <span className="truncate">
-                                  {documentStatusText(
-                                    document,
-                                    documentTasks,
-                                    selectedKnowledgeBase.embedding_model_id,
-                                    t
-                                  )}
-                                </span>
+                                <DocumentStatus
+                                  document={document}
+                                  tasks={documentTasks}
+                                  modelId={
+                                    selectedKnowledgeBase.embedding_model_id
+                                  }
+                                />
                               </span>
                               <span className="text-center text-muted-foreground">
                                 {formatBytes(document.size_bytes)}
@@ -3101,43 +2995,11 @@ function KnowledgeBasePageContent({
                                 {document.chunk_count}
                               </span>
                               <span className="flex items-center justify-center gap-2">
-                                <button
-                                  type="button"
-                                  role="switch"
-                                  aria-checked={document.is_active}
-                                  aria-label={t(
-                                    document.is_active
-                                      ? "停用 {value}"
-                                      : "启用 {value}",
-                                    { value: document.filename }
-                                  )}
-                                  disabled={
-                                    !canEditDocuments ||
-                                    isSubmittingDocumentTask ||
-                                    Boolean(document.meta.replaces_document_id)
-                                  }
-                                  onClick={() =>
-                                    void handleToggleDocumentActive(document)
-                                  }
-                                  className={cn(
-                                    "relative h-5 w-9 cursor-pointer rounded-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-                                    document.is_active
-                                      ? "bg-primary"
-                                      : "bg-muted-foreground/35"
-                                  )}
-                                >
-                                  <span
-                                    className={cn(
-                                      "block size-4 rounded-full bg-background shadow-sm transition-transform",
-                                      document.is_active
-                                        ? "translate-x-[18px]"
-                                        : "translate-x-0.5"
-                                    )}
-                                  />
-                                </button>
-                                <span className="text-xs text-muted-foreground">
-                                  {t(document.is_active ? "已启用" : "已停用")}
-                                </span>
+                                <DocumentActiveSwitch
+                                  document={document}
+                                  disabled={isDocumentActionDisabled}
+                                  onToggle={handleToggleDocumentActive}
+                                />
                               </span>
                               <span className="text-center text-xs whitespace-nowrap text-muted-foreground">
                                 {formatDateTime(document.updated_at, locale)}
@@ -3148,10 +3010,7 @@ function KnowledgeBasePageContent({
                                   variant="ghost"
                                   size="icon-sm"
                                   className="text-muted-foreground hover:text-foreground"
-                                  disabled={
-                                    !canEditDocuments ||
-                                    isSubmittingDocumentTask
-                                  }
+                                  disabled={isDocumentActionDisabled}
                                   aria-label={t("重新分段 {value}", {
                                     value: document.filename,
                                   })}
@@ -3175,10 +3034,7 @@ function KnowledgeBasePageContent({
                                   variant="ghost"
                                   size="icon-sm"
                                   className="text-muted-foreground hover:text-foreground"
-                                  disabled={
-                                    !canEditDocuments ||
-                                    isSubmittingDocumentTask
-                                  }
+                                  disabled={isDocumentActionDisabled}
                                   aria-label={t("向量化 {value}", {
                                     value: document.filename,
                                   })}
@@ -4022,51 +3878,23 @@ function KnowledgeBasePageContent({
       ) : (
         <ResourceFolderLayout
           sidebar={
-            <ResourceFolderTree
-              folders={resourceFolders.folders}
-              selectedFolderId={resourceFolders.selectedFolderId}
-              canManageAllFolders={me?.user.is_global_admin ?? false}
-              currentUserId={me?.user.id ?? null}
-              isLoading={resourceFolders.isLoading}
-              onSelect={resourceFolders.setSelectedFolderId}
-              onCreate={resourceFolders.create}
-              onRename={resourceFolders.rename}
-              onDelete={resourceFolders.remove}
-              onFolderDeleted={(folderId, parentId) =>
-                setKnowledgeBases((current) =>
-                  current.map((knowledgeBase) =>
-                    knowledgeBase.folder_id === folderId
-                      ? { ...knowledgeBase, folder_id: parentId }
-                      : knowledgeBase
-                  )
-                )
-              }
+            <ResourceFolderSidebar
+              state={resourceFolders}
+              user={me.user}
+              setResources={setKnowledgeBases}
             />
           }
         >
           <div className="flex flex-col gap-3 rounded-lg border bg-background p-3 shadow-sm sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
-              <div className="relative min-w-0 sm:w-[320px]">
-                <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={knowledgeSearch}
-                  onChange={(event) => setKnowledgeSearch(event.target.value)}
-                  placeholder={t("搜索{label}...", { label: t("知识库") })}
-                  className="pl-9"
-                />
-              </div>
-              <FilterDropdown
-                ariaLabel={t("排序")}
+              <ResourceSearchInput
+                value={knowledgeSearch}
+                onChange={setKnowledgeSearch}
+                placeholder={t("搜索{label}...", { label: t("知识库") })}
+              />
+              <ResourceSortDropdown
                 value={knowledgeBaseSortKey}
-                options={[
-                  { value: "updated_at", label: t("最近更新") },
-                  { value: "created_at", label: t("创建时间") },
-                  { value: "name", label: t("名称") },
-                ]}
-                className="h-9 sm:w-32"
-                onChange={(value) =>
-                  setKnowledgeBaseSortKey(value as KnowledgeBaseSortKey)
-                }
+                onChange={setKnowledgeBaseSortKey}
               />
             </div>
             <ResourceBulkMoveBar
@@ -4075,7 +3903,7 @@ function KnowledgeBasePageContent({
               isManaging={isBatchManaging}
               onSelectedIdsChange={setSelectedKnowledgeBaseIds}
               onManagingChange={setIsBatchManaging}
-              onMove={() => setIsBatchMoveOpen(true)}
+              onMove={() => setMoveTarget("batch")}
             />
           </div>
 
@@ -4193,7 +4021,7 @@ function KnowledgeBasePageContent({
                                 {selectable ? (
                                   <DropdownMenuItem
                                     onSelect={() =>
-                                      setMoveKnowledgeBaseTarget(knowledgeBase)
+                                      setMoveTarget(knowledgeBase)
                                     }
                                   >
                                     <FolderInputIcon />
@@ -4318,46 +4146,21 @@ function KnowledgeBasePageContent({
         </ResourceFolderLayout>
       )}
 
-      <ResourceFolderPickerDialog
-        open={isBatchMoveOpen}
-        folders={resourceFolders.folders}
-        currentFolderId={resourceFolders.selectedFolderId}
-        onOpenChange={setIsBatchMoveOpen}
-        onMove={async (folderId) => {
-          const resourceIds = selectedKnowledgeBaseIds.filter((id) =>
-            movableKnowledgeBaseIds.includes(id)
+      <ResourceMoveDialog
+        state={resourceFolders}
+        setResources={setKnowledgeBases}
+        target={moveTarget}
+        selectedIds={selectedKnowledgeBaseIds}
+        movableIds={movableKnowledgeBaseIds}
+        onClose={() => setMoveTarget(null)}
+        onMoved={(movedId) =>
+          setSelectedKnowledgeBaseIds((current) =>
+            current.filter((id) => id !== movedId)
           )
-          await resourceFolders.moveMany(resourceIds, folderId)
-          setKnowledgeBases((current) =>
-            current.map((knowledgeBase) =>
-              resourceIds.includes(knowledgeBase.id)
-                ? { ...knowledgeBase, folder_id: folderId }
-                : knowledgeBase
-            )
-          )
+        }
+        onBatchMoved={() => {
           setSelectedKnowledgeBaseIds([])
           setIsBatchManaging(false)
-        }}
-      />
-
-      <ResourceFolderPickerDialog
-        open={moveKnowledgeBaseTarget !== null}
-        folders={resourceFolders.folders}
-        currentFolderId={moveKnowledgeBaseTarget?.folder_id ?? null}
-        onOpenChange={(open) => !open && setMoveKnowledgeBaseTarget(null)}
-        onMove={async (folderId) => {
-          if (!moveKnowledgeBaseTarget) return
-          await resourceFolders.move(moveKnowledgeBaseTarget.id, folderId)
-          setKnowledgeBases((current) =>
-            current.map((knowledgeBase) =>
-              knowledgeBase.id === moveKnowledgeBaseTarget.id
-                ? { ...knowledgeBase, folder_id: folderId }
-                : knowledgeBase
-            )
-          )
-          setSelectedKnowledgeBaseIds((current) =>
-            current.filter((id) => id !== moveKnowledgeBaseTarget.id)
-          )
         }}
       />
 

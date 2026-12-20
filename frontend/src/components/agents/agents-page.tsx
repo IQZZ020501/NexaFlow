@@ -25,7 +25,6 @@ import {
   LoaderCircleIcon,
   PencilIcon,
   PlusIcon,
-  SearchIcon,
   ShieldCheckIcon,
   SparklesIcon,
   Trash2Icon,
@@ -41,17 +40,14 @@ import { DetailLoading } from "@/components/app/detail-loading"
 import { PageLoading } from "@/components/app/page-loading"
 import { feedbackConfirmationLabel } from "@/components/app/run-action-bar"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
-import { FilterDropdown } from "@/components/app/filter-dropdown"
 import {
   ApplicationImport,
   downloadApplication,
 } from "@/components/agents/application-transfer"
 import { AgentConfigFields } from "@/components/agents/agent-config-fields"
 import { WorkflowCreateDialog } from "@/components/agents/workflow-create-dialog"
-import {
-  AgentDetailWorkspace,
-  type AgentWorkspaceComposerApi,
-} from "@/components/agents/agent-detail-workspace"
+import { AgentDetailWorkspace } from "@/components/agents/agent-detail-workspace"
+import type { AgentChatComposerApi } from "@/components/agents/agent-chat-composer"
 import { runAttachmentFromFile } from "@/components/agents/agent-attachment-list"
 import { AgentPermissionsDialog } from "@/components/agents/agent-permissions-dialog"
 import {
@@ -59,8 +55,16 @@ import {
   toggleResourceSelection,
 } from "@/components/resource-folders/resource-bulk-move-bar"
 import { ResourceFolderLayout } from "@/components/resource-folders/resource-folder-layout"
-import { ResourceFolderPickerDialog } from "@/components/resource-folders/resource-folder-picker-dialog"
-import { ResourceFolderTree } from "@/components/resource-folders/resource-folder-tree"
+import {
+  ResourceFolderSidebar,
+  ResourceMoveDialog,
+  type ResourceMoveTarget,
+} from "@/components/resource-folders/resource-folder-controls"
+import {
+  ResourceSearchInput,
+  ResourceSortDropdown,
+} from "@/components/resource-folders/resource-list-filters"
+import { sortResources, type ResourceSortKey } from "@/lib/resource-sort"
 import { useResourceFolders } from "@/components/resource-folders/use-resource-folders"
 import { Badge } from "@/components/ui/badge"
 import { IconButton } from "@/components/ui/icon-button"
@@ -81,7 +85,6 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu"
-import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { Spec } from "@/components/ui/spec"
 import { copyText } from "@/lib/clipboard"
@@ -212,22 +215,6 @@ type ToolCatalogState = {
   error: string | null
 }
 
-type AgentSortKey = "updated_at" | "created_at" | "name"
-
-function sortAgents(agents: Agent[], sortKey: AgentSortKey, locale: string) {
-  const collator = new Intl.Collator(locale, {
-    numeric: true,
-    sensitivity: "base",
-  })
-  return [...agents].sort((left, right) => {
-    if (sortKey === "name") return collator.compare(left.name, right.name)
-    return (
-      Date.parse(right[sortKey]) - Date.parse(left[sortKey]) ||
-      collator.compare(left.name, right.name)
-    )
-  })
-}
-
 const EMPTY_TOOL_CATALOG: ToolCatalogState = {
   agentId: null,
   workspaceId: null,
@@ -355,7 +342,7 @@ export function AgentsPage({
   const [resolvingCallId, setResolvingCallId] = React.useState<string | null>(
     null
   )
-  const composerApiRef = React.useRef<AgentWorkspaceComposerApi | null>(null)
+  const composerApiRef = React.useRef<AgentChatComposerApi | null>(null)
   const [approvalMode, setApprovalMode] =
     React.useState<AgentApprovalMode>("always_ask")
   const [agentFiles, setAgentFiles] = React.useState<File[]>([])
@@ -390,12 +377,9 @@ export function AgentsPage({
   const [isPublishing, setIsPublishing] = React.useState(false)
   const [deleteAgentTarget, setDeleteAgentTarget] =
     React.useState<Agent | null>(null)
-  const [moveAgentTarget, setMoveAgentTarget] = React.useState<Agent | null>(
-    null
-  )
+  const [moveTarget, setMoveTarget] = React.useState<ResourceMoveTarget>(null)
   const [selectedAgentIds, setSelectedAgentIds] = React.useState<string[]>([])
   const [isBatchManaging, setIsBatchManaging] = React.useState(false)
-  const [isBatchMoveOpen, setIsBatchMoveOpen] = React.useState(false)
   const [isDeletingAgent, setIsDeletingAgent] = React.useState(false)
   const [isStreaming, setIsAsking] = React.useState(false)
   const resumedRun = runs.find(
@@ -414,7 +398,7 @@ export function AgentsPage({
   >(null)
   const [agentSearch, setAgentSearch] = React.useState("")
   const [agentSortKey, setAgentSortKey] =
-    React.useState<AgentSortKey>("updated_at")
+    React.useState<ResourceSortKey>("updated_at")
   const [agentsHasMore, setAgentsHasMore] = React.useState(true)
   const [listedAgentsCount, setListedAgentsCount] = React.useState(0)
   const [isAgentsLoadingMore, setIsAgentsLoadingMore] = React.useState(false)
@@ -479,7 +463,12 @@ export function AgentsPage({
           )
         })
       : inFolder
-    return sortAgents(matched, agentSortKey, languageLocales[language])
+    return sortResources(
+      matched,
+      agentSortKey,
+      languageLocales[language],
+      (agent) => agent.name
+    )
   }, [agentSearch, agentSortKey, agents, language, models, isInSelectedFolder])
   const movableAgentIds = filteredAgents
     .filter((agent) => agent.can_edit)
@@ -2188,49 +2177,23 @@ export function AgentsPage({
 
       <ResourceFolderLayout
         sidebar={
-          <ResourceFolderTree
-            folders={resourceFolders.folders}
-            selectedFolderId={resourceFolders.selectedFolderId}
-            canManageAllFolders={me?.user.is_global_admin ?? false}
-            currentUserId={me?.user.id ?? null}
-            isLoading={resourceFolders.isLoading}
-            onSelect={resourceFolders.setSelectedFolderId}
-            onCreate={resourceFolders.create}
-            onRename={resourceFolders.rename}
-            onDelete={resourceFolders.remove}
-            onFolderDeleted={(folderId, parentId) =>
-              setAgents((current) =>
-                current.map((agent) =>
-                  agent.folder_id === folderId
-                    ? { ...agent, folder_id: parentId }
-                    : agent
-                )
-              )
-            }
+          <ResourceFolderSidebar
+            state={resourceFolders}
+            user={me.user}
+            setResources={setAgents}
           />
         }
       >
         <div className="flex flex-col gap-3 rounded-lg border bg-background p-3 shadow-sm sm:flex-row sm:items-center sm:justify-between">
           <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
-            <div className="relative min-w-0 sm:w-[320px]">
-              <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                value={agentSearch}
-                onChange={(event) => setAgentSearch(event.target.value)}
-                placeholder={t("搜索{label}...", { label: t("应用") })}
-                className="pl-9"
-              />
-            </div>
-            <FilterDropdown
-              ariaLabel={t("排序")}
+            <ResourceSearchInput
+              value={agentSearch}
+              onChange={setAgentSearch}
+              placeholder={t("搜索{label}...", { label: t("应用") })}
+            />
+            <ResourceSortDropdown
               value={agentSortKey}
-              options={[
-                { value: "updated_at", label: t("最近更新") },
-                { value: "created_at", label: t("创建时间") },
-                { value: "name", label: t("名称") },
-              ]}
-              className="h-9 sm:w-32"
-              onChange={(value) => setAgentSortKey(value as AgentSortKey)}
+              onChange={setAgentSortKey}
             />
           </div>
           <ResourceBulkMoveBar
@@ -2239,7 +2202,7 @@ export function AgentsPage({
             isManaging={isBatchManaging}
             onSelectedIdsChange={setSelectedAgentIds}
             onManagingChange={setIsBatchManaging}
-            onMove={() => setIsBatchMoveOpen(true)}
+            onMove={() => setMoveTarget("batch")}
           />
         </div>
 
@@ -2427,7 +2390,7 @@ export function AgentsPage({
                                       {t("导出应用")}
                                     </DropdownMenuItem>
                                     <DropdownMenuItem
-                                      onSelect={() => setMoveAgentTarget(agent)}
+                                      onSelect={() => setMoveTarget(agent)}
                                     >
                                       <FolderInputIcon />
                                       {t("移动到文件夹")}
@@ -2507,46 +2470,21 @@ export function AgentsPage({
         </div>
       </ResourceFolderLayout>
 
-      <ResourceFolderPickerDialog
-        open={isBatchMoveOpen}
-        folders={resourceFolders.folders}
-        currentFolderId={resourceFolders.selectedFolderId}
-        onOpenChange={setIsBatchMoveOpen}
-        onMove={async (folderId) => {
-          const resourceIds = selectedAgentIds.filter((id) =>
-            movableAgentIds.includes(id)
+      <ResourceMoveDialog
+        state={resourceFolders}
+        setResources={setAgents}
+        target={moveTarget}
+        selectedIds={selectedAgentIds}
+        movableIds={movableAgentIds}
+        onClose={() => setMoveTarget(null)}
+        onMoved={(movedId) =>
+          setSelectedAgentIds((current) =>
+            current.filter((id) => id !== movedId)
           )
-          await resourceFolders.moveMany(resourceIds, folderId)
-          setAgents((current) =>
-            current.map((agent) =>
-              resourceIds.includes(agent.id)
-                ? { ...agent, folder_id: folderId }
-                : agent
-            )
-          )
+        }
+        onBatchMoved={() => {
           setSelectedAgentIds([])
           setIsBatchManaging(false)
-        }}
-      />
-
-      <ResourceFolderPickerDialog
-        open={moveAgentTarget !== null}
-        folders={resourceFolders.folders}
-        currentFolderId={moveAgentTarget?.folder_id ?? null}
-        onOpenChange={(open) => !open && setMoveAgentTarget(null)}
-        onMove={async (folderId) => {
-          if (!moveAgentTarget) return
-          await resourceFolders.move(moveAgentTarget.id, folderId)
-          setAgents((current) =>
-            current.map((agent) =>
-              agent.id === moveAgentTarget.id
-                ? { ...agent, folder_id: folderId }
-                : agent
-            )
-          )
-          setSelectedAgentIds((current) =>
-            current.filter((id) => id !== moveAgentTarget.id)
-          )
         }}
       />
 
