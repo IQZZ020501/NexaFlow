@@ -685,6 +685,8 @@ const RunExchange = React.memo(function RunExchange({
     hasActiveToolCall,
     isProcessOpen
   )
+  const showWaitingNotice =
+    !terminal && !hasUncertainToolCall && Boolean(run.waiting)
   const currentEvents = timeline.map(({ event }) => event)
   const answer = withAgentAnswerLinks(run.result, currentEvents, t)
   const currentSources = sourcesForTimeline(timeline)
@@ -872,9 +874,9 @@ const RunExchange = React.memo(function RunExchange({
               <div className="mb-3 space-y-1.5">{inlineToolSteps}</div>
             ) : null}
 
-            {!terminal && !hasUncertainToolCall && (
+            {showWaitingNotice ? (
               <RunWaitingNotice waiting={run.waiting} />
-            )}
+            ) : null}
             <AgentQuestions run={run} onAnswer={onAnswer} t={t} inConsole />
             {run.status === "failed" ? (
               <p className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
@@ -894,7 +896,8 @@ const RunExchange = React.memo(function RunExchange({
             ) : run.status === "failed" ||
               run.status === "succeeded" ||
               run.status === "awaiting_input" ||
-              hasUncertainToolCall ? null : hasActiveCompaction &&
+              hasUncertainToolCall ||
+              showWaitingNotice ? null : hasActiveCompaction &&
               run.status === "running" ? (
               isProcessOpen ? null : (
                 <p className="text-sm text-muted-foreground">

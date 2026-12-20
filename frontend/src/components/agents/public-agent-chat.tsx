@@ -7,7 +7,11 @@ import {
 } from "./agent-questions"
 
 import * as React from "react"
-import { mergeRunWaiting, runWaitingLabel } from "@/lib/run-waiting"
+import {
+  mergeRunWaiting,
+  resumeRunFromEvent,
+  runWaitingLabel,
+} from "@/lib/run-waiting"
 import { createUuid } from "@/lib/uuid"
 import { useAutoFollowScroll } from "@/lib/use-auto-follow-scroll"
 import { PublicChatHistory as ConversationHistory } from "@/components/agents/public-chat-history"
@@ -816,7 +820,11 @@ export function mergePublicRunEvent(
           }
         }
       }
-      return { ...run, progress }
+      return {
+        ...run,
+        ...resumeRunFromEvent(run, event.sequence),
+        progress,
+      }
     })
   }
   if (event.type === "tool_input_delta") {
@@ -886,6 +894,7 @@ export function mergePublicRunEvent(
       }
       return {
         ...run,
+        ...resumeRunFromEvent(run),
         progress,
         live_stream_epoch: event.stream_epoch ?? run.live_stream_epoch,
         live_stream_cursor: event.live_sequence ?? run.live_stream_cursor,
@@ -912,6 +921,7 @@ export function mergePublicRunEvent(
             }
             return {
               ...run,
+              ...resumeRunFromEvent(run),
               result: sameStream ? run.result + event.delta : event.delta,
               live_stream_epoch: event.stream_epoch ?? run.live_stream_epoch,
               live_stream_cursor: event.live_sequence ?? run.live_stream_cursor,
@@ -940,6 +950,7 @@ export function mergePublicRunEvent(
             }
             return {
               ...run,
+              ...resumeRunFromEvent(run),
               result: "",
               session_inputs: sessionInputsAfterAnswerHandoff(
                 run,
@@ -1015,6 +1026,7 @@ export function mergePublicRunEvent(
       }
       return {
         ...run,
+        ...resumeRunFromEvent(run),
         progress,
         live_stream_epoch: event.stream_epoch ?? run.live_stream_epoch,
         live_stream_cursor: event.live_sequence ?? run.live_stream_cursor,
@@ -1024,7 +1036,7 @@ export function mergePublicRunEvent(
   if (event.type === "approval_required") {
     return runs.map((run) =>
       run.id === runId && !isTerminalRunStatus(run.status)
-        ? { ...run, status: "awaiting_approval" }
+        ? { ...run, status: "awaiting_approval", waiting: null }
         : run
     )
   }
@@ -2550,7 +2562,8 @@ export function PublicAgentChat({
       conversation_id: activeConversationId ?? "",
       question: nextQuestion,
       attachments: suggestedQuestion ? [] : files.map(runAttachmentFromFile),
-      status: "running",
+      status: "queued",
+      waiting: { reason: "worker" },
       result: "",
       error: null,
       progress: [],

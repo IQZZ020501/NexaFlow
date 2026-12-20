@@ -1552,6 +1552,40 @@ describe("AgentDetailWorkspace preview", () => {
   })
 
   test.each([
+    ["queued", "worker", "等待执行"],
+    ["running", "model_capacity", "等待模型调用名额"],
+  ] as const)(
+    "renders a single waiting notice for %s runs with %s waiting state",
+    (status, reason, label) => {
+      const run = makeRun({
+        id: `run-${status}-${reason}`,
+        status,
+        result: "",
+        waiting: { reason },
+        events: [
+          {
+            type: "thought",
+            turn: 1,
+            tool_name: "",
+            status: "running",
+            summary: "agent.analyzing",
+            call_id: "",
+            tool_label: "",
+            tool_kind: "unknown",
+            server_name: "",
+            input: {},
+            output: null,
+            duration_ms: 0,
+          },
+        ],
+      })
+      renderPage(<Harness activeView="settings" runs={[run]} />)
+      expect(screen.getAllByText(label)).toHaveLength(1)
+      expect(screen.queryByText("正在生成回答")).toBeNull()
+    }
+  )
+
+  test.each([
     ["running", "正在压缩历史对话"],
     ["succeeded", "历史对话已压缩"],
     ["failed", "历史对话压缩未完成"],
