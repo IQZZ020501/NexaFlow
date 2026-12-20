@@ -487,7 +487,7 @@ export function SystemPageView({
             id="system-panel-memories"
             role="tabpanel"
             aria-labelledby="system-tab-memories"
-            className="min-w-0 rounded-xl border bg-background lg:h-full lg:overflow-y-auto"
+            className="grid min-w-0 gap-4 lg:h-full lg:min-h-0 lg:overflow-hidden lg:pr-1"
           >
             <UserMemoryPage
               cachedState={memoryPageState}
