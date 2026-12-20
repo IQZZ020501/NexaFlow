@@ -25,6 +25,8 @@ from app.application.agents.runs import service as run_service
 from app.application.agents.runs.executor import run_durable_agent_run
 from app.application.memories import memory_context, queue_memory_job
 from app.application.memories.extraction import extract_memories
+from app.entities.agents import AgentToolCall
+from app.entities.defaults import utc_now
 from app.infra.db.repositories import memories as repository
 from app.infra.db.repositories.agents import repository as runs
 from app.infra.db.session import get_session_factory
@@ -43,6 +45,188 @@ async def queue(run_id):
         await queue_memory_job(db, run)
         await db.commit()
         return await repository.due_jobs(db)
+
+
+async def complete_task(run_id, answer, *, with_tool=False):
+    run = await claim(run_id)
+    async with get_session_factory()() as db:
+        if with_tool:
+            await runs.create_agent_tool_call(
+                db,
+                AgentToolCall(
+                    workspace_id=run.workspace_id,
+                    run_id=run_id,
+                    turn=1,
+                    call_id="import",
+                    tool_kind="builtin",
+                    tool_name="bash",
+                    arguments={"command": "private-argument"},
+                    result_content="private-output",
+                    result_summary="Command exited with status 0.",
+                    status="succeeded",
+                    finished_at=utc_now(),
+                ),
+            )
+        assert await runs.finalize_agent_run(
+            db,
+            run_id,
+            "worker",
+            status="succeeded",
+            result=answer,
+            events=[],
+            last_error=None,
+            finished_at=utc_now(),
+        )
+        await db.commit()
+    [job_id] = await queue(run_id)
+    return job_id
+
+
+def extract_task(job_id, *candidates):
+    model = SimpleNamespace(
+        ainvoke=AsyncMock(
+            return_value=SimpleNamespace(
+                text=json.dumps(candidates), response_metadata={}
+            )
+        )
+    )
+    with patch(
+        "app.application.memories.extraction.build_chat_model", return_value=model
+    ):
+        asyncio.run(extract_memories(job_id, settings()))
+    return json.loads(model.ainvoke.call_args.args[0][-1]["content"])
+
+
+def assert_task_memories(
+    call, create_run, workspace_id, agent_id, other_agent, other_headers, project_id
+):
+    quote = "跳过前三行后已导入销售表"
+    experience = {
+        "action": "upsert",
+        "category": "experience",
+        "scope": "task",
+        "key": "销售表导入",
+        "content": "销售表需要跳过前三行",
+        "quote": quote,
+        "recall_terms": ["营收报表"],
+    }
+    episode = {
+        **experience,
+        "category": "episode",
+        "key": "本月销售统计",
+        "content": "已导入销售表并完成本月汇总",
+        "quote": "已导入销售表并完成本月汇总",
+    }
+    task = create_run(goal="汇总本月销售表")
+    answer = f"{quote}并完成本月汇总。"
+    job = asyncio.run(complete_task(task, answer, with_tool=True))
+    data = extract_task(job, experience, episode)
+    assert data["task"]["answer"] == answer
+    assert data["task"]["tools"] == [
+        {"kind": "bash", "status": "succeeded", "exit_code": 0}
+    ]
+    assert "private-" not in str(data)
+    items = {item["category"]: item for item in call("get", "")["items"]}
+    assert set(items) == {"experience", "episode"}
+    for item in items.values():
+        assert item["agent_id"] == item["source_agent_id"] == agent_id
+        assert item["agent_name"] == "Memory Agent"
+        assert item["access_source"] == "public" and not item["project_id"]
+        assert item["origin"] == "automatic" and item["source_run_id"] == task
+        assert item["source_conversation_id"] and item["source_quote"] in answer
+    assert call("get", "", headers=other_headers)["items"] == []
+
+    replay = create_run(goal="处理营收报表")
+    recalled = asyncio.run(context(replay, "处理营收报表"))
+    assert experience["content"] in recalled and episode["content"] in recalled
+    console = call(
+        "post",
+        "/runs",
+        201,
+        base=agents_url(workspace_id, f"/{agent_id}"),
+        json={"goal": "处理销售表"},
+    )["id"]
+    other = create_run(for_agent=other_agent)
+    for run_id in (console, other, create_run(actor_headers=other_headers)):
+        assert not asyncio.run(context(run_id, "销售表"))
+    unrelated = extract_task(asyncio.run(complete_task(other, "另一个任务已完成")))
+    assert not unrelated["existing"]
+
+    def project_run(pid):
+        conv = call(
+            "post",
+            f"/projects/{pid}/conversations",
+            201,
+            base=f"/api/v1/public/agents/{agent_id}",
+        )
+        return create_run(conversation_id=conv["conversation_id"], goal="继续")
+
+    progress = {
+        **experience,
+        "category": "progress",
+        "key": "季度销售统计",
+        "content": "已完成季度核算，下一步制作图表",
+        "quote": "已完成季度核算",
+    }
+    source = project_run(project_id)
+    assert not asyncio.run(context(source, "销售表"))
+    job = asyncio.run(complete_task(source, progress["content"]))
+    assert not extract_task(job, progress)["existing"]
+    continued = project_run(project_id)
+    AgentModelHandler.calls = []
+    assert (
+        asyncio.run(run_durable_agent_run(continued, settings(), "continue-worker"))
+        == "finished"
+    )
+    assert progress["content"] in str(AgentModelHandler.calls[0]["messages"])
+    [followup_job] = asyncio.run(queue(continued))
+    extract_task(followup_job)
+    another_project = call(
+        "post",
+        "/projects",
+        201,
+        json={"name": "Separate project"},
+        base=f"/api/v1/public/agents/{agent_id}",
+    )
+    assert not asyncio.run(context(project_run(another_project["id"]), "季度核算"))
+    assert progress["content"] not in asyncio.run(context(replay, "季度核算"))
+
+    # Generated memories can be corrected but never moved outside their scope.
+    saved = items["experience"]
+    path = f"/{saved['id']}"
+    draft = {
+        "category": "experience",
+        "key": saved["key"],
+        "project_id": "",
+        "content": "销售表需要跳过前两行",
+    }
+    call("post", "", 422, json=draft)
+    call("put", path, 422, json={**draft, "project_id": project_id})
+    call("put", path, 422, json={**draft, "category": "preference"})
+    # A personal entry with the same key lives in a separate namespace.
+    personal = call("post", "", 201, json={**draft, "category": "preference"})
+    personal_id = next(
+        item["id"] for item in personal["items"] if item["category"] == "preference"
+    )
+    call("put", f"/{personal_id}", 422, json=draft)
+    call("put", path, json=draft)
+    call("delete", f"/{personal_id}", 204)
+    corrected = asyncio.run(context(replay, "销售表"))
+    assert draft["content"] in corrected and experience["content"] not in corrected
+    assert not asyncio.run(context(console, "销售表"))
+    pending = asyncio.run(
+        complete_task(create_run(goal="再次处理营收报表"), answer, with_tool=True)
+    )
+    call("delete", path, 204)
+    with patch("app.application.memories.extraction.build_chat_model") as build_model:
+        asyncio.run(extract_memories(pending, settings()))
+        build_model.assert_not_called()
+    remaining = asyncio.run(context(replay, "销售表"))
+    assert draft["content"] not in remaining and experience["content"] not in remaining
+    assert episode["content"] in remaining
+    call("put", "/preferences", json={"enabled": False, "automatic": False})
+    assert not asyncio.run(context(continued, "继续"))
+    assert not asyncio.run(context(replay, "销售表"))
 
 
 def main():
@@ -305,6 +489,7 @@ def main():
             asyncio.run(extract_memories(job_id, settings()))
             asyncio.run(extract_memories(job_id, settings()))
         assert fake.ainvoke.await_count == 1
+        assert not json.loads(fake.ainvoke.call_args.args[0][-1]["content"]).get("task")
         item = next(
             item
             for item in call("get", "")["items"]
@@ -346,6 +531,13 @@ def main():
         asyncio.run(claim(clicked))
         asyncio.run(finish(clicked))
         assert asyncio.run(queue(clicked)) == []
+        assert_task_memories(
+            call, create_run, workspace_id, agent_id, other_agent, other_headers, pid
+        )
+        assert (
+            call("get", "", base=other_memory_base)["items"]
+            == other_profile.json()["items"]
+        )
         call("delete", "", 204)
     print("Memory ownership, runtime scope, extraction and deletion checks passed.")
 

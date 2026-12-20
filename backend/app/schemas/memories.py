@@ -4,7 +4,9 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.time import AppDateTime
 
-MemoryCategory = Literal["preference", "background", "goal", "project"]
+MemoryCategory = Literal[
+    "preference", "background", "goal", "project", "progress", "experience", "episode"
+]
 
 
 class MemoryPreferencesRequest(BaseModel):
@@ -28,7 +30,7 @@ class MemoryWriteRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_scope(self):
-        if self.category == "project" and not self.project_id:
+        if self.category in {"project", "progress"} and not self.project_id:
             raise ValueError("Project memory requires a project.")
         if self.expires_at is not None and self.expires_at.tzinfo is None:
             raise ValueError("Memory expiry must include a time zone.")
@@ -37,6 +39,9 @@ class MemoryWriteRequest(BaseModel):
 
 class MemoryResponse(MemoryWriteRequest):
     id: str
+    agent_id: str = ""
+    agent_name: str = ""
+    access_source: Literal["", "console", "public"] = ""
     origin: Literal["manual", "explicit", "automatic"]
     source_run_id: str | None
     source_quote: str

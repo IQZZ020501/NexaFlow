@@ -1,13 +1,16 @@
 """Persistence and fencing for user memories and durable extraction jobs."""
 
+import re
 from datetime import timedelta
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from app.domain.agents.models import AgentRun
+from app.domain.agents.models import Agent, AgentPublicationVersion, AgentRun
 from app.domain.memories import models as rows
+from app.domain.platform.models import User, WorkspaceMembership
 from app.domain.projects.models import ChatProject as ChatProjectRow
+from app.domain.tools.models import ToolInvocation
 from app.entities.defaults import new_id, utc_now
 from app.entities.memories import MemoryJob, MemoryPreferences, UserMemory
 from app.entities.projects import ChatProject
@@ -53,6 +56,93 @@ async def list_memories(db, profile_id):
     return [mapping.to_entity(UserMemory, row) for row in result]
 
 
+async def memory_agent_names(db, workspace_id, agent_ids, user_id) -> dict[str, str]:
+    """A reader may see only the current publication, never a private draft."""
+    if not agent_ids:
+        return {}
+    version = AgentPublicationVersion
+    published = and_(
+        Agent.status == "active",
+        Agent.published.is_(True),
+        User.is_active.is_(True),
+        or_(User.is_global_admin.is_(True), WorkspaceMembership.id.is_not(None)),
+    )
+    name = case(
+        (Agent.created_by_user_id == user_id, Agent.name),
+        (published, version.configuration_snapshot["name"].as_string()),
+    )
+    result = await db.execute(
+        select(Agent.id, name)
+        .select_from(Agent)
+        .outerjoin(
+            version,
+            and_(
+                version.id == Agent.current_published_version_id,
+                version.agent_id == Agent.id,
+                version.workspace_id == Agent.workspace_id,
+            ),
+        )
+        .outerjoin(User, User.id == version.published_by_user_id)
+        .outerjoin(
+            WorkspaceMembership,
+            and_(
+                WorkspaceMembership.workspace_id == Agent.workspace_id,
+                WorkspaceMembership.user_id == User.id,
+            ),
+        )
+        .where(
+            Agent.workspace_id == workspace_id,
+            Agent.app_type == "agent",
+            Agent.id.in_(agent_ids),
+        )
+    )
+    return {agent_id: label for agent_id, label in result if label}
+
+
+async def list_memory_tool_outcomes(db, workspace_id, run_id) -> list[dict]:
+    """Read only recent tool kinds and outcomes, never arguments or output."""
+    policy = ToolInvocation.policy_snapshot
+    kind = func.coalesce(
+        policy["internal_tool"]["tool_kind"].as_string(),
+        policy["tool_snapshot"]["kind"].as_string(),
+    )
+    # A successful shell invocation can still have a nonzero command exit.
+    pattern = r"^Command exited with status (-?[0-9]{1,3})\.$"
+    summary = ToolInvocation.result_summary
+    result = await db.execute(
+        select(
+            kind,
+            ToolInvocation.status,
+            case((summary.regexp_match(pattern), summary)),
+        )
+        .where(
+            ToolInvocation.workspace_id == workspace_id,
+            ToolInvocation.run_id == run_id,
+            ToolInvocation.origin == "agent",
+            ToolInvocation.status.in_(("succeeded", "failed")),
+        )
+        .order_by(ToolInvocation.created_at.desc(), ToolInvocation.id.desc())
+        .limit(12)
+    )
+    outcomes = []
+    for tool_kind, status, command_summary in reversed(result.all()):
+        if tool_kind not in {
+            "knowledge",
+            "builtin",
+            "mcp",
+            "integration",
+            "python",
+            "bash",
+        }:
+            tool_kind = "unknown"
+        outcome = {"kind": tool_kind, "status": status}
+        if tool_kind in {"builtin", "bash"} and command_summary:
+            if match := re.fullmatch(pattern, command_summary):
+                outcome.update(kind="bash", exit_code=int(match[1]))
+        outcomes.append(outcome)
+    return outcomes
+
+
 async def list_projects(db, workspace_id, owner_id):
     result = await db.scalars(
         select(ChatProjectRow)
@@ -96,18 +186,18 @@ async def delete_user_data(db, user_id):
 async def delete_application_data(db, agent_id):
     run_ids = select(AgentRun.id).where(AgentRun.agent_id == agent_id)
     project_ids = select(ChatProjectRow.id).where(ChatProjectRow.agent_id == agent_id)
-    affected_profiles = select(rows.UserMemory.profile_id).where(
-        rows.UserMemory.project_id.in_(project_ids)
+    scope = or_(
+        rows.UserMemory.agent_id == agent_id,
+        rows.UserMemory.project_id.in_(project_ids),
     )
+    affected_profiles = select(rows.UserMemory.profile_id).where(scope)
     await db.execute(delete(rows.MemoryJob).where(rows.MemoryJob.run_id.in_(run_ids)))
     await db.execute(
         update(rows.MemoryPreferences)
         .where(rows.MemoryPreferences.id.in_(affected_profiles))
         .values(epoch=rows.MemoryPreferences.epoch + 1)
     )
-    await db.execute(
-        delete(rows.UserMemory).where(rows.UserMemory.project_id.in_(project_ids))
-    )
+    await db.execute(delete(rows.UserMemory).where(scope))
 
 
 async def queue_job(db, profile_id, run_id, epoch):

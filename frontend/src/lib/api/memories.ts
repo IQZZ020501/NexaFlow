@@ -1,6 +1,13 @@
 import { request, type AccessToken } from "@/lib/api-client"
 
-export type MemoryCategory = "preference" | "background" | "goal" | "project"
+export type MemoryCategory =
+  | "preference"
+  | "background"
+  | "goal"
+  | "project"
+  | "progress"
+  | "experience"
+  | "episode"
 export type MemoryDraft = {
   category: MemoryCategory
   key: string
@@ -10,6 +17,9 @@ export type MemoryDraft = {
 }
 export type UserMemory = MemoryDraft & {
   id: string
+  agent_id: string
+  agent_name: string
+  access_source: "" | "console" | "public"
   origin: "manual" | "explicit" | "automatic"
   source_run_id: string | null
   source_quote: string

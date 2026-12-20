@@ -43,9 +43,20 @@ class MemoryPreferences(Base):
 class UserMemory(Base):
     __tablename__ = "user_memories"
     __table_args__ = (
-        UniqueConstraint("profile_id", "project_id", "key", name="uq_user_memory_key"),
+        UniqueConstraint(
+            "profile_id",
+            "project_id",
+            "agent_id",
+            "access_source",
+            "key",
+            name="uq_user_memory_key",
+        ),
         CheckConstraint(
-            "category IN ('preference', 'background', 'goal', 'project')",
+            "(category IN ('preference', 'background', 'goal', 'project') "
+            "AND agent_id = '' AND access_source = '') OR "
+            "(category IN ('progress', 'experience', 'episode') "
+            "AND agent_id <> '' AND access_source IN ('console', 'public') "
+            "AND (category <> 'progress' OR project_id <> ''))",
             name="ck_user_memory_category",
         ),
         CheckConstraint(
@@ -59,6 +70,13 @@ class UserMemory(Base):
         ForeignKey("user_memory_preferences.id", ondelete="CASCADE"), index=True
     )
     project_id: Mapped[str] = mapped_column(String(36), default="")
+    agent_id: Mapped[str] = mapped_column(String(36), default="", server_default="")
+    access_source: Mapped[str] = mapped_column(
+        String(16), default="", server_default=""
+    )
+    recall_terms: Mapped[str] = mapped_column(
+        String(240), default="", server_default=""
+    )
     category: Mapped[str] = mapped_column(String(20))
     key: Mapped[str] = mapped_column(String(80))
     content: Mapped[str] = mapped_column(String(600))

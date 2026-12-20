@@ -22,6 +22,9 @@ class UserMemory:
     id: str = field(default_factory=new_id)
     profile_id: str = ""
     project_id: str = ""
+    agent_id: str = ""
+    access_source: str = ""
+    recall_terms: str = ""
     category: str = "preference"
     key: str = ""
     content: str = ""

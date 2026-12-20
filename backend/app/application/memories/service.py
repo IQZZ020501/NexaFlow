@@ -2,6 +2,7 @@
 
 import json
 from datetime import timezone
+from typing import Literal, cast
 
 from fastapi import HTTPException
 
@@ -69,27 +70,48 @@ async def get_memory_profile(db, workspace_id, actor):
         db,
         [item.source_run_id for item in items if item.source_run_id],
     )
+    agent_names = await repository.memory_agent_names(
+        db,
+        workspace_id,
+        {item.agent_id for item in items if item.agent_id},
+        actor.id,
+    )
     responses = []
     for item in items:
         if item.expires_at is not None and item.expires_at.tzinfo is None:
             item.expires_at = item.expires_at.replace(tzinfo=timezone.utc)
         source = source_runs.get(item.source_run_id) if item.source_run_id else None
-        is_accessible_source = (
+        is_accessible_source = bool(
             source is not None
             and source[0] == profile.workspace_id
             and source[2] == actor.id
             and source[3] == "public"
         )
-        source_id = source[4] if is_accessible_source else None
+        source_id = source[4] if source is not None and is_accessible_source else None
+        source_agent_id = (
+            source[1] if source is not None and is_accessible_source else None
+        )
         responses.append(
             MemoryResponse(
                 **{
                     key: getattr(item, key)
                     for key in MemoryResponse.model_fields
-                    if key not in {"source_conversation_id", "source_agent_id"}
+                    if key
+                    not in {
+                        "source_conversation_id",
+                        "source_agent_id",
+                        "agent_id",
+                        "agent_name",
+                        "access_source",
+                    }
                 },
+                agent_id=item.agent_id,
+                agent_name=agent_names.get(item.agent_id, ""),
+                access_source=cast(
+                    Literal["", "console", "public"], item.access_source
+                ),
                 source_conversation_id=source_id,
-                source_agent_id=source[1] if is_accessible_source else None,
+                source_agent_id=source_agent_id,
             )
         )
     return MemoryProfileResponse(
@@ -119,11 +141,26 @@ async def write_memory(db, workspace_id, actor, payload, memory_id=None):
     )
     if memory_id and item is None:
         raise HTTPException(404, "Memory not found.")
+    task_categories = {"progress", "experience", "episode"}
+    if item is None and payload.category in task_categories:
+        raise HTTPException(422, "Task memories are created from completed Agent runs.")
+    if item is not None and item.category in task_categories:
+        if (
+            payload.category != item.category
+            or payload.project_id != item.project_id
+        ):
+            raise HTTPException(422, "Task memory scope cannot be changed.")
+    if item is not None and item.category not in task_categories and payload.category in task_categories:
+        raise HTTPException(422, "Task memory scope cannot be changed.")
     key = payload.key.strip().casefold()
     if any(
         other.id != memory_id
         and other.key == key
         and other.project_id == payload.project_id
+        and other.agent_id == (item.agent_id if item and item.category in task_categories else "")
+        and other.access_source == (
+            item.access_source if item and item.category in task_categories else ""
+        )
         for other in items
     ):
         raise HTTPException(409, "Memory key already exists.")
@@ -133,7 +170,12 @@ async def write_memory(db, workspace_id, actor, payload, memory_id=None):
     for name in ("category", "content", "project_id", "expires_at"):
         setattr(item, name, getattr(payload, name))
     item.key, item.origin = key, "manual"
-    item.source_run_id, item.source_quote = None, ""
+    if item.category in task_categories:
+        item.origin = "manual"
+        item.source_run_id, item.source_quote = None, ""
+    else:
+        item.agent_id = item.access_source = item.recall_terms = ""
+        item.source_run_id, item.source_quote = None, ""
     item.updated_at = item.source_created_at = utc_now()
     await repository.save_memory(db, item)
     profile.epoch += 1
@@ -216,7 +258,12 @@ async def memory_context(db, run, query):
         except HTTPException:
             project_id = ""
     selected = select_memories(
-        await repository.list_memories(db, profile.id), query, project_id, utc_now()
+        await repository.list_memories(db, profile.id),
+        query,
+        project_id,
+        utc_now(),
+        agent_id=run.agent_id,
+        access_source=run.access_source,
     )
     if not selected and not explicit_request:
         return ""

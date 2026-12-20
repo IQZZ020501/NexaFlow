@@ -8,19 +8,32 @@ from unittest.mock import patch
 import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from sqlalchemy.exc import IntegrityError
+
+
+def load_migration(filename):
+    path = Path(__file__).parents[2] / "alembic/versions" / filename
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    return migration
+
+
+def create_parents(connection):
+    connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+    metadata = sa.MetaData()
+    for name in ("workspaces", "agents", "users", "agent_runs"):
+        table = sa.Table(
+            name, metadata, sa.Column("id", sa.String(36), primary_key=True)
+        )
+        table.create(connection)
+        connection.execute(table.insert().values(id="existing"))
 
 
 class MigrationTests(unittest.TestCase):
     def test_automatic_default_preserves_existing_choices(self):
-        filename = (
-            Path(__file__).parents[2]
-            / "alembic/versions/202611200001_automatic_memory_default.py"
-        )
-        spec = importlib.util.spec_from_file_location(
-            "automatic_memory_default_migration", filename
-        )
-        migration = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(migration)
+        migration = load_migration("202611200001_automatic_memory_default.py")
         engine = sa.create_engine("sqlite://")
         try:
             with engine.begin() as connection:
@@ -64,25 +77,11 @@ class MigrationTests(unittest.TestCase):
             engine.dispose()
 
     def test_upgrade_cascades_and_downgrade(self):
-        filename = (
-            Path(__file__).parents[2] / "alembic/versions/202611190004_user_memories.py"
-        )
-        spec = importlib.util.spec_from_file_location(
-            "user_memories_migration", filename
-        )
-        migration = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(migration)
+        migration = load_migration("202611190004_user_memories.py")
         engine = sa.create_engine("sqlite://")
         try:
             with engine.begin() as connection:
-                connection.exec_driver_sql("PRAGMA foreign_keys=ON")
-                metadata = sa.MetaData()
-                for name in ("workspaces", "agents", "users", "agent_runs"):
-                    table = sa.Table(
-                        name, metadata, sa.Column("id", sa.String(36), primary_key=True)
-                    )
-                    table.create(connection)
-                    connection.execute(table.insert().values(id="existing"))
+                create_parents(connection)
                 with patch.object(
                     migration, "op", Operations(MigrationContext.configure(connection))
                 ):
@@ -140,6 +139,74 @@ class MigrationTests(unittest.TestCase):
                     )
         finally:
             engine.dispose()
+
+    def test_task_scope_preserves_legacy_rows_and_enforces_unique_keys(self):
+        initial = load_migration("202611190004_user_memories.py")
+        columns = load_migration("202612200003_memory_scope_columns.py")
+        keys = load_migration("202612200004_memory_scope_key.py")
+        engine = sa.create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        with engine.begin() as db, Operations.context(MigrationContext.configure(db)):
+            create_parents(db)
+            initial.upgrade()
+            db.exec_driver_sql("""
+                INSERT INTO user_memory_preferences (id, workspace_id, user_id, created_at)
+                VALUES ('profile', 'existing', 'existing', CURRENT_TIMESTAMP)
+            """)
+            db.exec_driver_sql("""
+                INSERT INTO user_memories
+                (id, profile_id, category, key, content, origin,
+                 source_created_at, created_at, updated_at)
+                VALUES ('original', 'profile', 'preference', 'report', 'keep', 'manual',
+                        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """)
+            columns.upgrade()
+            keys.upgrade()
+            self.assertEqual(
+                db.exec_driver_sql(
+                    "SELECT agent_id, access_source, recall_terms FROM user_memories"
+                ).one(),
+                ("", "", ""),
+            )
+
+            def insert(
+                row_id, category="episode", agent="a", access="public", project=""
+            ):
+                db.exec_driver_sql(
+                    """INSERT INTO user_memories
+                    (id, profile_id, category, key, content, origin, agent_id, access_source,
+                     project_id, source_created_at, created_at, updated_at)
+                    VALUES (?, 'profile', ?, 'report', 'task', 'automatic', ?, ?, ?,
+                            CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""",
+                    (row_id, category, agent, access, project),
+                )
+
+            insert("public")
+            insert("console", access="console")
+            insert("other", category="experience", agent="b")
+            insert("project", category="progress", project="p")
+            for invalid in (
+                {"category": "experience"},
+                {"agent": ""},
+                {"agent": "c", "access": "api"},
+                {"agent": "c", "category": "progress"},
+                {"agent": "c", "category": "preference"},
+            ):
+                with self.subTest(invalid=invalid), self.assertRaises(IntegrityError):
+                    insert("invalid", **invalid)
+
+            keys.downgrade()
+            columns.downgrade()
+            self.assertEqual(
+                db.exec_driver_sql("SELECT id, content FROM user_memories").all(),
+                [("original", "keep")],
+            )
+            self.assertEqual(
+                sa.inspect(db).get_unique_constraints("user_memories")[0][
+                    "column_names"
+                ],
+                ["profile_id", "project_id", "key"],
+            )
 
 
 if __name__ == "__main__":

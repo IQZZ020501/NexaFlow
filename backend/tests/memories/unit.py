@@ -20,6 +20,70 @@ from app.entities.memories import UserMemory
 
 
 class MemoryTests(unittest.TestCase):
+    def test_task_recall_requires_exact_scope_and_handles_short_followups(self):
+        now = utc_now()
+        scope = {"agent_id": "a", "access_source": "public"}
+        items = [
+            UserMemory(
+                **scope, project_id="p", category="progress", key="论文", content="已完成引言"
+            ),
+            UserMemory(
+                **scope, project_id="p", category="experience", key="xlsx",
+                content="先核对表头", recall_terms="电子表格 Excel",
+            ),
+            UserMemory(
+                **scope, project_id="p", category="episode", key="月报", content="已生成月报"
+            ),
+        ]
+        for change in ({"agent_id": "b"}, {"access_source": "console"}):
+            self.assertEqual(
+                select_memories(items, "继续写论文", "p", now, **{**scope, **change}), []
+            )
+        for project_id in ("", "q"):
+            self.assertEqual(select_memories(items, "论文", project_id, now, **scope), [])
+        self.assertEqual(select_memories(items, "继续", "p", now), [])
+        self.assertEqual(select_memories(items, "天气", "p", now, **scope), [])
+        for query, category in (
+            ("接着做", "progress"), ("继续", "progress"), ("pick up where we left off", "progress"),
+            ("电子表格", "experience"), ("上次月报", "episode"),
+        ):
+            selected = select_memories(items, query, "p", now, **scope)
+            self.assertEqual(selected[0]["category"], category)
+            self.assertNotIn("recall_terms", selected[0])
+        items[0].expires_at = now
+        self.assertEqual(select_memories(items, "继续", "p", now, **scope), [])
+
+    def test_task_evidence_cannot_write_shared_preferences_or_fake_success(self):
+        answer = "处理销售表格时跳过前三行后成功读取了数据。"
+        task = {"answer": answer, "tools": [{"kind": "bash", "status": "succeeded"}]}
+        candidate = {
+            "action": "upsert", "category": "experience", "scope": "task",
+            "key": "表头读取", "content": "处理销售表格时跳过前三行。",
+            "quote": "跳过前三行后成功读取了数据", "recall_terms": ["Excel", "电子表格"],
+        }
+
+        def parse(patch=None, **kwargs):
+            options = {"automatic": True, "project_id": "p", "task": task, **kwargs}
+            return parse_candidates(
+                json.dumps([{**candidate, **(patch or {})}]), ["处理销售表格"], **options
+            )
+
+        accepted = parse()[0]
+        self.assertEqual(accepted["project_id"], "p")
+        self.assertEqual(accepted["origin"], "automatic")
+        self.assertIn("Excel", accepted["recall_terms"])
+        self.assertFalse(parse(automatic=False))
+        self.assertFalse(parse(task=None))
+        self.assertFalse(parse(task={**task, "tools": []}))
+        self.assertFalse(parse({"category": "progress"}, project_id=""))
+        self.assertTrue(parse({"category": "episode"}, project_id=""))
+        for patch in (
+            {"quote": "编造的工作结果"}, {"category": "preference", "source_index": 0},
+            {"scope": "user"}, {"action": "delete"}, {"key": "password"},
+            {"content": "/api/v1/artifacts/private"}, {"content": "Bearer testing-secret"},
+        ):
+            self.assertFalse(parse(patch))
+
     def test_scope_expiry_and_relevance(self):
         now = utc_now()
         items = [
