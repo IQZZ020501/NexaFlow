@@ -137,6 +137,7 @@ ORM 模型集中在 `backend/app/domain/knowledge/models.py`，Alembic `env.py` 
 
 - `tests.knowledge.knowledge`（`knowledge.py`）— 知识库端到端：CRUD/普通与 QA 导入/平铺与层级分块/混合检索/评测重试与恢复/任务租约/租户约束/权限/审计
 - `tests.knowledge.unit`（`unit.py`）— 领域单元测试（编排/runner/指标等纯逻辑）
+- `tests.knowledge.postgres`（`postgres.py`）— 通过 Agent 的 `search_knowledge` 验证默认混合检索、关键词检索、向量检索、来源引用和停用分段过滤。仅在 `NEXAFLOW_TEST_DATABASE_URL` 指向已迁移、未初始化业务数据的隔离 PostgreSQL 测试库时运行，使用实际的 `pg_search`、模拟嵌入服务和内存 Qdrant。
 - `tests.knowledge.graph_removal`（`graph_removal.py`）— 移除图接口、参数和 ORM 表，升级清理专属文件/索引且保留普通文档
 - `tests.knowledge.knowledge_domain_coverage`（`knowledge_domain_coverage.py`）— 领域规则/状态机覆盖
 - `tests.knowledge.knowledge_api_coverage`（`knowledge_api_coverage.py`）— API 路由/契约/权限覆盖

@@ -272,11 +272,11 @@ jobs:
           done
           docker logs nexaflow-postgres-ci
           exit 1
-      - name: Migrate and run PostgreSQL concurrency suites
+      - name: Migrate and run PostgreSQL integration suites
         working-directory: backend
         run: |
           export KNOWLEDGE_STORAGE_DIR="$RUNNER_TEMP/nexaflow-pg-storage"
-          for suite in governance.tokens execution.placement_postgres automations.postgres tools.integration_concurrency tools.oauth_concurrency tools.remote_task_process; do
+          for suite in governance.tokens execution.placement_postgres automations.postgres knowledge.postgres tools.integration_concurrency tools.oauth_concurrency tools.remote_task_process; do
             export POSTGRES_DB="test_${suite//./_}"
             docker exec nexaflow-postgres-ci createdb -U nexaflow "$POSTGRES_DB"
             export DATABASE_URL="postgresql+psycopg://nexaflow:ci-fixture@127.0.0.1:5432/$POSTGRES_DB"

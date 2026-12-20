@@ -7,7 +7,8 @@ JOIN knowledge_documents AS document
 WHERE chunk.workspace_id = :workspace_id
     AND chunk.knowledge_base_id = :knowledge_base_id
     AND chunk.status = 'indexed'
-    AND (chunk.meta ->> 'disabled') IS DISTINCT FROM 'true'
+    -- pg_search 0.25.2 rejects IS DISTINCT FROM in a BM25 scan.
+    AND COALESCE(chunk.meta ->> 'disabled', 'false') <> 'true'
     AND document.status <> 'deleted'
     AND document.is_active IS TRUE
     AND (

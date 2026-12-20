@@ -700,8 +700,10 @@ examples.
   run Alembic against the target database or a temporary explicit test
   database. For Celery wiring changes, verify the expected tasks register on
   `celery_app`.
-  Run `tests.tools.integration_concurrency` only with an explicitly isolated,
-  migrated PostgreSQL database in `NEXAFLOW_TEST_DATABASE_URL`.
+  Run `tests.tools.integration_concurrency` and `tests.knowledge.postgres` only
+  with an explicitly isolated, migrated PostgreSQL database in
+  `NEXAFLOW_TEST_DATABASE_URL`. The knowledge suite exercises the deployed
+  `pg_search` extension through the Agent tool.
   Storage contracts run with `tests.infra.object_storage`; optional live S3
   uses explicit `NEXAFLOW_TEST_S3_*` settings. `tests.governance.tokens`
   uses SQLite by default, or explicitly isolated `NEXAFLOW_TEST_DATABASE_URL`
