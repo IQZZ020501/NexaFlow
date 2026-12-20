@@ -75,6 +75,7 @@ import {
 } from "@/components/agents/agent-tool-call-row"
 import { InlineToolApproval } from "@/components/agents/inline-tool-approval"
 import { AgentSuggestedQuestions } from "@/components/agents/agent-suggested-questions"
+import { InterestSuggestionPrompt } from "@/components/agents/interest-suggestion-prompt"
 import { AgentFilePicker } from "@/components/agents/agent-file-picker"
 import {
   AgentReasoningStep,
@@ -2784,6 +2785,7 @@ export function PublicAgentChat({
   }
 
   const visibleRuns = [...runs].reverse()
+  const latestRun = visibleRuns.at(-1)
   const isEmptyConversation = !isRunsLoading && visibleRuns.length === 0
   const historyProps = {
     profile,
@@ -2932,6 +2934,14 @@ export function PublicAgentChat({
                           />
                         )
                       })}
+                      {token && latestRun && !currentProjectId ? (
+                        <InterestSuggestionPrompt
+                          publicAgentId={agentId}
+                          token={token}
+                          runId={latestRun.id}
+                          runStatus={latestRun.status}
+                        />
+                      ) : null}
                     </div>
                   )}
                 </div>

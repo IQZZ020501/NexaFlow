@@ -19,7 +19,12 @@ from app.infra.db.repositories import memories as repository
 from app.infra.db.repositories.agents import repository as runs
 from app.infra.db.repositories.identity import users
 from app.infra.db.repositories.projects import chat as projects
-from app.schemas.memories import MemoryProfileResponse, MemoryResponse
+from app.schemas.memories import (
+    InterestResponse,
+    InterestStatus,
+    MemoryProfileResponse,
+    MemoryResponse,
+)
 
 
 async def _profile(db, workspace_id, actor, *, write=False):
@@ -114,8 +119,24 @@ async def get_memory_profile(db, workspace_id, actor):
                 source_agent_id=source_agent_id,
             )
         )
+    interests = [
+        InterestResponse(
+            id=item.id,
+            topic=item.topic,
+            keywords=item.keywords,
+            status=cast(InterestStatus, item.status),
+            source_run_id=item.source_run_id,
+            source_quote=item.source_quote,
+            conversation_count=len(item.conversations),
+            updated_at=item.updated_at,
+        )
+        for item in await repository.list_interests(db, profile.id)
+    ]
     return MemoryProfileResponse(
-        enabled=profile.enabled, automatic=profile.automatic, items=responses
+        enabled=profile.enabled,
+        automatic=profile.automatic,
+        items=responses,
+        interests=interests,
     )
 
 
@@ -196,6 +217,7 @@ async def delete_memory(db, workspace_id, actor, memory_id):
 async def clear_memories(db, workspace_id, actor):
     profile = await _profile(db, workspace_id, actor, write=True)
     await repository.delete_memory(db, profile.id)
+    await repository.delete_interest(db, profile.id)
     profile.epoch += 1
     await repository.save_preferences(db, profile)
     await db.commit()

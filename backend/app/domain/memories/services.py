@@ -116,10 +116,7 @@ def _recall_terms(value):
     )
 
 
-def parse_candidates(
-    text: str, sources: list[str], *, automatic: bool, project_id: str, task=None
-):
-    """User facts need user quotes. Task observations need separate answer evidence."""
+def extracted_values(text: str) -> list:
     if not isinstance(text, str):
         return []
     text = text.strip()
@@ -130,10 +127,15 @@ def parse_candidates(
         values = json.loads(text)
     except ValueError:
         return []
-    if not isinstance(values, list):
-        return []
+    return values[:8] if isinstance(values, list) else []
+
+
+def parse_candidates(
+    text: str, sources: list[str], *, automatic: bool, project_id: str, task=None
+):
+    """User facts need user quotes. Task observations need separate answer evidence."""
     result = []
-    for value in values[:8]:
+    for value in extracted_values(text):
         if not isinstance(value, dict):
             continue
         quote = value.get("quote")

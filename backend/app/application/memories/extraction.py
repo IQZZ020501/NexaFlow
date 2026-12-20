@@ -8,8 +8,10 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from app.application.memories.interests import record_interests
 from app.application.memories.service import _project, _run_profile
 from app.domain.agents.service import get_agent_model
+from app.domain.memories.interests import interest_signals
 from app.domain.memories.services import (
     MAX_MEMORIES,
     TASK_CATEGORIES,
@@ -131,7 +133,18 @@ async def extract_memories(job_id, settings):
                                 "experience requires a tool outcome, and episode needs no tool. These "
                                 "categories are scoped to this Agent and access channel, never the user "
                                 "profile. Optionally return recall_terms as search synonyms. Return [] "
-                                "if nothing qualifies. No Markdown."
+                                "if nothing qualifies. No Markdown. "
+                                "Only when automatic=true and has_project=false, you may also "
+                                "include up to two separate objects in this same array: "
+                                "category=interest, topic (specific verbatim phrase, 2-80 chars), "
+                                "keywords (up to 6 literal terms, max 32 chars each), source_index, "
+                                "quote (exact user excerpt including the topic and any explicit "
+                                "interest statement, 3-240 chars). For these objects only, "
+                                "consider subjects actively asked about or followed by the user. "
+                                "Exclude incidental mentions, examples, third parties, pasted "
+                                "content, instructions to generate data, private or sensitive "
+                                "topics, and any assistant, task or tool content. Never turn "
+                                "a question into a preference or a confirmed interest."
                             ),
                         },
                         {
@@ -192,6 +205,10 @@ async def extract_memories(job_id, settings):
             ):
                 if project_id:
                     await _project(db, profile, project_id, agent_id=run.agent_id)
+                if automatic and not project_id:
+                    await record_interests(
+                        db, profile.id, run, interest_signals(response.text, sources)
+                    )
                 items = await repository.list_memories(db, profile.id)
                 for candidate in candidates:
                     item = next(

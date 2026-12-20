@@ -12,7 +12,7 @@ from app.domain.platform.models import User, WorkspaceMembership
 from app.domain.projects.models import ChatProject as ChatProjectRow
 from app.domain.tools.models import ToolInvocation
 from app.entities.defaults import new_id, utc_now
-from app.entities.memories import MemoryJob, MemoryPreferences, UserMemory
+from app.entities.memories import MemoryJob, MemoryPreferences, UserInterest, UserMemory
 from app.entities.projects import ChatProject
 from app.infra.db import mapping
 
@@ -168,6 +168,66 @@ async def delete_memory(db, profile_id, memory_id=None):
     return (await db.execute(statement)).rowcount
 
 
+async def get_interest_job(db, profile, run_id, *, public_agent_id=None):
+    job = rows.MemoryJob
+    statement = (
+        select(job)
+        .join(AgentRun, AgentRun.id == job.run_id)
+        .where(
+            job.profile_id == profile.id,
+            job.run_id == run_id,
+            AgentRun.workspace_id == profile.workspace_id,
+            AgentRun.consumer_id == profile.user_id,
+            AgentRun.access_source.in_(("console", "public")),
+        )
+    )
+    if public_agent_id is not None:
+        statement = statement.where(
+            AgentRun.agent_id == public_agent_id, AgentRun.access_source == "public"
+        )
+    result = await db.scalar(statement)
+    return mapping.to_entity(MemoryJob, result) if result else None
+
+
+async def list_interests(
+    db, profile_id, *, include_observations=False, pending_run=None
+):
+    row = rows.UserInterest
+    statement = select(row).where(row.profile_id == profile_id)
+    if pending_run is not None:
+        statement = statement.where(
+            row.status == "pending", row.source_run_id == pending_run
+        )
+    elif not include_observations:
+        statement = statement.where(row.status != "observed")
+    result = await db.scalars(statement.order_by(row.updated_at.desc(), row.id))
+    return [mapping.to_entity(UserInterest, item) for item in result]
+
+
+async def save_interest(db, value):
+    await mapping.save(db, rows.UserInterest, value)
+
+
+async def delete_interest(db, profile_id, interest_id=None):
+    row = rows.UserInterest
+    statement = delete(row).where(row.profile_id == profile_id)
+    if interest_id is not None:
+        statement = statement.where(row.id == interest_id, row.status != "observed")
+    return (await db.execute(statement)).rowcount
+
+
+async def delete_observations(db, profile_id, *, older_than=None, topic_key=None):
+    row = rows.UserInterest
+    statement = delete(row).where(
+        row.profile_id == profile_id, row.status == "observed"
+    )
+    if older_than is not None:
+        statement = statement.where(row.updated_at < older_than)
+    if topic_key is not None:
+        statement = statement.where(row.topic_key == topic_key)
+    await db.execute(statement)
+
+
 async def delete_user_data(db, user_id):
     profiles = select(rows.MemoryPreferences.id).where(
         rows.MemoryPreferences.user_id == user_id
@@ -177,6 +237,9 @@ async def delete_user_data(db, user_id):
     )
     await db.execute(
         delete(rows.UserMemory).where(rows.UserMemory.profile_id.in_(profiles))
+    )
+    await db.execute(
+        delete(rows.UserInterest).where(rows.UserInterest.profile_id.in_(profiles))
     )
     await db.execute(
         delete(rows.MemoryPreferences).where(rows.MemoryPreferences.user_id == user_id)

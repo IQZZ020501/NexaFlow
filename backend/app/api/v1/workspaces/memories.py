@@ -2,12 +2,15 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WorkspaceContext, get_db, get_workspace_context_from_path
 from app.application import memories
 from app.schemas.memories import (
+    InterestCreateRequest,
+    InterestSuggestionsResponse,
+    InterestUpdateRequest,
     MemoryPreferencesRequest,
     MemoryProfileResponse,
     MemoryProjectListResponse,
@@ -40,6 +43,40 @@ async def set_preferences(
     return await memories.update_preferences(
         db, context.workspace.id, context.user, payload
     )
+
+
+@router.get("/interests/suggestions")
+async def interest_suggestions(
+    run_id: Annotated[str, Query(min_length=1, max_length=36)],
+    context: Context,
+    db: Db,
+) -> InterestSuggestionsResponse:
+    return await memories.get_interest_suggestions(
+        db, context.workspace.id, context.user, run_id
+    )
+
+
+@router.post("/interests", status_code=201)
+async def create_interest(
+    payload: InterestCreateRequest, context: Context, db: Db
+) -> MemoryProfileResponse:
+    return await memories.write_interest(
+        db, context.workspace.id, context.user, payload
+    )
+
+
+@router.put("/interests/{interest_id}")
+async def edit_interest(
+    interest_id: str, payload: InterestUpdateRequest, context: Context, db: Db
+) -> MemoryProfileResponse:
+    return await memories.write_interest(
+        db, context.workspace.id, context.user, payload, interest_id
+    )
+
+
+@router.delete("/interests/{interest_id}", status_code=204)
+async def delete_interest(interest_id: str, context: Context, db: Db):
+    await memories.delete_interest(db, context.workspace.id, context.user, interest_id)
 
 
 @router.post("", response_model=MemoryProfileResponse, status_code=201)

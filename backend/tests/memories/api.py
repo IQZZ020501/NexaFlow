@@ -229,6 +229,155 @@ def assert_task_memories(
     assert not asyncio.run(context(replay, "销售表"))
 
 
+def assert_interests(
+    call, create_run, stored, other_headers, other_base, agent_base, other_agent, pid
+):
+    call("put", "/preferences", json={"enabled": True, "automatic": True})
+    question = "Docker 的网络如何配置？"
+    explicit = "我长期关注 Docker 的更新"
+
+    def discover(goal, *, quote=None, **options):
+        source = create_run(goal=goal, **options)
+        job = asyncio.run(complete_task(source, explicit))
+        signal = {
+            "category": "interest",
+            "topic": "Docker",
+            "keywords": ["Docker", "更新", "网络"],
+            "source_index": 0,
+            "quote": quote or goal,
+        }
+        extract_task(job, signal)
+        return source
+
+    def interests(**options):
+        return call("get", "", **options)["interests"]
+
+    def suggestions(run_id, **options):
+        return call(
+            "get", "/interests/suggestions", params={"run_id": run_id}, **options
+        )
+
+    empty = {"items": [], "processing": False}
+    assert suggestions("unknown") == empty
+
+    # Project conversations and assistant-only evidence never count.
+    project = call("post", f"/projects/{pid}/conversations", 201, base=agent_base)
+    discover(explicit, conversation_id=project["conversation_id"])
+    discover(question, quote=explicit)
+    first = discover(question)
+    conversation = asyncio.run(stored(first)).conversation_id
+    discover(question, conversation_id=conversation)
+    discover(question)
+    assert interests() == []
+    third = discover(question)
+    [pending] = interests()
+    assert pending["status"] == "pending" and pending["conversation_count"] == 3
+    assert pending["source_run_id"] == third and pending["source_quote"] == question
+    assert pending["keywords"] == ["Docker", "网络"]
+    assert suggestions(first) == empty
+    assert suggestions(third) == {
+        "items": [
+            {
+                key: pending[key]
+                for key in ("id", "topic", "updated_at", "conversation_count")
+            }
+        ],
+        "processing": False,
+    }
+    assert not interests(headers=other_headers) and not interests(base=other_base)
+    assert not call("get", "")["items"]
+    assert not asyncio.run(context(third))
+    path = f"/interests/{pending['id']}"
+    for opts in ({"headers": other_headers}, {"base": other_base}):
+        assert suggestions(third, **opts) == empty
+        call("put", path, 404, json={"status": "confirmed"}, **opts)
+        call("delete", path, 404, **opts)
+    call("put", path, 422, json={"status": "observed"})
+    call("put", path, 422, json={"status": "pending"})
+    call("put", path, 422, json={})
+    decision = {"status": "confirmed", "expected_updated_at": pending["updated_at"]}
+    public_path = f"/runs/{third}/interest-suggestions"
+    public_decision = f"{public_path}/{pending['id']}"
+    assert call("get", public_path, base=agent_base) == suggestions(third)
+    call("get", public_path, 401, base=agent_base, headers={})
+    for scope in (
+        {"base": agent_base, "headers": other_headers},
+        {"base": f"/api/v1/public/agents/{other_agent}"},
+    ):
+        assert call("get", public_path, **scope) == empty
+        call("put", public_decision, 409, json=decision, **scope)
+    call(
+        "put", public_decision.replace(third, first), 409, base=agent_base, json=decision
+    )
+    call(
+        "put", public_decision, 422, base=agent_base, json={**decision, "topic": "Changed"}
+    )
+    call("put", public_decision, 422, base=agent_base, json={"status": "confirmed"})
+    call("put", path, 422, json={**decision, "topic": "Changed"})
+    call("put", "/preferences", json={"enabled": True, "automatic": False})
+    assert suggestions(third) == empty
+    call("put", path, 409, json=decision)
+    call("put", "/preferences", json={"enabled": True, "automatic": True})
+    [edited] = call("put", path, json={"keywords": ["容器", "容器"]})["interests"]
+    call("put", path, 409, json=decision)
+    call("put", public_decision, 409, base=agent_base, json=decision)
+    decision["expected_updated_at"] = edited["updated_at"]
+    simultaneous = create_run(goal=question)
+    queued = asyncio.run(complete_task(simultaneous, "OK"))
+    assert suggestions(simultaneous) == {"items": [], "processing": True}
+    assert suggestions(simultaneous, headers=other_headers) == empty
+    call("put", public_decision, 204, base=agent_base, json=decision)
+    assert call("get", public_path, base=agent_base) == empty
+    [confirmed] = interests()
+    assert suggestions(third) == empty
+    call("put", path, 409, json={**decision, "status": "dismissed"})
+    assert suggestions(simultaneous)["processing"]
+    extract_task(queued)
+    assert suggestions(simultaneous) == empty
+    assert confirmed["status"] == "confirmed" and confirmed["keywords"] == ["容器"]
+    discover(explicit)
+    assert interests() == [confirmed]
+    assert not asyncio.run(context(third))
+    [dismissed] = call("put", path, json={"status": "dismissed"})["interests"]
+    assert dismissed["status"] == "dismissed" and not dismissed["source_quote"]
+    assert not dismissed["source_run_id"] and not dismissed["conversation_count"]
+    discover(explicit)
+    assert interests() == [dismissed]
+    call("delete", path, 204)
+    call("put", path, 409, json=decision)
+    call("delete", path, 404)
+    assert not interests()
+
+    discover(explicit, actor_headers=other_headers)
+    [other] = interests(headers=other_headers)
+    assert not interests() and other["conversation_count"] == 1
+    assert other["status"] == "pending" and other["source_quote"] == explicit
+    discover(question)
+    [manual] = call("post", "/interests", 201, json={"topic": " Docker "})["interests"]
+    assert manual["status"] == "confirmed" and not manual["source_run_id"]
+    call("post", "/interests", 409, json={"topic": "DOCKER"})
+    call("post", "/interests", 422, json={"topic": "   "})
+    call("post", "/interests", 422, json={"topic": "API key"})
+    call("post", "/interests", 422, json={"topic": "AI", "keywords": ["a"] * 7})
+    call("put", f"/interests/{manual['id']}", json={"topic": "容器网络"})
+    discover(question)
+    stale = create_run(goal=explicit)
+    pending_job = asyncio.run(complete_task(stale, "OK"))
+    assert suggestions(stale)["processing"]
+    call("delete", "", 204)
+    assert suggestions(stale) == empty
+    with patch("app.application.memories.extraction.build_chat_model") as build:
+        asyncio.run(extract_memories(pending_job, settings()))
+        build.assert_not_called()
+    discover(question)
+    discover(question)
+    assert not interests() and interests(headers=other_headers) == [other]
+    call("delete", "", 204)
+    call("put", "/preferences", json={"enabled": True, "automatic": False})
+    discover("请记住，" + explicit, quote=explicit)
+    assert not interests()
+
+
 def main():
     with (
         test_client() as client,
@@ -288,6 +437,7 @@ def main():
             "enabled": True,
             "automatic": True,
             "items": [],
+            "interests": [],
         }
         payload = {
             "key": "language",
@@ -539,6 +689,16 @@ def main():
             == other_profile.json()["items"]
         )
         call("delete", "", 204)
+        assert_interests(
+            call,
+            create_run,
+            stored,
+            other_headers,
+            other_memory_base,
+            agent_base,
+            other_agent,
+            pid,
+        )
     print("Memory ownership, runtime scope, extraction and deletion checks passed.")
 
 

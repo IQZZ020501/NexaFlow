@@ -10,7 +10,7 @@ import {
 import userEvent from "@testing-library/user-event"
 
 import { UserMemoryPage } from "@/components/agents/agent-memory-page"
-import type { MemoryProfile } from "@/lib/api/memories"
+import type { Interest, MemoryProfile } from "@/lib/api/memories"
 import {
   jsonResponse,
   mockNextNavigation,
@@ -21,6 +21,16 @@ import {
 
 const base = "/api/v1/workspaces/ws-1/memories"
 const originalFetch = globalThis.fetch
+const suggestion: Interest = {
+  id: "topic-1",
+  topic: "AI Agents",
+  keywords: ["Tools", "MCP"],
+  status: "pending",
+  source_run_id: "run-1",
+  source_quote: "Tell me more about AI Agents and MCP tools",
+  conversation_count: 3,
+  updated_at: "2026-12-20T10:00:00Z",
+}
 mockUseSession()
 mockNextNavigation()
 
@@ -35,6 +45,7 @@ beforeEach(() => {
   profile = {
     enabled: true,
     automatic: false,
+    interests: [],
     items: [
       {
         id: "memory-1",
@@ -71,6 +82,31 @@ beforeEach(() => {
       profile = { ...profile, ...body }
       return jsonResponse(profile)
     }
+    if (url === base + "/interests" && method === "POST") {
+      if (profile.interests.some((item) => item.topic === body.topic)) {
+        return jsonResponse({ detail: "Interest topic already exists." }, 409)
+      }
+      profile.interests.push({
+        ...suggestion,
+        ...body,
+        id: "topic-2",
+        status: "confirmed",
+        source_run_id: null,
+        source_quote: "",
+        conversation_count: 0,
+      })
+      return jsonResponse(profile, 201)
+    }
+    if (url === base + "/interests/topic-1" && method === "PUT") {
+      profile.interests = profile.interests.map((item) =>
+        item.id === "topic-1" ? { ...item, ...body } : item
+      )
+      return jsonResponse(profile)
+    }
+    if (url === base + "/interests/topic-1" && method === "DELETE") {
+      profile.interests = []
+      return new Response(null, { status: 204 })
+    }
     if (url === base + "/memory-1" && method === "PUT") {
       profile.items = [
         {
@@ -91,6 +127,7 @@ beforeEach(() => {
     }
     if (url === base && method === "DELETE") {
       profile.items = []
+      profile.interests = []
       return new Response(null, { status: 204 })
     }
     throw new Error(`Unhandled memory request: ${method} ${url}`)
@@ -234,6 +271,7 @@ test("filters memories by category, origin, project, and search and preselects a
   profile = {
     enabled: false,
     automatic: true,
+    interests: [],
     items: [
       ...profile.items,
       {
@@ -412,4 +450,107 @@ test("searches Agent memories and limits new entries to manual categories", asyn
   )
   await screen.findByText("暂无匹配的记忆")
   expect(profile.items.map((item) => item.category)).toEqual(["episode"])
+})
+
+test("keeps suggested interests separate until the user follows or blocks a topic", async () => {
+  profile.interests = [suggestion]
+  renderPage(<UserMemoryPage />)
+  const trigger = await screen.findByRole("button", {
+    name: /兴趣主题.*1 项待确认/,
+  })
+  fireEvent.click(trigger)
+  const panel = within(screen.getByRole("dialog", { name: "兴趣主题" }))
+  expect(panel.getByText(/关注后不会自动推送消息/)).toBeTruthy()
+  expect(panel.getByText("原始依据来自 3 次对话")).toBeTruthy()
+  expect(panel.getByText(suggestion.source_quote)).toBeTruthy()
+  expect(panel.getByText("Tools · MCP")).toBeTruthy()
+  fireEvent.click(panel.getByRole("button", { name: "暂不处理" }))
+  expect(requests.every(({ method }) => method === "GET")).toBe(true)
+
+  fireEvent.click(trigger)
+  fireEvent.click(screen.getByRole("button", { name: "关注" }))
+  const following = await screen.findByRole("region", { name: "已关注" })
+  expect(within(following).getByText(suggestion.topic)).toBeTruthy()
+  fireEvent.click(within(following).getByRole("button", { name: "编辑" }))
+  fireEvent.change(screen.getByLabelText("主题名称"), {
+    target: { value: "Agent SDKs" },
+  })
+  fireEvent.change(screen.getByLabelText("关键词"), {
+    target: { value: "MCP，Tools、 SDK" },
+  })
+  fireEvent.click(screen.getByRole("button", { name: "保存" }))
+  await screen.findByText("MCP · Tools · SDK")
+  fireEvent.click(screen.getByRole("button", { name: "不感兴趣" }))
+  const blocked = await screen.findByRole("region", { name: "已屏蔽" })
+  expect(within(blocked).getByText("Agent SDKs")).toBeTruthy()
+  fireEvent.click(within(blocked).getByRole("button", { name: "关注" }))
+  await screen.findByRole("region", { name: "已关注" })
+  expect(
+    requests.filter(({ method }) => method === "PUT").map(({ body }) => body)
+  ).toEqual([
+    { status: "confirmed" },
+    { topic: "Agent SDKs", keywords: ["MCP", "Tools", "SDK"] },
+    { status: "dismissed" },
+    { status: "confirmed" },
+  ])
+  expect(profile.items).toHaveLength(1)
+})
+
+test("validates keywords and retains the interest draft after a failed save", async () => {
+  profile.interests = [suggestion]
+  renderPage(<UserMemoryPage />)
+  fireEvent.click(await screen.findByRole("button", { name: /兴趣主题/ }))
+  fireEvent.click(screen.getByRole("button", { name: "添加兴趣主题" }))
+  const name = screen.getByLabelText("主题名称") as HTMLInputElement
+  const keywords = screen.getByLabelText("关键词")
+  const submit = screen.getByRole("button", {
+    name: "添加并关注",
+  }) as HTMLButtonElement
+  expect(submit.disabled).toBe(true)
+  fireEvent.change(name, { target: { value: suggestion.topic } })
+  for (const value of ["1,2,3,4,5,6,7", "x".repeat(33)]) {
+    fireEvent.change(keywords, { target: { value } })
+    expect(submit.disabled).toBe(true)
+    expect(keywords.getAttribute("aria-invalid")).toBe("true")
+  }
+  fireEvent.change(keywords, { target: { value: " PEP, asyncio " } })
+  fireEvent.click(submit)
+  const dialog = within(screen.getByRole("dialog", { name: "添加兴趣主题" }))
+  const alert = await dialog.findByRole("alert")
+  expect(alert.textContent).toContain("兴趣主题已存在，请编辑现有主题")
+  expect(name.value).toBe(suggestion.topic)
+  fireEvent.change(name, { target: { value: " Python " } })
+  fireEvent.click(submit)
+  await screen.findByText("Python")
+  expect(requests.at(-1)).toEqual({
+    url: base + "/interests",
+    method: "POST",
+    body: { topic: "Python", keywords: ["PEP", "asyncio"] },
+  })
+})
+
+test("deletes an interest only after confirmation and clears interests along with memories", async () => {
+  profile.items = []
+  profile.interests = [suggestion]
+  renderPage(<UserMemoryPage />)
+  fireEvent.click(await screen.findByRole("button", { name: /兴趣主题/ }))
+  const remove = screen.getByRole("button", { name: /删除兴趣主题/ })
+  fireEvent.click(remove)
+  fireEvent.click(screen.getByRole("button", { name: "取消" }))
+  expect(requests.some(({ method }) => method === "DELETE")).toBe(false)
+  fireEvent.click(remove)
+  fireEvent.click(screen.getByRole("button", { name: "确认" }))
+  await screen.findByText("还没有兴趣主题，可以手动添加。")
+  expect(requests.find(({ method }) => method === "DELETE")?.url).toBe(
+    base + "/interests/topic-1"
+  )
+  fireEvent.click(screen.getByRole("button", { name: "关闭" }))
+  profile.interests = [suggestion]
+  fireEvent.click(screen.getByRole("button", { name: "刷新" }))
+  await screen.findByText("1 项待确认")
+  fireEvent.click(screen.getByRole("button", { name: "清空全部记忆" }))
+  expect(screen.getByText(/个人记忆、兴趣主题/)).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "确认" }))
+  await waitFor(() => expect(screen.queryByText("1 项待确认")).toBeNull())
+  expect(profile.interests).toEqual([])
 })

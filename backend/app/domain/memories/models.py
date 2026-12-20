@@ -3,6 +3,7 @@
 from datetime import datetime
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -92,6 +93,32 @@ class UserMemory(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now
     )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+
+class UserInterest(Base):
+    __tablename__ = "user_interests"
+    __table_args__ = (
+        UniqueConstraint("profile_id", "topic_key", name="uq_user_interest_topic"),
+        CheckConstraint(
+            "status IN ('observed', 'pending', 'confirmed', 'dismissed')",
+            name="ck_user_interest_status",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    profile_id: Mapped[str] = mapped_column(
+        ForeignKey("user_memory_preferences.id", ondelete="CASCADE")
+    )
+    topic_key: Mapped[str] = mapped_column(String(240))
+    topic: Mapped[str] = mapped_column(String(80))
+    keywords: Mapped[list[str]] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(16))
+    conversations: Mapped[dict[str, float]] = mapped_column(JSON, default=dict)
+    source_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    source_quote: Mapped[str] = mapped_column(String(240), default="")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now
     )

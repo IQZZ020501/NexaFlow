@@ -38,6 +38,20 @@ class UserMemory:
 
 
 @dataclass
+class UserInterest:
+    id: str = field(default_factory=new_id)
+    profile_id: str = ""
+    topic_key: str = ""
+    topic: str = ""
+    keywords: list[str] = field(default_factory=list)
+    status: str = "observed"
+    conversations: dict[str, float] = field(default_factory=dict)
+    source_run_id: str | None = None
+    source_quote: str = ""
+    updated_at: datetime = field(default_factory=utc_now)
+
+
+@dataclass
 class MemoryJob:
     id: str = field(default_factory=new_id)
     profile_id: str = ""

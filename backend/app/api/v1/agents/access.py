@@ -16,6 +16,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_settings, require_password_changed
+from app.application import memories
 from app.application.agents import (
     cancel_external_agent_run,
     create_external_agent_run,
@@ -53,8 +54,37 @@ from app.schemas.agents.contracts import (
     PublicAgentRunCreateRequest,
     RunFeedbackRequest,
 )
+from app.schemas.memories import InterestDecisionRequest, InterestSuggestionsResponse
 
 public_router = APIRouter(prefix="/public/agents/{agent_id}", tags=["public-agents"])
+
+
+@public_router.get("/runs/{run_id}/interest-suggestions")
+async def public_interest_suggestions(
+    agent_id: str,
+    run_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[User, Depends(require_password_changed)],
+) -> InterestSuggestionsResponse:
+    context = await get_workspace_published_agent_context(db, agent_id, user)
+    return await memories.get_interest_suggestions(
+        db, context.agent.workspace_id, user, run_id, public_agent_id=agent_id
+    )
+
+
+@public_router.put("/runs/{run_id}/interest-suggestions/{interest_id}", status_code=204)
+async def decide_public_interest(
+    agent_id: str,
+    run_id: str,
+    interest_id: str,
+    payload: InterestDecisionRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[User, Depends(require_password_changed)],
+) -> None:
+    context = await get_workspace_published_agent_context(db, agent_id, user)
+    await memories.decide_public_interest(
+        db, context.agent.workspace_id, user, agent_id, run_id, interest_id, payload
+    )
 
 
 @public_router.post("/runs/{run_id}/answers", response_model=AgentQuestion)

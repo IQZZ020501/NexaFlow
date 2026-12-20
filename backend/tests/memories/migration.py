@@ -32,6 +32,44 @@ def create_parents(connection):
 
 
 class MigrationTests(unittest.TestCase):
+    def test_interest_topics_unique_per_profile_and_cascade_on_delete(self):
+        initial = load_migration("202611190004_user_memories.py")
+        migration = load_migration("202612200005_user_interests.py")
+        engine = sa.create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        with engine.begin() as db, Operations.context(MigrationContext.configure(db)):
+            create_parents(db)
+            initial.upgrade()
+            db.exec_driver_sql("""
+                INSERT INTO user_memory_preferences (id, workspace_id, user_id, created_at)
+                VALUES ('profile', 'existing', 'existing', CURRENT_TIMESTAMP)
+            """)
+            migration.upgrade()
+            interests = sa.Table("user_interests", sa.MetaData(), autoload_with=db)
+            statement = interests.insert().values(
+                profile_id="profile",
+                topic_key="ai",
+                topic="AI",
+                keywords=[],
+                status="pending",
+                conversations={},
+                source_quote="",
+                updated_at=sa.func.now(),
+            )
+            db.execute(statement.values(id="interest"))
+            with self.assertRaises(IntegrityError):
+                db.execute(statement.values(id="duplicate"))
+            with self.assertRaises(IntegrityError):
+                db.execute(
+                    statement.values(id="invalid", topic_key="new", status="invalid")
+                )
+            db.exec_driver_sql("DELETE FROM users")
+            self.assertIsNone(db.scalar(sa.select(interests.c.id)))
+            migration.downgrade()
+            self.assertNotIn("user_interests", sa.inspect(db).get_table_names())
+            migration.upgrade()
+            self.assertIn("user_interests", sa.inspect(db).get_table_names())
+
     def test_automatic_default_preserves_existing_choices(self):
         migration = load_migration("202611200001_automatic_memory_default.py")
         engine = sa.create_engine("sqlite://")

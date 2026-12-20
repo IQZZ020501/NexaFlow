@@ -192,6 +192,12 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Memory limit reached.": "最多保存 100 条记忆，请先删除不再需要的条目",
   "Memory contains sensitive information.":
     "记忆中不能保存密码、密钥等敏感信息",
+  "Interest topic already exists.": "兴趣主题已存在，请编辑现有主题",
+  "Interest limit reached.": "兴趣主题已达上限，请先删除不再需要的主题",
+  "Interest contains sensitive information.": "兴趣主题不能包含敏感信息",
+  "Interest not found.": "兴趣主题不存在或不可访问",
+  "Interest suggestion changed.": "该兴趣建议已变更，请在记忆中查看",
+  "Invalid interest topic or keywords.": "请检查兴趣主题名称和关键词",
   "Chat project not found.": "项目不存在或不可访问",
   "Chat project is archived.": "项目已归档，请先恢复项目",
   "Chat project file not found.": "项目资料不存在或已移除",

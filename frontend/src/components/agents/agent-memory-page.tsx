@@ -59,6 +59,7 @@ import { getErrorMessage } from "@/lib/errors"
 import type { AppNotification } from "@/lib/notifications"
 import { cn } from "@/lib/utils"
 import { languageLocales, type TranslationKey } from "@/i18n"
+import { InterestTopics } from "./interest-topics"
 
 const categories: Record<MemoryCategory, TranslationKey> = {
   preference: "沟通与工作偏好",
@@ -136,6 +137,7 @@ function Choice({
 
 export type UserMemoryPageState = {
   token: AccessToken | null
+  userId: string
   workspaceId: string
   profile: MemoryProfile
   projects: MemoryProject[]
@@ -155,7 +157,8 @@ export function UserMemoryPage({
     <MemoryPageContent
       key={`${selectedWorkspaceId ?? ""}:${me?.user.id ?? ""}`}
       workspaceId={selectedWorkspaceId}
-      cachedState={cachedState}
+      userId={me?.user.id ?? ""}
+      cachedState={cachedState?.userId === me?.user.id ? cachedState : null}
       onStateChange={onStateChange}
     />
   )
@@ -163,9 +166,10 @@ export function UserMemoryPage({
 
 function MemoryPageContent({
   workspaceId,
+  userId,
   cachedState,
   onStateChange,
-}: UserMemoryPageProps & { workspaceId: string | null }) {
+}: UserMemoryPageProps & { workspaceId: string | null; userId: string }) {
   const { t, language } = useLanguage()
   const { getToken, isAuthenticated, isSessionRestored } = useSession()
   const token = isAuthenticated ? getToken : null
@@ -184,6 +188,7 @@ function MemoryPageContent({
     [state, token, workspaceId]
   )
   const [loadError, setLoadError] = React.useState<string | null>(null)
+  const activeLoad = React.useRef<AbortController | null>(null)
   const [attempt, retry] = React.useReducer((value) => value + 1, 0)
   const [busy, setBusy] = React.useState(false)
   const [notification, setNotification] =
@@ -210,6 +215,7 @@ function MemoryPageContent({
   React.useEffect(() => {
     if (!token || !workspaceId) return
     const controller = new AbortController()
+    activeLoad.current = controller
     Promise.all([
       getMemoryProfile(workspaceId, token, controller.signal),
       listMemoryProjects(workspaceId, token, controller.signal),
@@ -218,6 +224,7 @@ function MemoryPageContent({
         if (!controller.signal.aborted) {
           setState({
             token,
+            userId,
             workspaceId,
             profile: nextProfile,
             projects: items,
@@ -229,7 +236,7 @@ function MemoryPageContent({
         if (!controller.signal.aborted) setLoadError(getErrorMessage(error, t))
       })
     return () => controller.abort()
-  }, [workspaceId, token, attempt, t])
+  }, [workspaceId, userId, token, attempt, t])
 
   const projectNames = React.useMemo(
     () => new Map(projects.map((project) => [project.id, project.name])),
@@ -296,8 +303,13 @@ function MemoryPageContent({
       .filter((group) => group.items.length > 0)
   }, [categoryFilter, filteredItems])
 
-  async function mutate(action: () => Promise<MemoryProfile | void>) {
+  async function mutate(
+    action: () => Promise<MemoryProfile | void>,
+    success = t("记忆设置已更新"),
+    notify: (value: AppNotification) => void = setNotification
+  ) {
     if (!token || busy) return false
+    activeLoad.current?.abort()
     setBusy(true)
     try {
       const updated = await action()
@@ -307,14 +319,14 @@ function MemoryPageContent({
           ? { ...current, profile: next }
           : current
       )
-      setNotification({
+      notify({
         id: Date.now(),
         kind: "success",
-        message: t("记忆设置已更新"),
+        message: success,
       })
       return true
     } catch (error) {
-      setNotification({
+      notify({
         id: Date.now(),
         kind: "error",
         message: getErrorMessage(error, t),
@@ -329,7 +341,9 @@ function MemoryPageContent({
     if (!token || busy) return
     const accepted = await confirm({
       title: item ? t("删除记忆") : t("清空全部记忆"),
-      description: t("删除后将不再用于后续回答和推荐，历史对话仍会保留。"),
+      description: item
+        ? t("删除后将不再用于后续回答和推荐，历史对话仍会保留。")
+        : t("将清空当前工作空间的个人记忆、兴趣主题和相关记录，历史对话仍会保留。"),
       destructive: true,
     })
     if (accepted)
@@ -413,14 +427,14 @@ function MemoryPageContent({
               </CardDescription>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             {profile ? (
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
                 className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                disabled={busy || !profile.items.length}
+                disabled={busy}
                 onClick={() => void remove()}
               >
                 <Trash2Icon className="size-4" />
@@ -438,6 +452,15 @@ function MemoryPageContent({
             >
               <RefreshCwIcon className="size-4" />
             </Button>
+            {profile && workspaceId && token ? (
+              <InterestTopics
+                workspaceId={workspaceId}
+                token={token}
+                interests={profile.interests ?? []}
+                busy={busy}
+                mutate={mutate}
+              />
+            ) : null}
             {profile ? (
               <Button
                 type="button"
@@ -493,7 +516,7 @@ function MemoryPageContent({
                   <span className="font-medium">{t("自动记忆")}</span>
                   <span className="mt-0.5 block text-xs text-muted-foreground">
                     {t(
-                      "从对话中提取稳定信息，并根据任务结果总结进度和经验。关闭后仍可手动添加或明确要求记住。"
+                      "从对话中提取长期记忆、建议兴趣主题，并总结任务进度和经验。关闭后仍可手动添加或明确要求记住。"
                     )}
                   </span>
                 </span>

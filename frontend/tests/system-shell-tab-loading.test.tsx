@@ -28,6 +28,7 @@ function memoryProfile(content: string): MemoryProfile {
   return {
     enabled: true,
     automatic: false,
+    interests: [],
     items: [
       {
         id: "memory-1",
@@ -169,6 +170,40 @@ describe("system memories tab", () => {
   })
 
   for (const scopeChange of ["workspace", "account"] as const) {
+    test(`drops open interest drafts on a ${scopeChange} change even if the token reader stays the same`, async () => {
+      const response = deferredResponse()
+      let initial = true
+      withFetch((url) => {
+        if (url.endsWith("/projects")) return jsonResponse({ items: [] })
+        if (initial) {
+          initial = false
+          return jsonResponse(memoryProfile("Previous workspace"))
+        }
+        return response.promise
+      })
+      const view = renderPage(<SystemShell activeTab="memories" />)
+      fireEvent.click(await screen.findByRole("button", { name: "兴趣主题" }))
+      fireEvent.click(screen.getByRole("button", { name: "添加兴趣主题" }))
+      fireEvent.change(screen.getByLabelText("主题名称"), {
+        target: { value: "Private draft" },
+      })
+      if (scopeChange === "workspace") session.selectedWorkspaceId = "ws-2"
+      else session.me.user = { ...session.me.user, id: "new-account" }
+      view.rerender(
+        <LanguageProvider defaultLanguage="zh-Hans">
+          <SystemShell activeTab="memories" />
+        </LanguageProvider>
+      )
+      expect(screen.queryByRole("dialog")).toBeNull()
+      expect(screen.queryByText("Previous workspace")).toBeNull()
+      await act(async () => {
+        response.resolve(jsonResponse(memoryProfile("New workspace")))
+      })
+      await screen.findByText("New workspace")
+      fireEvent.click(screen.getByRole("button", { name: "兴趣主题" }))
+      expect(screen.queryByDisplayValue("Private draft")).toBeNull()
+    })
+
     test(`hides previous memories on a ${scopeChange} change while the panel is hidden`, async () => {
       const response = deferredResponse()
       let memoryRequests = 0

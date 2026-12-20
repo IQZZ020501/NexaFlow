@@ -51,6 +51,7 @@ import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 
 import { RunActionBar } from "@/components/app/run-action-bar"
 import { AgentSuggestedQuestions } from "@/components/agents/agent-suggested-questions"
+import { InterestSuggestionPrompt } from "@/components/agents/interest-suggestion-prompt"
 import { AgentApprovalModeMenu } from "@/components/agents/agent-approval-mode-menu"
 import { AgentChatSubmitButton } from "@/components/agents/agent-chat-submit-button"
 import {
@@ -1731,6 +1732,15 @@ export function AgentDetailWorkspace({
                                   feedbackPendingRunId={feedbackPendingRunId}
                                   t={t}
                                 />
+                                {index === visibleRuns.length - 1 ? (
+                                  <InterestSuggestionPrompt
+                                    key={run.id}
+                                    workspaceId={workspaceId}
+                                    token={token}
+                                    runId={run.id}
+                                    runStatus={run.status}
+                                  />
+                                ) : null}
                               </ConversationTurnWindow>
                             ))}
                           </div>

@@ -392,6 +392,9 @@ function agentFetchHandler(routes: AgentFetchRoutes, requests: string[] = []) {
     if (url.endsWith("/profile")) {
       return jsonResponse(routes.profile ?? PROFILE)
     }
+    if (url.endsWith("/interest-suggestions")) {
+      return jsonResponse({ items: [], processing: false })
+    }
     if (url.includes("/conversations")) {
       return jsonResponse(routes.conversations ?? { items: [] })
     }
@@ -1845,6 +1848,39 @@ describe("PublicWorkflowChat", () => {
 })
 
 describe("PublicAgentChat", () => {
+  test("shows only the latest answer's private interest and allows dismissal", async () => {
+    const history = agentFetchHandler({
+      history: { items: [run(), run({ id: "previous" })] },
+    })
+    const calls: string[] = []
+    let decision
+    const updated = "2026-12-20T10:00:00+08:00"
+    fetchHandler = (url, init) => {
+      if (!url.includes("interest-suggestions")) return history(url, init)
+      calls.push(url)
+      if (init?.method === "PUT") {
+        decision = JSON.parse(String(init.body))
+        return new Response(null, { status: 204 })
+      }
+      return jsonResponse({
+        items: [
+          { id: "topic-1", topic: "Docker", conversation_count: 3, updated_at: updated },
+        ],
+        processing: false,
+      })
+    }
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    const title = "将“Docker”加入兴趣主题吗？"
+    await screen.findByText(title)
+    fireEvent.click(screen.getByRole("button", { name: "不感兴趣" }))
+    await waitFor(() => expect(screen.queryByText(title)).toBeNull())
+    const base = "/api/v1/public/agents/agent-1/runs/run-1/interest-suggestions"
+    expect(calls).toEqual([base, `${base}/topic-1`])
+    expect(decision).toEqual({ status: "dismissed", expected_updated_at: updated })
+  })
+
   test("keeps read groups separate across analysis steps in saved history", async () => {
     const read = (id: string) =>
       toolEvent(id, "succeeded", {

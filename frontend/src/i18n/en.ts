@@ -548,8 +548,44 @@ export const en = {
   "用于后续回答和相关问题推荐，关闭后暂停读取和更新。":
     "Used for future answers and suggested questions. Turning this off pauses reading and updates.",
   自动记忆: "Automatic memory",
-  "从对话中提取稳定信息，并根据任务结果总结进度和经验。关闭后仍可手动添加或明确要求记住。":
-    "Save lasting details from chats and summarize progress and lessons from task results. When off, you can still add memories or ask the Agent to remember something.",
+  "从对话中提取长期记忆、建议兴趣主题，并总结任务进度和经验。关闭后仍可手动添加或明确要求记住。":
+    "Save lasting details from chats, suggest interests and summarize task progress and lessons. When off, you can still add memories or ask the Agent to remember something.",
+  兴趣主题: "Interests",
+  "将“{topic}”加入兴趣主题吗？": "Add “{topic}” to your interests?",
+  "仅记录兴趣，不会开启推送。": "Saving an interest won’t turn on notifications.",
+  "该兴趣建议已变更，请在记忆中查看":
+    "This suggestion has changed. Review it in Memory.",
+  待确认: "Suggested",
+  已关注: "Following",
+  已屏蔽: "Blocked",
+  关注: "Follow",
+  不感兴趣: "Not interested",
+  暂不处理: "Maybe later",
+  "{count} 项待确认": "{count} pending",
+  "原始依据来自 {count} 次对话": "Original conversations ({count})",
+  主题名称: "Topic name",
+  关键词: "Keywords",
+  添加并关注: "Add and follow",
+  添加兴趣主题: "Add interest",
+  编辑兴趣主题: "Edit interest",
+  删除兴趣主题: "Delete interest",
+  "删除兴趣主题“{topic}”": "Delete interest “{topic}”",
+  兴趣主题已更新: "Interests updated",
+  "还没有兴趣主题，可以手动添加。": "No interests yet. Add a topic to get started.",
+  "将清空当前工作空间的个人记忆、兴趣主题和相关记录，历史对话仍会保留。":
+    "This clears your memories, interests and related records in this workspace. Your conversations will be kept.",
+  "删除“{topic}”后，新的对话仍可能让系统再次建议该主题。":
+    "If you delete “{topic}”, it may be suggested again based on future conversations.",
+  "开启自动记忆后，系统会根据你在项目外对话中明确表达或反复提到的兴趣推荐主题。关注后不会自动推送消息。":
+    "Automatic memory suggests topics you express interest in or bring up repeatedly in chats outside projects. Following a topic won’t turn on notifications.",
+  "用逗号分隔，最多 6 个关键词，每个不超过 32 个字符。":
+    "Separate up to 6 keywords with commas. Each can have up to 32 characters.",
+  "兴趣主题已存在，请编辑现有主题": "This topic already exists. Edit the existing interest.",
+  "兴趣主题已达上限，请先删除不再需要的主题":
+    "Interest limit reached. Delete topics you no longer need.",
+  兴趣主题不能包含敏感信息: "Interests cannot contain sensitive information.",
+  兴趣主题不存在或不可访问: "Interest not found or inaccessible.",
+  请检查兴趣主题名称和关键词: "Check the topic name and keywords.",
   我的记忆画像: "My memory profile",
   添加记忆: "Add memory",
   编辑记忆: "Edit memory",
