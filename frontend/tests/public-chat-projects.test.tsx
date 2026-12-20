@@ -54,7 +54,10 @@ let files: {
   content_hash: string
 }[]
 let requests: { url: string; init?: RequestInit }[]
-let extra: (url: string, init?: RequestInit) => Response | null
+let extra: (
+  url: string,
+  init?: RequestInit
+) => Response | Promise<Response> | null
 const originalFetch = globalThis.fetch
 beforeEach(() => {
   notifications.length = 0
@@ -139,6 +142,41 @@ async function editProject(name = "Research") {
   fireEvent.click(await screen.findByRole("menuitem", { name: "编辑" }))
   return await screen.findByRole("dialog", { name: "编辑项目" })
 }
+
+test("keeps project conversations hidden while the sidebar loads on refresh", async () => {
+  conversations.push({
+    ...conversations[0]!,
+    conversation_id: "project-conversation",
+    project_id: projectId,
+    question: "Project question",
+  })
+  const pending = Promise.withResolvers<Response>()
+  extra = (url) => (url === base + "/projects" ? pending.promise : null)
+  renderPage(<PublicAgentChat agentId={agentId} />)
+
+  await screen.findByRole("button", { name: "Existing conversation" })
+  const questionVisible = () =>
+    Boolean(screen.queryByRole("button", { name: "Project question" }))
+  expect(questionVisible()).toBe(false)
+
+  pending.resolve(jsonResponse({ items: projects }))
+  const toggle = await screen.findByRole("button", { name: "展开项目" })
+  expect(questionVisible()).toBe(false)
+  fireEvent.click(toggle)
+  expect(questionVisible()).toBe(true)
+  fireEvent.click(toggle)
+  expect(questionVisible()).toBe(false)
+})
+
+test("keeps a new project collapsed when refreshing its page", async () => {
+  renderPage(<PublicAgentChat agentId={agentId} initialProjectId={projectId} />)
+  const project = await screen.findByRole("button", { name: "Research" })
+  expect(
+    screen.getByRole("button", { expanded: false, name: "展开项目" })
+  ).toBeTruthy()
+  fireEvent.click(project)
+  expect(screen.getByText("暂无项目对话")).toBeTruthy()
+})
 
 test("selects a project through a durable route without reading its other conversations", async () => {
   renderPage(<PublicAgentChat agentId={agentId} />)

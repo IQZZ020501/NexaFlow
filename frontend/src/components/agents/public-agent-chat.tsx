@@ -2790,6 +2790,7 @@ export function PublicAgentChat({
     onDissolveProject: handleDissolveProject,
     onMove: handleMoveConversation,
     projectBusy,
+    projectsPending: !projectData.loaded && !projectData.error,
     projectsError: projectData.error,
     onRetryProjects: projectData.retry,
     onSelect: selectConversation,

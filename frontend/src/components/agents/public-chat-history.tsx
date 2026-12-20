@@ -124,6 +124,7 @@ export function PublicChatHistory({
   onDissolveProject,
   onMove,
   projectBusy,
+  projectsPending,
   projectsError,
   onRetryProjects,
 }: {
@@ -146,6 +147,7 @@ export function PublicChatHistory({
   onDissolveProject: (project: ChatProject) => void
   onMove: (conversationId: string, projectId: string | null) => void
   projectBusy: boolean
+  projectsPending: boolean
   projectsError: boolean
   onRetryProjects: () => void
 }) {
@@ -161,7 +163,8 @@ export function PublicChatHistory({
   )
   const projectIds = new Set(projects.map((item) => item.id))
   const ordinary = filtered.filter(
-    (item) => !item.project_id || !projectIds.has(item.project_id)
+    (item) =>
+      !item.project_id || (!projectsPending && !projectIds.has(item.project_id))
   )
   function selectProject(projectId: string) {
     setExpanded((current) => ({ ...current, [projectId]: true }))
@@ -350,9 +353,11 @@ export function PublicChatHistory({
                 !project.name.toLocaleLowerCase().includes(normalized)
               )
                 return null
+              const hasActiveConversation =
+                project.id === activeProjectId && Boolean(activeConversationId)
               const open =
                 expanded[project.id] ??
-                (project.id === activeProjectId || Boolean(normalized))
+                (hasActiveConversation || Boolean(normalized))
               return (
                 <section key={project.id} className="mb-1">
                   <div
