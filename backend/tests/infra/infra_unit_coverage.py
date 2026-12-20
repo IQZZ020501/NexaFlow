@@ -29,6 +29,7 @@ from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from mcp.types import Tool as McpTool
 from mcp.types import ToolAnnotations
 from openai import APIStatusError, OpenAIError
+from openai.types.chat import ChatCompletion
 from sqlalchemy import URL, func, make_url, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import NullPool, StaticPool
@@ -366,15 +367,7 @@ def test_openai_compatible_chat_model_reasoning() -> None:
     assert result.generations[0].message.content == "ok"
     assert result.generations[0].message.additional_kwargs["reasoning_content"] == "think-step"
 
-    # pydantic-backed response object path
-    class _Payload:
-        def __init__(self, data):
-            self._data = data
-
-        def model_dump(self, **kwargs):
-            return self._data
-
-    object_response = _Payload(response)
+    object_response = ChatCompletion.model_validate(response)
     result = model._create_chat_result(object_response)
     assert result.generations[0].message.additional_kwargs["reasoning_content"] == "think-step"
 

@@ -271,6 +271,12 @@ def test_agent_runtime_snapshots_are_versioned_and_fail_closed() -> None:
     assert "api_key_ciphertext" not in snapshot
     require_model_runtime_snapshot(model, snapshot)
 
+    model.meta["image_inputs_override"] = None
+    require_model_runtime_snapshot(model, snapshot)
+    model.meta["image_inputs_override"] = False
+    assert build_model_runtime_snapshot(model)["fingerprint"] != snapshot["fingerprint"]
+    del model.meta["image_inputs_override"]
+
     model.model_name = "model-v2"
     try:
         require_model_runtime_snapshot(model, snapshot)

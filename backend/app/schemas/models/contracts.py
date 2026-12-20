@@ -1,7 +1,7 @@
 from datetime import date
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from app.schemas.time import AppDateTime
 
@@ -76,6 +76,7 @@ class RegisteredModelResponse(BaseModel):
     meta: dict[str, Any]
     request_params: dict[str, Any]
     rate_limits: ModelRateLimits = Field(default_factory=ModelRateLimits)
+    image_inputs: bool | None = None
     created_by_user_id: str
     created_at: AppDateTime
     updated_at: AppDateTime
@@ -92,6 +93,7 @@ class RegisteredModelCreateRequest(BaseModel):
     meta: dict[str, Any] = Field(default_factory=dict)
     request_params: dict[str, Any] = Field(default_factory=dict)
     rate_limits: ModelRateLimits | None = None
+    image_inputs: StrictBool | None = None
 
 
 class RegisteredModelUpdateRequest(BaseModel):
@@ -105,4 +107,5 @@ class RegisteredModelUpdateRequest(BaseModel):
     meta: dict[str, Any] | None = None
     request_params: dict[str, Any] | None = None
     rate_limits: ModelRateLimits | None = None
+    image_inputs: StrictBool | None = None
     status: str | None = Field(default=None, min_length=1, max_length=20)

@@ -164,6 +164,7 @@ type ModelForm = {
   provider_type: string
   model_type: string
   model_name: string
+  image_inputs: boolean | null
   credential: Record<string, string>
   credential_hints: Record<string, string>
   request_params_json: string
@@ -184,6 +185,7 @@ const EMPTY_MODEL_FORM: ModelForm = {
   provider_type: "openai_compatible",
   model_type: "LLM",
   model_name: "",
+  image_inputs: null,
   credential: {},
   credential_hints: {},
   request_params_json: DEFAULT_LLM_REQUEST_PARAMS,
@@ -562,6 +564,7 @@ export function LlmPage() {
       provider_type: model.provider_type,
       model_type: model.model_type,
       model_name: model.model_name,
+      image_inputs: model.image_inputs ?? null,
       credential: {},
       credential_hints: {},
       request_params_json: JSON.stringify(model.request_params ?? {}, null, 2),
@@ -588,6 +591,7 @@ export function LlmPage() {
       provider_type: provider?.provider_type ?? "openai_compatible",
       model_type: modelType,
       model_name: "",
+      image_inputs: null,
       credential: {},
       credential_hints: {},
       request_params_json:
@@ -607,6 +611,7 @@ export function LlmPage() {
       name: "",
       model_type: modelType,
       model_name: "",
+      image_inputs: null,
       request_params_json:
         modelType === "LLM" || modelType === "VISION"
           ? DEFAULT_LLM_REQUEST_PARAMS
@@ -650,9 +655,9 @@ export function LlmPage() {
       model_name: modelForm.model_name,
       credential,
       status: modelForm.status,
-      meta: {},
       request_params: requestParams,
       ...(modelForm.model_type === "LLM" ? {
+        image_inputs: modelForm.image_inputs,
         rate_limits: {
           rpm: modelForm.rpm ? Number(modelForm.rpm) : null,
           tpm: modelForm.tpm ? Number(modelForm.tpm) : null,
@@ -1622,6 +1627,33 @@ function ModelDialog({
                   : t("可以从列表选择，也可以直接输入未列出的模型名。")}
               </FieldDescription>
             </Field>
+
+            {form.model_type === "LLM" ? (
+              <Field>
+                <FieldLabel htmlFor="model-image-inputs">
+                  {t("图片输入")}
+                </FieldLabel>
+                <FilterDropdown
+                  id="model-image-inputs"
+                  ariaLabel={t("图片输入")}
+                  className="h-9 px-3"
+                  disabled={isSaving}
+                  modal={false}
+                  value={String(form.image_inputs ?? "auto")}
+                  options={[
+                    { value: "auto", label: t("自动") },
+                    { value: "true", label: t("支持") },
+                    { value: "false", label: t("不支持") },
+                  ]}
+                  onChange={(value) =>
+                    onFormChange({
+                      ...form,
+                      image_inputs: value === "auto" ? null : value === "true",
+                    })
+                  }
+                />
+              </Field>
+            ) : null}
 
             {isCredentialFieldsLoading ? (
               <div className="flex h-20 items-center justify-center">

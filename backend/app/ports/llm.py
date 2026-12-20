@@ -163,6 +163,11 @@ def build_chat_model(
     return build_registered_chat_model(model, settings, timeout=timeout)
 
 
+def image_input_override(model: RegisteredModel) -> bool | None:
+    value = (model.meta or {}).get("image_inputs_override")
+    return value if isinstance(value, bool) else None
+
+
 def accepts_image_inputs(model: ChatProvider) -> bool:
     profile = getattr(model, "profile", None)
     return isinstance(profile, dict) and profile.get("image_inputs") is True
@@ -254,6 +259,8 @@ __all__ = [
     "ModelProviderTimeoutError",
     "ModelToolCall",
     "RerankProvider",
+    "accepts_image_inputs",
+    "image_input_override",
     "build_chat_model",
     "build_vision_model",
     "build_embeddings",

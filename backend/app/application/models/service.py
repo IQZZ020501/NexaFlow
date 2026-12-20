@@ -44,6 +44,7 @@ from app.ports.llm import (
     DEFAULT_MODEL_REQUEST_PARAMS,
     MODEL_REQUEST_PARAMS_META_KEY,
     PUBLIC_ENDPOINT_POLICY,
+    image_input_override,
 )
 from app.schemas.models.contracts import (
     BaseModelOptionResponse,
@@ -100,6 +101,7 @@ def model_to_response(
         meta=model.meta,
         request_params=request_params if isinstance(request_params, dict) else {},
         rate_limits=ModelRateLimits.model_validate(configured_limits or {}),
+        image_inputs=image_input_override(model),
         created_by_user_id=model.created_by_user_id,
         created_at=model.created_at,
         updated_at=model.updated_at,
@@ -309,6 +311,7 @@ async def create_registered_model(
             **capabilities,
             PUBLIC_ENDPOINT_POLICY: restricted_connection,
             MODEL_RATE_LIMITS_KEY: rate_limits,
+            "image_inputs_override": payload.image_inputs if model_type == "LLM" else None,
         },
         created_by_user_id=actor.id,
     )
@@ -411,6 +414,13 @@ async def update_registered_model(
         )
 
     provider_changed = provider != model.provider or provider_type != model.provider_type
+    image_inputs = payload.image_inputs
+    if (
+        "image_inputs" not in payload.model_fields_set
+        and not provider_changed
+        and model_name == model.model_name
+    ):
+        image_inputs = image_input_override(model)
     if provider_changed:
         current_config: dict[str, str] = {}
         current_secrets: dict[str, str] = {}
@@ -470,6 +480,7 @@ async def update_registered_model(
         **capabilities,
         PUBLIC_ENDPOINT_POLICY: restricted_connection,
         MODEL_RATE_LIMITS_KEY: rate_limits,
+        "image_inputs_override": image_inputs if model_type == "LLM" else None,
     }
     apply_model_credentials(
         model,

@@ -751,20 +751,17 @@ def _images(client, base, owner, *, native):
     )
     provider.profile = {"image_inputs": native}
     payload = {"goal": "Review the chart"}
-    with patch(
-        "app.application.uploads.service.build_chat_model", return_value=provider
-    ):
-        png = base64.b64decode(
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-        )
-        upload = client.post(
-            f"{base}/uploads",
-            headers=owner,
-            files={"files": ("chart.png", png, "image/png")},
-        )
-        assert upload.status_code == 201, upload.text
-        payload["file_ids"] = [upload.json()[0]["id"]]
-        run = client.post(f"{base}/runs", headers=owner, json=payload)
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    upload = client.post(
+        f"{base}/uploads",
+        headers=owner,
+        files={"files": ("chart.png", png, "image/png")},
+    )
+    assert upload.status_code == 201, upload.text
+    payload["file_ids"] = [upload.json()[0]["id"]]
+    run = client.post(f"{base}/runs", headers=owner, json=payload)
     assert run.status_code == 201, run.text
     identity = run.json()["id"]
     with (
@@ -1225,7 +1222,7 @@ def assert_interactive_tools():
         model = client.post(
             f"/api/v1/workspaces/{workspace}/models",
             headers=owner,
-            json=model_payload(model_url),
+            json={**model_payload(model_url), "model_name": "deepseek-v4-flash"},
         ).json()
         agent = client.post(
             agents_url(workspace),

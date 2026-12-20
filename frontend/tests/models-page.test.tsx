@@ -403,6 +403,41 @@ describe("LlmPage", () => {
     expect(screen.getByText("已选择 1 项")).toBeTruthy()
   })
 
+  test("saves image input overrides and restores automatic detection", async () => {
+    const previousFetch = globalThis.fetch
+    const saved: (boolean | null)[] = []
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        const payload = JSON.parse(String(init.body))
+        saved.push(payload.image_inputs)
+        return Promise.resolve(jsonResponse(model(payload)))
+      }
+      return previousFetch(input, init)
+    }) as typeof fetch
+    renderPage(<LlmPage />)
+    await screen.findByText("Alpha")
+    for (const [current, next] of [
+      ["自动", "支持"],
+      ["支持", "不支持"],
+      ["不支持", "自动"],
+    ] as const) {
+      const card = screen
+        .getByText("Alpha")
+        .closest<HTMLElement>("[data-slot='resource-card']")!
+      fireEvent.click(within(card).getByRole("button", { name: "编辑" }))
+      const dialog = within(await screen.findByRole("dialog"))
+      const trigger = dialog.getByRole("button", { name: "图片输入" })
+      expect(trigger.textContent).toBe(current)
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+      fireEvent.click(await screen.findByRole("menuitem", { name: next }))
+      fireEvent.click(dialog.getByRole("button", { name: "保存" }))
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog") === null).toBe(true)
+      )
+    }
+    expect(saved).toEqual([true, false, null])
+  })
+
   test("explains the bounded connection test and locks the dialog while saving", async () => {
     renderPage(<LlmPage />)
 

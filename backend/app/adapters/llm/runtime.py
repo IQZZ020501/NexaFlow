@@ -59,6 +59,7 @@ from app.adapters.llm.network import (
     public_transport,
     shared_public_transport,
 )
+from app.adapters.llm.providers import PROVIDER_CATALOG
 from app.adapters.llm.response_limits import (
     MAX_PROBE_EVENTS,
     MAX_RERANK_BYTES,
@@ -84,6 +85,7 @@ from app.ports.llm import (
     ModelProviderError,
     ModelProviderStatusError,
     ModelProviderTimeoutError,
+    image_input_override,
     normalize_finish_reason,
 )
 from app.ports.llm import (
@@ -97,6 +99,11 @@ logger = get_logger(__name__)
 
 MODEL_REQUEST_TIMEOUT_SECONDS = 60
 STREAM_USAGE_SUPPORTED_META_KEY = "stream_usage_supported"
+CATALOG_VISION_MODELS = {
+    (provider["provider"], item["name"])
+    for provider in PROVIDER_CATALOG
+    for item in provider["models"].get("VISION", [])
+}
 VISION_EXTRACTION_PROMPT = (
     "Extract all visible text from this image into Markdown. Preserve reading "
     "order, headings, lists, and tables. Return only the extracted content. "
@@ -867,7 +874,18 @@ def build_registered_chat_model(
     from app.infra.config.admission import admission_limits
     from app.infra.models.metering import MeteredChatModel
 
-    return MeteredChatModel(_build_registered_chat_model(model, settings, "LLM", timeout=timeout), model, admission=admission_limits(settings))
+    chat = _build_registered_chat_model(model, settings, "LLM", timeout=timeout)
+    profile = chat.profile or {}
+    image_inputs = image_input_override(model)
+    if (
+        image_inputs is None
+        and profile.get("image_inputs") is None
+        and (model.provider, model.model_name) in CATALOG_VISION_MODELS
+    ):
+        image_inputs = True
+    if image_inputs is not None:
+        chat.profile = {**profile, "image_inputs": image_inputs}
+    return MeteredChatModel(chat, model, admission=admission_limits(settings))
 
 
 def build_registered_vision_model(

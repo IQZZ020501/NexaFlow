@@ -26,11 +26,6 @@ CATALOG = {
                 "name": "deepseek-flash",
                 "desc": "DeepSeek V4.1 Flash vision",
                 "model_type": "VISION"
-            },
-            {
-                "name": "deepseek-v4-pro",
-                "desc": "DeepSeek V4 Pro vision",
-                "model_type": "VISION"
             }
         ]
     }

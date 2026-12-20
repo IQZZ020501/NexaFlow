@@ -2585,6 +2585,9 @@ export const en = {
   仅取本节点历史: "This node's history only",
   整条流程历史: "Whole workflow history",
   模型参数: "Model parameters",
+  图片输入: "Image input",
+  支持: "Supported",
+  不支持: "Not supported",
   额外请求参数: "Extra request parameters",
   "以 JSON 对象传入模型接口参数；供应商扩展参数可放在 extra_body 中。":
     "Pass model API parameters as JSON; put provider extensions in extra_body.",
