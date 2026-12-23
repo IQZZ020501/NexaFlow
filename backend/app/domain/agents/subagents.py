@@ -26,11 +26,23 @@ from app.schemas.agents.subagents import SpawnAgent
 MAX_SUBAGENTS = 4
 MAX_PARALLEL_SUBAGENTS = 2
 MAX_RESULT_CHARS = 4000
+SUBAGENT_VERSION = 2
+SUBAGENT_TOOLS = frozenset(
+    {"spawn_agent", "wait_agent", "send_message", "followup_task"}
+)
+
+
+def supports_subagent_messages(run: AgentRun) -> bool:
+    return (
+        run.application_snapshot.get("interactive_tools", {}).get("subagents")
+        == SUBAGENT_VERSION
+    )
 
 
 def can_delegate(run: AgentRun) -> bool:
     if (
-        run.application_snapshot.get("interactive_tools", {}).get("subagents") != 1
+        run.application_snapshot.get("interactive_tools", {}).get("subagents")
+        not in (1, SUBAGENT_VERSION)
         or run.depth != 0
         or run.root_run_id != run.id
         or run.parent_run_id is not None
@@ -141,6 +153,9 @@ def delegated_run(
             **({"mcp_calls": mcp_calls} if mcp_calls else {}),
             "runtime_limits": {"deadline_at": deadline.isoformat(), **limits},
             "subagent": {
+                "version": parent.application_snapshot["interactive_tools"][
+                    "subagents"
+                ],
                 "role": request.role,
                 "turn": call.turn,
                 "call_id": call.call_id,

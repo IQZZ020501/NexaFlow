@@ -64,7 +64,7 @@ from app.domain.agents.service import (
     get_agent,
     get_agent_model,
 )
-from app.domain.agents.subagents import can_delegate
+from app.domain.agents.subagents import can_delegate, supports_subagent_messages
 from app.domain.applications.admission import aware, resumed_execution_deadline
 from app.domain.applications.runtime import runtime_protocol
 from app.domain.audit.services import record_audit_log
@@ -278,7 +278,15 @@ def execution_messages(
             ),
         },
     ]
-    if can_delegate(run):
+    if can_delegate(run) and supports_subagent_messages(run):
+        messages[0]["content"] += (
+            "\nFor substantial parallel read-only work (e.g. costs vs reliability), "
+            "use spawn_agent without waiting for the user to ask. Launch up to two distinct "
+            "tasks together. Handle simple, dependent or explicitly solo work yourself. "
+            "Steer with send_message, refine results with followup_task. Call wait_agent "
+            "alone, verify and synthesize.\n"
+        )
+    elif can_delegate(run):
         messages[0]["content"] += (
             "\nUse spawn_agent for independent parallel tasks only. Collect with wait_agent, "
             "then synthesize one answer. Handle simple requests directly.\n"

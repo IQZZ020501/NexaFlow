@@ -32,6 +32,7 @@ class AgentSession:
         reference_source: Callable[[], Awaitable[dict]] | None = None,
         personal_context: Callable[[AgentState], Awaitable[str]] | None = None,
         *,
+        receive_before_turn: bool = False,
         turn_window: int | None = None,
         image_messages: Callable[[AgentState], Awaitable[list[HumanMessage]]] | None = None,
     ) -> None:
@@ -40,6 +41,7 @@ class AgentSession:
         self.input_source = input_source
         self.reference_source = reference_source
         self.personal_context = personal_context
+        self.receive_before_turn = receive_before_turn
         self.turn_window = turn_window
         self.image_messages = image_messages
 
@@ -79,6 +81,10 @@ class AgentSession:
         self, state: AgentState, *, on_compaction: CompactionProgressHandler | None = None,
         allow_tools: bool = True,
     ) -> AgentState:
+        # Delegated instructions can steer the next model call. User chat
+        # follow-ups still wait for the current answer to finish.
+        if self.receive_before_turn:
+            state, _ = await self.apply_follow_ups(state)
         self.capabilities.restore(state.get("harness") or {})
         messages = await self.capabilities.extensions.prepare_context(
             [

@@ -63,7 +63,7 @@ api/v1/responses.py + chat_completions.py → application/chat_completions（应
 - `backend/app/application/agents/runs/memory.py` — 会话记忆准备与压缩：按 `conversation_id` 读取历史成功 Run、token 预算估算、摘要消息与最近轮次保留。
 - `backend/app/application/agents/runs/session.py` — Console 和站内公开聊天的授权输入追加；消费逻辑在 domain session，队列在既有事件表。
 - `backend/app/application/agents/runs/children.py` 负责 Workflow Agent 节点和聊天子任务的完成通知、等待恢复与超时收尾。
-- `backend/app/domain/agents/subagents.py` 定义聊天子任务的授权范围、执行快照、结果与进度投影。`backend/app/application/agents/tools/subagents.py` 负责创建子运行和收集结果，复用已有工具调用账本。
+- `backend/app/domain/agents/subagents.py` 定义聊天子任务的授权范围、执行快照、结果与进度投影。`backend/app/application/agents/tools/subagents.py` 负责创建子运行、发消息、追问和收集结果，复用已有工具调用账本。
 - `backend/app/application/agents/runs/snapshots.py` — 创建 Run 时冻结运行预算、非敏感模型配置指纹和知识资源版本信息（含可检索文档/分块内容指纹）；执行前检查模型或知识漂移。
 - `backend/app/application/agents/tools/builder.py` — 工具构造与纯映射（原 agent_tools 职责）：知识检索工具、统一 ToolSnapshot → StructuredTool 包装、MCP 工具构造、Run → response 与错误/输出脱敏。
 - `backend/app/application/agents/tools/runtime.py` — 通往 provider-neutral durable Tool 运行时的薄桥（`UnifiedAgentToolRuntime`）：固定幂等身份，并把 `ToolRuntimeResult` 映射回 `AgentToolResult`。
@@ -104,7 +104,7 @@ Agent feature 测试并入 `backend/tests/agents/` 包，从 `backend/` 以 `uv 
 - `tests/agents/agent_runtime_coverage.py` — 执行内核覆盖：durable Run executor/runs service、记忆、domain runtime（executor/usage/tools/callbacks）与 Redis 实时流基础设施。
 - `tests/agents/evaluation.py` — 无网络的确定性生产门禁：直接回答、通用工具循环、无核验即时流式输出、usage 与必需用例聚合规则。
 - `tests/agents/harness.py` — harness 确定性循环、能力授权/恢复、Skill 渐进加载、context/扩展 hooks，以及数据库队列/终态与 Console/公开/API Key 隔离、本地模拟模型 durable 执行。
-- `tests/agents/subagents.py` 随 harness 套件验证并发、分批等待、重试去重、访问撤销、预算和取消。可在 `backend/` 单独运行 `uv run python -m tests.agents.subagents`。
+- `tests/agents/subagents.py` 随 harness 套件验证并发、分批等待、消息投递、追问恢复、旧快照兼容、重试去重、访问撤销、预算和取消。可在 `backend/` 单独运行 `uv run python -m tests.agents.subagents`。
 - `tests/agents/interactive.py` 随 harness 套件验证提问与回答、权限、取消、重试、图片输入和视觉模型回退。
 - `tests/agents/mcp_approval.py` — 三种对话模式在 Console/公开聊天中的 MCP 调用、模型决策参数隔离、审批暂停/恢复、账本回放去重与来源停用；由 harness 套件一并执行。
 - `tests/tools/mcp_approval_upgrade.py` — 既有 MCP 定义与审批记录不同步时的绑定失败、数据迁移后恢复绑定、禁用保留及迁移幂等；由工具套件一并执行。
@@ -119,11 +119,14 @@ Agent feature 测试并入 `backend/tests/agents/` 包，从 `backend/` 以 `uv 
 
 ### 并行子任务
 
-新建聊天 Run 在 `interactive_tools.subagents` 中记录版本 1。模型可以将独立的只读工作分配给子任务，由主 Agent 汇总回答。旧快照保持原有能力。可在控制台或登录后的发布版聊天里尝试「请分两个子任务，分别从成本和可靠性分析这份方案，再汇总建议」，并在消息里附上方案正文。
+新建聊天 Run 在 `interactive_tools.subagents` 中记录版本 2。主 Agent 会优先把可以并行的独立只读调研、分析分给子任务，自己继续处理其他部分，再核对结果并汇总。用户无需点名子 Agent。例如，附上方案正文并要求「分别评估三家供应商的成本和可靠性，汇总主要风险」。具体是否分工由模型判断。简单问题、前后依赖的步骤或用户明确要求独立完成的任务由主 Agent 直接处理。版本 1 的旧快照仍只支持创建和等待。
 
 - `spawn_agent` 接收角色 `role`、完整任务 `task` 和可选的 `expected_output`。每个顶层 Run 最多创建 4 个子任务，最多同时执行 2 个，仍受工作空间、调用者、模型及队列容量限制。每个子任务最多 8 轮、12 次工具调用，不能超过父任务的对应上限，沿用原截止时间。所有模型请求照常独立计量。成功回答的用量汇总包含子任务已记录的用量。
 - 子任务使用同一个 Agent 的固定指令、模型和知识库，保留调用者和执行身份。执行时复查访问权限。可继承父任务已授权、自动执行且无需进一步确认的只读 MCP 和内置 `web_search`。完全访问模式还允许继承来源创建者在 [Agent 调用设置](MCP.md#agent-调用设置) 中明确核准的只读 MCP 版本，调用前复查授权。子任务不能再次委派、提问、执行命令或使用个人集成。它没有父对话历史、个人记忆、上传文件、沙箱或 Skill。主 Agent 需要在委派时提供必要信息，避免传入敏感内容。
-- `wait_agent` 可以传入本次 Run 返回的 `agent_ids`，省略时收集全部子任务。尚有目标在执行时，父任务保存检查点，进入 `awaiting_child` 并释放 Worker。子任务完成通知或 Beat 恢复检查会重新派发父任务。创建和等待都以轮次和调用编号去重。模型提前结束或只剩最后一次工具机会时，运行时先收集未完成的任务，再交给模型汇总。
+- `send_message(agent_id, message)` 让主 Agent 向排队中或运行中的子任务补充信息。回执表示消息已入队。当前模型请求和工具会继续运行，子任务在下一次模型请求前读取消息。提交最终回答前还会检查待处理输入。
+- `wait_agent` 可以传入本次 Run 返回的 `agent_ids`，省略时收集全部子任务。尚有目标在执行时，父任务保存检查点，进入 `awaiting_child` 并释放 Worker。子任务完成通知或 Beat 恢复检查会重新派发父任务。模型提前结束或只剩最后一次工具机会时，运行时先收集未完成的任务，再交给模型汇总。
+- `followup_task(agent_id, task)` 在收集结果后追问成功完成的子任务。原子任务重新通过队列准入，沿用同一编号、上下文、剩余轮次、工具预算和截止时间。主 Agent 再用 `wait_agent` 收取新结果。进度卡片随原任务更新，失败、取消或用尽轮次的任务不能重启。
+- 两种追加操作都只允许主 Agent 指向本次 Run 创建的子任务。主任务结束后，即使在同一对话里发新消息，也无法继续操作旧子任务。每个子任务最多接收 32 条追加输入，每条 1 至 4,000 字符。工具调用按父 Run、轮次和调用编号去重并校验参数。输入与调用结果在同一事务内提交，重试不会重复投递。发布版隐藏消息内容、追问参数和内部编号。
 - 单个任务失败会返回失败状态，其他任务可继续。取消主任务、主任务失败或到期会停止仍在执行的子任务。一次收集向模型提供合计最多 4,000 字符的报告正文，按上下文余量缩短并标注截断。成功的知识检索来源随结果带回。主回答的「执行过程」按子任务显示像素头像、昵称、分工和状态，展开可查看工具状态和结果。昵称和头像仅用于界面展示，按本次 Run 的委派顺序分配，追问和重开对话时保持一致。发布版隐藏委派参数与内部子运行编号。
 
 ## 用户长期记忆与相关问题
@@ -144,9 +147,9 @@ Agent feature 测试并入 `backend/tests/agents/` 包，从 `backend/` 以 `uv 
 
 运行恢复、请求幂等、稳定文件授权、资源等待与组合预留、精确引用的契约及验收见 [运行可靠性与资源准入](RUN_RELIABILITY.md)。
 
-- Agent 生成的 HTML/HTM、PDF、DOCX、XLSX、PPTX 在调试页和已发布聊天页中以文件卡片展示，点击后在当前页右侧分栏预览，不加遮罩，左侧仍可聊天和发送追问；调试页预览时暂时收起配置区域，关闭后恢复。手机端使用全宽预览，关闭后回到聊天并保留草稿。每个会话共用一个预览面板，切换文件替换当前预览，切换会话关闭预览，并保留原文件下载。预览只从当前回答轮次内成功的 `create_artifact`、历史文件渲染工具、bash 或 Skill 脚本事件提取平台文件；历史回答与追问分别保留各自生成物，同一路径在当前轮次展示最新结果，不同目录的同名文件分别展示，历史消息保留原 artifact 版本。点击后通过稳定 artifact ID 和当前登录身份读取，沿用 5 MiB 上限；签名或图片 bearer 链接仍在 24 小时后过期，关联 Run 的文件字节继续保留。读取检查 MIME、大小，处理超时、撤权、解析失败、重试和关闭时取消。
+- 调试页和已发布聊天页支持预览 Agent 生成的 HTML/HTM、Markdown、文本和源代码、JSON/JSONL、CSV/TSV、图片、Mermaid、ZIP 目录、PDF、DOCX、XLSX 和 PPTX。点击文件卡片或 `generate_image` 生成的图片缩略图后，当前页右侧打开预览面板，左侧仍可聊天和发送追问。调试页预览时暂时收起配置区域，关闭后恢复。手机端使用全宽预览，关闭后回到聊天并保留草稿。每个会话共用一个预览面板，切换文件替换当前预览，切换会话关闭预览，并保留原文件下载。预览只提取当前回答轮次中由 `create_artifact`、`generate_image`、历史文件渲染工具、bash 或 Skill 脚本交付的平台文件。历史回答与追问分别保留各自生成物，同一路径在当前轮次展示最新结果，不同目录的同名文件分别展示，历史消息保留原 artifact 版本。预览沿用 5 MiB 上限。普通文件优先通过稳定 artifact ID 和当前登录身份读取，生成图片缩略图使用原有图片链接。签名或图片 bearer 链接仍在 24 小时后过期，关联 Run 的文件字节继续保留。读取检查 MIME、大小，处理超时、撤权、解析失败、重试和关闭时取消。
 - HTML 只进入 `sandbox="allow-scripts"` 的不透明源 iframe，先于生成内容设置 CSP，允许内联 CSS/JavaScript 和内嵌图片，禁止网络、子框架、Worker、同源、弹窗、表单及顶层导航。Agent 回答协议引导交付自包含 HTML；普通代码块仍显示源码。
-- PDF/Office 同样在不透明源 iframe 内解析，宿主仅通过校验来源窗口和随机通道的消息传递文件字节及翻页状态，不传下载凭据，不将文档挂载到宿主 DOM，不上传第三方服务。CSP 仅开放 `/file-preview/` 的本地静态渲染资源、内嵌媒体和受控 Worker。Office ZIP 先限制条目数及声明解压大小；PDF 使用本地 PDF.js Worker 按页渲染，并保留文本供辅助技术读取。DOCX 保留分页布局；PPTX 展示静态幻灯片并支持翻页；XLSX 展示可见工作表、基本单元格样式、缓存公式结果、同表单系列柱状图和饼图，最多 501 行/50 列并提示截断。支持有界数值色阶、数据条及简单数值比较条件格式，不执行公式或宏。复杂字体、图表、动画和 Office 排版不保证完全还原；旧版 DOC/XLS/PPT 及其他文件保留下载。
+- Markdown、文本、图片、Mermaid、ZIP、PDF 和 Office 同样在不透明源 iframe 内解析，宿主仅通过校验来源窗口和随机通道的消息传递文件字节及翻页状态，不传下载凭据，不将文档挂载到宿主 DOM，不上传第三方服务。CSP 仅开放 `/file-preview/` 的本地静态渲染资源、内嵌媒体和受控 Worker。Markdown 按 UTF-8 解析，支持表格和代码块，内嵌 HTML 显示为文本，链接和图片只显示文字说明。文本和源代码使用本地语法高亮，JSON 支持折叠，CSV/TSV 显示有界表格，图片和 Mermaid 仅通过本地 Blob URL 显示，ZIP 只读取中心目录并显示带文件数和大小的目录树。Office ZIP 先限制条目数及声明解压大小；PDF 使用本地 PDF.js Worker 按页渲染，并保留文本供辅助技术读取。DOCX 保留分页布局；PPTX 展示静态幻灯片并支持翻页；XLSX 展示可见工作表、基本单元格样式、缓存公式结果、同表单系列柱状图和饼图，最多 501 行/50 列并提示截断。支持有界数值色阶、数据条及简单数值比较条件格式，不执行公式或宏。复杂字体、图表、动画和 Office 排版不保证完全还原；旧版 DOC/XLS/PPT 及其他文件保留下载。
 - `frontend/scripts/build-file-preview.ts` 用 Bun 独立打包按格式加载的查看器与 PDF Worker，复制字体、CMap、WASM 和许可证到忽略版本控制的 `frontend/public/file-preview/`；`bun run dev` / `bun run build` 自动执行，单独更新查看器可运行 `bun run build:file-preview`。Next.js 仅对该公开静态目录开放匿名 CORS，API 的权限及下载响应头不变。现有镜像构建及 `public/` 复制流程直接包含这些资源，不需要数据库迁移或额外预览服务。
 
 - Agent 内核不预设 RAG 路径。知识库检索、MCP、内置/自定义工具和可执行 Skills 都以 StructuredTool 接入同一模型/工具循环，由模型根据任务选择是否调用；知识工具暴露 `search_mode`（embedding/keywords/blend，默认 blend）等参数，`similarity` 缺省使用 `DEFAULT_KNOWLEDGE_SIMILARITY = 0.5`（归一化余弦下限），单次最多 8 条命中（`MAX_KNOWLEDGE_HITS_PER_CALL`）；选中的命中不会为迁就消息长度被丢弃，超出 `MAX_KNOWLEDGE_CONTEXT_CONTENT_CHARS` 的单条内容就地截断并标记 `content_truncated`，命中条数只由 `KnowledgeSearchInput.limit` 决定；一次调用会检索全部已配置来源并在来源之间轮流取命中，`knowledge_base` 可把该次调用收窄到单个来源（按名称或 id 精确匹配，仅限该 Run 已授权来源，未知名称报错并列出可用来源）；知识工具的来源说明和引用格式随工具描述提供，不注入通用 Agent 系统协议。没有前置强制检索、证据充分性/来源多样性门控、重复检索拦截、grounding manifest、后置核验或失败替换答案。来源卡片从成功的知识工具事件直接生成，并不代表所有检索片段都被答案引用。

@@ -63,6 +63,10 @@ class CapabilityRegistry:
             if name in self.catalog
             and (self.catalog[name].metadata or {}).get("kind") == kind
         ]
+        # Activating search tools must not accidentally unload delegation.
+        spawn = self.catalog.get("spawn_agent")
+        if spawn and (spawn.metadata or {}).get("policy_mode") == "subagent":
+            self.core_names.append("spawn_agent")
         # Configured core capabilities stay usable regardless of optional catalog
         # size. Only optional schemas are deferred behind discovery/activation.
         self.initial_names: list[str] = []
@@ -84,13 +88,6 @@ class CapabilityRegistry:
             and isinstance(tool.args_schema, dict)
             and not tool.args_schema.get("properties")
             and not tool.args_schema.get("required")
-        )
-        # A join has no targets until the first successful spawn. Keep that
-        # schema out of ordinary turns and pin it while work is outstanding.
-        initial_candidates.extend(
-            (name, tool)
-            for name, tool in self.catalog.items()
-            if name == "spawn_agent" and (tool.metadata or {}).get("policy_mode") == "subagent"
         )
         selected = {name for name, _tool in initial_candidates}
         optional_candidates = [
@@ -134,11 +131,23 @@ class CapabilityRegistry:
         ):
             raise ValueError("Checkpoint contains unavailable Skill versions.")
         self.active_names = list(dict.fromkeys([*self.core_names, *names]))
-        if state.get("open_subagents") and "wait_agent" not in self.active_names:
-            wait = self.catalog.get("wait_agent")
-            if not wait or (wait.metadata or {}).get("policy_mode") != "subagent":
-                raise ValueError("Checkpoint cannot collect delegated tasks.")
-            self.active_names.append("wait_agent")
+        # Keep only the schemas useful for this stage. A partial join can
+        # leave both active tasks to steer and reports to refine.
+        pending = state.get("open_subagents")
+        for name, targets in (
+            ("wait_agent", pending),
+            ("send_message", pending),
+            ("followup_task", state.get("joined_subagents")),
+        ):
+            tool = self.catalog.get(name)
+            if not tool or (tool.metadata or {}).get("policy_mode") != "subagent":
+                if name == "wait_agent" and pending:
+                    raise ValueError("Checkpoint cannot collect delegated tasks.")
+                continue
+            if targets and name not in self.active_names:
+                self.active_names.append(name)
+            elif not targets and name in self.active_names:
+                self.active_names.remove(name)
         self.loaded_skills = list(dict.fromkeys(loaded))
 
     def snapshot(self) -> dict[str, Any]:
@@ -185,10 +194,14 @@ class CapabilityRegistry:
             # The native mailbox integration has no CLI discovery Skill.
             or name.startswith("mailbox_")
         ]
-        # Budget descriptions, never the capability index. Prefer descriptions
-        # for currently usable tools so unrelated MCP entries cannot hide them.
+        # Delegation keeps extra schemas active across tool changes. Their
+        # descriptions and those of other active tools are already bound to
+        # the model. Keep the index and spend this space on discovery instead.
+        delegating = "spawn_agent" in self.core_names
         description_bytes = 4096
         for item in sorted(entries, key=lambda entry: entry["name"] not in active):
+            if delegating and item["name"] in active:
+                continue
             if (self.catalog[item["name"]].metadata or {}).get("policy_mode") in {"automation", "subagent"}:
                 # The names describe management actions. Active schemas already
                 # include the full instructions and search_tools exposes the rest.
@@ -203,7 +216,9 @@ class CapabilityRegistry:
                 description_bytes -= size
         return HumanMessage(
             content=prefix + json.dumps(
-                {"total": len(self.catalog), "tools": entries}, ensure_ascii=False
+                {"total": len(self.catalog), "tools": entries},
+                ensure_ascii=False,
+                separators=(",", ":") if delegating else None,
             ),
             additional_kwargs={CATALOG_MARKER: True},
         )

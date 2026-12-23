@@ -51,6 +51,7 @@ from app.domain.agents.runtime.graph import ModelTextStreamFilter, clean_model_t
 from app.domain.agents.service import (
     get_agent,
 )
+from app.domain.agents.subagents import SUBAGENT_TOOLS
 from app.domain.audit.services import record_audit_log
 from app.entities.agents import (
     Agent,
@@ -352,7 +353,7 @@ def external_progress_events(
                     )
         progress_id = _external_progress_id(event, "tool")
         output = None if progress_type == "knowledge" else event.get("output")
-        if tool_kind == "builtin" and event.get("tool_name") in {"spawn_agent", "wait_agent"}:
+        if tool_kind == "builtin" and event.get("tool_name") in SUBAGENT_TOOLS:
             # The public timeline uses its existing opaque progress key. A
             # delegated prompt and internal Run IDs stay in the private ledger.
             raw_input = {}
@@ -511,7 +512,7 @@ async def sanitize_external_agent_stream(
             _copy_external_stream_metadata(event, sanitized)
             yield sanitized
         elif event_type == "tool_input_delta":
-            if event.get("tool_name") in {"spawn_agent", "wait_agent"}:
+            if event.get("tool_name") in SUBAGENT_TOOLS:
                 continue
             progress_id = _external_progress_id(
                 {
@@ -1149,7 +1150,7 @@ async def list_external_agent_run_tool_calls(
         calls = await list_canonical_agent_run_tool_calls(db, run)
         return [
             call.model_copy(update={"arguments": {}})
-            if call.tool_kind == "builtin" and call.tool_name in {"spawn_agent", "wait_agent"}
+            if call.tool_kind == "builtin" and call.tool_name in SUBAGENT_TOOLS
             else call
             for call in calls
         ]

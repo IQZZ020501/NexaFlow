@@ -87,7 +87,11 @@ from app.domain.agents.service import (
     accessible_agent_knowledge_bases,
     get_agent_model,
 )
-from app.domain.agents.subagents import can_delegate, delegated_mcp_read
+from app.domain.agents.subagents import (
+    SUBAGENT_VERSION,
+    can_delegate,
+    delegated_mcp_read,
+)
 from app.domain.applications.runtime import require_runtime_compatibility
 from app.domain.tools.integrations.guides import integration_guides
 from app.domain.tools.mcp.service import (
@@ -648,7 +652,7 @@ async def _execute_claimed_agent_run(
         if can_connect(run) and settings.execution_enabled:
             tools.append(connection_tool())
         if can_delegate(run):
-            tools.extend(subagent_tools())
+            tools.extend(subagent_tools(run))
         if interactive.get("ask_user"):
             tools.append(question_tool())
         if can_manage_automations(run):
@@ -702,6 +706,9 @@ async def _execute_claimed_agent_run(
         return await conversation_references(run)
 
     delegated = bool(run.application_snapshot.get("subagent"))
+    receives_messages = (
+        (run.application_snapshot.get("subagent") or {}).get("version") == SUBAGENT_VERSION
+    )
     registry = CapabilityRegistry(
         extensions,
         skills,
@@ -728,9 +735,10 @@ async def _execute_claimed_agent_run(
             context_window,
             summary_options=_summary_options(scope.model, context_window),
         ),
-        None if delegated else session_inputs,
+        session_inputs if not delegated or receives_messages else None,
         None if delegated else reference_source,
         None if delegated else personal_context,
+        receive_before_turn=receives_messages,
         turn_window=run.application_snapshot.get("shell_turn_window"),
         image_messages=viewer.messages if viewer else None,
     )

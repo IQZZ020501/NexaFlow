@@ -134,9 +134,12 @@ not trigger unrelated cleanup.
   Do not bypass the tool ledger or reset frozen budgets when adding input.
   Top-level console and public Runs freeze implicit interactive capabilities
   in `application_snapshot.interactive_tools`. `spawn_agent` and `wait_agent`
-  delegate at most four read-only tasks per chat Run, two concurrently. Keep
-  their one-level lineage, original deadline, limited tool access, parent-only
-  chat history and unified invocation ledger intact. See `docs/AGENTS_RUNTIME.md`.
+  delegate at most four read-only tasks per chat Run, two concurrently.
+  Subagents v2 adds `send_message` for active tasks and `followup_task` for
+  successful tasks within that same parent Run. Reuse the child's input
+  queue, checkpoint and remaining budget. Keep one-level lineage, the original
+  deadline, limited tool access, parent-only chat history and the unified
+  invocation ledger intact. See `docs/AGENTS_RUNTIME.md`.
   `ask_user` pauses for an answer
   tied to the invocation ID. `view_image` needs authorized sandbox execution
   and native image inputs or an accessible VISION model. Keep preview bytes
@@ -393,11 +396,13 @@ not trigger unrelated cleanup.
   and API credentials. Shared components live in `src/components/`,
   providers in `src/contexts/`, trilingual dictionaries in `src/i18n/`, and
   feature API modules in `src/lib/api/`.
-- Agent file cards preview HTML, PDF, DOCX, XLSX, and PPTX in a right-side
-  panel. Keep generated markup and Office renderers in opaque sandboxed iframes;
+- Agent file cards preview HTML, Markdown, text and source files, JSON, CSV/TSV,
+  images, Mermaid diagrams, ZIP listings, PDF, DOCX, XLSX, and PPTX in a
+  right-side panel. Keep generated markup and documents in opaque sandboxed iframes;
   never grant `allow-same-origin`, mount document HTML in the host, or send
-  signed download tokens to the viewer. PDF/Office dependencies load from the
-  public `/file-preview/` asset directory only, with scoped anonymous CORS.
+  signed download tokens to the viewer. Markdown, image, diagram, PDF and Office
+  dependencies load from the public `/file-preview/` asset directory only, with
+  scoped anonymous CORS.
   `frontend/scripts/build-file-preview.ts` generates that gitignored directory
   before `bun run dev` and `bun run build`; after viewer-only edits during
   development, run `bun run build:file-preview`. The application image's

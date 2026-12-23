@@ -9,32 +9,37 @@ import { useOptionalSession } from "@/contexts/session-context"
 import {
   previewArtifactsForEvents,
   htmlPreviewDocument,
+  isTextPreview,
+  matchesPreviewType,
   MAX_PREVIEW_BYTES,
-  PREVIEW_MIME_TYPES,
   type ArtifactEvent,
   type PreviewArtifact,
 } from "@/lib/agent-artifacts"
 import { ApiError, requestBlob } from "@/lib/api-client"
-import {
-  ArtifactIcon,
-  ArtifactPreviewHeader,
-  DownloadFile,
-} from "./artifact-preview-header"
+import { ArtifactIcon } from "./artifact-icon"
+import { ArtifactPreviewHeader, DownloadFile } from "./artifact-preview-header"
 import { FilePreviewFrame } from "./file-preview-frame"
 import { AgentArtifactPreviewContext } from "./agent-artifact-preview-context"
 import { ArtifactPreviewPane } from "./artifact-preview-pane"
 
 type PreviewState =
   | { status: "html"; document: string; source: string }
-  | { status: "file"; bytes: ArrayBuffer }
+  | { status: "file"; bytes: ArrayBuffer; source?: string }
+  | { status: "fallback"; source: string }
   | { status: "loading" | "failed" | "unavailable" }
 
-function usePreviewContent(artifact: PreviewArtifact) {
+function usePreviewContent({ downloadUrl, filename, format }: PreviewArtifact) {
   const session = useOptionalSession()
   const sessionToken = session?.isAuthenticated ? session.getToken : undefined
   const [state, setState] = React.useState<PreviewState>({ status: "loading" })
   const [attempt, setAttempt] = React.useState(0)
-  const fail = React.useCallback(() => setState({ status: "failed" }), [])
+  const fail = React.useCallback(() => {
+    setState((current) =>
+      current.status === "file" && current.source !== undefined
+        ? { status: "fallback", source: current.source }
+        : { status: "failed" }
+    )
+  }, [])
   React.useEffect(() => {
     const controller = new AbortController()
     const timeout = window.setTimeout(() => {
@@ -43,9 +48,9 @@ function usePreviewContent(artifact: PreviewArtifact) {
     }, 30_000)
     async function load() {
       try {
-        const stable = artifact.downloadUrl.endsWith("/content")
+        const stable = downloadUrl.endsWith("/content")
         const blob = await requestBlob(
-          stable ? artifact.downloadUrl : "/api/v1/artifacts/download",
+          stable ? downloadUrl : "/api/v1/artifacts/download",
           {
             method: stable ? "GET" : "POST",
             token: stable ? (sessionToken ?? undefined) : undefined,
@@ -54,9 +59,7 @@ function usePreviewContent(artifact: PreviewArtifact) {
             body: stable
               ? undefined
               : JSON.stringify({
-                  token: artifact.downloadUrl.slice(
-                    "/api/v1/artifacts/".length
-                  ),
+                  token: downloadUrl.slice("/api/v1/artifacts/".length),
                 }),
             signal: controller.signal,
           }
@@ -64,10 +67,10 @@ function usePreviewContent(artifact: PreviewArtifact) {
         if (
           !blob.size ||
           blob.size > MAX_PREVIEW_BYTES ||
-          blob.type.split(";")[0] !== PREVIEW_MIME_TYPES[artifact.format]
+          !matchesPreviewType(format, filename, blob.type)
         )
           throw new Error("Invalid preview file")
-        if (artifact.format === "html") {
+        if (format === "html") {
           const source = await blob.text()
           if (!controller.signal.aborted)
             setState({
@@ -77,7 +80,12 @@ function usePreviewContent(artifact: PreviewArtifact) {
             })
         } else {
           const bytes = await blob.arrayBuffer()
-          if (!controller.signal.aborted) setState({ status: "file", bytes })
+          const source = isTextPreview(format)
+            ? new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+            : undefined
+          if (source?.includes("\0")) throw new Error("Invalid text file")
+          if (!controller.signal.aborted)
+            setState({ status: "file", bytes, source })
         }
       } catch (error) {
         if (!controller.signal.aborted)
@@ -96,7 +104,7 @@ function usePreviewContent(artifact: PreviewArtifact) {
       window.clearTimeout(timeout)
       controller.abort()
     }
-  }, [artifact.downloadUrl, artifact.format, attempt, sessionToken])
+  }, [downloadUrl, filename, format, attempt, sessionToken])
 
   function retry() {
     setState({ status: "loading" })
@@ -116,41 +124,39 @@ function ArtifactPreviewBody({
   const { state, fail, retry } = usePreviewContent(artifact)
   const [showSource, setShowSource] = React.useState(false)
   const title = t("文件预览：{filename}", { filename: artifact.filename })
+  const source = "source" in state ? state.source : undefined
+  const sourceOnly = state.status === "fallback"
+  const canSwitch = !sourceOnly && !["txt", "log"].includes(artifact.format)
   return (
     <>
       <ArtifactPreviewHeader
         className={headerClassName}
-        source={state.status === "html" ? state.source : undefined}
+        source={source}
         showSource={showSource}
-        onSourceChange={setShowSource}
+        onSourceChange={canSwitch ? setShowSource : undefined}
       />
       {state.status === "html" ? (
-        <>
-          <iframe
-            title={title}
-            hidden={showSource}
-            sandbox="allow-scripts"
-            referrerPolicy="no-referrer"
-            srcDoc={state.document}
-            className="min-h-0 w-full flex-1 border-0 bg-white"
-          />
-          {showSource && (
-            <pre
-              aria-label={t("源码")}
-              tabIndex={0}
-              className="min-h-0 flex-1 overflow-auto overscroll-contain bg-muted/20 p-4 font-mono text-[13px] leading-6 whitespace-pre outline-offset-[-2px] focus-visible:outline-ring"
-            >
-              <code>{state.source}</code>
-            </pre>
-          )}
-        </>
-      ) : state.status === "file" && artifact.format !== "html" ? (
-        <FilePreviewFrame
-          bytes={state.bytes}
-          format={artifact.format}
+        <iframe
           title={title}
-          onError={fail}
+          hidden={showSource}
+          sandbox="allow-scripts"
+          referrerPolicy="no-referrer"
+          srcDoc={state.document}
+          className="min-h-0 w-full flex-1 border-0 bg-white"
         />
+      ) : state.status === "file" && artifact.format !== "html" ? (
+        <div className={showSource ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
+          <FilePreviewFrame
+            bytes={state.bytes}
+            format={artifact.format}
+            title={title}
+            onError={fail}
+          />
+        </div>
+      ) : sourceOnly ? (
+        <p role="status" className="px-4 py-2 text-xs text-muted-foreground">
+          {t("无法渲染预览，已显示原文。")}
+        </p>
       ) : (
         <div
           role="status"
@@ -183,6 +189,15 @@ function ArtifactPreviewBody({
           )}
         </div>
       )}
+      {(showSource || sourceOnly) && source !== undefined && (
+        <pre
+          aria-label={t("源码")}
+          tabIndex={0}
+          className="min-h-0 flex-1 overflow-auto overscroll-contain bg-muted/20 p-4 font-mono text-[13px] leading-6 whitespace-pre outline-offset-[-2px] focus-visible:outline-ring"
+        >
+          <code>{source}</code>
+        </pre>
+      )}
     </>
   )
 }
@@ -190,9 +205,11 @@ function ArtifactPreviewBody({
 export function AgentArtifactPreviews({
   events,
   captions,
+  images,
 }: {
   events: readonly ArtifactEvent[]
   captions?: ReadonlyMap<string, string>
+  images?: ReadonlyMap<string, PreviewArtifact>
 }) {
   const { t } = useLanguage()
   const preview = React.useContext(AgentArtifactPreviewContext)
@@ -203,8 +220,11 @@ export function AgentArtifactPreviews({
   )
   const updateSource = preview?.updateSource
   React.useEffect(() => {
-    updateSource?.(ownerId, artifacts)
-  }, [artifacts, ownerId, updateSource])
+    updateSource?.(
+      ownerId,
+      images?.size ? [...artifacts, ...images.values()] : artifacts
+    )
+  }, [artifacts, images, ownerId, updateSource])
   React.useEffect(() => () => updateSource?.(ownerId), [ownerId, updateSource])
   if (!artifacts.length) return null
   if (!preview)

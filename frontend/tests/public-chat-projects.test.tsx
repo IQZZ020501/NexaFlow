@@ -503,6 +503,7 @@ test("previews private HTML sources in an opaque pane while keeping the composer
   expect(options.map((item) => item.textContent)).toEqual([
     "guide.html",
     "docs/notes.htm",
+    "readme.txt",
   ])
   expect(requests.filter(({ url }) => url.endsWith("/content"))).toHaveLength(1)
   fireEvent.click(options[1]!)

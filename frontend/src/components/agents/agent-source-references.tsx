@@ -6,14 +6,17 @@ import { Popover as PopoverPrimitive } from "radix-ui"
 import type { Components, ExtraProps } from "react-markdown"
 
 import { AgentArtifactPreviews } from "@/components/agents/artifacts/agent-artifact-previews"
+import { AgentArtifactPreviewContext } from "@/components/agents/artifacts/agent-artifact-preview-context"
 import { AgentContextCard } from "@/components/agents/agent-context-card"
 import {
   MarkdownContent,
+  MarkdownImage,
   MarkdownLink,
 } from "@/components/knowledge/markdown-content"
 import type { TFunction } from "@/i18n"
 import {
   deliverySections,
+  inlineImagePreviews,
   separateArtifactDownloads,
   type ArtifactEvent,
 } from "@/lib/agent-artifacts"
@@ -276,9 +279,26 @@ export function AgentSourceReferences({
 
 const AgentAnswerLinkContext = React.createContext<{
   sourceByRef: Map<string, AgentRunSource>
+  images: ReturnType<typeof inlineImagePreviews>
   t: TFunction
   customAnchor: Components["a"]
 } | null>(null)
+
+function AgentAnswerImage(
+  props: React.ComponentPropsWithoutRef<"img"> & ExtraProps
+) {
+  const context = React.useContext(AgentAnswerLinkContext)
+  const preview = React.useContext(AgentArtifactPreviewContext)
+  const image = context?.images.get(String(props.src))
+  return (
+    <MarkdownImage
+      {...props}
+      onPreview={
+        image && preview ? (opener) => preview.open(image, opener) : undefined
+      }
+    />
+  )
+}
 
 function AgentAnswerLink(
   props: React.ComponentPropsWithoutRef<"a"> & ExtraProps
@@ -380,14 +400,16 @@ export const AgentAnswer = React.memo(function AgentAnswer({
   )
   const components = React.useMemo<Components>(
     () => ({
+      img: AgentAnswerImage,
       ...customComponents,
       a: AgentAnswerLink,
     }),
     [customComponents]
   )
+  const images = React.useMemo(() => inlineImagePreviews(events), [events])
   const linkContext = React.useMemo(
-    () => ({ sourceByRef, t, customAnchor: customComponents?.a }),
-    [sourceByRef, t, customComponents?.a]
+    () => ({ sourceByRef, images, t, customAnchor: customComponents?.a }),
+    [sourceByRef, images, t, customComponents?.a]
   )
 
   return (
@@ -415,7 +437,11 @@ export const AgentAnswer = React.memo(function AgentAnswer({
           )
         })}
       </AgentAnswerLinkContext.Provider>
-      <AgentArtifactPreviews events={events} captions={captions} />
+      <AgentArtifactPreviews
+        events={events}
+        captions={captions}
+        images={images}
+      />
       {hasInlineSource && !hasUnresolvedSource ? null : (
         <AgentSourceReferences
           sources={hasInlineSource ? fallbackSources : sources}

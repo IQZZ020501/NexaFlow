@@ -99,7 +99,7 @@ docker compose logs -f opensandbox api frontend worker agent-worker
 ## 使用边界
 
 - **知识库格式**：DOCX、MD、MARKDOWN、PDF、TXT、PPTX、XLSX、XLS、HTML、CSV、JSON、XML、ZIP。PDF 默认提取文本层。扫描件可在自定义导入或重新分段时开启「识别 PDF 扫描页」，由已配置的视觉模型识别无文本的非空白页，可能产生模型费用。QA 导入需主动选择，支持带问题 / 答案表头的 XLSX 与 UTF-8、UTF-16、GB18030 CSV。
-- **文件保存与预览**：单个生成文件最多 5 MiB，关联持久对话的文件随对话保留，独立工具测试生成的文件保留 24 小时；下载链接有效期为 24 小时。支持 HTML、PDF、DOCX、XLSX、PPTX 预览，旧版 DOC / XLS / PPT 仅下载，复杂排版以原生应用打开的效果为准。
+- **文件保存与预览**：单个生成文件最多 5 MiB，关联持久对话的文件随对话保留，独立工具测试生成的文件保留 24 小时；下载链接有效期为 24 小时。支持 HTML、Markdown、文本和源代码、JSON、CSV/TSV、图片、Mermaid、ZIP 目录、PDF、DOCX、XLSX、PPTX 预览，旧版 DOC / XLS / PPT 仅下载，复杂排版以原生应用打开的效果为准。
 - **应用访问**：访问已发布应用需要登录并具有相应权限，外部系统使用应用专属 API Key。分享页和自动化使用发布版本绑定的个人集成时，操作的是发布者的账号。分享前请核对[账号和操作范围](docs/INTEGRATIONS.md)，移除不适合共享的绑定。
 - **执行隔离**：bash、技能脚本、办公文件处理和集成 CLI 通过 OpenSandbox 运行。执行容器按需创建，沙箱不可用时不会回退到业务宿主机。
 - **系统时间**：界面、通知和定时任务使用中国标准时间（`Asia/Shanghai`），内部时间戳及截止时间使用 UTC。
@@ -202,7 +202,7 @@ bun run build
 - 真实凭据只保存在私有配置中；部署前替换占位密码，不提交 `.env` 或含真实密码的 Compose。
 - 数据库、Redis 和 Qdrant 不对外发布；配置 HTTPS 和反向代理时精确限定可信来源，见[部署说明](docs/DEPLOYMENT.md)。
 - 只有 OpenSandbox 控制面持有 Docker socket，业务容器不执行用户代码；默认沙箱使用普通 Docker 与 `dns+nft`，共享宿主内核。需要虚拟机隔离时使用[独立 Linux/Kata 主机](deploy/opensandbox/README.md)，当前本地检查不能代替生产 Kata 验收。
-- HTML、PDF 和 Office 预览在隔离 iframe 中使用本地资源解析，不向第三方预览服务发送文件或下载凭据。
+- HTML、Markdown、文本、图片、Mermaid、PDF 和 Office 预览在隔离 iframe 中使用本地资源解析，不向第三方预览服务发送文件或下载凭据。
 
 ## 贡献
 
@@ -228,7 +228,7 @@ bun run build
 
 ### 对话中的文件预览
 
-点击对话生成的文件卡片后，右侧无遮挡显示预览，左侧仍可继续提问。下图展示 HTML 产品简报；PDF、Word、Excel 和 PPTX 共用文件预览面板。
+点击对话生成的文件卡片后，右侧无遮挡显示预览，左侧仍可继续提问。下图展示 HTML 产品简报；Markdown、文本、图片、Mermaid、PDF、Word、Excel 和 PPTX 共用文件预览面板。
 
 ![文件侧栏预览：左侧继续聊天，右侧查看 NexaFlow 产品简报](docs/assets/agent-file-preview.png)
 

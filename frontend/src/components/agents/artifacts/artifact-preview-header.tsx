@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from "react"
-import Image from "next/image"
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -24,37 +23,10 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { IconButton } from "@/components/ui/icon-button"
 import { useLanguage } from "@/contexts/language-provider"
-import type { PreviewArtifact, PreviewFormat } from "@/lib/agent-artifacts"
+import type { PreviewArtifact } from "@/lib/agent-artifacts"
 import { cn } from "@/lib/utils"
 import { AgentArtifactPreviewContext } from "./agent-artifact-preview-context"
-
-const ARTIFACT_ICONS = {
-  docx: "/artifact-icons/word.svg",
-  xlsx: "/artifact-icons/excel.svg",
-  pptx: "/artifact-icons/powerpoint.svg",
-  pdf: "/skill-icons/pdf.png",
-  html: "/artifact-icons/html.svg",
-} satisfies Record<PreviewFormat, string>
-
-export function ArtifactIcon({
-  format,
-  className,
-}: {
-  format: PreviewFormat
-  className?: string
-}) {
-  return (
-    <Image
-      src={ARTIFACT_ICONS[format]}
-      alt=""
-      aria-hidden="true"
-      width={32}
-      height={32}
-      unoptimized
-      className={cn("size-5 shrink-0 object-contain", className)}
-    />
-  )
-}
+import { ArtifactIcon } from "./artifact-icon"
 
 export function DownloadFile({ artifact }: { artifact: PreviewArtifact }) {
   const { t } = useLanguage()
@@ -70,7 +42,7 @@ export function DownloadFile({ artifact }: { artifact: PreviewArtifact }) {
   )
 }
 
-function HtmlViewControls({
+function SourceViewControls({
   source,
   showSource,
   onChange,
@@ -119,7 +91,7 @@ export function ArtifactPreviewHeader({
   className?: string
   source?: string
   showSource: boolean
-  onSourceChange: (source: boolean) => void
+  onSourceChange?: (source: boolean) => void
 }) {
   const { t } = useLanguage()
   const preview = React.useContext(AgentArtifactPreviewContext)
@@ -186,13 +158,16 @@ export function ArtifactPreviewHeader({
           </span>
         )}
       </h2>
-      {source !== undefined && (
-        <HtmlViewControls
-          source={source}
-          showSource={showSource}
-          onChange={onSourceChange}
-        />
-      )}
+      {source !== undefined &&
+        (onSourceChange ? (
+          <SourceViewControls
+            source={source}
+            showSource={showSource}
+            onChange={onSourceChange}
+          />
+        ) : (
+          <CopyButton value={source} label={t("复制源码")} t={t} />
+        ))}
       <DownloadFile artifact={artifact} />
       <IconButton
         label={t(expanded ? "恢复分栏" : "展开预览")}

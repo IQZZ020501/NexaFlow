@@ -6,7 +6,7 @@ export type ArtifactEvent = {
   output?: unknown
 }
 
-export type PreviewFormat = "html" | "pdf" | "docx" | "xlsx" | "pptx"
+export type PreviewFormat = keyof typeof PREVIEW_MIME_TYPES
 
 export type PreviewArtifact = {
   artifactId?: string
@@ -18,15 +18,148 @@ export type PreviewArtifact = {
 
 export const MAX_PREVIEW_BYTES = 5 * 1024 * 1024
 
-export const PREVIEW_MIME_TYPES: Record<PreviewFormat, string> = {
+export const PREVIEW_MIME_TYPES = {
   html: "text/html",
+  md: "text/markdown",
+  txt: "text/plain",
+  log: "text/plain",
+  csv: "text/csv",
+  tsv: "text/tab-separated-values",
+  json: "application/json",
+  jsonl: "application/x-ndjson",
+  png: "image/png",
+  jpg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  svg: "image/svg+xml",
+  mmd: "text/plain",
+  zip: "application/zip",
+  py: "text/x-python",
+  java: "text/x-java-source",
+  js: "text/plain",
+  ts: "text/plain",
+  go: "text/plain",
+  rs: "text/plain",
+  cpp: "text/plain",
+  c: "text/plain",
+  h: "text/plain",
+  cs: "text/plain",
+  rb: "text/plain",
+  php: "text/plain",
+  swift: "text/plain",
+  kt: "text/plain",
+  jsx: "text/plain",
+  tsx: "text/plain",
+  vue: "text/plain",
+  css: "text/plain",
+  yaml: "text/plain",
+  toml: "text/plain",
+  ini: "text/plain",
+  xml: "application/xml",
+  sql: "text/plain",
+  sh: "text/plain",
+  ps1: "text/plain",
+  bat: "text/plain",
   pdf: "application/pdf",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 }
 
+export function artifactPreviewFormat(extension: string): PreviewFormat | null {
+  const format = extension.toLowerCase()
+  if (format === "htm") return "html"
+  if (format === "markdown") return "md"
+  if (format === "jpeg") return "jpg"
+  if (format === "mermaid") return "mmd"
+  if (format === "yml") return "yaml"
+  return Object.hasOwn(PREVIEW_MIME_TYPES, format)
+    ? (format as PreviewFormat)
+    : null
+}
+
+export function isTextPreview(format: PreviewFormat) {
+  return (
+    PREVIEW_MIME_TYPES[format].startsWith("text/") ||
+    ["json", "jsonl", "xml", "svg"].includes(format)
+  )
+}
+
+// Older exports used OS-specific MIME guesses. Accept those only for the
+// corresponding source format, with strict UTF-8 decoding before display.
+const legacyTextTypes: Partial<Record<PreviewFormat, string[]>> = {
+  js: ["text/javascript", "application/javascript"],
+  ts: ["video/mp2t", "text/typescript", "application/typescript"],
+  rs: ["application/rls-services+xml", "text/x-rust"],
+  c: ["text/x-c", "text/x-csrc"],
+  h: ["text/x-c", "text/x-chdr"],
+  cpp: ["text/x-c", "text/x-c++src"],
+  css: ["text/css"],
+  sh: ["application/x-sh", "text/x-sh"],
+  sql: ["application/sql", "application/x-sql"],
+  bat: ["application/x-msdownload", "application/x-bat"],
+  mmd: ["application/vnd.chipnuts.karaoke-mmd"],
+  yaml: ["application/yaml", "application/x-yaml", "text/yaml"],
+  toml: ["application/toml"],
+  xml: ["text/xml"],
+}
+
+export function matchesPreviewType(
+  format: PreviewFormat,
+  filename: string,
+  type: string
+) {
+  const mime = type.split(";")[0].trim().toLowerCase()
+  if (mime === PREVIEW_MIME_TYPES[format]) return true
+  if (mime === "application/octet-stream")
+    return (
+      (/\.markdown$/i.test(filename) && format === "md") ||
+      (PREVIEW_MIME_TYPES[format] === "text/plain" && format !== "txt") ||
+      format === "jsonl"
+    )
+  return legacyTextTypes[format]?.includes(mime) ?? false
+}
+
 const ARTIFACT_PATH = /^\/api\/v1\/artifacts\/[A-Za-z0-9._~-]+$/
+const UUID_V4_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+export function imageDownloadUrl(file: Record<string, unknown>, url: string) {
+  const id = typeof file.artifact_id === "string" ? file.artifact_id.trim() : ""
+  return UUID_V4_PATTERN.test(id) ? `/api/v1/artifacts/${id}` : url
+}
+
+// The image tool already displays a thumbnail and a download link in the answer.
+// Register its PNG in the same switcher without creating a duplicate card.
+export function inlineImagePreviews(events: readonly ArtifactEvent[]) {
+  const images = new Map<string, PreviewArtifact>()
+  for (const { tool_name, status, output } of events) {
+    if (
+      tool_name !== "generate_image" ||
+      status !== "succeeded" ||
+      !output ||
+      typeof output !== "object"
+    )
+      continue
+    const file = output as Record<string, unknown>
+    const { filename, download_url: url } = file
+    if (
+      typeof filename !== "string" ||
+      !/\.png$/i.test(filename) ||
+      typeof url !== "string" ||
+      !ARTIFACT_PATH.test(url) ||
+      file.preview_url !== `${url}/preview`
+    )
+      continue
+    const downloadUrl = imageDownloadUrl(file, url)
+    images.set(`${downloadUrl}/preview`, {
+      filename,
+      downloadUrl,
+      format: "png",
+    })
+  }
+  return images
+}
 
 export function artifactContentUrl(file: Record<string, unknown>) {
   return typeof file.artifact_id === "string" &&
@@ -91,15 +224,16 @@ export function previewArtifactsForEvents(events: readonly ArtifactEvent[]) {
       const { filename, download_url: downloadUrl } = file
       if (
         typeof filename !== "string" ||
-        !/\.(html?|pdf|docx|xlsx|pptx)$/i.test(filename) ||
+        !filename.includes(".") ||
         typeof downloadUrl !== "string" ||
         !ARTIFACT_PATH.test(downloadUrl)
       ) {
         continue
       }
+      const format = artifactPreviewFormat(filename.split(".").pop()!)
+      if (!format) continue
       const relativePath =
         typeof file.relative_path === "string" ? file.relative_path : filename
-      const extension = filename.split(".").pop()!.toLowerCase()
       artifacts.set(relativePath, {
         ...(typeof file.artifact_id === "string"
           ? { artifactId: file.artifact_id }
@@ -107,7 +241,7 @@ export function previewArtifactsForEvents(events: readonly ArtifactEvent[]) {
         ...(typeof file.relative_path === "string" ? { relativePath } : {}),
         filename,
         downloadUrl: artifactContentUrl(file) ?? downloadUrl,
-        format: extension === "htm" ? "html" : (extension as PreviewFormat),
+        format,
       })
     }
   }

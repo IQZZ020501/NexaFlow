@@ -45,9 +45,13 @@ function omitMarkdownNode<T extends { node?: unknown }>(props: T) {
  * @param props - Image attributes parsed from the Markdown content.
  * @returns A same-origin image or a localized placeholder.
  */
-function MarkdownImage(
-  props: React.ImgHTMLAttributes<HTMLImageElement> & { node?: unknown },
-) {
+export function MarkdownImage({
+  onPreview,
+  ...props
+}: React.ImgHTMLAttributes<HTMLImageElement> & {
+  node?: unknown
+  onPreview?: (opener: HTMLButtonElement) => void
+}) {
   const { t } = useLanguage()
   const [previewOpen, setPreviewOpen] = React.useState(false)
   const src = String(props.src ?? "")
@@ -85,7 +89,9 @@ function MarkdownImage(
         type="button"
         aria-label={`${t("预览")}：${imageLabel}`}
         className="inline-block max-w-full cursor-zoom-in rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-        onClick={() => setPreviewOpen(true)}
+        onClick={(event) =>
+          onPreview ? onPreview(event.currentTarget) : setPreviewOpen(true)
+        }
       >
         {image}
       </button>

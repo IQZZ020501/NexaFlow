@@ -1,11 +1,12 @@
 import type { PreviewFormat } from "@/lib/agent-artifacts"
 
-export type OfficePreviewFormat = Exclude<PreviewFormat, "html">
+export type ViewerFormat = Exclude<PreviewFormat, "html">
 export type PreviewPosition = { page: number; sheet: number; zoom: number }
 export type PreviewMetadata = {
   pageCount: number
   sheets: string[]
   truncated: boolean
+  fileCount?: number
 }
 export type Viewer = {
   metadata: PreviewMetadata
@@ -17,7 +18,7 @@ export type PreviewCommand =
   | {
       type: "open"
       channel: string
-      format: OfficePreviewFormat
+      format: ViewerFormat
       bytes: ArrayBuffer
       emptyLabel: string
     }
@@ -47,6 +48,17 @@ export function filePreviewDocument(origin: string, channel: string) {
     #preview{height:100vh;padding:16px;overflow:auto;overscroll-behavior:contain}
     a{pointer-events:none}
     img{max-width:100%}
+    #preview.markdown{background:white;line-height:1.7;overflow-wrap:anywhere}
+    .markdown article{max-width:52em;margin:auto;font-size:14px}
+    .markdown article>:first-child{margin-top:0}
+    .markdown :is(h1,h2,h3,h4,h5,h6){line-height:1.3}
+    .markdown blockquote{margin-inline:0;padding-left:1em;border-left:3px solid #d4d4d8;color:#52525b}
+    .markdown :is(pre,code){background:#f5f5f5;border-radius:4px}
+    .markdown :not(pre)>code{padding:.1em .3em}
+    .markdown pre{padding:1em;overflow-x:auto}
+    .markdown table{display:block;overflow-x:auto;border-collapse:collapse}
+    .markdown :is(th,td){padding:.35em .65em;border:1px solid #e4e4e7}
+    .markdown th{background:#f5f5f5}
     #preview>canvas{display:block;margin:auto;background:white}
     .docx-wrapper{padding:0!important;background:transparent!important}
     .docx-wrapper>section.docx{margin:0 auto 16px!important}
@@ -63,55 +75,4 @@ export function filePreviewDocument(origin: string, channel: string) {
   </style></head><body><main id="preview"></main><script id="viewer" data-channel="${channel}" type="module" crossorigin="anonymous" src="${assetBase}viewer.js"></script></body></html>`
 }
 
-/** Bound Office ZIP expansion before handing it to document libraries. */
-export function validateOfficeArchive(bytes: ArrayBuffer) {
-  const view = new DataView(bytes)
-  let end = bytes.byteLength - 22
-  const minimum = Math.max(0, end - 65535)
-  for (; end >= minimum; end--) {
-    if (
-      view.getUint32(end, true) === 0x06054b50 &&
-      end + 22 + view.getUint16(end + 20, true) === bytes.byteLength
-    )
-      break
-  }
-  if (end < minimum) throw new Error("Invalid Office archive")
-  const count = view.getUint16(end + 10, true)
-  const directorySize = view.getUint32(end + 12, true)
-  let offset = view.getUint32(end + 16, true)
-  const directoryEnd = offset + directorySize
-  if (
-    view.getUint32(end + 4, true) !== 0 ||
-    view.getUint16(end + 8, true) !== count ||
-    count === 0 ||
-    count > 2500 ||
-    directoryEnd !== end
-  )
-    throw new Error("Unsupported Office archive")
-  let expanded = 0
-  for (let entry = 0; entry < count; entry++) {
-    if (
-      offset + 46 > directoryEnd ||
-      view.getUint32(offset, true) !== 0x02014b50
-    )
-      throw new Error("Invalid Office entry")
-    const size = view.getUint32(offset + 24, true)
-    const compressed = view.getUint32(offset + 20, true)
-    const method = view.getUint16(offset + 10, true)
-    expanded += size
-    if (
-      view.getUint16(offset + 8, true) & 1 ||
-      ![0, 8].includes(method) ||
-      size > 16 * 1024 * 1024 ||
-      expanded > 64 * 1024 * 1024 ||
-      compressed > bytes.byteLength
-    )
-      throw new Error("Office archive exceeds preview limits")
-    offset +=
-      46 +
-      view.getUint16(offset + 28, true) +
-      view.getUint16(offset + 30, true) +
-      view.getUint16(offset + 32, true)
-  }
-  if (offset !== directoryEnd) throw new Error("Invalid Office directory")
-}
+export { validateOfficeArchive } from "./preview-runtime/archive"

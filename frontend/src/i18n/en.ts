@@ -924,6 +924,8 @@ export const en = {
     "Unable to preview this file. Retry or download the original.",
   "文件已过期或不可用，请重新生成。":
     "This file has expired or is unavailable. Please generate it again.",
+  "文件数量：{count}": "Files: {count}",
+  "无法渲染预览，已显示原文。": "Preview unavailable. Showing the original text.",
   选择工作表: "Select worksheet",
   工作表为空: "This worksheet is empty",
   "预览仅显示前 501 行、50 列，完整内容请下载文件。":
@@ -1323,6 +1325,11 @@ export const en = {
   Pascal: "Pascal",
   分配子任务: "Delegate task",
   等待子任务: "Waiting for subtasks",
+  向子任务发消息: "Message subtask",
+  追问子任务: "Follow up on subtask",
+  只有成功完成的子任务才能追问: "Only successful subtasks accept follow-ups",
+  "子任务已结束，无法发送消息": "Cannot send a message to a finished subtask",
+  "子任务已达到时间、轮次或消息上限": "Subtask time, turn or message limit reached",
   子任务数量已达上限: "Subtask limit reached",
   子任务不可用: "Subtask unavailable",
   "剩余执行次数不足，无法分配子任务": "Too few steps left to delegate a task",

@@ -42,9 +42,9 @@ import { WorkflowRuntimeForm } from "@/components/workflows/workflow-runtime-for
 import type { TFunction } from "@/i18n"
 import {
   artifactContentUrl,
+  artifactPreviewFormat,
   MAX_PREVIEW_BYTES,
   type PreviewArtifact,
-  type PreviewFormat,
 } from "@/lib/agent-artifacts"
 import type { AgentRunEvent, AgentToolCall } from "@/lib/api/agents"
 import type {
@@ -61,25 +61,11 @@ import { workflowNodeLabel } from "@/lib/workflows/graph"
 
 type InspectorSubTab = "output" | "process"
 
-const PREVIEWABLE_FORMATS = new Set<PreviewFormat>([
-  "html",
-  "pdf",
-  "docx",
-  "xlsx",
-  "pptx",
-])
-
 function toPreviewArtifact(
   artifact: AutomationArtifactLink
 ): PreviewArtifact | null {
-  const rawFormat = artifact.format.toLowerCase()
-  const normalized = rawFormat === "htm" ? "html" : rawFormat
-  if (
-    !PREVIEWABLE_FORMATS.has(normalized as PreviewFormat) ||
-    artifact.size_bytes > MAX_PREVIEW_BYTES
-  ) {
-    return null
-  }
+  const format = artifactPreviewFormat(artifact.format)
+  if (!format || artifact.size_bytes > MAX_PREVIEW_BYTES) return null
   const downloadUrl =
     artifactContentUrl({ artifact_id: artifact.artifact_id }) ??
     artifact.download_url
@@ -88,7 +74,7 @@ function toPreviewArtifact(
     ...(artifact.relative_path ? { relativePath: artifact.relative_path } : {}),
     filename: artifact.filename,
     downloadUrl,
-    format: normalized as PreviewFormat,
+    format,
   }
 }
 

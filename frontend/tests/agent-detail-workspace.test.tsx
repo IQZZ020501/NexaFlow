@@ -981,7 +981,23 @@ describe("AgentDetailWorkspace preview", () => {
     expect(screen.queryByText(downloadUrl)).toBeNull()
   })
 
-  test("shows an image preview without a separate preview link and downloads by UUID", () => {
+  test("opens generated thumbnails in the shared panel and downloads by UUID", async () => {
+    const testWindow = window as unknown as {
+      happyDOM: {
+        setURL: (url: string) => void
+        settings: { handleDisabledFileLoadingAsSuccess: boolean }
+      }
+    }
+    testWindow.happyDOM.setURL("https://nexaflow.example/")
+    testWindow.happyDOM.settings.handleDisabledFileLoadingAsSuccess = true
+    routes = [
+      {
+        method: "POST",
+        pathname: "/api/v1/artifacts/download",
+        respond: () =>
+          new Response("image", { headers: { "Content-Type": "image/png" } }),
+      },
+    ]
     const downloadUrl = "/api/v1/artifacts/83ccbf9c-7c17-4d78-a46d-637bb88ef48e"
     const run = makeRun({
       result: `画好了。\n- 文件名：\`夏日海边白衣少女.png\`\n- 预览链接：[点击预览](${downloadUrl}/preview)`,
@@ -1020,7 +1036,10 @@ describe("AgentDetailWorkspace preview", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "预览：夏日海边白衣少女.png" })
     )
-    expect(screen.getByRole("dialog")).toBeTruthy()
+    const frame = await screen.findByTitle("文件预览：夏日海边白衣少女.png")
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts")
+    expect(frame.getAttribute("srcdoc")).not.toContain(downloadUrl)
+    expect(screen.queryByRole("dialog")).toBeNull()
   })
 
   test("renders a Markdown preview link from a verified image tool event", () => {
@@ -1840,6 +1859,20 @@ describe("AgentDetailWorkspace preview", () => {
         task("C", "running"),
         task("D", "failed"),
         { ...task("join", "succeeded"), tool_name: "wait_agent", output: {} },
+        {
+          ...task("message", "succeeded"),
+          tool_name: "send_message",
+          summary: "agent.subagent_message_queued",
+          input: { agent_id: "C", message: "Double-check costs" },
+          output: { agent_id: "C", input_queued: true },
+        },
+        {
+          ...task("continue", "succeeded"),
+          tool_name: "followup_task",
+          summary: "agent.subagent_resumed",
+          input: { agent_id: "A", task: "Review annual totals" },
+          output: { agent_id: "A", input_queued: true },
+        },
       ],
     })
     const view = renderPage(
@@ -1850,6 +1883,8 @@ describe("AgentDetailWorkspace preview", () => {
     expect(screen.getByText("Review D")).toBeTruthy()
     expect(screen.queryByText("Finding A")).toBeNull()
     expect(screen.queryByText("wait_agent")).toBeNull()
+    expect(screen.getByText("向子任务发消息")).toBeTruthy()
+    expect(screen.getByText("追问子任务")).toBeTruthy()
     const identities = () =>
       screen.getAllByText(/^Review [A-D]$/).map((role) => {
         const row = role.closest("button")!

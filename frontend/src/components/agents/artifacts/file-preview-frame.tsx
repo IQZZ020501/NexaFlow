@@ -15,9 +15,9 @@ import { IconButton } from "@/components/ui/icon-button"
 import { useLanguage } from "@/contexts/language-provider"
 import {
   filePreviewDocument,
-  type OfficePreviewFormat,
   type PreviewMetadata,
   type PreviewPosition,
+  type ViewerFormat,
 } from "./preview-protocol"
 
 export function FilePreviewFrame({
@@ -27,7 +27,7 @@ export function FilePreviewFrame({
   onError,
 }: {
   bytes: ArrayBuffer
-  format: OfficePreviewFormat
+  format: ViewerFormat
   title: string
   onError: () => void
 }) {
@@ -87,6 +87,11 @@ export function FilePreviewFrame({
           !next ||
           !Number.isSafeInteger(next.pageCount) ||
           next.pageCount < 0 ||
+          (next.fileCount !== undefined &&
+            (format !== "zip" ||
+              !Number.isSafeInteger(next.fileCount) ||
+              next.fileCount < 0 ||
+              next.fileCount > 2500)) ||
           !Array.isArray(next.sheets) ||
           next.sheets.length > 2500 ||
           !next.sheets.every(
@@ -168,6 +173,11 @@ function PreviewControls({
         </p>
       )}
       <div className="flex min-w-0 flex-wrap items-center justify-center gap-1">
+        {metadata.fileCount !== undefined && (
+          <span className="mr-auto px-1 text-xs tabular-nums">
+            {t("文件数量：{count}", { count: metadata.fileCount })}
+          </span>
+        )}
         {sheets.length > 0 && (
           <label className="relative mr-auto flex min-w-0 flex-1 items-center">
             <SheetIcon

@@ -1048,7 +1048,7 @@ async def tool_node(
             blocked_result = invalid_arguments_result()
         elif (
             metadata.get("policy_mode") == "subagent"
-            and call["name"] == "spawn_agent"
+            and call["name"] in {"spawn_agent", "followup_task"}
             and (
                 tool_call_count >= runtime.context.max_tool_calls
                 or state["turn"] + 1 >= turn_limit(
@@ -1147,11 +1147,15 @@ async def tool_node(
         events.append(event)
         if prepared.metadata.get("policy_mode") == "subagent" and not result.is_error:
             pending = set(harness.get("open_subagents", []))
-            if prepared.call["name"] == "spawn_agent":
+            joined = set(harness.get("joined_subagents", []))
+            if prepared.call["name"] in {"spawn_agent", "followup_task"}:
                 pending.add(result.output["agent_id"])
-            else:
+                joined.discard(result.output["agent_id"])
+            elif prepared.call["name"] == "wait_agent":
                 pending.difference_update(result.output["agent_ids"])
+                joined.update(result.output["agent_ids"])
             harness["open_subagents"] = sorted(pending)
+            harness["joined_subagents"] = sorted(joined)
     return {
         "messages": messages,
         "events": events,

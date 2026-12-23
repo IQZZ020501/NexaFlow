@@ -5535,6 +5535,23 @@ test("restores delegated work and updates a single public progress row", async (
   fireEvent.click(screen.getByText("资料核对"))
   expect(screen.getByText("搜索网页")).toBeTruthy()
   expect(screen.getByText("核对完毕")).toBeTruthy()
+  const progress = (sequence: number, next: typeof event | typeof completed) =>
+    controller?.enqueue(
+      new TextEncoder().encode(
+        JSON.stringify({ type: "progress", sequence, event: next }) + "\n"
+      )
+    )
+  progress(13, event)
+  await screen.findByText("已结束 0/1")
+  expect(screen.queryByText("核对完毕")).toBeNull()
+  expect(identity()).toEqual(queued)
+  progress(14, {
+    ...completed,
+    output: { ...completed.output, result: "已补充核对" },
+  })
+  await screen.findByText("已结束 1/1")
+  expect(identity()).toEqual(queued)
+  expect(screen.getByText("已补充核对")).toBeTruthy()
   controller?.close()
 })
 

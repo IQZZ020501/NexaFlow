@@ -54,6 +54,18 @@ async def persistence():
 
 
 def main():
+    for extension, expected in {
+        "ts": "text/plain",
+        "rs": "text/plain",
+        "mmd": "text/plain",
+        "markdown": "text/markdown",
+        "tsv": "text/tab-separated-values",
+        "jsonl": "application/x-ndjson",
+        "svg": "image/svg+xml",
+        "jpeg": "image/jpeg",
+    }.items():
+        media_type = validate_generated_artifact(extension, f"output.{extension.upper()}", b"data")
+        assert media_type.split(";")[0] == expected, (extension, media_type)
     assert validate_artifact_inspection(None, "txt", b"old image") == {}
     for bad in ({**report(b"other")}, {**report(b"file"), "status": "failed"}, {**report(b"file"), "details": {"invalid": float("nan")}}):
         try:

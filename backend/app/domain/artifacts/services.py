@@ -14,13 +14,32 @@ ARTIFACT_MEDIA_TYPES = {
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "html": "text/html; charset=utf-8",
-    "txt": "text/plain; charset=utf-8",
+    "htm": "text/html; charset=utf-8",
     "md": "text/markdown; charset=utf-8",
+    "markdown": "text/markdown; charset=utf-8",
     "csv": "text/csv; charset=utf-8",
+    "tsv": "text/tab-separated-values; charset=utf-8",
     "json": "application/json",
+    "jsonl": "application/x-ndjson",
+    "xml": "application/xml",
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "webp": "image/webp",
+    "gif": "image/gif",
+    "svg": "image/svg+xml",
     "py": "text/x-python; charset=utf-8",
     "java": "text/x-java-source; charset=utf-8",
     "zip": "application/zip",
+    # OS MIME tables can classify source files such as .ts as video.
+    **dict.fromkeys(
+        (
+            "txt", "log", "js", "ts", "go", "rs", "cpp", "c", "h", "cs", "rb",
+            "php", "swift", "kt", "jsx", "tsx", "vue", "css", "yaml", "yml",
+            "toml", "ini", "sql", "sh", "ps1", "bat", "mmd", "mermaid",
+        ),
+        "text/plain; charset=utf-8",
+    ),
 }
 RICH_ARTIFACT_MEMBERS = {
     "docx": frozenset({"[Content_Types].xml", "word/document.xml"}),

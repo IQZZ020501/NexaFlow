@@ -13,6 +13,7 @@ import {
   cleanup,
   fireEvent,
   jsonResponse,
+  mockNextImage,
   mockNextLink,
   mockNextNavigation,
   mockUseSession,
@@ -36,6 +37,7 @@ mockNextNavigation({
   push: (href) => pushCalls.push(href),
   replace: (href) => replaceCalls.push(href),
 })
+mockNextImage()
 mockNextLink()
 mockUseSession()
 
@@ -1362,6 +1364,17 @@ describe("Automations UI", () => {
           size_bytes: 4096,
           relative_path: "reports/briefing.pdf",
         },
+        {
+          artifact_id: "22222222-2222-4222-8222-222222222222",
+          format: "md",
+          filename: "notes.md",
+          media_type: "text/markdown; charset=utf-8",
+          download_url:
+            "/api/v1/artifacts/22222222-2222-4222-8222-222222222222/content",
+          expires_at: "2026-11-25T01:00:00Z",
+          size_bytes: 128,
+          relative_path: "reports/notes.md",
+        },
       ],
     })
 
@@ -1378,8 +1391,12 @@ describe("Automations UI", () => {
 
     renderPage(<AutomationDetailPage automationId="auto-1" />)
     expect(await screen.findByText("briefing.pdf")).toBeTruthy()
-    expect(screen.getByRole("button", { name: "预览" })).toBeTruthy()
-    expect(screen.getByRole("button", { name: "下载产物" })).toBeTruthy()
+    expect(screen.getByText("notes.md")).toBeTruthy()
+    expect(
+      document.querySelector('img[src="/artifact-icons/markdown.svg"]')
+    ).toBeTruthy()
+    expect(screen.getAllByRole("button", { name: "预览" })).toHaveLength(2)
+    expect(screen.getAllByRole("button", { name: "下载产物" })).toHaveLength(2)
   })
 
   test("renders clickable markdown, inline-code, bare URLs, and quick-jump project link cards", async () => {

@@ -14,7 +14,7 @@
 | `src/lib/api/`、`src/lib/api-client.ts` | 按功能划分的 API 调用、鉴权、错误处理与会话续期 |
 | `src/i18n/` | 简体中文、繁体中文和英文词典 |
 | `src/lib/theme-options.ts`、`src/app/globals.css` | 外观选项、校验与主题令牌 |
-| `public/file-preview/` | 开发与构建前生成的 PDF/Office 预览资源 |
+| `public/file-preview/` | 开发与构建前生成的文本、图片、Mermaid、Markdown、PDF 和 Office 预览资源 |
 | `tests/`、`e2e/` | Bun/DOM 回归与 Playwright 浏览器流程 |
 
 ## 路由与页面状态
@@ -51,9 +51,14 @@ Agent 先持久创建 Run，再订阅可重连的 NDJSON 流。前端按持久�
 
 ## 文件与预览
 
-文件选择、文件夹拖入、对话工作文件和版本交付沿用[对话文件](PROJECT_FILES.md)的隔离规则。HTML、PDF、DOCX、XLSX 和 PPTX 在右侧面板预览。
+文件选择、文件夹拖入、对话工作文件和版本交付沿用[对话文件](PROJECT_FILES.md)的隔离规则。对话、项目文件和自动化执行结果共用右侧预览面板，单个文件上限为 5 MiB。除 HTML、PDF、DOCX、XLSX 和 PPTX 外，还支持以下格式。
 
-生成 HTML 与 Office 渲染器放在不透明的 sandbox iframe 中，不授予 `allow-same-origin`，不在宿主挂载文件 HTML，也不把登录或下载令牌传给 viewer。PDF/Office 依赖只从本站 `/file-preview/` 加载。
+- Markdown（`.md`、`.markdown`）、TXT、LOG、代码和配置文件可以复制原文。Markdown、代码、配置和结构化文本可切换到源码。代码高亮、JSON/JSONL 折叠最多处理 50,000 个字符，超限或解析失败时显示原文。
+- CSV/TSV 表格最多显示前 501 行和 50 列，超出时提示截断。
+- PNG、JPEG、GIF、WebP、SVG 和 Mermaid（`.mmd`、`.mermaid`）支持缩放。SVG 和 Mermaid 也可以查看源码。
+- ZIP 仅展示目录树、文件数和大小，最多 2,500 个条目、32 层目录，不解压文件。
+
+生成的 HTML、文本、图片、Mermaid 和文档渲染器放在不透明的 sandbox iframe 中，不授予 `allow-same-origin`，不在宿主挂载文件 HTML，也不把登录或下载令牌传给 viewer。Markdown、图片、PDF 和 Office 依赖只从本站 `/file-preview/` 加载。
 
 `scripts/build-file-preview.ts` 在 `bun run dev` 和 `bun run build` 前生成 gitignored 资源；开发时只修改 viewer 后，运行 `bun run build:file-preview` 更新资源。镜像沿用既有 `public/` 复制步骤。
 

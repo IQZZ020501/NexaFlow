@@ -440,6 +440,12 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Subagent queue is full. Continue without delegation.": "任务排队已满，请稍后重试",
   "Invalid delegation arguments. Check the tool schema.": "输入参数无效，请检查后重试",
   "Select only agent_ids returned by spawn_agent in this Run.": "子任务不可用",
+  "Only a successful subtask can be continued. Use send_message for active work.":
+    "只有成功完成的子任务才能追问",
+  "Subtask is no longer active. Use followup_task only after success.":
+    "子任务已结束，无法发送消息",
+  "Subtask has no remaining time, turns or message capacity.":
+    "子任务已达到时间、轮次或消息上限",
   "Insufficient budget to collect another task. Finish directly.": "剩余执行次数不足，无法分配子任务",
   "Workflow model tool call limit reached.": "已达到工具调用次数上限",
   "Agent compacted context exceeds the model window.":
