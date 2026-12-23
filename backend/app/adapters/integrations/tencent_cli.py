@@ -1,4 +1,4 @@
-"""Translate validated Tencent Meeting tools into fixed tmeet 1.1.4 arguments."""
+"""Translate validated Tencent Meeting tools into fixed tmeet 1.1.5 arguments."""
 
 from datetime import datetime
 

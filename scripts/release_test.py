@@ -5,6 +5,7 @@ import io
 import json
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 from scripts.release import (
     ROOT,
+    VENDOR_IMAGES,
     main,
     render_compose,
     validate_version,
@@ -51,10 +53,11 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 validate_version(version)
 
-    def test_rendered_release_preserves_topology_settings_and_vendor_images(
+    def test_rendered_release_uses_tags_and_preserves_topology_and_settings(
         self,
     ) -> None:
         content = render_compose(self.template, "v1.2.3-alpha.1", self.digests)
+        self.assertNotIn("@sha256:", content)
         self.assertEqual(
             render_compose(content, "v1.2.3-alpha.1", self.digests), content
         )
@@ -83,14 +86,17 @@ class ReleaseTests(unittest.TestCase):
             images = config["x-images"]
             if template == content:
                 for component in self.digests:
-                    self.assertIn(
-                        f"/nexaflow-{component}:v1.2.3-alpha.1@", images[component]
-                    )
                     self.assertTrue(
-                        images[component].endswith(self.digests[component])
+                        images[component].endswith(f"/nexaflow-{component}:v1.2.3-alpha.1")
                     )
+                for component, image in VENDOR_IMAGES.items():
+                    self.assertEqual(images[component], image.partition("@")[0])
+            inline = tomllib.loads(config["configs"]["opensandbox"]["content"])
+            self.assertEqual(inline["runtime"].pop("execd_image"), images["execd"])
+            self.assertEqual(inline["egress"].pop("image"), images["egress"])
+            config["configs"]["opensandbox"]["content"] = inline
             for service in config["services"].values():
-                for component in self.digests:
+                for component in images:
                     if service["image"] == images[component]:
                         service["image"] = component
                 env = service.get("environment", {})
@@ -109,6 +115,9 @@ class ReleaseTests(unittest.TestCase):
                 "  sandbox: &sandbox-image", "  missing: &sandbox-image"
             ),
             self.template + "  sandbox: &duplicate registry.example/duplicate:latest\n",
+            self.template + "  redis: &duplicate registry.example/duplicate:latest\n",
+            self.template.replace('execd_image = "', 'execd_image = "other/'),
+            self.template.replace('      image = "', '      image = "other/'),
         ):
             with self.subTest(template=template[-80:]), self.assertRaises(ValueError):
                 render_compose(template, "v1.2.3", self.digests)
@@ -117,6 +126,15 @@ class ReleaseTests(unittest.TestCase):
                 render_compose(self.template, "v1.2.3", self.digests | {"app": digest})
         with self.assertRaises(ValueError):
             render_compose(self.template, "v1.2.3", {"app": self.digests["app"]})
+
+    def test_vendor_images_require_a_version_tag_before_the_digest(self) -> None:
+        for ref in ("opensandbox/execd", "opensandbox/execd:latest"):
+            with (
+                self.subTest(ref=ref),
+                patch.dict(VENDOR_IMAGES, execd=f"{ref}@{self.digests['app']}"),
+                self.assertRaisesRegex(ValueError, "execd"),
+            ):
+                render_compose(self.template, "v1.2.3", self.digests)
 
     def test_release_checksum_matches_utf8_bytes_and_existing_files_are_preserved(
         self,

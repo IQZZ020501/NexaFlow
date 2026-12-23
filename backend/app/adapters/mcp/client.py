@@ -97,7 +97,7 @@ def _pinned_http_transport(
     destination: McpResolvedDestination,
 ) -> httpx2.AsyncHTTPTransport:
     transport = httpx2.AsyncHTTPTransport(trust_env=False)
-    # httpx2 2.5 has no public resolver hook; its pool accepts the backend
+    # httpx2 has no public resolver hook; its pool accepts the backend
     # internally and is covered by the pinned-connection regression test.
     transport._pool._network_backend = _PinnedNetworkBackend(destination)
     return transport

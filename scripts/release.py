@@ -7,9 +7,13 @@ import hashlib
 import json
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+VENDOR_IMAGES = tomllib.loads(
+    (ROOT / "deploy" / "vendor-images.toml").read_text(encoding="utf-8")
+)
 REGISTRY = "registry.cn-shanghai.aliyuncs.com/ai-studios"
 REPOSITORIES = {
     "app": "nexaflow-app",
@@ -34,21 +38,40 @@ def validate_version(version: str) -> None:
 
 
 def render_compose(template: str, version: str, digests: dict[str, str]) -> str:
-    """Replace only the three first-party image anchors in the single template."""
+    """Render the next release without modifying the published Compose asset."""
     validate_version(version)
     if digests.keys() != REPOSITORIES.keys():
         raise ValueError("Provide app, postgres and sandbox manifest digests.")
+    images = {}
     for component, repository in REPOSITORIES.items():
         digest = digests[component]
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
             raise ValueError(f"Invalid {component} manifest digest.")
-        image = f"{REGISTRY}/{repository}:{version}@{digest}"
-        pattern = rf"^(  {component}: &[\w-]+ )\S+$"
-        template, count = re.subn(
-            pattern, lambda match: match[1] + image, template, flags=re.MULTILINE
-        )
-        if count != 1:
+        images[component] = f"{REGISTRY}/{repository}:{version}"
+    for component in ("redis", "qdrant", "server", "execd", "egress"):
+        image, _, digest = VENDOR_IMAGES[component].partition("@")
+        if not re.fullmatch(r"[a-z0-9./:_-]+:(?:release-|v)?\d+\.\d+\.\d+[\w.-]*", image):
+            raise ValueError(f"Invalid {component} image version.")
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            raise ValueError(f"Invalid {component} image pin.")
+        images[component] = image
+
+    for component, image in images.items():
+        pattern = rf"^(  {component}: &[\w-]+ )(\S+)$"
+        anchors = re.findall(pattern, template, re.MULTILINE)
+        if len(anchors) != 1:
             raise ValueError(f"Expected exactly one {component} image anchor.")
+        prefix, previous = anchors[0]
+        template = re.sub(pattern, prefix + image, template, flags=re.MULTILINE)
+        # Inline OpenSandbox TOML cannot refer to YAML anchors.
+        if component in {"execd", "egress"}:
+            field = "execd_image" if component == "execd" else "image"
+            inline = rf'^      {field} = "([^"]+)"$'
+            if re.findall(inline, template, re.MULTILINE) != [previous]:
+                raise ValueError(f"Inconsistent inline {component} image.")
+            template = re.sub(
+                inline, f'      {field} = "{image}"', template, flags=re.MULTILINE
+            )
     template = re.sub(r"^# NexaFlow release [^\n]+\n", "", template)
     return f"# NexaFlow release {version}\n{template}"
 

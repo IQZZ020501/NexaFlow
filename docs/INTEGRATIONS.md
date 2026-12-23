@@ -34,9 +34,9 @@
 | 平台 | 固定程序 | 安装来源和校验 | 调用沙箱允许访问 |
 | --- | --- | --- | --- |
 | 滴答清单 | `@suibiji/dida-cli` 0.1.16 | `registry.npmjs.org`，`npm ci` 按锁文件校验依赖，禁用安装脚本 | `api.dida365.com` |
-| 飞书 / Lark | `lark-cli` 1.0.100 | `github.com`、`release-assets.githubusercontent.com`，分架构校验 SHA-256 | 按品牌使用 `open.feishu.cn` 或 `open.larksuite.com` |
-| 腾讯会议 | `@tencentcloud/tmeet` 1.1.4 | `registry.npmjs.org`，校验发布包 SHA-512 并提取对应架构的 `tmeet` | `work.medialab.qq.com`、`api.meeting.qq.com` |
-| GitHub | `gh` 2.106.1 | `github.com`、`release-assets.githubusercontent.com`，分架构校验固定 SHA-256 | `api.github.com` |
+| 飞书 / Lark | `lark-cli` 1.0.101 | `github.com`、`release-assets.githubusercontent.com`，分架构校验 SHA-256 | 按品牌使用 `open.feishu.cn` 或 `open.larksuite.com` |
+| 腾讯会议 | `@tencentcloud/tmeet` 1.1.5 | `registry.npmjs.org`，校验发布包 SHA-512 并提取对应架构的 `tmeet` | `work.medialab.qq.com`、`api.meeting.qq.com` |
+| GitHub | `gh` 2.108.0 | `github.com`、`release-assets.githubusercontent.com`，分架构校验固定 SHA-256 | `api.github.com` |
 | Notion | `ntn` 0.23.38 | `registry.npmjs.org`，校验发布包 SHA-256，仅提取对应架构的 Linux 程序 | `api.notion.com` |
 
 通过校验的程序按平台、版本和执行主机架构（Linux amd64 / arm64）缓存在私有存储 `integration-cli/v1/` 下。缓存可跨用户复用，只包含程序和依赖。每次调用都在新沙箱中核验清单和归档摘要，使用独立的临时用户目录。缺少对应架构的缓存或校验失败时停止调用，需在对应架构上「更新工具」恢复。多架构部署需分别准备缓存。
@@ -65,7 +65,7 @@
 
 点击「安装」后自动登记回调、申请 `tasks:read tasks:write` 并跳转滴答登录；完成后返回原站点的集成回调页面。旧版手工应用授权需要重新认证一次，旧配置入口及接口已移除，原凭据不会被新流程使用。滴答安装不再读取 SMTP 站点配置。
 
-飞书采用[官方飞书 CLI](https://www.feishu.cn/feishu-cli) 的个人应用注册与设备授权协议，当前固定依据 `@larksuite/cli` **1.0.100**（上游 `c5fbf1a`）。点击「安装」后先在飞书页面创建个人应用，再继续登录并授权个人数据访问；两步均在浏览器完成，无需填写 Client ID、Client Secret、Token、回调地址或 SMTP 站点地址。只支持飞书 / Lark 账号，不支持豆包账号。企业对应用与数据权限的管控仍然生效。
+飞书采用[官方飞书 CLI](https://www.feishu.cn/feishu-cli) 的个人应用注册与设备授权协议，执行程序为 1.0.101，授权协议与操作目录仍依据 `@larksuite/cli` **1.0.100**（上游 `c5fbf1a`）。点击「安装」后先在飞书页面创建个人应用，再继续登录并授权个人数据访问；两步均在浏览器完成，无需填写 Client ID、Client Secret、Token、回调地址或 SMTP 站点地址。只支持飞书 / Lark 账号，不支持豆包账号。企业对应用与数据权限的管控仍然生效。
 
 服务端先向 `accounts.feishu.cn/oauth/v1/app/registration` 申请 `PersonalAgent` 注册，再轮询个人应用凭据；如平台报告账号属于 Lark，仅切换至固定的 `accounts.larksuite.com`。随后向对应品牌的 `/oauth/v1/device_authorization` 申请用户登录授权，通过 `/oauth/v3/token` 交换及刷新凭据。个人应用凭据与用户 Token 加密保存在本人的连接中，不共享工作空间应用配置，调用时仅将品牌、应用 ID 和用户访问令牌提供给独立沙箱里的飞书 CLI。授权页面仅允许飞书 / Lark 的固定官方域名；私有 device code 不返回前端。轮询按平台间隔执行，`slow_down` 延长间隔，拒绝、过期或结果不明时要求重新安装。创建个人应用与登录分别使用平台返回的有效期，最多十分钟。
 
@@ -77,7 +77,7 @@
 
 腾讯会议使用[官方 CLI](https://github.com/TencentCloud/tencentmeeting-cli) 的 `tmeet auth login --no-browser`。登录沙箱只允许连接 `work.medialab.qq.com`，浏览器打开经过校验的 `meeting.tencent.com` 授权链接。原页面每五秒查询结果，登录成功后加密保存当前账号的 CLI 配置。取消、卸载、重新安装或过期的授权不能写回连接。调用时同一连接串行使用，CLI 更新的登录状态仅可由当前租约持有者写回。旧版腾讯会议连接需重新认证一次。
 
-GitHub 使用[官方 GitHub CLI](https://github.com/cli/cli/releases/tag/v2.106.1) 的设备授权。点击「安装」，复制一次性代码，点击「前往授权」，只在 [GitHub 设备登录页](https://github.com/login/device) 输入代码并确认。部署者无需注册 OAuth 应用，用户无需提供 Token。请核对 GitHub 展示的账号和权限，CLI 的授权范围可能大于下面列出的工具范围。
+GitHub 使用[官方 GitHub CLI](https://github.com/cli/cli/releases/tag/v2.108.0) 的设备授权。点击「安装」，复制一次性代码，点击「前往授权」，只在 [GitHub 设备登录页](https://github.com/login/device) 输入代码并确认。部署者无需注册 OAuth 应用，用户无需提供 Token。请核对 GitHub 展示的账号和权限，CLI 的授权范围可能大于下面列出的工具范围。
 
 登录沙箱只允许访问 `github.com` 和 `api.github.com`。它在临时私有目录运行 `gh auth login --web`，只向安装窗口传递一次性代码。登录成功后，服务端加密保存本次账号的访问令牌。业务调用使用独立沙箱，授权失效后需重新登录。GitHub Enterprise Server 自定义域名暂不支持。
 

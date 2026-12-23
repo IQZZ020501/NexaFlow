@@ -36,7 +36,8 @@ Existing exceptions in the codebase are not precedents for new code and should
 not trigger unrelated cleanup.
 
 - `backend/` is a Python project using `pyproject.toml`, Python `>=3.11`, and
-  `uv.lock`. `backend/app/` contains the FastAPI backend package.
+  `uv.lock`. Local development, CI and Python images default to Python 3.14.
+  `backend/app/` contains the FastAPI backend package.
 - Backend routes are async FastAPI with SQLAlchemy `AsyncSession`; do not add
   new synchronous database access paths.
 - Backend code follows a layer-first, feature-second layout: technical layers
@@ -175,11 +176,15 @@ not trigger unrelated cleanup.
 - Root `docker-compose.yml` is the only Compose file and is self-contained for
   single-host pull-only deployment: edit `x-settings` credentials and website
   values, then use standard `docker compose pull` / `up -d --wait`. Published
-  version-tagged immutable image digests live in `x-images`; release images use
+  images use explicit version tags only in `x-images` and inline TOML. Release images use
   `nexaflow-app`, `nexaflow-postgres`, and `nexaflow-sandbox` with the same SemVer
   tag. For each release, sync the verified Compose asset back to the root
-  through a PR. Keep the release header, version tags and manifest digests
-  identical to the asset. `scripts/release.py` verifies published tags, digests
+  through a PR. Keep the release header and version tags
+  identical to the asset. Pin third-party images for local development and
+  the next release in `deploy/vendor-images.toml`. Keep OpenSandbox server,
+  SDK, execd and egress on the same release. The release renderer updates
+  both the preload anchors and inline TOML.
+  `scripts/release.py` verifies published tags, digests
   and both Linux architectures, then packages this template and `SHA256SUMS` without
   publishing or starting services. The manually dispatched Release workflow
   requires a successful CI run on `main`, publishes all three images, checks
@@ -226,10 +231,10 @@ not trigger unrelated cleanup.
   successful completion, and `frontend` depends on `api` (`service_healthy`);
   the `migrate` service reuses the application image rather than requiring a
   separate migration image.
-- Knowledge keyword retrieval uses `pg_search` 0.25.2 BM25 over
+- Knowledge keyword retrieval uses `pg_search` 0.28.3 BM25 over
   `knowledge_document_chunks.search_text` with the Jieba tokenizer. The bundled
   PostgreSQL 17 image installs that pinned extension plus its `pgvector`
-  dependency; external PostgreSQL deployments must install both before running
+  1.0.0 dependency. External PostgreSQL deployments must install both before running
   migrations and preload `pg_search` before PostgreSQL starts. Qdrant remains
   the application vector store. Do not silently fall back to `ts_rank_cd`,
   because that changes the declared ranking semantics.
@@ -253,7 +258,8 @@ not trigger unrelated cleanup.
 - Root `make dev` is the complete local development entrypoint. Its standard-library
   Python supervisor creates missing private local configuration, syncs dependencies,
   builds the local PostgreSQL and OpenSandbox execution images when inputs
-  change, starts PostgreSQL/Redis/Qdrant and local OpenSandbox by default,
+  change, preloads missing pinned execd and egress images for the local
+  control plane, starts PostgreSQL/Redis/Qdrant and local OpenSandbox by default,
   applies Alembic migrations, then supervises Uvicorn, Celery and Next.js with
   one shutdown boundary. External hosts must be reachable when configured.
   Use `--no-sandbox` only for isolated local tests. Use root `make dev-rebuild`
@@ -522,7 +528,8 @@ not trigger unrelated cleanup.
 - Root `docker-compose.yml` selects ordinary Docker + dns+nft for default
   single-host deployment. Only the required OpenSandbox control plane mounts
   the Docker socket. `deploy/opensandbox/configure.py` remains the optional dedicated Kata generator and never automatically falls back from Kata. `deploy/dockerfiles/sandbox.Dockerfile` builds the execution image independently from the business image. Local development renders the same root Compose and applies private infrastructure settings in memory before passing JSON on stdin; preserve the previous local project/container names and `deploy/data` mounts.
-  Production execution images use immutable digests. Agent runs freeze the
+  Production still requires an immutable execution reference in the backend's
+  `OPENSANDBOX_IMAGE` setting. See `docs/DEPLOYMENT.md`. Agent runs freeze the
   non-secret image/network fingerprint so retries cannot silently switch it.
   `scripts/setup-hooks.sh` enables the repository Git hooks.
 - Use `rg` / `rg --files` for code search. Do not invent project commands;

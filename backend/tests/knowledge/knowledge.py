@@ -742,6 +742,22 @@ def assert_vector_store_mmr_and_metadata() -> None:
             3,
         ) == [VectorHit(chunk_id=chunk_id, distance=0.0)]
 
+        # The minimum cosine score is inclusive, including zero and exact matches.
+        for threshold, vector, expected in (
+            (1.0, [1.0, 0.0], [VectorHit(chunk_id=chunk_id, distance=0.0)]),
+            (0.0, [0.0, 1.0], [VectorHit(chunk_id=chunk_id, distance=1.0)]),
+            (0.00000001, [0.0, 1.0], []),
+        ):
+            assert knowledge_vector_store.query_vectors(
+                settings,
+                "knowledge-1",
+                object(),
+                "exact term",
+                3,
+                score_threshold=threshold,
+                query_embedding=vector,
+            ) == expected
+
         second_chunk_id = "00000000-0000-0000-0000-000000000003"
         client.upsert(
             collection_name,

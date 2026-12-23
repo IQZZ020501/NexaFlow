@@ -345,7 +345,9 @@ def query_vectors(
     try:
         query_kwargs: dict[str, Any] = {}
         if score_threshold is not None:
-            query_kwargs["score_threshold"] = score_threshold
+            # Qdrant uses a strict cutoff for float32 cosine scores. Include
+            # boundary candidates, then enforce the exact minimum below.
+            query_kwargs["score_threshold"] = score_threshold - 2**-23
         must = []
         must_not = []
         if document_ids is not None:
@@ -415,6 +417,8 @@ def query_vectors(
         raise
     hits: list[VectorHit] = []
     for point in results:
+        if score_threshold is not None and point.score < score_threshold:
+            continue
         if not isinstance(point.payload, dict):
             continue
         chunk_id = point.payload.get("chunk_id")

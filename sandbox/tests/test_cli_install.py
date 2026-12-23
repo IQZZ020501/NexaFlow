@@ -63,7 +63,7 @@ class CliInstallerTests(unittest.TestCase):
         with patch.dict(
             cli._LARK_SHA256, {"amd64": hashlib.sha256(release).hexdigest()}
         ):
-            argv, digest = self.prepare("feishu", "1.0.100")
+            argv, digest = self.prepare("feishu", "1.0.101")
         self.assertEqual(
             [call.args[0] for call in self.https.call_args_list],
             ["github.com", "release-assets.githubusercontent.com"],
@@ -80,7 +80,7 @@ class CliInstallerTests(unittest.TestCase):
         self.assertEqual(
             digest, hashlib.sha256(cli.CACHE_FILE.read_bytes()).hexdigest()
         )
-        cached, actual = self.prepare("feishu", "1.0.100", install=False, digest=digest)
+        cached, actual = self.prepare("feishu", "1.0.101", install=False, digest=digest)
         self.assertEqual(actual, digest)
         self.assertNotEqual(argv, cached)
         self.assertEqual(Path(cached[0]).read_bytes(), b"linux binary")
@@ -104,7 +104,7 @@ class CliInstallerTests(unittest.TestCase):
             ):
                 self.arch.return_value = machine
                 self.https.return_value.getresponse.return_value = _response(release)
-                [executable], _ = self.prepare("tencent_meeting", "1.1.4")
+                [executable], _ = self.prepare("tencent_meeting", "1.1.5")
                 self.assertEqual(Path(executable).read_bytes(), expected)
                 with tarfile.open(cli.CACHE_FILE) as cache:
                     self.assertEqual(cache.getnames(), ["tmeet"])
@@ -117,7 +117,7 @@ class CliInstallerTests(unittest.TestCase):
                 release = _archive(
                     {
                         "bin/gh": b"ignored",
-                        f"gh_2.106.1_linux_{arch}/bin/gh": arch.encode(),
+                        f"gh_2.108.0_linux_{arch}/bin/gh": arch.encode(),
                         "README": b"unused",
                     }
                 )
@@ -126,13 +126,13 @@ class CliInstallerTests(unittest.TestCase):
                 with patch.dict(
                     cli._GH_SHA256, {arch: hashlib.sha256(release).hexdigest()}
                 ):
-                    [executable], digest = self.prepare("github", "2.106.1")
+                    [executable], digest = self.prepare("github", "2.108.0")
                 self.assertEqual(Path(executable).read_bytes(), arch.encode())
                 self.assertEqual(self.run.call_args.args[0], [executable, "--help"])
                 with tarfile.open(cli.CACHE_FILE) as cache:
                     self.assertEqual(cache.getnames(), ["gh"])
                 [cached], _ = self.prepare(
-                    "github", "2.106.1", install=False, digest=digest
+                    "github", "2.108.0", install=False, digest=digest
                 )
                 self.assertEqual(Path(cached).read_bytes(), arch.encode())
                 self.https.assert_called_once_with("github.com", timeout=20)
@@ -140,7 +140,7 @@ class CliInstallerTests(unittest.TestCase):
                     self.https.return_value.request.call_args.args,
                     (
                         "GET",
-                        f"/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_{arch}.tar.gz",
+                        f"/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_{arch}.tar.gz",
                     ),
                 )
                 cli.CACHE_FILE.unlink()
@@ -148,7 +148,7 @@ class CliInstallerTests(unittest.TestCase):
     def test_github_rejects_tampered_archive(self):
         self.https.return_value.getresponse.return_value = _response(b"modified")
         with self.assertRaisesRegex(ValueError, "vendor checksum"):
-            self.prepare("github", "2.106.1")
+            self.prepare("github", "2.108.0")
         self.assertFalse(cli.CACHE_FILE.exists())
         self.run.assert_not_called()
 
@@ -188,7 +188,7 @@ class CliInstallerTests(unittest.TestCase):
         first.read.side_effect = [b"partial", ConnectionResetError("private")]
         self.https.return_value.getresponse.side_effect = [first, _response(release)]
         with patch.object(cli, "_TMEET_SHA512", _integrity(release)):
-            [executable], _ = self.prepare("tencent_meeting", "1.1.4")
+            [executable], _ = self.prepare("tencent_meeting", "1.1.5")
         self.assertEqual(Path(executable).read_bytes(), b"linux binary")
         self.assertEqual(self.https.call_count, 2)
         self.run.assert_called_once()
@@ -197,7 +197,7 @@ class CliInstallerTests(unittest.TestCase):
         request = {
             "integration_cli": {
                 "provider": "tencent_meeting",
-                "version": "1.1.4",
+                "version": "1.1.5",
                 "action": "install",
             }
         }
@@ -238,7 +238,7 @@ class CliInstallerTests(unittest.TestCase):
         with patch.dict(
             cli._LARK_SHA256, {"amd64": hashlib.sha256(release).hexdigest()}
         ):
-            self.prepare("feishu", "1.0.100")
+            self.prepare("feishu", "1.0.101")
         self.assertEqual(
             [call.args[0] for call in self.https.call_args_list],
             ["github.com", "release-assets.githubusercontent.com"] * 2,
@@ -300,14 +300,14 @@ class CliInstallerTests(unittest.TestCase):
                     status=status, location=target
                 )
                 with self.assertRaises(ValueError):
-                    self.prepare("feishu", "1.0.100")
+                    self.prepare("feishu", "1.0.101")
         self.assertEqual(self.https.call_count, 3)
         self.https.return_value.getresponse.return_value = _response(b"too big")
         with (
             patch.object(cli, "MAX_DOWNLOAD", 1),
             self.assertRaisesRegex(ValueError, "too large"),
         ):
-            self.prepare("tencent_meeting", "1.1.4")
+            self.prepare("tencent_meeting", "1.1.5")
         self.run.assert_not_called()
 
     def test_missing_unapproved_or_tampered_installations_fail_before_execution(self):
@@ -318,11 +318,11 @@ class CliInstallerTests(unittest.TestCase):
             self.prepare("dida", "0.1.16", install=False)
         cli.CACHE_FILE.write_bytes(b"invalid tar")
         with self.assertRaisesRegex(ValueError, "checksum"):
-            self.prepare("feishu", "1.0.100", digest="0" * 64)
+            self.prepare("feishu", "1.0.101", digest="0" * 64)
         self.https.assert_not_called()
         self.https.return_value.getresponse.return_value = _response(b"tampered")
         with self.assertRaisesRegex(ValueError, "vendor checksum"):
-            self.prepare("tencent_meeting", "1.1.4")
+            self.prepare("tencent_meeting", "1.1.5")
         self.run.assert_not_called()
 
     def test_invalid_cached_members_and_size_limits(self):
@@ -330,7 +330,7 @@ class CliInstallerTests(unittest.TestCase):
             cli.CACHE_FILE.write_bytes(blob)
             digest = hashlib.sha256(blob).hexdigest()
             with self.assertRaises(ValueError):
-                self.prepare("feishu", "1.0.100", digest=digest)
+                self.prepare("feishu", "1.0.101", digest=digest)
 
         for name in ("../lark-cli", "/absolute", "unexpected", "bad\\path", "a" * 256):
             with self.subTest(name=name):
@@ -353,5 +353,5 @@ class CliInstallerTests(unittest.TestCase):
             patch.object(cli, "_TMEET_SHA512", _integrity(release)),
             self.assertRaises(subprocess.CalledProcessError),
         ):
-            self.prepare("tencent_meeting", "1.1.4")
+            self.prepare("tencent_meeting", "1.1.5")
         self.assertFalse(cli.CACHE_FILE.exists())

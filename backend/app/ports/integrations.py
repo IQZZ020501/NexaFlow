@@ -2,9 +2,9 @@
 
 CLI_VERSIONS = {
     "dida": "0.1.16",
-    "feishu": "1.0.100",
-    "tencent_meeting": "1.1.4",
-    "github": "2.106.1",
+    "feishu": "1.0.101",
+    "tencent_meeting": "1.1.5",
+    "github": "2.108.0",
     "notion": "0.23.38",
 }
 CLI_DOMAINS: dict[str, dict[str, tuple[str, ...]]] = {

@@ -136,7 +136,7 @@ nexaflow-process stop service
         run("python", "-I", "-c", """
 import duckdb, scipy, seaborn, plotly
 import matplotlib.pyplot as plt
-assert duckdb.sql('select 6*7').fetchone() == (42,)
+assert duckdb.sql('select 6*7').fetchall() == [(42,)]
 plt.plot([1, 2])
 plt.savefig('plot.png')
 """)

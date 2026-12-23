@@ -8,12 +8,13 @@
 
 ### 部署拓扑与 deploy/
 
-- 根 `docker-compose.yml` — 唯一 Compose 文件，内置单机设置、应用与数据库/执行镜像 digest 和必选的 OpenSandbox 控制面。`docker compose pull` 拉取全部镜像，控制面通过鉴权检查且一次性 `migrate` 成功后启动独立的 `api`、`worker`、`agent-worker` 与 `frontend` 服务
+- 根 `docker-compose.yml` — 唯一 Compose 文件，内置单机设置、各镜像的版本标签和必选的 OpenSandbox 控制面。`docker compose pull` 拉取全部镜像，控制面通过鉴权检查且一次性 `migrate` 成功后启动独立的 `api`、`worker`、`agent-worker` 与 `frontend` 服务
 - `deploy/opensandbox/README.md` / `configure.py` — 可选独立执行主机与私有配置生成；该生成器默认 Kata + dns+nft，缺少 Kata 不自动回退
 - `deploy/nginx/default.conf` — 可选反向代理：`/api/`、`/v1/` 与 `/health` 到 API，前端静态资源带缓存头转发 Next.js
 - `deploy/dockerfiles/app.Dockerfile` — 多阶段业务镜像，API/两个 Worker/前端复用；不含沙箱源码
 - `deploy/dockerfiles/sandbox.Dockerfile` — 独立构建 Python/Node 执行镜像，由 OpenSandbox 按需创建隔离执行容器
-- `deploy/dockerfiles/postgres.Dockerfile` — PostgreSQL 17 + `pg_search` 0.25.2 + `pgvector` 0.8.6 定制镜像；扩展安装包按架构校验 SHA256，pgvector 的固定包版本从 PostgreSQL 官方归档获取，避免滚动 APT 索引淘汰旧版本导致重建失败
+- `deploy/dockerfiles/postgres.Dockerfile` — PostgreSQL 17 + `pg_search` 0.28.3 + `pgvector` 1.0.0 定制镜像；扩展安装包按架构校验 SHA256，pgvector 的固定包版本从 PostgreSQL 官方归档获取，避免滚动 APT 索引淘汰旧版本导致重建失败
+- [`deploy/vendor-images.toml`](../deploy/vendor-images.toml) 固定源码开发和下次发行使用的 Redis 8.12.2、Qdrant 1.21.0、OpenSandbox 1.3.1 服务和两个侧车的多架构镜像摘要。发行脚本只将版本标签写入预拉取引用和内联 TOML。已发布的单文件 Compose 可独立运行。
 
 ### scripts/
 
@@ -72,7 +73,7 @@ x-settings:
   environment: &environment development
 ```
 
-> 发行附件中的应用、PostgreSQL 和执行镜像按摘要固定。在原配置上直接运行 `docker compose pull` 仍会使用原版本。升级时请使用新版本的完整配置，以便同时更新网络设置、内置 OpenSandbox 配置和镜像。
+> `docker compose pull` 拉取版本标签当前指向的镜像。若仓库重用了标签，拉到的内容可能改变。升级时请使用新版本的完整配置，以便同时更新网络设置、内置 OpenSandbox 配置和镜像。
 
 只改值，保留 `&postgres-password` 等 anchor 和服务中的 `*postgres-password` 引用。实际部署文件须私密保存，避免提交真实凭据。上面的十六进制随机值不包含 `$`；自行设置的密码若包含字面 `$`，在 Compose 中必须写成 `$$`。新应用在 `development` 与 `production` 下都会拒绝 `CHANGE_ME_*`、`REPLACE_WITH_*` 及旧模板值 `NexaFlow@123..`。
 
@@ -97,7 +98,7 @@ docker compose up -d --wait
 docker compose ps -a
 ```
 
-`config --quiet` 校验配置，不启动服务。定制应用、PostgreSQL 和执行镜像已公开发布，固定 digest 且同时提供 AMD64/ARM64，默认地址可直接匿名拉取；Redis、Qdrant 和 OpenSandbox 辅助组件使用公开镜像。日常安装沿用 `x-images` 中的镜像和 `db`、`redis`、`qdrant`、`opensandbox` 等容器内部地址。
+`config --quiet` 校验配置，不启动服务。定制应用、PostgreSQL 和执行镜像已公开发布，使用明确的版本标签，同时提供 AMD64/ARM64，默认地址可直接匿名拉取；Redis、Qdrant 和 OpenSandbox 辅助组件使用公开镜像。日常安装沿用 `x-images` 中的镜像和 `db`、`redis`、`qdrant`、`opensandbox` 等容器内部地址。
 
 OpenSandbox 配置通过 Compose `configs.content` 内置。单机部署启动 **8 个常驻容器**，包括 `opensandbox`、`api`、`frontend`、`worker`、`agent-worker`、`db`、`redis`、`qdrant`。另有 3 个 `*-image` 镜像预拉取容器和 1 个 `migrate` 迁移容器，正常完成后均显示 `Exited (0)`。前端仅接收自身的运行时环境变量。
 
@@ -108,6 +109,14 @@ OpenSandbox 配置通过 Compose `configs.content` 内置。单机部署启动 *
 使用配置的网站地址访问，健康检查路径为 `/health`，API 文档为 `/docs`。默认管理员用户名是 `admin`，密码为设置的 `admin-password`。模型凭据、SMTP、企业身份和工作空间产品设置登录后管理，不写到部署文件。
 
 #### 3. HTTPS、网络与执行隔离
+
+**生产环境需要单独固定执行镜像。** `x-images` 中的版本标签用于 Compose 拉取。后端在 `production` 下还会校验 `OPENSANDBOX_IMAGE`，仅传标签会阻止启动。使用 `v0.1.0-beta.1` 原始发行附件时已包含此设置。
+
+使用只含版本标签的模板时，在私有部署副本的 `x-backend-environment` 中将 `OPENSANDBOX_IMAGE: *sandbox-image` 改为下面这一行。将同版本 `nexaflow-sandbox` 经核实的完整引用（仓库地址加 `@sha256:` 和多架构清单摘要）保存在部署环境变量 `NEXAFLOW_EXECUTION_REF` 中，每次运行 Compose 时提供。升级时同步更新该变量。
+
+```yaml
+  OPENSANDBOX_IMAGE: ${NEXAFLOW_EXECUTION_REF:?Set the verified execution image reference}
+```
 
 HTTP 网站使用 `environment: development`，前端仍运行已经构建的镜像。配置好 HTTPS 反向代理后，在同一份 Compose 中同时修改：
 
@@ -138,9 +147,13 @@ docker compose down
 `down` 停止并移除容器及网络，数据仍保存在 Compose 所在目录的 `deploy/data`。不要在服务运行时删除或移动数据库、Redis、Qdrant 及上传目录。
 
 1. 暂停新任务，等待在途任务结束，核对待审批和待输入的对话。[新版等待规则](RUN_RELIABILITY.md)会结束已等待 30 分钟或工具执行结果不确定的旧 Agent 对话。
-2. 停止写入，备份私有 Compose、PostgreSQL、上传文件和 Qdrant 数据。使用外部对象存储时也需保留对应版本。恢复演练请使用独立目录、网络和端口。
+2. 停止写入，备份私有 Compose、PostgreSQL、Redis、上传文件和 Qdrant 数据。使用外部对象存储时也需保留对应版本。恢复演练请使用独立目录、网络和端口。
 3. 将原密码、网站地址和网络设置迁入校验过的新版发行附件。保留新增配置项和原始数据挂载路径，在原安装目录运行 `docker compose config --quiet`、`docker compose pull`、`docker compose up -d --wait`。
 4. 检查服务健康、登录、历史对话、知识文档及下载。需要回退时先停写，保留升级后的数据，再用原配置和同一备份时点的数据恢复。切回旧镜像无法撤销数据迁移或对话状态变更。
+
+使用已有数据库或旧开发数据目录时，首次运行 `make dev` 前也要备份。PostgreSQL 保持 17，切换镜像后迁移 `202612230002` 会把已安装的 `vector` 0.8.6 升至 1.0.0、`pg_search` 0.25.2 升至 0.28.3。新库直接创建新版本。外部 PostgreSQL 需先安装相应扩展包并预加载 `pg_search`，由扩展所有者完成更新或执行迁移。其他扩展版本由运维人员管理。可执行 `SELECT extname, extversion FROM pg_extension WHERE extname IN ('vector', 'pg_search');` 核对结果，并用原有文档验证中文检索。Alembic 降级不会还原扩展，回退时需配套恢复备份和旧镜像。
+
+从 Qdrant 1.19 升级生产数据时，先在备份副本上按 1.19 → 1.20 → 1.21 逐个次版本验证集合、点数和检索结果。Redis 7 升至 8 后先确认持久化数据能够加载和任务可以消费，再恢复写入。回退时使用升级前的快照。
 
 升级到以 UID/GID `10001:10001` 运行的应用镜像时，先确保 `deploy/data/uploads` 及现有文件可由该身份读写。新安装可用 `sudo install -d -m 0750 -o 10001 -g 10001 deploy/data/uploads` 预建目录。已有文件若由旧版容器的 root 用户持有，备份后仅对上传目录执行 `sudo chown -R 10001:10001 deploy/data/uploads`。
 
@@ -185,9 +198,9 @@ docker compose up -d --wait --scale agent-worker=2
 默认每个 Agent Worker 并发 12 个 Run，共享 4 个常驻和最多 8 个临时 PostgreSQL 连接。调低数据库池配置时，默认并发一并减少。手动调高并发仍受连接池上限约束，扩容时要为 API、后台 Worker 与数据库维护留出连接。
 Worker 数量不增加沙箱容量，必须共享同一数据库、Redis、对象存储和执行主机目录。
 本机 local 存储可共享现有上传卷；跨机器 Worker 应先完成下述存储迁移。
-各服务复用 `x-images.app`；发布此改动后须使用包含新代码的应用 digest。
+各服务复用 `x-images.app`，升级时选择包含新代码的应用版本。
 
-两个 Worker 各自使用本容器的 Celery 节点名检查 broker 往返。更新应用、数据库或执行镜像时，在 `x-images` 记录版本标签与已发布的多架构 manifest digest，并用 `python -m unittest scripts.compose_test scripts.release_test` 校验引用、发行打包与拓扑。
+两个 Worker 各自使用本容器的 Celery 节点名检查 broker 往返。更新应用、数据库或执行镜像时，在 `x-images` 记录版本标签，并用 `python -m unittest scripts.compose_test scripts.release_test` 校验引用、发行打包与拓扑。
 
 已有大表加减索引时，用独立 Alembic revision。在 PostgreSQL 分支内通过 `op.get_context().autocommit_block()` 执行带 `postgresql_concurrently=True` 的 `op.create_index` 和对应的 `op.drop_index`。兼容测试数据库的分支用普通索引操作。上线验证检查 `pg_index.indisvalid`，失败留下无效索引时先查明失败原因，再通过 `DROP INDEX CONCURRENTLY` 清理后重试。
 
@@ -201,9 +214,9 @@ Worker 数量不增加沙箱容量，必须共享同一数据库、Redis、对�
 | `nexaflow-postgres` | `x-images.postgres` | PostgreSQL 17、`pg_search` 与 `pgvector` |
 | `nexaflow-sandbox` | `x-images.sandbox` | OpenSandbox 按需启动的执行环境 |
 
-引用形如 `nexaflow-app:vX.Y.Z@sha256:…`。版本标签便于识别，manifest digest 决定实际拉取内容；不要用 `latest` 或只保留标签。OpenSandbox 官方组件、Redis 与 Qdrant 继续使用各自的上游版本和固定摘要。
+Compose 只写版本标签，例如 `nexaflow-app:vX.Y.Z`。OpenSandbox 官方组件、Redis 与 Qdrant 使用上游版本标签。发布脚本在打包时校验三个 NexaFlow 镜像的多架构清单摘要。
 
-仓库根目录的 `docker-compose.yml` 跟随最新发行版，包括预发布版。维护者每次发布时通过 PR 将校验过的发行附件同步到仓库根目录，用同版 `SHA256SUMS` 验证文件一致。只有三个镜像均已发布并通过匿名拉取检查后，才能更新根文件。
+仓库根目录的 `docker-compose.yml` 跟随最新发行版，包括预发布版。维护者每次发布时通过 PR 将校验过的发行附件同步到仓库根目录。`SHA256SUMS` 只校验同次发布的原始附件。`v0.1.0-beta.1` 的原附件仍含摘要，与改用版本标签的根文件不同。只有三个镜像均已发布并通过匿名拉取检查后，才能更新根文件。
 
 发布维护者完成以下一次性准备：在 ACR 确认上述三个仓库为公开仓库，并在 GitHub 仓库 Secrets 中配置 `ALIYUN_REGISTRY_USERNAME` 与 `ALIYUN_REGISTRY_PASSWORD`。凭据只供 CI 登录使用，不进入 Compose、镜像构建参数或发行附件。
 
@@ -324,7 +337,7 @@ Prometheus 可从 API 的私有地址抓取 `/metrics`。在 API 环境设置 `N
 - API 与 Worker 必须共享 `KNOWLEDGE_STORAGE_DIR` 并连接同一个 `QDRANT_URL`，否则 worker 会漏读上传文件或写入不同向量库。
 - `backend/scripts/worker.py --role` 决定一个 Worker 的职责：`all`（默认，本地开发）消费全部队列并内嵌 Beat；`background` 只消费 `celery` 队列（知识库、工具测试、邮件、清理）并内嵌 Beat，用 prefork 自动伸缩；`agents` 只消费 `agents-legacy`/`agents-v2`，不带 Beat，用线程池让同一进程的所有对话共享一个事件循环，默认并发 32（可追加 `--concurrency=N`）。部署中的 `worker` 与 `agent-worker` 容器分别承担这两种角色，不将两种池混合；两者使用不同 Celery 节点名，避免控制消息冲突。Worker 使用 NullPool，每个执行中的 Run 会短暂占用 PostgreSQL 连接，调大并发前要确认 `max_connections` 足够。
 - API 与内嵌 Beat 的后台 Worker 必须连接同一 PostgreSQL/Redis；后台 Worker 只运行一个实例，由 Beat 重新派发 queued/租约过期的 Knowledge Task 与 Agent Run。Agent Run 只在消息超过租约时长仍未被消费、或租约刚过期时才重新派发，并记录在 `agent_run_states.redispatched_at`，积压时不会每轮重复投递；发现 Run 已被其他 Worker 持有有效租约的重复消息直接结束，不再定时重试。Celery 的 late ack、worker-lost reject 与数据库租约共同完成接管。
-- 单机 Compose 固定通过 `OPENSANDBOX_URL` 访问控制面，`OPENSANDBOX_API_KEY` 取自必填的 `sandbox-api-key`，生产镜像使用不可变 digest。[第三方集成 CLI](INTEGRATIONS.md) 需要新版执行镜像和共享私有存储，安装、登录和调用在独立临时沙箱按阶段使用固定域名。其他程序默认无外网。适配器在写入代码或凭据前核对实际 dns+nft 默认拒绝与私网 deny 规则，不接受 dns-only 降级。Agent/Workflow Run 冻结非敏感镜像和网络指纹，配置漂移时拒绝重试，保留原始工具、预算和截止时间。
+- 单机 Compose 固定通过 `OPENSANDBOX_URL` 访问控制面，`OPENSANDBOX_API_KEY` 取自必填的 `sandbox-api-key`，生产后端的 `OPENSANDBOX_IMAGE` 仍须使用不可变摘要。[第三方集成 CLI](INTEGRATIONS.md) 需要新版执行镜像和共享私有存储，安装、登录和调用在独立临时沙箱按阶段使用固定域名。其他程序默认无外网。适配器在写入代码或凭据前核对实际 dns+nft 默认拒绝与私网 deny 规则，不接受 dns-only 降级。Agent/Workflow Run 冻结非敏感镜像和网络指纹，配置漂移时拒绝重试，保留原始工具、预算和截止时间。
 - 联网命令受部署上限和系统「安全中心」域名规则共同限制。`OPENSANDBOX_COMMAND_NETWORK` 默认 `offline`，改为 `allowlist` 后仅接受 `OPENSANDBOX_COMMAND_DOMAINS` 中的精确域名，`public` 接受有效公网域名。默认每次询问。仅当控制台或公开页面的顶层对话使用完全访问模式、且管理员把本次所有域名都设为「始终允许」时，联网命令才免于确认。任一域名被拒绝都会阻止整次访问，包括依赖安装及专用集成。命令和 Skill 依赖安装仍需逐次批准，访问范围限于 `OPENSANDBOX_EGRESS_DOMAINS` 中已启用的包仓库。
 - `execution_sessions` 持久化 Run 的沙箱 ID、短租约和依赖锁；任意 Worker 按 ID 接回，Skill 脚本、生成文件、历史渲染器和 bash 共用单个 Run 沙箱。结束/取消主动销毁，Beat 按分钟回收过期、孤儿和待关闭会话。
 - 新建 Agent Run 默认自带 bash 能力，无需绑定，工具目录与选择器隐藏它；默认总预算为 36 轮、64 次工具调用、900 秒，单次请求按 24 轮安排，追加请求和最多 2 轮的失败修复共用剩余预算，历史 Run 保留原冻结预算。单条命令最多 300 秒，输出最多 30 KiB。新生成的执行主机配置 TTL 上限为 1860 秒；已有 `server.toml` 需由操作者提高上限，覆盖 Run 最长截止时间加 60 秒，配置生成器不会自动覆盖。

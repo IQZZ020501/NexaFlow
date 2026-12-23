@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 
 import anthropic
 import httpx
+import httpx2
 from anthropic import AnthropicError
 from botocore.config import Config as BotocoreConfig
 from botocore.exceptions import BotoCoreError, ClientError
@@ -250,7 +251,7 @@ class AnthropicChatModel(_ProviderErrorChatMixin, ChatAnthropic):
         if self.public_endpoint_only:
             return anthropic.Client(
                 **self._client_params,
-                http_client=public_client(self.default_request_timeout or 60),
+                http_client=public_client(self.default_request_timeout or 60, http=httpx2),
             )
         return super()._client
 
@@ -259,7 +260,7 @@ class AnthropicChatModel(_ProviderErrorChatMixin, ChatAnthropic):
         if self.public_endpoint_only:
             return anthropic.AsyncClient(
                 **self._client_params,
-                http_client=public_async_client(self.default_request_timeout or 60),
+                http_client=public_async_client(self.default_request_timeout or 60, http=httpx2),
             )
         return super()._async_client
 

@@ -66,7 +66,11 @@ class MailboxTests(unittest.IsolatedAsyncioTestCase):
 
     def server(self, *scripts):
         sock = Mock()
-        sock.makefile.side_effect = [io.BytesIO(script) for script in scripts]
+        streams = [io.BytesIO(script) for script in scripts]
+        sock.makefile.side_effect = streams
+        # Python 3.14 imaplib reads directly from the TLS socket.
+        if streams:
+            sock.recv.side_effect = streams[0].read
         self.streams.append(sock)
         return sock
 

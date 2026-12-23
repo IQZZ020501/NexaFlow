@@ -7,13 +7,13 @@ WORKDIR /opt/nexaflow/node
 COPY sandbox/runtime/node/package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 
-FROM python:3.11-slim-bookworm@sha256:2e32f7d302adc1c37428355c1e646897c0c53f4fd60b6a551245fb90ee129f91 AS dependency-builder
+FROM python:3.14-slim-bookworm@sha256:4d84f2ac464feeb211ba2fdc3e8766446938404b01ab71b16171404119d20b85 AS dependency-builder
 WORKDIR /opt/nexaflow
 COPY --from=uv /uv /usr/local/bin/uv
 COPY sandbox/pyproject.toml sandbox/uv.lock ./
 RUN uv sync --no-dev --no-install-project --frozen
 
-FROM python:3.11-slim-bookworm@sha256:2e32f7d302adc1c37428355c1e646897c0c53f4fd60b6a551245fb90ee129f91
+FROM python:3.14-slim-bookworm@sha256:4d84f2ac464feeb211ba2fdc3e8766446938404b01ab71b16171404119d20b85
 ENV PYTHONDONTWRITEBYTECODE=1 \
     TZ=Asia/Shanghai \
     PYTHONUNBUFFERED=1 \

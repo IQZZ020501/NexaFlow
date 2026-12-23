@@ -276,7 +276,7 @@ def inspect_artifact(filename, content, *, python_binary=sys.executable, timeout
             [python_binary, "-I", str(Path(__file__).resolve()), "--child"],
             stdin=subprocess.PIPE, stdout=output, stderr=errors, cwd="/tmp",
             env={"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8",
-                 "PYTHONDONTWRITEBYTECODE": "1"},
+                 "PYTHONDONTWRITEBYTECODE": "1", "OPENBLAS_NUM_THREADS": "1"},
             start_new_session=True, preexec_fn=_limits,
         )
         try:

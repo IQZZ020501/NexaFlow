@@ -89,7 +89,7 @@ async def _create_guest(image: str, *, timeout: timedelta, **options) -> Sandbox
     try:
         return await Sandbox.create(image, timeout=timeout, **options)
     except SandboxApiException as exc:
-        # OpenSandbox 0.2.3 starts the egress sidecar before creating the
+        # OpenSandbox starts the egress sidecar before creating the
         # workload container. Only this response confirms no guest started.
         # A fresh create allocates new ports under the same capacity slot.
         if (

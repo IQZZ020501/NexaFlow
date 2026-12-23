@@ -46,7 +46,7 @@ Agent 根据任务按需调用知识检索、MCP 和技能（Skills），支持�
 
 ### 1. 修改配置
 
-首次安装请把 `docker-compose.yml` 复制到独立的空目录，避免将私有配置提交到仓库。如果下载了同版本的 `SHA256SUMS`，请在编辑前运行 `sha256sum --check SHA256SUMS`。升级时保留原目录和数据，按[升级说明](docs/DEPLOYMENT.md#4-日志升级与数据保留)操作。部署不依赖源码或 `.env`，OpenSandbox 配置已内置。
+首次安装请把 `docker-compose.yml` 复制到独立的空目录，避免将私有配置提交到仓库。使用发行附件时，请在编辑前用同次下载的文件运行 `sha256sum --check SHA256SUMS`。升级时保留原目录和数据，按[升级说明](docs/DEPLOYMENT.md#4-日志升级与数据保留)操作。部署不依赖源码或 `.env`，OpenSandbox 配置已内置。
 
 先编辑文件顶部 `x-settings`：
 
@@ -57,7 +57,7 @@ Agent 根据任务按需调用知识检索、MCP 和技能（Skills），支持�
 | `sandbox-api-key` | 必填。自行生成独立随机密钥，用于业务服务访问 OpenSandbox，无需申请 |
 | `public-app-url` | 用户实际访问的网站地址，如 `http://你的服务器IP:8080`，不带 `/api` 等路径 |
 | `web-port` | `宿主端口:容器端口`，默认 `8080:3000`；按需修改左侧端口，并同步网站地址 |
-| `environment` | HTTP 使用 `development`；配置好 HTTPS 反向代理后使用 `production` |
+| `environment` | HTTP 使用 `development`。切换到 `production` 前先[配置 HTTPS 和执行镜像](docs/DEPLOYMENT.md#3-https网络与执行隔离) |
 
 每项凭据分别运行 `openssl rand -hex 32` 生成，不要共用。保留 `&postgres-password` 等 YAML anchor，仅替换配置值；密码中的字面 `$` 必须写成 `$$`。完整示例、HTTPS、账号恢复与反向代理配置见[单机安装](docs/DEPLOYMENT.md#单机安装)。
 
@@ -82,7 +82,7 @@ docker compose logs -f opensandbox api frontend worker agent-worker
 
 单机部署有 8 个常驻服务，包括 OpenSandbox 控制面。一次性 `migrate` 和 3 个镜像预拉取服务以 `Exited (0)` 结束是正常状态。后台 `worker` 内含唯一的 Beat，保持单实例。增加对话并发时扩容 `agent-worker`，见[部署说明](docs/DEPLOYMENT.md)。
 
-发行镜像 `nexaflow-app`、`nexaflow-postgres` 和 `nexaflow-sandbox` 使用同一版本号，按摘要固定，支持 AMD64 / ARM64。详见[镜像命名与发布](docs/DEPLOYMENT.md#镜像命名与发布)。
+Compose 只写版本标签。发行镜像 `nexaflow-app`、`nexaflow-postgres` 和 `nexaflow-sandbox` 使用同一版本号，支持 AMD64 / ARM64。详见[镜像命名与发布](docs/DEPLOYMENT.md#镜像命名与发布)。
 
 升级前暂停新任务，等待在途任务结束，备份原配置和数据。将原密码、站点及网络设置迁入新版发行附件，保留 `deploy/data` 的挂载路径，再执行 `pull` 和 `up -d --wait`。从旧合并 `app` 拓扑升级时，先按[迁移说明](docs/DEPLOYMENT.md#单机安装)移除旧容器，避免两套 Worker 同时运行。
 
@@ -106,13 +106,13 @@ docker compose logs -f opensandbox api frontend worker agent-worker
 
 ## 本地开发
 
-本地开发需要 Docker、Docker Compose v2.23.1+、Python 3.11+、[uv](https://docs.astral.sh/uv/)、Node.js、Bun 和 GNU Make。建议与 CI 和应用镜像保持一致，使用 uv 0.14.0、Node.js 26.15.1 和 Bun 1.5.0。macOS 与 Linux 直接在仓库根目录运行：
+本地开发需要 Docker、Docker Compose v2.23.1+、Python 3.11+、[uv](https://docs.astral.sh/uv/)、Node.js、Bun 和 GNU Make。建议与 CI 和应用镜像保持一致，使用 Python 3.14、uv 0.14.0、Node.js 26.15.1 和 Bun 1.5.0。macOS 与 Linux 直接在仓库根目录运行：
 
 ```bash
 make dev
 ```
 
-首次运行会创建私有根 `.env`、同步依赖、启动 PostgreSQL / Redis / Qdrant、应用迁移，并统一托管 OpenSandbox、API、Worker 与前端。默认按需构建本地执行镜像，生成或复用控制面密钥。旧版 `.env` 的空沙箱地址会自动切换到本地地址，已配置的外部执行主机继续生效。初始管理员密码在 `.env` 的 `BOOTSTRAP_ADMIN_PASSWORD` 中，修改该值不会重置已有账号。
+首次运行会创建私有根 `.env`、同步依赖、启动 PostgreSQL / Redis / Qdrant、应用迁移，并统一托管 OpenSandbox、API、Worker 与前端。使用本地 OpenSandbox 时，启动脚本按需构建执行镜像，生成或复用控制面密钥，并在启动前拉取本机缺少的默认 `execd` 和 `egress` 镜像。旧版 `.env` 的空沙箱地址会自动切换到本地地址，已配置的外部执行主机继续生效。初始管理员密码在 `.env` 的 `BOOTSTRAP_ADMIN_PASSWORD` 中，修改该值不会重置已有账号。
 
 访问 <http://localhost:3000>，API 文档为 <http://localhost:8000/docs>。按 `Ctrl+C`、关闭终端或开发启动脚本异常退出时，会清理本次启动的服务进程组，保留基础容器、数据和复用的 OpenSandbox。`make dev-sandbox` 是 `make dev` 的兼容别名。仅做隔离测试时可运行 `uv run --project backend python scripts/dev.py --no-sandbox`，本次跳过沙箱。
 
@@ -127,7 +127,7 @@ make dev
 | 前端 | Next.js 16、React 19、TypeScript、Bun、shadcn/ui、Tailwind CSS、React Flow |
 | API 与持久化 | Python 3.11+、FastAPI、SQLAlchemy Async、Alembic、PostgreSQL 17 |
 | 任务执行 | Celery、Redis、持久检查点与运行事件 |
-| 知识检索 | Qdrant 向量检索、`pg_search` 0.25.2 BM25 / Jieba、RRF、可选重排 |
+| 知识检索 | Qdrant 向量检索、`pg_search` 0.28.3 BM25 / Jieba、RRF、可选重排 |
 | 执行环境 | OpenSandbox、独立 Python / Node.js 镜像、按需创建与回收 |
 | 部署 | 单文件 Docker Compose、AMD64 / ARM64 镜像、可选反向代理与独立执行主机 |
 

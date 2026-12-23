@@ -1,14 +1,14 @@
-FROM debian:bookworm-slim@sha256:abd67ffcfa541b485a3dff59865ab629aa048a6c613e639d36e7456b0b229241 AS extension-packages
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS extension-packages
 
-ARG PG_SEARCH_VERSION=0.25.2
+ARG PG_SEARCH_VERSION=0.28.3
 
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates curl; \
     architecture="$(dpkg --print-architecture)"; \
     case "$architecture" in \
-        amd64) checksum="f9f4cccbd5c19b8181c04bfb410bf64f76cac621fff62ca2e9086f220de1020a" ;; \
-        arm64) checksum="117278b146bb9e068b8a07ff62315f70ce28465c0b3fa360397bd3f086e9cac4" ;; \
+        amd64) checksum="dfe81a2609d311398134829565947b0373a7257c63a94b69797dbd1e134e3551" ;; \
+        arm64) checksum="fc9e49445d01e43719d8ed6bcdf3b2921741861f2e03d417dc01ed3c7d6c13e3" ;; \
         *) echo "Unsupported architecture: $architecture" >&2; exit 1 ;; \
     esac; \
     curl -fsSL \
@@ -17,13 +17,13 @@ RUN set -eux; \
     echo "$checksum  /tmp/pg_search.deb" | sha256sum -c -
 
 # Exact package revisions can leave the rolling PGDG index; use its archive.
-ARG PGVECTOR_VERSION=0.8.6-1.pgdg12+1
+ARG PGVECTOR_VERSION=1.0.0-1.pgdg12+1
 
 RUN set -eux; \
     architecture="$(dpkg --print-architecture)"; \
     case "$architecture" in \
-        amd64) checksum="76e6d5752dd2073f79b7b8d59c6d9a17996baf180aed3bfcbd38f6078b565295" ;; \
-        arm64) checksum="ec9959c0614b6ba722d9ef530e41fec8a8faaf1684300e4e35b82bc6a55d01f3" ;; \
+        amd64) checksum="51ecfc6dd7234418605f8d06fad35741f938899e1f9a136843034e9a5169715e" ;; \
+        arm64) checksum="6135f491ea915a6fcd9031938a6d11b8fd1b1c75e2608ecbb27403d28cf527f4" ;; \
         *) echo "Unsupported architecture: $architecture" >&2; exit 1 ;; \
     esac; \
     curl -fsSL \
@@ -31,7 +31,7 @@ RUN set -eux; \
         -o /tmp/pgvector.deb; \
     echo "$checksum  /tmp/pgvector.deb" | sha256sum -c -
 
-FROM postgres:17-bookworm@sha256:84560e3b9c6874893fc4e2854f5dc3e7c1a37bc9d1dfd7a8c641310ae22ba5ad
+FROM postgres:17-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
 
 ENV TZ=Asia/Shanghai
 

@@ -22,7 +22,7 @@ jobs:
         working-directory: backend
     services:
       redis:
-        image: redis:7-alpine
+        image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
         ports:
           - "6379:6379"
         options: >-
@@ -44,7 +44,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.14"
 
       - name: Validate development and deployment entrypoints
         working-directory: .
@@ -252,7 +252,7 @@ jobs:
       NEXAFLOW_TEST_REDIS_URL: redis://127.0.0.1:6379/15
     services:
       redis:
-        image: redis:7-alpine
+        image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
         ports:
           - "6379:6379"
         options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 5
@@ -260,7 +260,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.14"
       - run: python -m pip install uv==0.14.0
       - run: uv --directory backend sync --dev --frozen
       - name: Start PostgreSQL with the deployed extensions
@@ -329,7 +329,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       redis:
-        image: redis:7-alpine
+        image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
         ports:
           - "6379:6379"
         options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 5
@@ -337,7 +337,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.14"
       - uses: actions/setup-node@v7
         with:
           node-version: "26.15.1"

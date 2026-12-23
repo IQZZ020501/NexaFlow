@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from deploy.opensandbox.configure import server_config
-from scripts.release import REGISTRY, REPOSITORIES, validate_version
+from scripts.release import REGISTRY, REPOSITORIES, VENDOR_IMAGES, validate_version
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_DOCKERFILE = ROOT / "deploy" / "dockerfiles" / "app.Dockerfile"
@@ -179,10 +179,16 @@ class ComposeTests(unittest.TestCase):
             api["environment"]["DATABASE_URL"],
         )
 
-    def test_service_images_are_pinned_by_digest(self) -> None:
+    def test_service_images_use_version_tags_only(self) -> None:
         for name, service in self.config["services"].items():
             with self.subTest(service=name):
-                self.assertRegex(service["image"], r"@sha256:[0-9a-f]{64}$")
+                self.assertRegex(service["image"], r"^[^@\s]+:(?:release-|v)?\d+\.\d+\.\d+[\w.-]*$")
+        sandbox = self.config["services"]["execution-image"]["image"]
+        for name in ("migrate", "api", "worker", "agent-worker"):
+            self.assertEqual(
+                self.config["services"][name]["environment"]["OPENSANDBOX_IMAGE"],
+                sandbox,
+            )
 
     def test_first_party_images_match_the_compose_release(self) -> None:
         with (ROOT / "docker-compose.yml").open(encoding="utf-8") as compose:
@@ -193,9 +199,9 @@ class ComposeTests(unittest.TestCase):
         validate_version(version)
         for component, repository in REPOSITORIES.items():
             with self.subTest(component=component):
-                image, _, digest = self.config["x-images"][component].partition("@")
-                self.assertEqual(image, f"{REGISTRY}/{repository}:{version}")
-                self.assertRegex(digest, r"^sha256:[0-9a-f]{64}$")
+                self.assertEqual(
+                    self.config["x-images"][component], f"{REGISTRY}/{repository}:{version}"
+                )
 
     def test_compose_omits_retired_managed_user_password(self) -> None:
         self.assertNotIn("managed-user-password", self.config["x-settings"])
@@ -306,10 +312,13 @@ class ComposeTests(unittest.TestCase):
         self.assertIn("log_timezone=Asia/Shanghai", command)
         self.assertIn("shared_preload_libraries=pg_search", command)
 
-    def test_execd_preload_matches_generated_and_deployed_configuration(self) -> None:
+    def test_sidecars_match_their_published_or_development_images(self) -> None:
         image = self.config["services"]["execd-image"]["image"]
         deployed = tomllib.loads(self.config["configs"]["opensandbox"]["content"])
         self.assertEqual(deployed["runtime"]["execd_image"], image)
+        self.assertEqual(
+            deployed["egress"]["image"], self.config["services"]["egress-image"]["image"]
+        )
         with tempfile.TemporaryDirectory(prefix="nexaflow-compose-test-") as directory:
             for development in (True, False):
                 with self.subTest(development=development):
@@ -318,7 +327,8 @@ class ComposeTests(unittest.TestCase):
                             Path(directory), "local-test-key", development=development
                         )
                     )
-                    self.assertEqual(generated["runtime"]["execd_image"], image)
+                    self.assertEqual(generated["runtime"]["execd_image"], VENDOR_IMAGES["execd"])
+                    self.assertEqual(generated["egress"]["image"], VENDOR_IMAGES["egress"])
 
     def test_app_dockerfile_uses_api_service_upstream_for_frontend_build(self) -> None:
         dockerfile = APP_DOCKERFILE.read_text(encoding="utf-8")
