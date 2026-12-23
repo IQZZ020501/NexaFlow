@@ -41,6 +41,8 @@ HTTP → api/deps.py（Bearer 校验、WorkspaceContext、角色守卫）
 | 工作空间下的 `automations`、`/hooks/automations/{hook_id}`、`/messages` | [自动化触发、执行记录和个人通知](AUTOMATIONS.md) |
 | `/artifacts` 与应用 Run 下的文件接口 | [对话文件](PROJECT_FILES.md)和[生成物的稳定访问](RUN_RELIABILITY.md#文件身份与授权) |
 
+已发布 Agent 和工作流的 `GET /conversations` 默认返回当前成员在该应用中的全部对话。可重复传入 `conversation_id` 筛选最多 100 条对话。聊天页只在有后台对话仍在执行时刷新这些记录，切换对话不会取消已提交的任务。
+
 ## OpenAI 兼容对话
 
 已发布的 Agent 和工作流推荐通过 `POST /v1/responses` 调用。将客户端的 Base URL 设为站点地址加 `/v1`，用该应用的 API Key 作为 Bearer 凭据，模型名填写应用 ID。可以在应用专属 API 文档页复制应用 ID，也可以通过 `client.models.list()` 获取。自建反向代理需把 `/v1/` 转发到后端并关闭响应缓冲。

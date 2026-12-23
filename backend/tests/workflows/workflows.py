@@ -2342,6 +2342,20 @@ def test_workflow_api_definition_publish_run_and_audit() -> None:
         assert public_conversations.json()["items"][0]["outputs"] == {
             "result": "public-workflow"
         }
+        conversation_id = public_payload["conversation_id"]
+        for requested, expected in (
+            (["other"], []),
+            (["other", conversation_id], [conversation_id]),
+        ):
+            filtered = client.get(
+                f"/api/v1/public/workflows/{workflow_id}/conversations",
+                params={"conversation_id": requested},
+                headers=member_headers,
+            )
+            assert filtered.status_code == 200, filtered.text
+            assert [
+                item["conversation_id"] for item in filtered.json()["items"]
+            ] == expected
 
         credential = client.post(
             f"/api/v1/workspaces/{workspace_id}/agents/{workflow_id}/api-credentials",
@@ -2432,6 +2446,7 @@ class _FakeWorkflowToolRuntime:
                 "additionalProperties": False,
             },
             kind="mcp",
+            execution_spec={"tool_name": "weather"},
             parallel_safe=False,
             definition_hash="hash-1",
         )

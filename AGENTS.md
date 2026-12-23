@@ -133,7 +133,11 @@ not trigger unrelated cleanup.
   in checkpoint; enqueue and successful finalization share the RunState lock.
   Do not bypass the tool ledger or reset frozen budgets when adding input.
   Top-level console and public Runs freeze implicit interactive capabilities
-  in `application_snapshot.interactive_tools`. `ask_user` pauses for an answer
+  in `application_snapshot.interactive_tools`. `spawn_agent` and `wait_agent`
+  delegate at most four read-only tasks per chat Run, two concurrently. Keep
+  their one-level lineage, original deadline, limited tool access, parent-only
+  chat history and unified invocation ledger intact. See `docs/AGENTS_RUNTIME.md`.
+  `ask_user` pauses for an answer
   tied to the invocation ID. `view_image` needs authorized sandbox execution
   and native image inputs or an accessible VISION model. Keep preview bytes
   out of checkpoints, Run events and tool results.
@@ -369,8 +373,12 @@ not trigger unrelated cleanup.
   encrypted; remote endpoints may use HTTP or HTTPS, while private and loopback
   addresses require `MCP_ALLOW_PRIVATE_NETWORKS=true`.
   MCP responses preserve content blocks, structured content and metadata.
-  Within a Run, remote Streamable HTTP sessions are reused per worker process and
-  closed when the Run ends or idles for 60 seconds. Only a call that may have
+  Agent MCP timeouts and optional owner-reviewed read grants are frozen per
+  tool version in `application_snapshot.mcp_calls`. Only full-access chats may
+  delegate these grants. Recheck them before dispatch. See `docs/MCP.md`.
+  Within a Run, remote Streamable HTTP sessions with matching transport timeouts
+  are reused per worker process and closed when the Run ends or idles for 60
+  seconds. Only a call that may have
   reached the server marks a side-effecting Tool uncertain; connection or
   start-up failures are confirmed failures. MCP results up to 2 MiB retain
   their complete JSON in `tool_invocations.full_result` when larger than the

@@ -468,6 +468,13 @@ async def cancel_agent_run_tree(
     run_id: str,
     finished_at: datetime,
 ) -> list[str]:
+    # Serialize with spawn before enumerating children. Under READ COMMITTED
+    # the next statement also sees a child committed while this lock waited.
+    await db.execute(
+        select(AgentRunState.run_id)
+        .where(AgentRunState.run_id == run_id)
+        .with_for_update()
+    )
     cancelled = list(
         await db.scalars(
             select(AgentRun.id)
@@ -476,7 +483,7 @@ async def cancel_agent_run_tree(
                 or_(AgentRun.id == run_id, AgentRun.root_run_id == run_id),
                 AgentRunState.status.in_(AGENT_RUN_ACTIVE_STATUSES),
             )
-            .with_for_update()
+            .with_for_update(of=AgentRunState)
         )
     )
     if not cancelled:

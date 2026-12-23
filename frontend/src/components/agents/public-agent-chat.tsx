@@ -6,6 +6,7 @@ import * as React from "react"
 import { mergeRunWaiting, resumeRunFromEvent } from "@/lib/run-waiting"
 import { createUuid } from "@/lib/uuid"
 import { useAutoFollowScroll } from "@/lib/use-auto-follow-scroll"
+import { useConversationHistory } from "@/components/apps/conversation-activity"
 import { PublicChatHistory as ConversationHistory } from "@/components/agents/public-chat-history"
 import {
   EditChatProjectDialog,
@@ -91,7 +92,6 @@ import {
   uploadPublicAgentFiles,
   type ExternalAgentProgressEvent,
   type ExternalAgentRun,
-  type PublicAgentConversation,
   type PublicAgentProfile,
   type PublicAgentRunStreamEvent,
 } from "@/lib/api/public-agents"
@@ -190,6 +190,7 @@ function mergePublicRunSnapshot(
     "running",
     "awaiting_approval",
     "awaiting_input",
+    "awaiting_child",
   ].includes(incoming.status)
   const sameStream =
     !incoming.live_stream_epoch ||
@@ -792,12 +793,16 @@ export function PublicAgentChat({
   const [profile, setProfile] = React.useState<PublicAgentProfile | null>(() =>
     initialProfile?.id === agentId ? initialProfile : null
   )
-  const [conversations, setConversations] = React.useState<
-    PublicAgentConversation[]
-  >([])
   const [activeConversationId, setActiveConversationId] = React.useState<
     string | null
   >(initialConversationId)
+  const { conversations, setConversations, rememberConversation } =
+    useConversationHistory(
+      agentId,
+      token,
+      activeConversationId,
+      listPublicAgentConversations
+    )
   const artifactPreview = useAgentArtifactPreview(
     `${agentId}:${activeConversationId ?? ""}`
   )
@@ -947,7 +952,7 @@ export function PublicAgentChat({
     const response = await listPublicAgentConversations(agentId, currentToken)
     setConversations(response.items)
     return response.items
-  }, [agentId])
+  }, [agentId, setConversations])
 
   React.useEffect(() => {
     if (!isSessionRestored || !hasToken) return
@@ -990,7 +995,7 @@ export function PublicAgentChat({
     return () => {
       current = false
     }
-  }, [agentId, hasToken, isSessionRestored])
+  }, [agentId, hasToken, isSessionRestored, setConversations])
 
   React.useEffect(() => {
     const currentToken = tokenRef.current
@@ -1016,6 +1021,7 @@ export function PublicAgentChat({
                   run.status === "failed" ||
                   run.status === "succeeded" ||
                   run.status === "running" ||
+                  run.status === "awaiting_child" ||
                   run.id === liveRunId ||
                   run.id === livePlaceholderId)
             )
@@ -1043,6 +1049,7 @@ export function PublicAgentChat({
                 "running",
                 "awaiting_approval",
                 "awaiting_input",
+                "awaiting_child",
               ].includes(run.status)
             )
               continue
@@ -1238,10 +1245,19 @@ export function PublicAgentChat({
     }
   }
 
-  function selectConversation(conversationId: string) {
-    if (conversationId === activeConversationId) {
-      setIsHistoryOpen(false)
-      return
+  function leaveConversation() {
+    const run = runs.find((item) => !isTerminalRunStatus(item.status)) ?? runs[0]
+    if (run && run.id !== activePlaceholderIdRef.current) {
+      rememberConversation({
+        conversation_id: run.conversation_id,
+        project_id: currentProjectId,
+        question: run.question,
+        result: run.result,
+        status: run.status,
+        run_count: runs.length,
+        created_at: run.created_at,
+        updated_at: run.updated_at,
+      })
     }
     cancelPublicAgentStream(streamControllerRef)
     activeRunIdRef.current = null
@@ -1249,6 +1265,14 @@ export function PublicAgentChat({
     cancelRequestedRef.current = false
     sessionInputBusyRef.current = false
     sessionInputRef.current = null
+  }
+
+  function selectConversation(conversationId: string) {
+    if (conversationId === activeConversationId) {
+      setIsHistoryOpen(false)
+      return
+    }
+    leaveConversation()
     setIsSending(false)
     setEditingRunId(null)
     setEditDraft("")
@@ -1274,12 +1298,7 @@ export function PublicAgentChat({
   }
 
   function startNewConversation(projectId: string | null = currentProjectId) {
-    cancelPublicAgentStream(streamControllerRef)
-    activeRunIdRef.current = null
-    activePlaceholderIdRef.current = null
-    cancelRequestedRef.current = false
-    sessionInputBusyRef.current = false
-    sessionInputRef.current = null
+    leaveConversation()
     setActiveConversationId(null)
     setActiveProjectId(projectId)
     setEditingProjectId(null)
@@ -1861,6 +1880,7 @@ export function PublicAgentChat({
         { fromSuggestion: Boolean(suggestedQuestion) }
       )
       askBatcher.flushNow()
+      if (controller.signal.aborted) return
       if (!suggestedQuestion) setFiles([])
       await refreshConversations()
     } catch (error) {

@@ -196,7 +196,10 @@ def _project_process_events(stored_events: list[dict[str, Any]]) -> list[dict[st
         else:
             index_by_key[key] = len(projected)
             projected.append(event)
-    return [event for event in projected if event.get("status") != "running"]
+    return [
+        event for event in projected
+        if event.get("status") != "running" or event.get("summary") == "agent.subagent"
+    ]
 
 
 def _with_answer_ready_timestamp(

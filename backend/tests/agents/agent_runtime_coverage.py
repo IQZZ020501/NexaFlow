@@ -5673,7 +5673,8 @@ async def assert_agent_tool_runtime_paths(
                 {"topic": "x"},
             )
         except AgentRunnerError as exc:
-            assert str(exc) == message
+            expected = "MCP tool lookup_release timed out." if code == "tool_deadline_exceeded" else message
+            assert str(exc) == expected
         else:
             raise AssertionError("Confirmed deadline was returned to the model.")
         finally:

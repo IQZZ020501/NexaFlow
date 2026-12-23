@@ -521,6 +521,18 @@ describe("API error localization", () => {
       "This call may already have executed and cannot be retried through approval. Check the result, then select “Continue without retrying”.",
     ],
     [
+      "MCP tool tavily_research timed out. Tool outcome is uncertain. Check the external service before retrying.",
+      "工具 tavily_research 调用超时，可能已在外部服务执行。请先核对结果再重试。",
+      "工具 tavily_research 呼叫逾時，可能已在外部服務執行。請先核對結果再重試。",
+      "The call to tavily_research timed out and may have run. Check the external service before retrying.",
+    ],
+    [
+      "MCP tool lookup timed out.",
+      "工具 lookup 调用超时。",
+      "工具 lookup 呼叫逾時。",
+      "The call to lookup timed out.",
+    ],
+    [
       "Tool invocation deadline expired.",
       "工具执行已超时，请先核对外部服务的结果。",
       "工具執行已逾時，請先核對外部服務的結果。",

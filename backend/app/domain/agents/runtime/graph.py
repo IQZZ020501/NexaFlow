@@ -45,6 +45,7 @@ from app.domain.agents.runtime.tools import (
     tool_failed,
 )
 from app.domain.agents.runtime.usage import merge_usage, usage_from_message
+from app.domain.agents.subagents import fit_delegated_results
 from app.ports.llm import (
     ModelCompletion,
     ModelProviderError,
@@ -495,6 +496,13 @@ def pending_tool_call(tool_call: ModelToolCall) -> PendingToolCall:
     }
 
 
+def _collect_pending_tasks(state: AgentState, turn: int) -> ModelCompletion:
+    arguments = json.dumps({"agent_ids": state["harness"]["open_subagents"]})
+    return ModelCompletion(
+        "", (ModelToolCall(f"join-{turn}", "wait_agent", arguments),), "tool_calls"
+    )
+
+
 async def agent_node(
     state: AgentState,
     runtime: Runtime[AgentRuntimeContext],
@@ -513,15 +521,23 @@ async def agent_node(
     async def record_compaction(status):
         await runtime.context.callback.process(compaction_event(state["turn"] + 1, status))
 
+    turn = state["turn"] + 1
+    tool_budget_exhausted = state["tool_call_count"] >= runtime.context.max_tool_calls
+    limit = turn_limit(
+        state, runtime.context.max_turns,
+        runtime.context.session.turn_window if runtime.context.session else None,
+    )
+    allow_tools = turn < limit and not tool_budget_exhausted
     if runtime.context.session is not None:
         try:
-            state = await runtime.context.session.prepare_turn(state, on_compaction=record_compaction)
+            state = await runtime.context.session.prepare_turn(
+                state, on_compaction=record_compaction, allow_tools=allow_tools
+            )
         except TimeoutError as exc:
             raise AgentRunnerError("Agent model response timed out.") from exc
         except ValueError as exc:
             raise AgentRunnerError(str(exc)) from exc
 
-    turn = state["turn"] + 1
     callback = runtime.context.callback
     thought = callback.thought(turn)
     await callback.process(thought)
@@ -562,12 +578,25 @@ async def agent_node(
         if runtime.context.session is not None
         else runtime.context.tools
     )
-    tool_budget_exhausted = state["tool_call_count"] >= runtime.context.max_tool_calls
-    limit = turn_limit(
-        state, runtime.context.max_turns,
-        runtime.context.session.turn_window if runtime.context.session else None,
-    )
-    allow_tools = turn < limit and not tool_budget_exhausted
+    outstanding = state.get("harness", {}).get("open_subagents")
+    if outstanding and (
+        turn == limit - 1 or state["tool_call_count"] == runtime.context.max_tool_calls - 1
+    ):
+        # Use the last available tool turn for the join before asking the
+        # provider to make another decision. Never discard a requested action.
+        join = _collect_pending_tasks(state, turn)
+        await callback.process(completed_thought("agent.tools_selected"))
+        return {
+            "messages": [
+                *state["messages"],
+                sanitized_model_message(AIMessage(content=""), join),
+            ],
+            "turn": turn,
+            "pending_tool_calls": [pending_tool_call(join.tool_calls[0])],
+            "finish_reason": join.finish_reason,
+            "model_usage": state["model_usage"],
+            "harness": state["harness"],
+        }
     persistent_messages = [
         *state["messages"],
         runtime_status(
@@ -676,7 +705,7 @@ async def agent_node(
                             if time.monotonic() >= streamed["next_preview_at"]:
                                 await emit_tool_preview(streamed, tool_name, call_id)
                                 streamed["next_preview_at"] = time.monotonic() + 0.1
-                    if chunk.text:
+                    if chunk.text and not outstanding:
                         visible_text = text_filter.push(chunk.text)
                         if visible_text:
                             await emit_answer_delta(visible_text)
@@ -697,6 +726,9 @@ async def agent_node(
     if not isinstance(message, AIMessage):
         raise AgentRunnerError("Agent model returned an invalid response message.")
     completion = model_completion(message)
+    if outstanding and not completion.tool_calls:
+        # Suppress a premature draft and resume through the same durable join.
+        completion = _collect_pending_tasks(state, turn)
     if completion.finish_reason == "length" and not completion.tool_calls:
         if answer_started:
             await callback.answer_reset()
@@ -933,15 +965,15 @@ async def tool_node(
 ) -> dict[str, Any]:
     calls = state["pending_tool_calls"]
     requested_tool_call_count = state["tool_call_count"] + len(calls)
-    tool_budget_overflow = requested_tool_call_count > runtime.context.max_tool_calls
-    # Reject an overflowing batch atomically, but acknowledge every model tool
-    # call below so the next provider request retains a valid message history.
-    # Saturating the counter also guarantees that the next turn has no tools.
-    tool_call_count = (
-        runtime.context.max_tool_calls
-        if tool_budget_overflow
-        else requested_tool_call_count
-    )
+    # A batch still receives one reply per call on overflow. Reserve one
+    # slot to collect unfinished work unless this is already the final join.
+    budget = runtime.context.max_tool_calls
+    if state.get("harness", {}).get("open_subagents") and not (
+        len(calls) == 1 and calls[0]["name"] == "wait_agent"
+    ):
+        budget -= 1
+    tool_budget_overflow = requested_tool_call_count > budget
+    tool_call_count = min(requested_tool_call_count, budget)
     session = runtime.context.session
     tools = {
         tool.name: tool
@@ -1014,6 +1046,21 @@ async def tool_node(
             )
         elif not isinstance(parsed_arguments, dict):
             blocked_result = invalid_arguments_result()
+        elif (
+            metadata.get("policy_mode") == "subagent"
+            and call["name"] == "spawn_agent"
+            and (
+                tool_call_count >= runtime.context.max_tool_calls
+                or state["turn"] + 1 >= turn_limit(
+                    state, runtime.context.max_turns, session.turn_window if session else None
+                )
+            )
+        ):
+            blocked_result = AgentToolResult(
+                content="Insufficient budget to collect another task. Finish directly.",
+                summary="Insufficient budget for delegation.",
+                is_error=True,
+            )
         else:
             blocked_result = None
         prepared_calls.append(
@@ -1079,17 +1126,39 @@ async def tool_node(
 
     messages = list(state["messages"])
     events = list(state["events"])
+    harness = dict(state.get("harness", {}))
     for index, prepared in enumerate(prepared_calls):
         result, event = execution_results[index]
-        messages.append(tool_message(prepared.call, result))
+        message = tool_message(prepared.call, result)
+        if (
+            prepared.metadata.get("policy_mode") == "subagent"
+            and result.summary == "agent.subagents_collected"
+            and session and session.context
+            and state["turn"] + 1 < turn_limit(state, runtime.context.max_turns, session.turn_window)
+            and tool_call_count < runtime.context.max_tool_calls
+        ):
+            # The full report stays in the ledger and chat timeline. Only
+            # bound the prompt projection when the next turn still has tools.
+            available = session.context.budget - session.context.tokens(
+                messages, session.capabilities.tools
+            )
+            message.content = fit_delegated_results(result.content, available - 64)
+        messages.append(message)
         events.append(event)
+        if prepared.metadata.get("policy_mode") == "subagent" and not result.is_error:
+            pending = set(harness.get("open_subagents", []))
+            if prepared.call["name"] == "spawn_agent":
+                pending.add(result.output["agent_id"])
+            else:
+                pending.difference_update(result.output["agent_ids"])
+            harness["open_subagents"] = sorted(pending)
     return {
         "messages": messages,
         "events": events,
         "tool_call_count": tool_call_count,
         "pending_tool_calls": [],
         "harness": {
-            **state.get("harness", {}),
+            **harness,
             **(session.capabilities.snapshot() if session is not None else {}),
         },
     }

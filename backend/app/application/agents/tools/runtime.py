@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -34,6 +35,7 @@ from app.domain.agents.runtime.callbacks import (
 )
 from app.domain.agents.runtime.state import PendingToolCall
 from app.domain.agents.scheduling import blocks_reminder_substitution
+from app.domain.agents.subagents import delegated_mcp_read
 from app.domain.tools.runtime import TOOL_INVOCATION_AWAITING_APPROVAL
 from app.entities.defaults import utc_now
 from app.entities.runs import AgentRun
@@ -72,6 +74,13 @@ def tool_runtime_result_to_agent_result(result: ToolRuntimeResult) -> AgentToolR
         is_error=not result.ok,
         outcome_uncertain=result.outcome == "uncertain",
     )
+
+
+def mcp_timeout_message(name: object, *, uncertain: bool) -> str | None:
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name):
+        return None
+    message = f"MCP tool {name} timed out."
+    return f"{message} {AGENT_TOOL_UNCERTAIN_ERROR}" if uncertain else message
 
 
 def frozen_agent_image_model_id(run: AgentRun) -> str | None:
@@ -144,6 +153,7 @@ class UnifiedAgentToolRuntime:
             turn,
             call["id"],
         )
+        options = self._mcp_options(snapshot)
         context = ToolInvocationContext(
             workspace_id=self.run.workspace_id,
             origin="agent",
@@ -155,7 +165,8 @@ class UnifiedAgentToolRuntime:
             deadline_at=self._tool_deadline(snapshot, arguments),
             idempotency_key=idempotency_key,
             image_model_id=self.image_model_id,
-            approval_required=agent_tool_requires_approval(
+            resource_snapshot=options,
+            approval_required=not options.get("subagent_read") and agent_tool_requires_approval(
                 run_agent_approval_mode(self.run),
                 snapshot,
                 model_decides_mcp=model_decides_mcp_approval(self.run),
@@ -226,6 +237,17 @@ class UnifiedAgentToolRuntime:
         except ToolInvocationBusy as exc:
             raise AgentToolBusy(call["id"], str(exc), exc.resource_wait) from exc
         mapped = tool_runtime_result_to_agent_result(result)
+        if result.error_code == "tool_deadline_exceeded" and snapshot.kind == "mcp":
+            message = mcp_timeout_message(
+                snapshot.execution_spec.get("tool_name"), uncertain=mapped.outcome_uncertain
+            )
+            if message:
+                await report_step(
+                    AgentToolResult(content=message, summary=message, is_error=True)
+                )
+                # The ledger already records whether dispatch was uncertain. End
+                # this Run without turning a timeout into a replayable tool error.
+                raise AgentRunnerError(message)
         if mapped.outcome_uncertain:
             await report_step(
                 AgentToolResult(
@@ -266,6 +288,15 @@ class UnifiedAgentToolRuntime:
             )
         return mapped
 
+    def _mcp_options(self, snapshot: ToolSnapshot) -> dict:
+        if snapshot.kind != "mcp" or snapshot.execution_spec.get("long_task"):
+            return {}
+        calls = self.run.application_snapshot.get("mcp_calls", {})
+        options = dict(calls.get(snapshot.version_id, {}))
+        if self.run.depth != 1 or not delegated_mcp_read(self.run, snapshot):
+            options.pop("subagent_read", None)
+        return options
+
     def _tool_deadline(
         self,
         snapshot: ToolSnapshot | None = None,
@@ -283,6 +314,10 @@ class UnifiedAgentToolRuntime:
             command_timeout = (arguments or {}).get("timeout_seconds", 60)
             if type(command_timeout) is int and 1 <= command_timeout <= 300:
                 timeout_seconds = command_timeout + 60
+        if snapshot is not None and snapshot.kind == "mcp":
+            timeout_seconds = self._mcp_options(snapshot).get(
+                "mcp_timeout_seconds", timeout_seconds
+            )
         deadline = utc_now() + timedelta(seconds=timeout_seconds)
         run_deadline = getattr(self.run, "execution_deadline_at", None)
         if run_deadline is not None and run_deadline.tzinfo is None:
@@ -315,5 +350,6 @@ class UnifiedAgentToolRuntime:
 __all__ = [
     "UnifiedAgentToolRuntime",
     "agent_tool_invocation_identity",
+    "mcp_timeout_message",
     "tool_runtime_result_to_agent_result",
 ]

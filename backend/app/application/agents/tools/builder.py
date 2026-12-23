@@ -247,7 +247,10 @@ def knowledge_sources_from_events(
     for event in events:
         if (
             event.get("type") != "tool"
-            or event.get("tool_kind") != "knowledge"
+            or (
+                event.get("tool_kind") != "knowledge"
+                and event.get("summary") != "agent.subagents_collected"
+            )
             or event.get("status") != "succeeded"
         ):
             continue
@@ -312,7 +315,10 @@ def normalize_agent_source_links(
     for event in events:
         if (
             event.get("type") != "tool"
-            or event.get("tool_kind") != "knowledge"
+            or (
+                event.get("tool_kind") != "knowledge"
+                and event.get("summary") != "agent.subagents_collected"
+            )
             or event.get("status") != "succeeded"
         ):
             continue
@@ -819,9 +825,19 @@ def build_unified_agent_tool(
             is_error=True,
         )
 
+    description = snapshot.description
+    if snapshot.kind == "mcp":
+        operation = snapshot.execution_spec.get("tool_name")
+        if operation == "tavily_search":
+            description = "Prefer this for ordinary web searches and fact checks. " + description
+        elif operation == "tavily_research":
+            description = (
+                "Use only for explicit deep research requests. For ordinary lookups "
+                "prefer tavily_search when available. " + description
+            )
     return create_agent_tool(
         name=snapshot.function_name,
-        description=snapshot.description,
+        description=description,
         parameters=snapshot.input_schema,
         execute=require_durable_runtime,
         display_name=snapshot.display_name,

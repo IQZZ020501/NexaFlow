@@ -438,6 +438,7 @@ class McpServer:
     transport: str = "streamable_http"
     auth_mode: str = "bearer"
     long_task_contracts: dict = field(default_factory=dict)
+    agent_call_settings: dict = field(default_factory=dict)
     network_policy: str = "public_only"
     url: str | None = None
     stdio_command: str | None = None

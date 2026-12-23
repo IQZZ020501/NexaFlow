@@ -1278,6 +1278,9 @@ def main():
     from tests.agents.mcp_approval import assert_mcp_conversation_approval
 
     assert_mcp_conversation_approval()
+    from tests.agents.mcp_calls import assert_mcp_calls
+
+    assert_mcp_calls()
     from tests.agents.result_recovery import (
         assert_retained_mcp_results,
         assert_tool_result_migration,
@@ -1302,6 +1305,9 @@ def main():
     from tests.agents.interactive import assert_interactive_tools
 
     assert_interactive_tools()
+    from tests.agents.subagents import assert_subagents
+
+    assert_subagents()
     print("AGENT_HARNESS_OK")
 
 

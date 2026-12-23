@@ -8,6 +8,18 @@ MCP 来源支持 Streamable HTTP 与 legacy SSE，通过工作空间工具目录
 
 来源创建者通过 `GET /api/v1/workspaces/{workspace_id}/tool-sources/{source_id}/permissions/{user_id}` 读取成员权限和当前未归档工具的 `tool_ids`。向同一路径 `PUT` 提交这组 ID 和 `permission`（`none`、`view` 或 `use`），授权和审计记录在同一事务中提交。工具清单变化时返回 409，需重新确认。后续新增工具不会自动继承授权。
 
+## Agent 调用设置
+
+来源创建者可在「工具」中打开 MCP 来源菜单，选择「Agent 调用设置」，再选择要调整的普通工具。
+
+- 请求超时可填 1 至 300 秒，清空后恢复默认值。普通工具沿用部署的 Agent 和 MCP 请求时限，默认均为 30 秒。同步 `tavily_research` 默认 180 秒。模型收到的工具说明建议普通查询优先用 `tavily_search`，明确需要深度研究时再用 `tavily_research`。
+- 设置用于新建的 Agent Run，包括已发布应用的新对话请求。单次时限和 MCP 请求时限同步，始终受本轮剩余时间约束。审批恢复、Worker 接管及基于旧快照重新生成时沿用原设置。持久远端任务继续使用下文的契约，直接调用工具的工作流节点沿用工作流时限。
+- 对于原策略为 `each_call` 和 `unknown`、同时声明 `readOnlyHint=true` 和 `destructiveHint=false` 的普通工具，创建者可核实行为后勾选「我确认此工具只读，允许子任务调用」。仅完全访问的顶层聊天可以把已绑定的该版本传给只读子任务。远端声明本身不授予权限。授权不改变主任务的审批、API 权限、Workflow 策略、并行标记或超时后的副作用判定。若工具会产生费用，子任务调用同样计费。
+- 撤销后，尚未发出的子任务请求会在执行前被拒绝。工具移除或定义改变后需重新设置。来源停用、权限撤销和策略变更继续由统一账本检查。
+- 调用超时且远端可能已执行时，聊天显示工具名并提示先核对外部结果，系统保留 `uncertain` 状态且不会自动重试。历史聊天如有对应的超时账本记录，读取时补充提示，原始记录不变。
+
+创建者接口为 `GET` 和 `PUT /api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/agent-calls`。保存单个工具时传入查询返回的 `version_id`、`policy_revision`，以及 `timeout_seconds`（整数或 `null`）和 `subagent_read`（布尔值）。配置与审计同事务保存。升级需先应用 Alembic 迁移 `202612230001`。可从 `backend/` 运行 `uv run python -m tests.agents.mcp_calls` 验证。
+
 ## 连接与网络边界
 
 普通成员创建的来源限公网地址；管理员创建的来源可以采用部署网络策略，但私网或回环访问仍需显式启用 `MCP_ALLOW_PRIVATE_NETWORKS=true`。远程 MCP 支持 HTTP 或 HTTPS，OAuth 令牌端点另有下文的 HTTPS 限制。Bearer 凭据加密保存，响应不返回明文；连接校验 DNS、重定向和代理边界。

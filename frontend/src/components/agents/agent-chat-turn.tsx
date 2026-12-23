@@ -134,7 +134,7 @@ export function AgentChatTurn({
               />
             )}
             {!completed && run.status === "failed" && (
-              <p className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+              <p className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm break-words text-destructive">
                 {error
                   ? getErrorMessage(new Error(error), t)
                   : t("回答失败，请稍后重试。")}

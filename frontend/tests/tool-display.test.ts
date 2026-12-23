@@ -150,6 +150,19 @@ describe("tool display helpers", () => {
     expect(
       toolActivityName({ tool_name: "mcp_tavily_search_a1b2c3d4" }, t)
     ).toBe("搜索网页")
+    expect(
+      toolActivityName({ tool_name: "mcp_tavily_research_a1b2c3d4" }, t)
+    ).toBe("Tavily 深度研究")
+    expect(
+      toolOutputText(
+        {
+          tool_kind: "mcp",
+          status: "failed",
+          output: "MCP tool lookup timed out.",
+        },
+        translated("zh-Hans")
+      )
+    ).toBe("工具 lookup 调用超时。")
     expect(toolActivityName({ tool_name: "tavily_extract" }, t)).toBe(
       "读取网页"
     )

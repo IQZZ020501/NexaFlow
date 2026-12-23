@@ -62,7 +62,8 @@ api/v1/responses.py + chat_completions.py → application/chat_completions（应
 - `backend/app/application/agents/runs/executor.py` — durable Run 执行（原 agent_executor 职责）：Run 租约/心跳/接管（`maintain_agent_run_lease`）、节点 checkpoint 落库、工具幂等账本（`DurableToolLedger`）与终态/失败收尾，并导出 legacy/unified 恢复候选查询。
 - `backend/app/application/agents/runs/memory.py` — 会话记忆准备与压缩：按 `conversation_id` 读取历史成功 Run、token 预算估算、摘要消息与最近轮次保留。
 - `backend/app/application/agents/runs/session.py` — Console 和站内公开聊天的授权输入追加；消费逻辑在 domain session，队列在既有事件表。
-- `backend/app/application/agents/runs/children.py` — Workflow Agent 子运行的 durable 续延：子运行创建/恢复、等待父运行 reconcile、过期父运行失败收尾。
+- `backend/app/application/agents/runs/children.py` 负责 Workflow Agent 节点和聊天子任务的完成通知、等待恢复与超时收尾。
+- `backend/app/domain/agents/subagents.py` 定义聊天子任务的授权范围、执行快照、结果与进度投影。`backend/app/application/agents/tools/subagents.py` 负责创建子运行和收集结果，复用已有工具调用账本。
 - `backend/app/application/agents/runs/snapshots.py` — 创建 Run 时冻结运行预算、非敏感模型配置指纹和知识资源版本信息（含可检索文档/分块内容指纹）；执行前检查模型或知识漂移。
 - `backend/app/application/agents/tools/builder.py` — 工具构造与纯映射（原 agent_tools 职责）：知识检索工具、统一 ToolSnapshot → StructuredTool 包装、MCP 工具构造、Run → response 与错误/输出脱敏。
 - `backend/app/application/agents/tools/runtime.py` — 通往 provider-neutral durable Tool 运行时的薄桥（`UnifiedAgentToolRuntime`）：固定幂等身份，并把 `ToolRuntimeResult` 映射回 `AgentToolResult`。
@@ -103,6 +104,7 @@ Agent feature 测试并入 `backend/tests/agents/` 包，从 `backend/` 以 `uv 
 - `tests/agents/agent_runtime_coverage.py` — 执行内核覆盖：durable Run executor/runs service、记忆、domain runtime（executor/usage/tools/callbacks）与 Redis 实时流基础设施。
 - `tests/agents/evaluation.py` — 无网络的确定性生产门禁：直接回答、通用工具循环、无核验即时流式输出、usage 与必需用例聚合规则。
 - `tests/agents/harness.py` — harness 确定性循环、能力授权/恢复、Skill 渐进加载、context/扩展 hooks，以及数据库队列/终态与 Console/公开/API Key 隔离、本地模拟模型 durable 执行。
+- `tests/agents/subagents.py` 随 harness 套件验证并发、分批等待、重试去重、访问撤销、预算和取消。可在 `backend/` 单独运行 `uv run python -m tests.agents.subagents`。
 - `tests/agents/interactive.py` 随 harness 套件验证提问与回答、权限、取消、重试、图片输入和视觉模型回退。
 - `tests/agents/mcp_approval.py` — 三种对话模式在 Console/公开聊天中的 MCP 调用、模型决策参数隔离、审批暂停/恢复、账本回放去重与来源停用；由 harness 套件一并执行。
 - `tests/tools/mcp_approval_upgrade.py` — 既有 MCP 定义与审批记录不同步时的绑定失败、数据迁移后恢复绑定、禁用保留及迁移幂等；由工具套件一并执行。
@@ -110,10 +112,19 @@ Agent feature 测试并入 `backend/tests/agents/` 包，从 `backend/` 以 `uv 
 
 ## 交互式 Agent 的内置工具
 
-控制台和已发布聊天的顶层 Run 在创建时记录 `interactive_tools`。这两项能力由运行时提供，无需在工具目录绑定。API、自动化和工作流子任务不会自动获得它们。联网检索仍使用 Agent 已授权的 MCP 工具。
+控制台和已发布聊天的顶层 Run 在创建时记录 `interactive_tools`。这些能力由运行时提供，无需在工具目录绑定。API、自动化和 Workflow Agent 节点不会获得聊天委派能力。
 
 - `ask_user` 仅在缺少关键信息时询问一个问题，最多提供六个选项，用户始终可以自由输入。Run 进入 `awaiting_input`，通过 `question` 事件和 Run 的 `questions` 字段恢复界面。待回答的表单位于执行过程外，提交后问答收进对应步骤，展开可查看原文。新问题的 `turn` 标记提问轮次，同一调用编号在不同轮次各自保留。调用方向当前 Run 的 `POST /runs/{run_id}/answers` 提交 `question_id` 和 `answer`。问题 ID 对应持久化调用记录。相同答案重试只恢复一次，已结束的问题不能改答。追加任务继续使用 `/inputs`。
 - `view_image` 在已授权 Bash 的 Run 沙箱内读取 `/workspace/` 下的 PNG、JPEG 和 WebP。每次读取一张静态图片，单文件上限 5 MiB、1600 万像素，每轮最多四次。Office 文件可先通过已有脚本生成页面预览。模型声明支持 `image_inputs` 时，下一次模型请求临时携带预览，否则使用本次 Run 固定且仍有权访问的 VISION 模型返回分析文字。两者均不可用时隐藏该工具。工具结果、事件与检查点不保存预览字节。
+
+### 并行子任务
+
+新建聊天 Run 在 `interactive_tools.subagents` 中记录版本 1。模型可以将独立的只读工作分配给子任务，由主 Agent 汇总回答。旧快照保持原有能力。可在控制台或登录后的发布版聊天里尝试「请分两个子任务，分别从成本和可靠性分析这份方案，再汇总建议」，并在消息里附上方案正文。
+
+- `spawn_agent` 接收角色 `role`、完整任务 `task` 和可选的 `expected_output`。每个顶层 Run 最多创建 4 个子任务，最多同时执行 2 个，仍受工作空间、调用者、模型及队列容量限制。每个子任务最多 8 轮、12 次工具调用，不能超过父任务的对应上限，沿用原截止时间。所有模型请求照常独立计量。成功回答的用量汇总包含子任务已记录的用量。
+- 子任务使用同一个 Agent 的固定指令、模型和知识库，保留调用者和执行身份。执行时复查访问权限。可继承父任务已授权、自动执行且无需进一步确认的只读 MCP 和内置 `web_search`。完全访问模式还允许继承来源创建者在 [Agent 调用设置](MCP.md#agent-调用设置) 中明确核准的只读 MCP 版本，调用前复查授权。子任务不能再次委派、提问、执行命令或使用个人集成。它没有父对话历史、个人记忆、上传文件、沙箱或 Skill。主 Agent 需要在委派时提供必要信息，避免传入敏感内容。
+- `wait_agent` 可以传入本次 Run 返回的 `agent_ids`，省略时收集全部子任务。尚有目标在执行时，父任务保存检查点，进入 `awaiting_child` 并释放 Worker。子任务完成通知或 Beat 恢复检查会重新派发父任务。创建和等待都以轮次和调用编号去重。模型提前结束或只剩最后一次工具机会时，运行时先收集未完成的任务，再交给模型汇总。
+- 单个任务失败会返回失败状态，其他任务可继续。取消主任务、主任务失败或到期会停止仍在执行的子任务。一次收集向模型提供合计最多 4,000 字符的报告正文，按上下文余量缩短并标注截断。成功的知识检索来源随结果带回。主回答的「执行过程」按子任务显示像素头像、昵称、分工和状态，展开可查看工具状态和结果。昵称和头像仅用于界面展示，按本次 Run 的委派顺序分配，追问和重开对话时保持一致。发布版隐藏委派参数与内部子运行编号。
 
 ## 用户长期记忆与相关问题
 

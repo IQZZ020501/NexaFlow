@@ -233,6 +233,7 @@ function statusLabel(status: string, t: TFunction) {
     cancelled: t("已取消"),
     awaiting_approval: t("等待确认"),
     awaiting_input: t("等待回答"),
+    awaiting_child: t("等待子任务"),
   }
   return labels[status] ?? status
 }

@@ -25,11 +25,11 @@ import { AgentArtifactPreviewContext } from "./agent-artifact-preview-context"
 import { ArtifactPreviewPane } from "./artifact-preview-pane"
 
 const ARTIFACT_ICONS = {
-  docx: "/skill-icons/docx.png",
-  xlsx: "/skill-icons/excel.png",
-  pptx: "/skill-icons/pptx.png",
+  docx: "/artifact-icons/word.svg",
+  xlsx: "/artifact-icons/excel.svg",
+  pptx: "/artifact-icons/powerpoint.svg",
   pdf: "/skill-icons/pdf.png",
-  html: "/skill-icons/html.svg",
+  html: "/artifact-icons/html.svg",
 } satisfies Record<PreviewFormat, string>
 
 type PreviewState =

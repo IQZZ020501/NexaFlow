@@ -39,6 +39,7 @@ import { BuiltinToolIcon } from "@/components/tools/builtin-tool-icon"
 import { ToolsCatalogTabs } from "@/components/tools/catalog-tabs"
 import { McpSourceDialog } from "@/components/tools/mcp-source-dialog"
 import { McpOAuthDialog } from "@/components/tools/mcp-oauth"
+import { McpAgentCallsDialog } from "@/components/tools/mcp-agent-calls"
 import { McpLongTasksDialog } from "@/components/tools/mcp-long-tasks"
 import { SkillDialog } from "@/components/tools/skill-dialog"
 import {
@@ -216,6 +217,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
   const [oauthSource, setOAuthSource] = React.useState<ToolSourceDetail | null>(
     null
   )
+  const [callServerId, setCallServerId] = React.useState<string | null>(null)
   const [taskSource, setTaskSource] = React.useState<ToolSourceDetail | null>(
     null
   )
@@ -822,6 +824,11 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
                                   {t("OAuth 连接")}
                                 </DropdownMenuItem>
                                 <DropdownMenuItem
+                                  onSelect={() => setCallServerId(detail.mcp_server_id ?? null)}
+                                >
+                                  {t("Agent 调用设置")}
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
                                   onSelect={() => setTaskSource(detail)}
                                 >
                                   {t("长任务契约")}
@@ -1194,6 +1201,16 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
           serverId={oauthSource.mcp_server_id}
           onClose={() => setOAuthSource(null)}
           onChanged={() => void load()}
+          onMessage={message}
+        />
+      ) : null}
+      {callServerId ? (
+        <McpAgentCallsDialog
+          key={`${workspaceId}:${callServerId}`}
+          token={accessToken}
+          workspaceId={workspaceId}
+          serverId={callServerId}
+          onClose={() => setCallServerId(null)}
           onMessage={message}
         />
       ) : null}

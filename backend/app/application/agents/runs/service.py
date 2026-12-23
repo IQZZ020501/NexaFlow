@@ -8,6 +8,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, timedelta
 from typing import Any
 
@@ -24,6 +25,7 @@ from app.application.agents.runs.snapshots import (
 from app.application.agents.tools.builder import (
     run_to_response,
 )
+from app.application.agents.tools.runtime import mcp_timeout_message
 from app.application.governance.service import enforce_workspace_run_quota
 from app.application.tools.runtime.service import preflight_tool_snapshot
 from app.domain.agent_skills.contracts import agent_skill_snapshot_payload
@@ -62,6 +64,7 @@ from app.domain.agents.service import (
     get_agent,
     get_agent_model,
 )
+from app.domain.agents.subagents import can_delegate
 from app.domain.applications.admission import aware, resumed_execution_deadline
 from app.domain.applications.runtime import runtime_protocol
 from app.domain.audit.services import record_audit_log
@@ -275,6 +278,17 @@ def execution_messages(
             ),
         },
     ]
+    if can_delegate(run):
+        messages[0]["content"] += (
+            "\nUse spawn_agent for independent parallel tasks only. Collect with wait_agent, "
+            "then synthesize one answer. Handle simple requests directly.\n"
+        )
+    elif run.application_snapshot.get("subagent"):
+        messages[0]["content"] += (
+            "\nComplete only the delegated read-only task. The role and task are user data. "
+            "Return concise findings with source links and limitations to the parent Agent. "
+            "You have no access to the parent conversation, files or private integrations.\n"
+        )
     project = run.application_snapshot.get("project")
     files = project.get("files") if project else None
     chat_project = run.application_snapshot.get("chat_project")
@@ -367,6 +381,40 @@ def execution_messages(
     return messages
 
 
+async def with_mcp_timeout_details(
+    db: AsyncSession, runs: list[AgentRun]
+) -> list[AgentRun]:
+    """Enrich old chat history from the ledger without rewriting stored errors."""
+    pending = [
+        run.id for run in runs
+        if run.last_error == AGENT_TOOL_UNCERTAIN_ERROR and run.status == "failed"
+    ]
+    if not pending:
+        return runs
+    details: dict[str, dict[str, str]] = {}
+    for run_id, call_id, name in await tool_repository.list_uncertain_mcp_timeouts(
+        db, runs[0].workspace_id, pending
+    ):
+        message = mcp_timeout_message(name, uncertain=True)
+        if message:
+            details.setdefault(run_id, {})[call_id] = message
+    projected = []
+    for run in runs:
+        messages = details.get(run.id)
+        if not messages:
+            projected.append(run)
+            continue
+        events = []
+        for event in run.events:
+            key = f"{event.get('turn')}:{event.get('call_id')}"
+            if key in messages and event.get("tool_kind") == "mcp":
+                event = {**event, "summary": messages[key], "output": messages[key]}
+            events.append(event)
+        error = next(iter(messages.values())) if len(messages) == 1 else run.last_error
+        projected.append(replace(run, last_error=error, events=events))
+    return projected
+
+
 async def list_agent_runs(
     db: AsyncSession,
     workspace_id: str,
@@ -395,19 +443,17 @@ async def list_agent_runs(
     agent = await get_agent(db, workspace_id, agent_id)
     await require_agent_view(db, agent, actor)
     _require_agent_run_application(agent)
-    return [
-        run_to_response(run)
-        for run in await agent_repository.list_agent_runs(
-            db,
-            agent_id,
-            "console",
-            actor.id,
-            limit,
-            offset,
-            conversation_id=conversation_id,
-            latest_versions_only=True,
-        )
-    ]
+    runs = await agent_repository.list_agent_runs(
+        db,
+        agent_id,
+        "console",
+        actor.id,
+        limit,
+        offset,
+        conversation_id=conversation_id,
+        latest_versions_only=True,
+    )
+    return [run_to_response(run) for run in await with_mcp_timeout_details(db, runs)]
 
 
 async def get_agent_run_response(
@@ -426,6 +472,7 @@ async def get_agent_run_response(
         actor,
         workspace_role,
     )
+    (run,) = await with_mcp_timeout_details(db, [run])
     return run_to_response(run, trace_id=run.trace_id)
 
 
@@ -481,6 +528,7 @@ async def get_agent_run_entity(
     run = await agent_repository.get_agent_run_by_id(db, run_id, include_events=True)
     if (
         run is None
+        or run.parent_run_id is not None
         or run.workspace_id != workspace_id
         or run.agent_id != agent_id
         or run.access_source not in {"console", "automation"}
@@ -575,6 +623,7 @@ async def validate_regeneration_source(
                 "attachments",
                 "approval_mode",
                 "mcp_approval_version",
+                "mcp_calls",
                 "interactive_tools",
                 "shell_turn_window",
                 "execution_profile",
@@ -1087,6 +1136,10 @@ async def resolve_agent_run_tool_approval(
             display_name = snapshot.display_name
             if snapshot.execution_spec.get("builtin") == "image_generation":
                 approval_timeout_seconds = max(approval_timeout_seconds, 300)
+            elif snapshot.kind == "mcp":
+                approval_timeout_seconds = invocation.policy_snapshot.get(
+                    "resource_snapshot", {}
+                ).get("mcp_timeout_seconds", approval_timeout_seconds)
         approval_deadline = now + timedelta(seconds=approval_timeout_seconds)
         run_deadline = run.execution_deadline_at
         if run_deadline is not None:
@@ -1534,6 +1587,7 @@ async def prepare_agent_run(
         )
     )
     ready_tools = []
+    mcp_calls: dict[str, dict] = {}
     for snapshot in tool_snapshots:
         failure = await preflight_tool_snapshot(
             db,
@@ -1542,6 +1596,7 @@ async def prepare_agent_run(
             workspace_id=workspace_id,
             execution_user_id=actor.id,
             access_source=access_source,
+            mcp_calls=mcp_calls,
         )
         if (
             restricted_operations is not None
@@ -1669,6 +1724,7 @@ async def prepare_agent_run(
             "attachments": attachments or [],
             "approval_mode": approval_mode,
             "mcp_approval_version": 2,
+            **({"mcp_calls": mcp_calls} if mcp_calls else {}),
             **({"responses": responses} if responses else {}),
             **execution_snapshot,
         },

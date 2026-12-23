@@ -1,6 +1,7 @@
 "use client"
 import { RunWaitingNotice } from "@/components/agents/run-waiting-notice"
 import { mergeRunWaiting } from "@/lib/run-waiting"
+import { isTerminalRunStatus } from "@/lib/run-state"
 
 import * as React from "react"
 import { useAutoFollowScroll } from "@/lib/use-auto-follow-scroll"
@@ -37,6 +38,10 @@ import {
   transferredFiles,
 } from "@/components/agents/agent-attachment-list"
 import { Button } from "@/components/ui/button"
+import {
+  ConversationActivity,
+  useConversationHistory,
+} from "@/components/apps/conversation-activity"
 import { CopyButton } from "@/components/ui/copy-button"
 import { SpeechInputButton } from "@/components/ui/speech-input-button"
 import {
@@ -417,6 +422,9 @@ function ConversationHistory({
                   {conversationLabel(item.inputs, t("工作流运行"))}
                 </span>
               </button>
+              {conversationId !== item.conversation_id && (
+                <ConversationActivity status={item.status} />
+              )}
               <DropdownMenu modal={false}>
                 <DropdownMenuTrigger asChild>
                   <Button
@@ -505,12 +513,16 @@ export function PublicWorkflowChat({
   const [profile, setProfile] = React.useState<PublicWorkflowProfile | null>(
     null
   )
-  const [conversations, setConversations] = React.useState<
-    PublicWorkflowConversation[]
-  >([])
   const [conversationId, setConversationId] = React.useState<string | null>(
     initialConversationId
   )
+  const { conversations, setConversations, rememberConversation } =
+    useConversationHistory(
+      workflowId,
+      token,
+      conversationId,
+      listPublicWorkflowConversations
+    )
   const [runs, setRuns] = React.useState<ExternalWorkflowRun[]>([])
   const [question, setQuestion] = React.useState("")
   const [composerGeneration, setComposerGeneration] = React.useState(0)
@@ -565,7 +577,7 @@ export function PublicWorkflowChat({
     return () => {
       active = false
     }
-  }, [initialProfile, isSessionRestored, t, token, workflowId])
+  }, [initialProfile, isSessionRestored, setConversations, t, token, workflowId])
 
   React.useEffect(() => {
     if (!token || !conversationId) return
@@ -622,6 +634,18 @@ export function PublicWorkflowChat({
   function selectConversation(nextId: string | null) {
     setHistoryOpen(false)
     if (nextId && nextId === conversationId) return
+    const run = runs.find((item) => !isTerminalRunStatus(item.status)) ?? runs[0]
+    if (run) {
+      rememberConversation({
+        conversation_id: run.conversation_id,
+        inputs: run.inputs,
+        outputs: run.outputs,
+        status: run.status,
+        run_count: runs.length,
+        created_at: run.created_at,
+        updated_at: run.updated_at,
+      })
+    }
     setComposerGeneration((current) => current + 1)
     streamRef.current?.abort()
     streamRef.current = null

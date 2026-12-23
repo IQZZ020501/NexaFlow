@@ -34,7 +34,7 @@ from app.application.workflows.definitions.service import (
     submit_external_workflow_form,
     upload_public_workflow_files,
 )
-from app.schemas.agents.contracts import RunFeedbackRequest
+from app.schemas.agents.contracts import ConversationId, RunFeedbackRequest
 from app.schemas.workflows.contracts import (
     ExternalWorkflowRunCreateRequest,
     ExternalWorkflowRunListResponse,
@@ -127,9 +127,10 @@ async def public_workflow_conversations(
     workflow_id: str,
     db: Annotated[AsyncSession, Depends(get_db)],
     user: Annotated[User, Depends(require_password_changed)],
+    conversation_id: Annotated[list[ConversationId] | None, Query(max_length=100)] = None,
 ) -> PublicWorkflowConversationListResponse:
     await get_workspace_published_workflow_context(db, workflow_id, user)
-    return await list_public_workflow_conversations(db, workflow_id, user.id)
+    return await list_public_workflow_conversations(db, workflow_id, user.id, conversation_id)
 
 
 @public_router.delete(

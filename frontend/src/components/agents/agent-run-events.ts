@@ -22,6 +22,7 @@ export function mergeInitialAgentRun(pendingRun: AgentRun, liveRun: AgentRun) {
     "running",
     "awaiting_approval",
     "awaiting_input",
+    "awaiting_child",
   ].includes(liveRun.status)
   return {
     ...liveRun,

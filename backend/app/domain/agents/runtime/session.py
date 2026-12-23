@@ -76,7 +76,8 @@ class AgentSession:
         }, True
 
     async def prepare_turn(
-        self, state: AgentState, *, on_compaction: CompactionProgressHandler | None = None
+        self, state: AgentState, *, on_compaction: CompactionProgressHandler | None = None,
+        allow_tools: bool = True,
     ) -> AgentState:
         self.capabilities.restore(state.get("harness") or {})
         messages = await self.capabilities.extensions.prepare_context(
@@ -98,13 +99,16 @@ class AgentSession:
         projection = reference_message(references)
         if projection is not None:
             messages.append(projection)
-        catalog = self.capabilities.catalog_message()
+        # Synthesis-only turns bind no schemas. Keep that space for the
+        # collected reports, and preserve the loadout for later follow-ups.
+        tools = self.capabilities.tools if allow_tools else []
+        catalog = self.capabilities.catalog_message() if allow_tools else None
         if catalog is not None:
             messages.append(catalog)
         if self.context is not None:
             self.context.restore(harness.get("context_memory"))
             messages, compaction_usage = await self.context.prepare(
-                messages, self.capabilities.tools, on_compaction=on_compaction
+                messages, tools, on_compaction=on_compaction
             )
             # Compaction may replace the projection with prose. Always restore
             # the authoritative projection from the checkpoint, exactly once.
@@ -145,7 +149,7 @@ class AgentSession:
                 if self.context is None or (
                     budget is not None
                     and self.context.tokens(
-                        [*messages, personal_message], self.capabilities.tools
+                        [*messages, personal_message], tools
                     )
                     <= budget
                 ):

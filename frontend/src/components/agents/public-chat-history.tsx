@@ -21,6 +21,7 @@ import {
   XIcon,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { ConversationActivity } from "@/components/apps/conversation-activity"
 import { IconButton } from "@/components/ui/icon-button"
 import {
   DropdownMenu,
@@ -193,6 +194,9 @@ export function PublicChatHistory({
             {conversation.question || t("新对话")}
           </span>
         </button>
+        {activeConversationId !== conversation.conversation_id && (
+          <ConversationActivity status={conversation.status} />
+        )}
         <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
             <Button

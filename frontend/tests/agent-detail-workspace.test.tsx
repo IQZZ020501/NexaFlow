@@ -1810,6 +1810,97 @@ describe("AgentDetailWorkspace preview", () => {
     expect(screen.getByText("First chunk, continued")).toBeTruthy()
   })
 
+  test("groups delegated work and shows only the selected task's details", async () => {
+    const task = (id: string, status: AgentRunEvent["status"]): AgentRunEvent => ({
+      type: "tool",
+      turn: 1,
+      tool_name: "spawn_agent",
+      summary: "agent.subagent",
+      status,
+      call_id: id,
+      tool_label: "",
+      tool_kind: "builtin",
+      server_name: "",
+      input: {},
+      output: {
+        agent_id: id,
+        role: `Review ${id}`,
+        status,
+        tools: [{ name: "search_knowledge", status }],
+        result: status === "succeeded" ? `Finding ${id}` : "",
+      },
+      duration_ms: 0,
+    })
+    const run = makeRun({
+      status: "awaiting_child",
+      result: "",
+      events: [
+        task("A", "succeeded"),
+        task("B", "succeeded"),
+        task("C", "running"),
+        task("D", "failed"),
+        { ...task("join", "succeeded"), tool_name: "wait_agent", output: {} },
+      ],
+    })
+    const view = renderPage(
+      <Harness activeView="settings" runs={[run]} isAsking />
+    )
+    expect(await screen.findByText("已结束 3/4")).toBeTruthy()
+    expect(screen.getByText("Review C")).toBeTruthy()
+    expect(screen.getByText("Review D")).toBeTruthy()
+    expect(screen.queryByText("Finding A")).toBeNull()
+    expect(screen.queryByText("wait_agent")).toBeNull()
+    const identities = () =>
+      screen.getAllByText(/^Review [A-D]$/).map((role) => {
+        const row = role.closest("button")!
+        const name = within(row).getByText(/^[A-Z][a-z]+$/).textContent
+        const avatar = row.querySelector('svg[shape-rendering="crispEdges"]')!
+        expect(avatar.getAttribute("aria-hidden")).toBe("true")
+        expect(avatar.classList.contains("size-4")).toBe(true)
+        return {
+          name,
+          color: avatar.getAttribute("class"),
+          face: avatar.innerHTML,
+        }
+      })
+    const initial = identities()
+    expect(new Set(initial.map(({ name }) => name)).size).toBe(4)
+    expect(new Set(initial.map(({ color }) => color)).size).toBe(4)
+    expect(new Set(initial.map(({ face }) => face)).size).toBe(4)
+    fireEvent.click(screen.getByText("Review A"))
+    expect(identities()).toEqual(initial)
+    expect(screen.getByText("Finding A")).toBeTruthy()
+    expect(screen.getByText("查阅知识库")).toBeTruthy()
+    expect(screen.queryByText("Finding B")).toBeNull()
+    fireEvent.click(screen.getByText("子任务"))
+    expect(screen.queryByText("Review C")).toBeNull()
+    fireEvent.click(screen.getByText("子任务"))
+    expect(identities()).toEqual(initial)
+
+    // Restoring a Run split across two answers must not restart the roster.
+    view.unmount()
+    const restored = makeRun({
+      events: run.events.map((event, index) => ({
+        ...event,
+        turn: index < 2 ? 1 : 3,
+      })),
+      session_inputs: [
+        {
+          sequence: 1,
+          run_id: run.id,
+          input_id: "follow-up",
+          mode: "follow_up",
+          content: "Continue the reviews",
+          previous_answer: "First reviews",
+          previous_answer_turn: 2,
+        },
+      ],
+    })
+    renderPage(<Harness activeView="settings" runs={[restored]} />)
+    expect(await screen.findAllByText("子任务")).toHaveLength(2)
+    expect(identities()).toEqual(initial)
+  })
+
   test("shows a persisted environment reset after loading history", () => {
     const run = makeRun({ events: [{
       type: "environment", turn: 0, tool_name: "", status: "succeeded",

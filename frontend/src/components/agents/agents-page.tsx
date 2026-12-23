@@ -384,10 +384,15 @@ export function AgentsPage({
   const [isStreaming, setIsAsking] = React.useState(false)
   const resumedRun = runs.find(
     (run) =>
-      run.questions?.length &&
-      ["queued", "running", "awaiting_input", "awaiting_approval"].includes(
-        run.status
-      )
+      (run.questions?.length ||
+        run.events.some((event) => event.tool_name === "spawn_agent")) &&
+      [
+        "queued",
+        "running",
+        "awaiting_input",
+        "awaiting_approval",
+        "awaiting_child",
+      ].includes(run.status)
   )
   const isAsking = isStreaming || !!resumedRun
   const [regeneratingRunId, setRegeneratingRunId] = React.useState<
@@ -1014,6 +1019,7 @@ export function AgentsPage({
               "running",
               "awaiting_approval",
               "awaiting_input",
+              "awaiting_child",
             ].includes(run.status)
           ) {
             continue

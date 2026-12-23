@@ -204,6 +204,28 @@ describe("public agent API", () => {
     expect(initialized).toEqual({ profile, conversations })
   })
 
+  test("batches only the requested background conversations", async () => {
+    const ids = Array.from({ length: 101 }, (_, index) => `chat-${index}`)
+    const signal = new AbortController().signal
+    const batches: string[][] = []
+    withFetch((url, init) => {
+      expect(init?.signal).toBe(signal)
+      const batch = new URL(url, "http://localhost").searchParams.getAll(
+        "conversation_id"
+      )
+      batches.push(batch)
+      return jsonResponse({
+        items: batch.map((conversation_id) => ({ conversation_id })),
+      })
+    })
+    const result = await listPublicAgentConversations("agent-1", "token", {
+      ids,
+      signal,
+    })
+    expect(batches.map((batch) => batch.length)).toEqual([100, 1])
+    expect(result.items.map((item) => item.conversation_id)).toEqual(ids)
+  })
+
   test("paginates public agent runs by conversation", async () => {
     const requests = capture()
 

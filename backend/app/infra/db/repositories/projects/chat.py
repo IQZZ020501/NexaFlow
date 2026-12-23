@@ -32,16 +32,15 @@ async def save_project(db, project):
     return mapping.to_entity(ChatProject, await mapping.save(db, ProjectRow, project))
 
 
-async def list_conversations(db, workspace_id, agent_id, owner_id):
-    rows = await db.scalars(
-        select(ConversationRow)
-        .where(
-            ConversationRow.workspace_id == workspace_id,
-            ConversationRow.agent_id == agent_id,
-            ConversationRow.owner_user_id == owner_id,
-        )
-        .order_by(ConversationRow.created_at.desc())
+async def list_conversations(db, workspace_id, agent_id, owner_id, conversation_ids=None):
+    query = select(ConversationRow).where(
+        ConversationRow.workspace_id == workspace_id,
+        ConversationRow.agent_id == agent_id,
+        ConversationRow.owner_user_id == owner_id,
     )
+    if conversation_ids is not None:
+        query = query.where(ConversationRow.conversation_id.in_(conversation_ids))
+    rows = await db.scalars(query.order_by(ConversationRow.created_at.desc()))
     return [mapping.to_entity(ChatConversation, row) for row in rows]
 
 

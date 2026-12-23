@@ -32,6 +32,7 @@ import {
   AgentReasoningStep,
   useAgentProcessDisclosure,
 } from "./agent-reasoning-step"
+import { AgentSubtasks, subtaskSteps } from "./agent-subtasks"
 import { AgentToolCallRow, renderProcessSteps } from "./agent-tool-call-row"
 import { InlineToolApproval } from "./inline-tool-approval"
 import { ToolInputPreview } from "./tool-input-preview"
@@ -407,8 +408,9 @@ export function AgentExecutionProcess({
   const runStatus = completed ? "succeeded" : run.status
   const { isOpen, onToggle } = useAgentProcessDisclosure(runStatus)
   const terminal = isTerminalRunStatus(runStatus)
+  const { tasks, anchor, visible } = subtaskSteps(events, terminal)
   const steps = questionSteps<ProcessEvent>(
-    events,
+    visible,
     "events" in run ? run.events : run.progress,
     run.questions,
     completed
@@ -421,7 +423,11 @@ export function AgentExecutionProcess({
   )
     ? null
     : events.find(isAnswerEvent)
-  const calls = terminal ? [] : (inline?.calls ?? [])
+  const calls = terminal
+    ? []
+    : (inline?.calls ?? []).filter(
+        (call) => call.tool_kind !== "builtin" || call.tool_name !== "wait_agent"
+      )
   const hasToolCalls = calls.length > 0
   const empty = steps.length === 0 && !hasToolCalls
   if (empty && terminal) return null
@@ -488,6 +494,8 @@ export function AgentExecutionProcess({
                 <AnsweredQuestionStep key={event.id} question={event} t={t} />
               )
             const key = "id" in event ? event.id : agentProcessKey(event)
+            if (event === anchor)
+              return <AgentSubtasks key={key} run={run} tasks={tasks} t={t} />
             const status = processStatus(event, runStatus, completed, t)
             const title = processTitle(event, status, runStatus, t)
             if (event.type === "knowledge" || event.type === "tool")

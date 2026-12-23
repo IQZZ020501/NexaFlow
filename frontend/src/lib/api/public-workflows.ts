@@ -1,6 +1,10 @@
 import type { RunWaiting, RunWaitingEvent } from "@/lib/api/agents"
 import { getApplicationModel } from "@/lib/api/application-model"
 import {
+  listConversations,
+  type ConversationFilter,
+} from "@/lib/api/public-conversations"
+import {
   fetchApi,
   listQuery,
   request,
@@ -166,11 +170,13 @@ export async function initializePublicWorkflow(
 /** Lists the conversations available for a public workflow. */
 export function listPublicWorkflowConversations(
   workflowId: string,
-  token: AccessToken
+  token: AccessToken,
+  filter?: ConversationFilter
 ) {
-  return request<{ items: PublicWorkflowConversation[] }>(
+  return listConversations<PublicWorkflowConversation>(
     path(workflowId, "/conversations"),
-    { token }
+    token,
+    filter
   )
 }
 

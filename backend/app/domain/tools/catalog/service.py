@@ -197,6 +197,7 @@ async def reconcile_mcp_discovery(
             tool.updated_at = timestamp
             await repository.save_tool(db, tool)
 
+    active_versions = set()
     for definition in normalized:
         tool_name = definition["name"]
         tool = by_key.get(tool_name)
@@ -320,6 +321,15 @@ async def reconcile_mcp_discovery(
         tool.availability = "available"
         tool.updated_at = timestamp
         await repository.save_tool(db, tool)
+        active_versions.add(version.id)
+
+    # Re-discovery can reuse a historical version ID. Removing or changing an
+    # operation must permanently drop any previous delegation grant for it.
+    if getattr(server, "agent_call_settings", None):
+        server.agent_call_settings = {
+            key: value for key, value in server.agent_call_settings.items()
+            if key in active_versions
+        }
 
 
 @dataclass(frozen=True)

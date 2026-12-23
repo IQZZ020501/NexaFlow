@@ -1,4 +1,4 @@
-"""Durable continuation for Workflow Agent nodes."""
+"""Durable continuation for Workflow Agent nodes and delegated chat tasks."""
 
 import json
 from datetime import UTC, datetime
@@ -8,16 +8,23 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.agents.runs.service import prepare_agent_run
+from app.application.runs.lifecycle import (
+    cancel_run_tree,
+    close_cancelled_execution_sessions,
+)
 from app.application.tools.runtime.service import preflight_tool_snapshot
 from app.application.workspaces.service import build_workspace_context
 from app.domain.agents.access.permissions import require_agent_view
 from app.domain.agents.access.publications import agent_publication_hash
 from app.domain.agents.models import (
+    AGENT_RUN_ACTIVE_STATUSES,
     AGENT_RUN_AWAITING_CHILD_STATUSES,
     AGENT_RUN_CANCELLED_STATUS,
     AGENT_RUN_FAILED_STATUS,
     AGENT_RUN_SUCCEEDED_STATUS,
 )
+from app.domain.agents.subagents import can_delegate
+from app.domain.applications.admission import aware
 from app.domain.tools.runtime import is_mailbox_tool, tool_snapshot_from_payload
 from app.entities.agents import AgentPublicationVersion
 from app.entities.defaults import new_id, utc_now
@@ -255,6 +262,33 @@ async def _fail_expired_waiting_parent(
     )
 
 
+async def _resume_chat(db: AsyncSession, parent_id: str) -> bool:
+    parent = await agent_repository.get_agent_run_by_id(db, parent_id, for_update=True)
+    if not parent or not can_delegate(parent):
+        return False
+    if parent.status not in AGENT_RUN_ACTIVE_STATUSES:
+        await cancel_run_tree(db, parent.id)
+        return False
+    if parent.status not in AGENT_RUN_AWAITING_CHILD_STATUSES:
+        return False
+    now = utc_now()
+    if not parent.execution_deadline_at or aware(parent.execution_deadline_at) <= now:
+        from app.infra.db.repositories.tools import repository as tool_repository
+
+        error = "Agent execution deadline exceeded."
+        await agent_repository.fail_agent_run_waiting_for_child(db, parent.id, error, now)
+        await tool_repository.settle_exhausted_agent_tool_invocations(
+            db, [parent.id], now, failure_message=error
+        )
+        await cancel_run_tree(db, parent.id)
+        return False
+
+    targets = parent.checkpoint["waiting_subagents"]
+    if await agent_repository.has_active_child(db, parent.id, targets):
+        return False
+    return await agent_repository.queue_agent_run_from_child(db, parent.id)
+
+
 async def reconcile_workflow_agent_children(
     settings: Settings | None = None,
     *,
@@ -263,6 +297,9 @@ async def reconcile_workflow_agent_children(
     resumed: list[str] = []
     async with get_session_factory()() as db:
         if child_run_id is None:
+            for parent_id in await agent_repository.subagent_parents_to_reconcile(db):
+                if await _resume_chat(db, parent_id):
+                    resumed.append(parent_id)
             children = await agent_repository.list_terminal_children_for_waiting_parents(
                 db
             )
@@ -280,6 +317,10 @@ async def reconcile_workflow_agent_children(
                 }
             ):
                 continue
+            if child.application_snapshot.get("subagent"):
+                if await _resume_chat(db, child.parent_run_id):
+                    resumed.append(child.parent_run_id)
+                continue
             parent = await agent_repository.get_agent_run_by_id(
                 db,
                 child.parent_run_id,
@@ -291,6 +332,7 @@ async def reconcile_workflow_agent_children(
             if await agent_repository.queue_agent_run_from_child(db, parent.id):
                 resumed.append(parent.id)
         await db.commit()
+        await close_cancelled_execution_sessions(db)
     if settings is not None:
         from app.application.agents.runs.service import enqueue_prepared_agent_run
 

@@ -5,7 +5,7 @@ import {
   hasArtifactOutput,
 } from "@/lib/agent-artifacts"
 import { recoverAgentMarkdown } from "@/lib/agent-markdown"
-import { getErrorMessage } from "@/lib/errors"
+import { getErrorMessage, mcpTimeoutMessage } from "@/lib/errors"
 import { integrationSourceName, integrationToolName } from "@/lib/integrations"
 
 export function commandFailure(event: ToolOutputEvent, t: TFunction) {
@@ -73,6 +73,8 @@ export function withAgentAnswerLinks(
 export function toolOutputText(event: ToolOutputEvent, t: TFunction) {
   if (typeof event.output !== "string")
     return JSON.stringify(event.output, null, 2)
+  if (event.tool_kind === "mcp" && event.status === "failed")
+    return mcpTimeoutMessage(event.output, t) ?? event.output
   return (event.tool_kind === "integration" ||
     (event.tool_kind === "builtin" &&
       (isAutomationTool(event.tool_name) || event.tool_name === "web_search"))) &&
@@ -207,6 +209,8 @@ export function toolActivityName(
     name === "knowledge_retrieval"
   )
     return t("查阅知识库")
+  if (name === "spawn_agent") return t("分配子任务")
+  if (name === "wait_agent") return t("等待子任务")
   if (name === "bash") return t("运行命令")
   if (name === "activate_tools") return t("启用工具")
   if (name === "search_tools") return t("搜索工具")
@@ -218,6 +222,8 @@ export function toolActivityName(
   if (name === "install_skill_dependencies") return t("安装技能依赖")
 
   const normalized = name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()
+  if (/^(?:mcp_)?tavily_research(?:_[a-f0-9]{8,56})?$/.test(normalized))
+    return t("Tavily 深度研究")
   if (
     /(?:^|_)(?:tavily_search|web_search|search_web)(?:_|$)/.test(normalized)
   ) {

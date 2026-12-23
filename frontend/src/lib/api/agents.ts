@@ -141,6 +141,7 @@ export type AgentRunStatus =
   | "running"
   | "awaiting_approval"
   | "awaiting_input"
+  | "awaiting_child"
   | "succeeded"
   | "failed"
   | "cancelled"

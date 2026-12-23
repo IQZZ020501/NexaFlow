@@ -145,6 +145,9 @@ async def resolve_response_approval(
     now = await database_now(db)
     if now >= deadline:
         raise HTTPException(409, "Response approval has expired.")
+    timeout = invocation.policy_snapshot.get("resource_snapshot", {}).get(
+        "mcp_timeout_seconds", settings.agent_tool_timeout_seconds
+    )
     # A machine confirmation never impersonates the publishing user.
     if not await tools.resolve_tool_invocation_approval(
         db,
@@ -152,7 +155,7 @@ async def resolve_response_approval(
         invocation.id,
         None,
         now,
-        min(deadline, now + timedelta(seconds=settings.agent_tool_timeout_seconds)),
+        min(deadline, now + timedelta(seconds=timeout)),
         approve=approve,
     ):
         raise HTTPException(409, "This tool approval is no longer pending.")

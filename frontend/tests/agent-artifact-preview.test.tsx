@@ -73,14 +73,14 @@ afterEach(() => {
   globalThis.fetch = originalFetch
 })
 
-test("uses the matching decorative icon for each generated file in a bundle", () => {
+test("uses the matching decorative icon for each generated file in a bundle", async () => {
   const files = [
-    ["report.PDF", "pdf.png"],
-    ["plan.docx", "docx.png"],
-    ["sales.xlsx", "excel.png"],
-    ["slides.pptx", "pptx.png"],
-    ["dashboard.html", "html.svg"],
-    ["index.HTM", "html.svg"],
+    ["report.PDF", "/skill-icons/pdf.png"],
+    ["plan.docx", "/artifact-icons/word.svg"],
+    ["sales.xlsx", "/artifact-icons/excel.svg"],
+    ["slides.pptx", "/artifact-icons/powerpoint.svg"],
+    ["dashboard.html", "/artifact-icons/html.svg"],
+    ["index.HTM", "/artifact-icons/html.svg"],
   ] as const
   renderPage(
     <AgentArtifactPreviews
@@ -99,9 +99,13 @@ test("uses the matching decorative icon for each generated file in a bundle", ()
     />
   )
   for (const [filename, icon] of files) {
-    const button = screen.getByRole("button", { name: `预览文件：${filename}` })
+    const button = await screen.findByRole("button", {
+      name: `预览文件：${filename}`,
+    })
     const image = button.querySelector("img")
-    expect(image?.getAttribute("src")).toBe(`/skill-icons/${icon}`)
+    expect(image?.getAttribute("src")).toBe(icon)
+    const asset = Bun.file(new URL(`../public${icon}`, import.meta.url))
+    expect(await asset.exists()).toBe(true)
     expect(image?.getAttribute("alt")).toBe("")
     expect(image?.getAttribute("aria-hidden")).toBe("true")
   }

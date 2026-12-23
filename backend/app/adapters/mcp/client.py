@@ -517,7 +517,7 @@ async def call_mcp_tool(
 
 
 async def _call_in_run_session(connection, settings, run_id, invoke) -> Any:
-    """Reuse one initialized session for every call of the same Run."""
+    """Reuse sessions only for calls with the same transport timeout."""
     if connection.url is None:
         raise McpClientError("MCP server URL is required.", request_sent=False)
     timeout_seconds = settings.mcp_request_timeout_seconds
@@ -529,6 +529,7 @@ async def _call_in_run_session(connection, settings, run_id, invoke) -> Any:
         ).hexdigest(),
         network_policy=connection.network_policy,
         workspace_id=connection.workspace_id,
+        timeout_seconds=timeout_seconds,
     )
 
     async def bounded(client) -> Any:

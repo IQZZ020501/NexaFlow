@@ -21,6 +21,7 @@ from app.application.agents.runs.service import (
     stream_agent_run,
     tool_call_to_response,
     update_run_feedback,
+    with_mcp_timeout_details,
 )
 from app.application.agents.tools.builder import (
     knowledge_sources_from_events,
@@ -349,6 +350,17 @@ def external_progress_events(
                             content=str(raw_hit.get("content") or ""),
                         )
                     )
+        progress_id = _external_progress_id(event, "tool")
+        output = None if progress_type == "knowledge" else event.get("output")
+        if tool_kind == "builtin" and event.get("tool_name") in {"spawn_agent", "wait_agent"}:
+            # The public timeline uses its existing opaque progress key. A
+            # delegated prompt and internal Run IDs stay in the private ledger.
+            raw_input = {}
+            output = (
+                {**output, "agent_id": progress_id}
+                if summary == "agent.subagent" and isinstance(output, dict)
+                else None
+            )
         bounded_input = (
             safe_event_value(raw_input, max_string_chars=None, max_list_items=None)
             if isinstance(raw_input, dict)
@@ -357,7 +369,7 @@ def external_progress_events(
         upsert(
             ExternalAgentProgressEventResponse(
                 **stream_metadata,
-                id=_external_progress_id(event, "tool"),
+                id=progress_id,
                 type=progress_type,
                 status=event_status,
                 stage=(
@@ -374,7 +386,7 @@ def external_progress_events(
                 tool_kind=tool_kind,
                 server_name=str(event.get("server_name") or ""),
                 input=bounded_input,
-                output=None if progress_type == "knowledge" else event.get("output"),
+                output=output,
                 input_truncated=False,
                 hits=hits,
             )
@@ -499,6 +511,8 @@ async def sanitize_external_agent_stream(
             _copy_external_stream_metadata(event, sanitized)
             yield sanitized
         elif event_type == "tool_input_delta":
+            if event.get("tool_name") in {"spawn_agent", "wait_agent"}:
+                continue
             progress_id = _external_progress_id(
                 {
                     "type": "tool",
@@ -984,12 +998,15 @@ async def get_external_agent_run(
     run = await agent_repository.get_agent_run_by_id(db, run_id, include_events=True)
     if (
         run is None
+        or run.parent_run_id is not None
         or run.agent_id != agent_id
         or run.access_source != access_source
         or run.consumer_id != consumer_id
         or is_responses_run(run) != responses
     ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent run not found.")
+    if access_source == "public":
+        (run,) = await with_mcp_timeout_details(db, [run])
     return run
 
 
@@ -1129,7 +1146,13 @@ async def list_external_agent_run_tool_calls(
     """
     run = await get_external_agent_run(db, agent_id, run_id, access_source, consumer_id)
     if run.configuration_source in {"draft", "published"}:
-        return await list_canonical_agent_run_tool_calls(db, run)
+        calls = await list_canonical_agent_run_tool_calls(db, run)
+        return [
+            call.model_copy(update={"arguments": {}})
+            if call.tool_kind == "builtin" and call.tool_name in {"spawn_agent", "wait_agent"}
+            else call
+            for call in calls
+        ]
     return [
         tool_call_to_response(call)
         for call in await agent_repository.list_agent_tool_calls(db, run_id)
@@ -1198,6 +1221,8 @@ async def list_external_agent_runs(
         conversation_id=conversation_id,
         latest_versions_only=True,
     )
+    if access_source == "public":
+        runs = await with_mcp_timeout_details(db, runs)
     return ExternalAgentRunListResponse(
         items=[external_run_to_response(run) for run in runs],
         total=total,
@@ -1210,18 +1235,19 @@ async def list_public_agent_conversations(
     db: AsyncSession,
     agent_id: str,
     consumer_id: str,
+    conversation_ids: list[str] | None = None,
 ) -> PublicAgentConversationListResponse:
     from app.infra.db.repositories.projects import chat as chat_repository
 
     context = await get_published_agent_context(db, agent_id)
     memberships = await chat_repository.list_conversations(
-        db, context.agent.workspace_id, agent_id, consumer_id
+        db, context.agent.workspace_id, agent_id, consumer_id, conversation_ids
     )
     projects_by_conversation = {
         item.conversation_id: item.project_id for item in memberships
     }
     rows = await agent_repository.list_consumer_conversations(
-        db, agent_id, "public", consumer_id
+        db, agent_id, "public", consumer_id, conversation_ids
     )
     items = [
         PublicAgentConversationResponse(

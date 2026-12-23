@@ -567,10 +567,11 @@ async def list_public_workflow_conversations(
     db: AsyncSession,
     workflow_id: str,
     consumer_id: str,
+    conversation_ids: list[str] | None = None,
 ) -> PublicWorkflowConversationListResponse:
     await get_published_workflow_context(db, workflow_id)
     rows = await agent_repository.list_consumer_conversations(
-        db, workflow_id, "public", consumer_id
+        db, workflow_id, "public", consumer_id, conversation_ids
     )
     details = {
         item.run_id: item

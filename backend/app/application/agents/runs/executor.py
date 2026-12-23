@@ -40,11 +40,23 @@ from app.application.agents.tools.interactive import (
     question_tool,
 )
 from app.application.agents.tools.runtime import UnifiedAgentToolRuntime
+from app.application.agents.tools.subagents import (
+    SubagentsPaused,
+    publish_progress,
+    require_delegation_access,
+    run_subagent_tool,
+    subagent_tools,
+)
 from app.application.memories import memory_context, queue_memory_job
 from app.application.runs.leases import (
     RunLeaseLost,
     maintain_agent_run_lease,
     run_with_lease,
+)
+from app.application.runs.lifecycle import (
+    cancel_run_tree,
+    close_cancelled_execution_sessions,
+    require_automation_caller_access,
 )
 from app.application.workspaces.service import build_workspace_context
 from app.domain.agent_skills.catalog import skill_execution_context
@@ -75,6 +87,7 @@ from app.domain.agents.service import (
     accessible_agent_knowledge_bases,
     get_agent_model,
 )
+from app.domain.agents.subagents import can_delegate, delegated_mcp_read
 from app.domain.applications.runtime import require_runtime_compatibility
 from app.domain.tools.integrations.guides import integration_guides
 from app.domain.tools.mcp.service import (
@@ -270,13 +283,15 @@ async def _load_execution_scope(run_id: str) -> ExecutionScope:
             )
         except ValueError as exc:
             raise AgentRunnerError(str(exc)) from exc
-        from app.application.runs.lifecycle import require_automation_caller_access
-
         await require_automation_caller_access(db, run)
         actor = await user_repository.get_user_by_id(db, run.execution_user_id)
         if actor is None or not actor.is_active:
             raise AgentRunnerError("Agent run user is unavailable.")
         context = await build_workspace_context(db, actor, run.workspace_id)
+        if run.application_snapshot.get("subagent") or (
+            can_delegate(run) and run.checkpoint.get("harness", {}).get("open_subagents")
+        ):
+            await require_delegation_access(db, run, actor)
         model = await get_agent_model(
             db,
             run.workspace_id,
@@ -436,6 +451,10 @@ async def _append_event(
             )
             if stored is None:
                 raise AgentToolBusy("", "Agent run lease was lost.")
+            step = event.get("event", {})
+            if run.application_snapshot.get("subagent") and step.get("type") == "tool":
+                _upsert_process_event(run.events, step)
+                await publish_progress(db, run)
         await db.commit()
     if stored.id is None:
         raise RuntimeError("Persisted Agent event has no sequence.")
@@ -519,6 +538,12 @@ async def _finalize_failed_agent_run(
         finished_at=finished_at,
     )
     if finalized:
+        failed = await agent_repository.get_agent_run_by_id(db, run_id)
+        if failed and failed.application_snapshot.get("subagent"):
+            failed.events = process_events
+            await publish_progress(db, failed)
+        elif failed and can_delegate(failed):
+            await cancel_run_tree(db, run_id)
         # A sibling call may still be waiting for approval or execution.
         await tool_repository.settle_exhausted_agent_tool_invocations(
             db, [run_id], finished_at, failure_message=error
@@ -563,8 +588,8 @@ async def _execute_claimed_agent_run(
         _legacy_model_tokens,
     ) = _run_limits(run, settings)
     if run.depth == 1 and any(
-        snapshot.approval != "auto"
-        or snapshot.effect not in {"pure", "external_read"}
+        (snapshot.approval != "auto" or snapshot.effect not in {"pure", "external_read"})
+        and not delegated_mcp_read(run, snapshot)
         for snapshot in scope.tool_snapshots
     ):
         raise AgentRunnerError(
@@ -622,6 +647,8 @@ async def _execute_claimed_agent_run(
     if run.depth == 0 and run.access_source in {"console", "public"}:
         if can_connect(run) and settings.execution_enabled:
             tools.append(connection_tool())
+        if can_delegate(run):
+            tools.extend(subagent_tools())
         if interactive.get("ask_user"):
             tools.append(question_tool())
         if can_manage_automations(run):
@@ -674,12 +701,13 @@ async def _execute_claimed_agent_run(
     async def reference_source():
         return await conversation_references(run)
 
+    delegated = bool(run.application_snapshot.get("subagent"))
     registry = CapabilityRegistry(
         extensions,
         skills,
         authorize_skill,
         result_reader=result_reader,
-        history_reader=history_reader,
+        history_reader=None if delegated else history_reader,
     )
 
     async def session_inputs(consumed: list[int]):
@@ -700,9 +728,9 @@ async def _execute_claimed_agent_run(
             context_window,
             summary_options=_summary_options(scope.model, context_window),
         ),
-        session_inputs,
-        reference_source,
-        personal_context,
+        None if delegated else session_inputs,
+        None if delegated else reference_source,
+        None if delegated else personal_context,
         turn_window=run.application_snapshot.get("shell_turn_window"),
         image_messages=viewer.messages if viewer else None,
     )
@@ -723,7 +751,7 @@ async def _execute_claimed_agent_run(
         _upsert_process_event(process_events, event, sequence=sequence)
         compaction_status = status
 
-    if not run.checkpoint:
+    if not run.checkpoint and not delegated:
         memory_timeout = min(60.0, _remaining_run_seconds(run_deadline))
         try:
             async with get_session_factory()() as memory_db:
@@ -832,6 +860,10 @@ async def _execute_claimed_agent_run(
     async def before_tool_call(turn, call, metadata, arguments):
         if metadata.get("policy_mode") == "harness_internal":
             return None
+        if metadata.get("policy_mode") == "subagent":
+            return await run_subagent_tool(
+                run.id, worker_task_id, turn, call["id"], call["name"], arguments, settings
+            )
         if metadata.get("policy_mode") == "automation":
             return await run_automation_tool(
                 run.id,
@@ -897,6 +929,10 @@ async def _execute_claimed_agent_run(
             "stream_epoch": worker_task_id,
             "live_sequence": live_stream.cursor,
         }
+        # Creation already committed the queued step. Replaying it here could
+        # overwrite a child's running or terminal update from another worker.
+        if process_event.get("summary") == "agent.subagent_spawned":
+            return
         sequence = await _append_event(
             run, {**event, "event": process_event}, worker_task_id=worker_task_id
         )
@@ -993,6 +1029,12 @@ async def _execute_claimed_agent_run(
             )
             model_usage = merge_usage(model_usage, suggestion_usage)
         async with get_session_factory()() as db:
+            if "open_subagents" in result.harness and can_delegate(run):
+                # The chat summary counts each child once, even after partial
+                # waits or retries. Provider requests own actual quota charges.
+                model_usage = merge_usage(
+                    model_usage, *await agent_repository.child_model_usage(db, run.id)
+                )
             finalized = await agent_repository.finalize_agent_run(
                 db,
                 run.id,
@@ -1009,7 +1051,13 @@ async def _execute_claimed_agent_run(
             if finalized and not delivery_error:
                 # Persist intent with the successful answer. Beat recovers dispatch.
                 current = await agent_repository.get_agent_run_by_id(db, run.id)
-                await queue_memory_job(db, current)
+                if current is None:
+                    raise AgentRunnerError("Finalized Agent run is unavailable.")
+                if current.application_snapshot.get("subagent"):
+                    current.events = process_events
+                    await publish_progress(db, current)
+                else:
+                    await queue_memory_job(db, current)
             await db.commit()
         if not finalized:
             raise AgentToolBusy("", "Agent run finalization lease was lost.")
@@ -1040,6 +1088,8 @@ async def _execute_claimed_agent_run(
             await agent_repository.requeue_owned_agent_run(db, run.id, worker_task_id)
             await db.commit()
         return RUN_BUSY
+    except SubagentsPaused:
+        return "awaiting_child"
     except QuestionPaused:
         return RUN_AWAITING_INPUT
     except AgentExecutionPaused as exc:
@@ -1071,6 +1121,7 @@ async def _execute_claimed_agent_run(
                 db, run.id, worker_task_id, process_events, error
             )
             await db.commit()
+            await close_cancelled_execution_sessions(db)
         try:
             async with get_session_factory()() as log_db:
                 record_system_log(
@@ -1190,6 +1241,7 @@ async def _fail_unhandled_claimed_run(
                 stack_trace="".join(traceback.format_exception(exc)),
             )
         await db.commit()
+        await close_cancelled_execution_sessions(db)
     if not finalized:
         current = await _current_run(run_id)
         return (
@@ -1229,6 +1281,9 @@ async def _run_durable_agent_run(
             admission_limits=admission_limits(settings),
         )
         if claimed:
+            if pending.application_snapshot.get("subagent"):
+                pending.status = AGENT_RUN_UNIFIED_RUNNING_STATUS
+                await publish_progress(db, pending)
             if generation == "legacy":
                 await agent_repository.mark_expired_agent_tool_calls(db, run_id, now)
         else:

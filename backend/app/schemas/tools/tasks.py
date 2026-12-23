@@ -28,3 +28,17 @@ class McpTaskConfiguration(BaseModel):
 
 class McpTaskConfigurationResponse(McpTaskConfiguration):
     tools: list[str]
+
+
+class McpAgentCallUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    version_id: str = Field(min_length=1, max_length=36)
+    policy_revision: int = Field(ge=1)
+    timeout_seconds: int | None = Field(ge=1, le=300)
+    subagent_read: bool
+
+
+class McpAgentCallResponse(McpAgentCallUpdate):
+    name: str
+    default_timeout_seconds: float
+    can_delegate: bool

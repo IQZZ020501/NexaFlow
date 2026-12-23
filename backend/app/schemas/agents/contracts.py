@@ -539,6 +539,9 @@ class ExternalAgentRunListResponse(BaseModel):
     limit: int
 
 
+ConversationId = Annotated[str, StringConstraints(min_length=1, max_length=36)]
+
+
 class PublicAgentConversationResponse(BaseModel):
     conversation_id: str
     project_id: str | None = Field(default=None, exclude_if=lambda value: value is None)

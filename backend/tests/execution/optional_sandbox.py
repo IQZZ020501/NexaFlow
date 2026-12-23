@@ -499,6 +499,7 @@ async def run_checks() -> None:
                 ) == (300.0, 8, 12)
                 assert disabled_run.application_snapshot["interactive_tools"] == {
                     "ask_user": True,
+                    "subagents": 1,
                     "automations": 2,
                 }
                 assert "execution_profile" not in disabled_run.application_snapshot

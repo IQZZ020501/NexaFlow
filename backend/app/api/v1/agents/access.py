@@ -47,6 +47,7 @@ from app.schemas.agents.contracts import (
     AgentSessionInputResponse,
     AgentToolCallResponse,
     AgentUploadResponse,
+    ConversationId,
     ExternalAgentRunListResponse,
     ExternalAgentRunResponse,
     PublicAgentConversationListResponse,
@@ -167,9 +168,10 @@ async def public_agent_conversations(
     agent_id: str,
     db: Annotated[AsyncSession, Depends(get_db)],
     user: Annotated[User, Depends(require_password_changed)],
+    conversation_id: Annotated[list[ConversationId] | None, Query(max_length=100)] = None,
 ) -> PublicAgentConversationListResponse:
     await get_workspace_published_agent_context(db, agent_id, user)
-    return await list_public_agent_conversations(db, agent_id, user.id)
+    return await list_public_agent_conversations(db, agent_id, user.id, conversation_id)
 
 
 @public_router.delete(

@@ -28,7 +28,7 @@ from app.schemas.agents.contracts import (
 async def interactive_tools_snapshot(
     db, workspace_id, user_id, *, shell, restricted_operations=None, published_chat=False
 ):
-    snapshot: dict[str, object] = {"ask_user": True}
+    snapshot: dict[str, object] = {"ask_user": True, "subagents": 1}
     if user_id or published_chat:
         snapshot["automations"] = AUTOMATION_TOOLS_VERSION
     if shell:

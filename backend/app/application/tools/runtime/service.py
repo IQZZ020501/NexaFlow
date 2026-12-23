@@ -13,6 +13,7 @@ from app.application.tools.runtime.ownership import invoke_owned
 from app.domain.agents.approval import can_use_allowed_network
 from app.domain.tools.access.permissions import evaluate_tool_authorization
 from app.domain.tools.catalog.visibility import INTERACTIVE_SANDBOX_TOOLS
+from app.domain.tools.mcp.agent_calls import agent_call_options
 from app.domain.tools.runtime import (
     TOOL_APPROVAL_AUTO,
     TOOL_APPROVAL_DISABLED,
@@ -748,6 +749,11 @@ async def _validate_live_state(
             or server.transport not in {"streamable_http", "sse"}
         ):
             return _failure("tool_unavailable", "Tool is unavailable."), None
+        resources = invocation.policy_snapshot.get("resource_snapshot", {})
+        if resources.get("subagent_read") and not agent_call_options(
+            server, snapshot
+        ).get("subagent_read"):
+            return _failure("tool_access_revoked", "Tool access was revoked."), None
     return None, server
 
 
@@ -772,6 +778,7 @@ async def preflight_tool_snapshot(
     workspace_id: str,
     execution_user_id: str,
     access_source: str,
+    mcp_calls: dict[str, dict] | None = None,
 ) -> ToolRuntimeResult | None:
     invocation = ToolInvocation(
         workspace_id=workspace_id,
@@ -781,7 +788,11 @@ async def preflight_tool_snapshot(
         tool_id=snapshot.tool_id,
         tool_version_id=snapshot.version_id,
     )
-    failure, _server = await _validate_live_state(db, invocation, snapshot)
+    failure, server = await _validate_live_state(db, invocation, snapshot)
+    if failure is None and server is not None and mcp_calls is not None:
+        options = agent_call_options(server, snapshot)
+        if options:
+            mcp_calls[snapshot.version_id] = options
     return failure
 
 

@@ -85,13 +85,20 @@ class CapabilityRegistry:
             and not tool.args_schema.get("properties")
             and not tool.args_schema.get("required")
         )
+        # A join has no targets until the first successful spawn. Keep that
+        # schema out of ordinary turns and pin it while work is outstanding.
+        initial_candidates.extend(
+            (name, tool)
+            for name, tool in self.catalog.items()
+            if name == "spawn_agent" and (tool.metadata or {}).get("policy_mode") == "subagent"
+        )
         selected = {name for name, _tool in initial_candidates}
         optional_candidates = [
             (name, tool)
             for name, tool in self.catalog.items()
             if name not in selected
             # Management schemas load via activate_tools only when needed.
-            and (tool.metadata or {}).get("policy_mode") != "automation"
+            and (tool.metadata or {}).get("policy_mode") not in {"automation", "subagent"}
         ]
         if len(optional_candidates) <= 8:
             initial_candidates.extend(optional_candidates)
@@ -127,6 +134,11 @@ class CapabilityRegistry:
         ):
             raise ValueError("Checkpoint contains unavailable Skill versions.")
         self.active_names = list(dict.fromkeys([*self.core_names, *names]))
+        if state.get("open_subagents") and "wait_agent" not in self.active_names:
+            wait = self.catalog.get("wait_agent")
+            if not wait or (wait.metadata or {}).get("policy_mode") != "subagent":
+                raise ValueError("Checkpoint cannot collect delegated tasks.")
+            self.active_names.append("wait_agent")
         self.loaded_skills = list(dict.fromkeys(loaded))
 
     def snapshot(self) -> dict[str, Any]:
@@ -177,7 +189,7 @@ class CapabilityRegistry:
         # for currently usable tools so unrelated MCP entries cannot hide them.
         description_bytes = 4096
         for item in sorted(entries, key=lambda entry: entry["name"] not in active):
-            if (self.catalog[item["name"]].metadata or {}).get("policy_mode") == "automation":
+            if (self.catalog[item["name"]].metadata or {}).get("policy_mode") in {"automation", "subagent"}:
                 # The names describe management actions. Active schemas already
                 # include the full instructions and search_tools exposes the rest.
                 continue

@@ -6,7 +6,7 @@ The application imports the same classes through compatibility facades. Identity
 
 Contract major `API_VERSION = 1` and distribution version `1.0.0` are distinct from an extension's own `version`. Existing constructors default to API major 1. A host must call `require_api_version` before registration; unsupported majors are rejected before hooks run. Breaking public contract changes require a new major and an explicit host compatibility change. The backend dependency is bounded to `<2.0.0`, installed from the checked-in local package and included in the application image.
 
-Only deployment-owned trusted code may register extensions. This package provides no upload, discovery, auto-installation, dynamic import, marketplace or permission grant. Hooks execute in the host process and therefore have its trust level. User Skill scripts and MCP tools keep their existing isolated execution and authorization models. Autonomous subagents are outside this change.
+Only deployment-owned trusted code may register extensions. This package provides no upload, discovery, auto-installation, dynamic import, marketplace or permission grant. Hooks execute in the host process and therefore have its trust level. User Skill scripts and MCP tools keep their existing isolated execution and authorization models. The [Agent runtime](AGENTS_RUNTIME.md) owns chat delegation and enforces the child Run's read-only permissions. Extensions cannot grant delegation.
 
 Validation:
 

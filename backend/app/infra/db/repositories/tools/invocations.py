@@ -469,6 +469,28 @@ async def requeue_tool_invocation(
     )
     return updated.rowcount == 1
 
+async def list_uncertain_mcp_timeouts(
+    db: AsyncSession, workspace_id: str, run_ids: list[str]
+) -> list[tuple[str, str, str]]:
+    """Only project the operation identity. Never read arguments or result bodies."""
+    snapshot = ToolInvocationOrm.policy_snapshot["tool_snapshot"]
+    rows = await db.execute(
+        select(
+            ToolInvocationOrm.run_id,
+            ToolInvocationOrm.invocation_id,
+            snapshot["execution_spec"]["tool_name"].as_string(),
+        ).where(
+            ToolInvocationOrm.workspace_id == workspace_id,
+            ToolInvocationOrm.run_id.in_(run_ids),
+            ToolInvocationOrm.origin == "agent",
+            ToolInvocationOrm.status == TOOL_INVOCATION_UNCERTAIN,
+            ToolInvocationOrm.error_code == "tool_deadline_exceeded",
+            snapshot["kind"].as_string() == "mcp",
+        )
+    )
+    return [(run_id, call_id, name) for run_id, call_id, name in rows]
+
+
 async def list_tool_invocations(
     db: AsyncSession,
     workspace_id: str,

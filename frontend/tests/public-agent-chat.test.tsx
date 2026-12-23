@@ -1539,8 +1539,134 @@ describe("public-agent-chat helpers", () => {
 })
 
 // ---------------------------------------------------------------------------
-// PublicAgentChat DOM
+// Background conversations
 // ---------------------------------------------------------------------------
+
+test.each(["agent", "workflow"])(
+  "keeps the first %s reply spinning in history after starting a new chat",
+  async (kind) => {
+    const pending = Promise.withResolvers<Response>()
+    const question = "分析项目成本"
+    const live = { status: "running", finished_at: null }
+    const started =
+      kind === "agent"
+        ? run({ ...live, question, result: "" })
+        : workflowRun({ ...live, inputs: { question } })
+    const requests: string[] = []
+    let finished = false
+    fetchHandler = (url) => {
+      requests.push(url)
+      if (url.endsWith("/profile"))
+        return jsonResponse(kind === "agent" ? PROFILE : workflowProfile())
+      if (url.includes("/conversations"))
+        return jsonResponse({
+          items: finished ? [{ ...started, status: "succeeded", run_count: 1 }] : [],
+        })
+      if (url.endsWith("/runs")) return jsonResponse(started, 201)
+      if (url.includes("/stream")) return pending.promise
+      return jsonResponse({ items: [] })
+    }
+    renderPage(
+      kind === "agent" ? (
+        <PublicAgentChat agentId="agent-1" />
+      ) : (
+        <PublicWorkflowChat workflowId="wf-1" />
+      )
+    )
+    await screen.findByLabelText("请输入问题")
+    sendMessage(question)
+    await waitFor(() =>
+      expect(requests.some((url) => url.includes("/stream"))).toBe(true)
+    )
+    const history = within(document.querySelector("aside")!)
+    fireEvent.click(history.getByRole("button", { name: "新建对话" }))
+    const oldChat = history.getByRole("button", { name: question })
+    const row = within(oldChat.parentElement!)
+    const spinner = row.getByRole("status", { name: "正在生成回答" })
+    expect(spinner.querySelector(".animate-spin")).toBeTruthy()
+    expect(row.getByRole("button", { name: "更多" })).toBeTruthy()
+    const input = screen.getByLabelText("请输入问题") as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: "下一条草稿" } })
+    finished = true
+    fireEvent(document, new Event("visibilitychange"))
+    await waitFor(() => expect(row.queryAllByRole("status")).toHaveLength(0))
+    expect(input.value).toBe("下一条草稿")
+    expect(
+      requests.some((url) =>
+        url.endsWith("/conversations?conversation_id=conv-1")
+      )
+    ).toBe(true)
+    expect(requests.some((url) => url.endsWith("/cancel"))).toBe(false)
+    expect(history.getByRole("button", { name: question })).toBeTruthy()
+    pending.resolve(ndjsonResponse([]))
+  }
+)
+
+test("tracks only background work across a restored history and the mobile drawer", async () => {
+  const items = [
+    { ...conversation("c1", "独立分析"), status: "awaiting_child_v2" },
+    { ...conversation("c2", "排队问题"), status: "queued" },
+    { ...conversation("c3", "等待确认"), status: "awaiting_approval_v2" },
+    { ...conversation("c4", "等待补充"), status: "awaiting_input" },
+    { ...conversation("c5", "当前问题"), status: "running_v2" },
+  ]
+  const requests: string[] = []
+  fetchHandler = agentFetchHandler({ conversations: { items } }, requests)
+  renderPage(<PublicAgentChat agentId="agent-1" initialConversationId="c5" />)
+  await screen.findByRole("button", { name: "独立分析" })
+  fireEvent.click(screen.getByLabelText("打开历史记录"))
+  const drawer = within(await screen.findByRole("dialog"))
+  expect(drawer.getAllByRole("status")).toHaveLength(2)
+  expect(drawer.getByRole("status", { name: "等待子任务" })).toBeTruthy()
+  expect(drawer.getByRole("status", { name: "等待执行" })).toBeTruthy()
+  items[0].status = "failed"
+  items[1].status = "cancelled"
+  fireEvent(document, new Event("visibilitychange"))
+  await waitFor(() => expect(drawer.queryAllByRole("status")).toHaveLength(0))
+  fireEvent(document, new Event("visibilitychange"))
+  expect(requests.filter((url) => url.includes("/conversations?"))).toEqual([
+    "GET /api/v1/public/agents/agent-1/conversations?conversation_id=c1&conversation_id=c2",
+  ])
+  expect(
+    drawer.getByRole("button", { name: "当前问题" }).getAttribute("aria-current")
+  ).toBe("page")
+})
+
+test("discards a late background response after reopening a running chat", async () => {
+  const pending = Promise.withResolvers<Response>()
+  const refresh = Promise.withResolvers<Response>()
+  const item = conversation("conv-1", "已有对话")
+  const history = agentFetchHandler({
+    conversations: { items: [item] },
+    history: { items: [run({ status: "running", result: "回答中" })] },
+    streamResponses: [() => pending.promise, () => pending.promise],
+  })
+  const signals: AbortSignal[] = []
+  fetchHandler = (url, init) => {
+    if (!url.includes("/conversations?")) return history(url, init)
+    signals.push(init!.signal!)
+    return refresh.promise
+  }
+  renderPage(<PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />)
+  await screen.findByText("回答中")
+  const sidebar = within(document.querySelector("aside")!)
+  const newChat = sidebar.getByRole("button", { name: "新建对话" })
+  fireEvent.click(newChat)
+  expect(sidebar.getByRole("status", { name: "正在生成回答" })).toBeTruthy()
+  fireEvent(document, new Event("visibilitychange"))
+  fireEvent(document, new Event("visibilitychange"))
+  expect(signals).toHaveLength(1)
+  fireEvent.click(sidebar.getByRole("button", { name: "已有对话" }))
+  expect(signals[0].aborted).toBe(true)
+  expect(sidebar.queryByRole("status")).toBeNull()
+  await screen.findByText("回答中")
+  fireEvent.click(newChat)
+  await act(async () => {
+    refresh.resolve(jsonResponse({ items: [item] }))
+  })
+  expect(sidebar.getByRole("status", { name: "正在生成回答" })).toBeTruthy()
+  pending.resolve(ndjsonResponse([]))
+})
 
 describe("PublicWorkflowChat", () => {
   beforeEach(() => {
@@ -3913,6 +4039,39 @@ describe("PublicAgentChat", () => {
     expect(screen.getByText(/sample\.png/)).toBeTruthy()
   })
 
+  test("identifies a timed out research call and warns against blind retries", async () => {
+    const error =
+      "MCP tool tavily_research timed out. Tool outcome is uncertain. Check the external service before retrying."
+    fetchHandler = agentFetchHandler({
+      history: {
+        items: [
+          run({
+            status: "failed",
+            error,
+            result: "",
+            progress: [
+              toolEvent("research", "failed", {
+                tool_name: "mcp_tavily_research_a1b2c3d4",
+                tool_kind: "mcp",
+                output: error,
+              }),
+            ],
+          }),
+        ],
+      },
+    })
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    await screen.findByText("Tavily 深度研究")
+    expect(
+      screen.getAllByText(
+        "工具 tavily_research 调用超时，可能已在外部服务执行。请先核对结果再重试。"
+      ).length
+    ).toBeGreaterThan(0)
+    expect(screen.queryAllByText(/不重试并继续|批准并执行/)).toHaveLength(0)
+  })
+
   test("shows a read-only notice for an old uncertain image approval", async () => {
     fetchHandler = agentFetchHandler({
       history: {
@@ -5316,6 +5475,67 @@ describe("PublicAgentChat", () => {
       new URLSearchParams(window.location.search).get("conversation_id")
     ).toBe("conv-2")
   })
+})
+
+test("restores delegated work and updates a single public progress row", async () => {
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined
+  const event = toolEvent("opaque", "running", {
+    tool_name: "spawn_agent",
+    tool_kind: "builtin",
+    output: { agent_id: "opaque", role: "资料核对", status: "queued", tools: [] },
+  })
+  fetchHandler = agentFetchHandler({
+    history: {
+      items: [run({ status: "awaiting_child", progress: [event], result: "" })],
+    },
+    streamResponses: [
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(next) {
+              controller = next
+            },
+          })
+        ),
+    ],
+  })
+  renderPage(<PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />)
+  await screen.findByText("已结束 0/1")
+  const identity = () => {
+    const row = screen
+      .getByText("资料核对")
+      .closest<HTMLElement>(".bui-tool-trigger")!
+    expect(row.textContent).not.toContain("opaque")
+    return {
+      name: within(row).getByText(/^[A-Z][a-z]+$/).textContent,
+      avatar: row.querySelector('svg[shape-rendering="crispEdges"]')!.outerHTML,
+    }
+  }
+  const queued = identity()
+  await waitFor(() => expect(controller).toBeDefined())
+  const completed = {
+    ...event,
+    status: "succeeded",
+    stage: "succeeded",
+    output: {
+      agent_id: "opaque",
+      role: "资料核对",
+      status: "succeeded",
+      tools: [{ name: "web_search", label: "Web search", status: "succeeded" }],
+      result: "核对完毕",
+    },
+  }
+  controller?.enqueue(
+    new TextEncoder().encode(
+      JSON.stringify({ type: "progress", sequence: 12, event: completed }) + "\n"
+    )
+  )
+  await screen.findByText("已结束 1/1")
+  expect(identity()).toEqual(queued)
+  fireEvent.click(screen.getByText("资料核对"))
+  expect(screen.getByText("搜索网页")).toBeTruthy()
+  expect(screen.getByText("核对完毕")).toBeTruthy()
+  controller?.close()
 })
 
 for (const kind of ["agent", "workflow"] as const) {

@@ -551,6 +551,7 @@ async def list_agent_runs(
         _run_query()
         .where(
             AgentRun.agent_id == agent_id,
+            AgentRun.parent_run_id.is_(None),
             AgentRun.access_source == access_source,
             AgentRun.consumer_id == consumer_id,
         )
@@ -611,7 +612,7 @@ async def count_agent_runs(
         select(func.count())
         .select_from(AgentRun)
         .join(AgentRunState, AgentRunState.run_id == AgentRun.id)
-        .where(AgentRun.agent_id == agent_id)
+        .where(AgentRun.agent_id == agent_id, AgentRun.parent_run_id.is_(None))
     )
     if access_source is not None:
         statement = statement.where(AgentRun.access_source == access_source)
@@ -655,6 +656,7 @@ async def list_agent_runs_for_management(
         .where(
             AgentRun.workspace_id == workspace_id,
             AgentRun.agent_id == agent_id,
+            AgentRun.parent_run_id.is_(None),
         )
         .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
         .limit(limit)
@@ -684,6 +686,7 @@ async def list_agent_consumer_stats(
         .where(
             AgentRun.workspace_id == workspace_id,
             AgentRun.agent_id == agent_id,
+            AgentRun.parent_run_id.is_(None),
         )
         .group_by(AgentRun.access_source, AgentRun.consumer_id)
         .subquery()
@@ -729,6 +732,7 @@ async def get_agent_monitoring_totals(
         .where(
             AgentRun.workspace_id == workspace_id,
             AgentRun.agent_id == agent_id,
+            AgentRun.parent_run_id.is_(None),
             AgentRun.created_at >= since,
         )
         .cte("monitoring_runs")
@@ -784,6 +788,7 @@ async def list_consumer_conversations(
     agent_id: str,
     access_source: str,
     consumer_id: str,
+    conversation_ids: list[str] | None = None,
 ) -> list[AgentConsumerConversation]:
     """
     List conversations for a consumer, including their latest visible run and activity totals.
@@ -792,6 +797,7 @@ async def list_consumer_conversations(
         agent_id (str): Identifier of the agent.
         access_source (str): Source through which the consumer accesses the agent.
         consumer_id (str): Identifier of the consumer.
+        conversation_ids: Restrict the history to the requested conversations.
     
     Returns:
         list[tuple]: Rows containing the latest run ID, conversation ID, goal, status,
@@ -799,9 +805,12 @@ async def list_consumer_conversations(
     """
     scope = (
         AgentRun.agent_id == agent_id,
+        AgentRun.parent_run_id.is_(None),
         AgentRun.access_source == access_source,
         AgentRun.consumer_id == consumer_id,
     )
+    if conversation_ids is not None:
+        scope += (AgentRun.conversation_id.in_(conversation_ids),)
     successor = aliased(AgentRun)
     successor_state = aliased(AgentRunState)
     visible = (
@@ -891,6 +900,7 @@ async def delete_consumer_conversation(
         return False, False
     scope = (
         AgentRun.agent_id == agent_id,
+        AgentRun.parent_run_id.is_(None),
         AgentRun.access_source == access_source,
         AgentRun.consumer_id == consumer_id,
         AgentRun.conversation_id == conversation_id,
@@ -933,6 +943,7 @@ async def latest_agent_conversation_id(
         select(AgentRun.conversation_id)
         .where(
             AgentRun.agent_id == agent_id,
+            AgentRun.parent_run_id.is_(None),
             AgentRun.access_source == access_source,
             AgentRun.consumer_id == consumer_id,
         )
@@ -1146,6 +1157,51 @@ async def list_agent_child_runs(
     return await _to_agent_run_entities(db, [tuple(row) for row in rows.all()])
 
 
+async def has_active_child(db: AsyncSession, parent_id: str, targets: list[str]) -> bool:
+    return bool(await db.scalar(
+        select(AgentRun.id)
+        .join(AgentRunState, AgentRunState.run_id == AgentRun.id)
+        .where(
+            AgentRun.parent_run_id == parent_id,
+            AgentRun.id.in_(targets),
+            AgentRunState.status.in_(AGENT_RUN_ACTIVE_STATUSES),
+        )
+        .limit(1)
+    ))
+
+
+async def child_model_usage(db: AsyncSession, parent_id: str) -> list[dict]:
+    return list(await db.scalars(
+        select(AgentRunState.model_usage)
+        .join(AgentRun, AgentRun.id == AgentRunState.run_id)
+        .where(AgentRun.parent_run_id == parent_id)
+    ))
+
+
+async def subagent_parents_to_reconcile(db: AsyncSession) -> list[str]:
+    """Recover missed completions and collect children of failed chat Runs."""
+    parent = aliased(AgentRunState)
+    rows = await db.scalars(
+        select(parent.run_id)
+        .join(AgentRun, AgentRun.parent_run_id == parent.run_id)
+        .join(AgentRunState, AgentRunState.run_id == AgentRun.id)
+        .join(AgentRunSnapshot, AgentRunSnapshot.run_id == AgentRun.id)
+        .where(
+            AgentRunSnapshot.application_snapshot["subagent"]["call_id"].as_string().is_not(None),
+            or_(
+                parent.status.in_(AGENT_RUN_AWAITING_CHILD_STATUSES),
+                and_(
+                    parent.status.notin_(AGENT_RUN_ACTIVE_STATUSES),
+                    AgentRunState.status.in_(AGENT_RUN_ACTIVE_STATUSES),
+                ),
+            ),
+        )
+        .distinct()
+        .order_by(parent.run_id)
+    )
+    return list(rows)
+
+
 async def list_terminal_children_for_waiting_parents(
     db: AsyncSession,
     limit: int = 200,
@@ -1171,6 +1227,7 @@ async def list_terminal_children_for_waiting_parents(
                 )
             ),
             parent_state.status.in_(AGENT_RUN_AWAITING_CHILD_STATUSES),
+            AgentRunSnapshot.application_snapshot["subagent"]["call_id"].as_string().is_(None),
         )
         .order_by(AgentRunState.finished_at, AgentRun.id)
         .limit(limit)

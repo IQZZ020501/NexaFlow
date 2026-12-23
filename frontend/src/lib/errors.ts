@@ -130,6 +130,9 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Agent image model not found.": "所选模型不存在或当前用户无权使用",
   "Uncertain tool calls cannot be retried through approval; verify the external state and reject the retry to continue.":
     "此调用可能已执行，无法通过批准操作重试。请核对结果后选择“不重试并继续”。",
+  "Tool definition changed.": "工具定义已变更，请重新打开设置。",
+  "This MCP tool is not eligible for read-only delegation.":
+    "此 MCP 工具不符合子任务只读调用条件。",
   "Tool invocation deadline expired.":
     "工具执行已超时，请先核对外部服务的结果。",
   "Tool outcome is uncertain. Check the external service before retrying.":
@@ -433,6 +436,11 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Workflow run is already finished.": "任务已结束，请发送新消息",
   "Agent turn limit reached.": "已达到最大对话轮数，请新建任务",
   "Agent tool call limit reached.": "已达到工具调用次数上限",
+  "Subagent limit reached. Collect existing tasks with wait_agent.": "子任务数量已达上限",
+  "Subagent queue is full. Continue without delegation.": "任务排队已满，请稍后重试",
+  "Invalid delegation arguments. Check the tool schema.": "输入参数无效，请检查后重试",
+  "Select only agent_ids returned by spawn_agent in this Run.": "子任务不可用",
+  "Insufficient budget to collect another task. Finish directly.": "剩余执行次数不足，无法分配子任务",
   "Workflow model tool call limit reached.": "已达到工具调用次数上限",
   "Agent compacted context exceeds the model window.":
     "对话内容超过模型上下文限制，请新建对话",
@@ -635,6 +643,20 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Copy failed": "复制失败",
 }
 
+export function mcpTimeoutMessage(message: string, t: TFunction) {
+  const match =
+    /^MCP tool ([A-Za-z0-9_.-]{1,128}) timed out\.( Tool outcome is uncertain\. Check the external service before retrying\.)?$/.exec(
+      message
+    )
+  if (!match) return null
+  return t(
+    match[2]
+      ? "工具 {name} 调用超时，可能已在外部服务执行。请先核对结果再重试。"
+      : "工具 {name} 调用超时。",
+    { name: match[1] }
+  )
+}
+
 function localizedMessage(
   message: string,
   t: TFunction,
@@ -648,6 +670,8 @@ function localizedMessage(
       : undefined) ??
     (Object.hasOwn(zhHans, message) ? (message as TranslationKey) : undefined)
   if (key) return t(key)
+  const timeout = mcpTimeoutMessage(message, t)
+  if (timeout) return timeout
   const diagnostic = /^(.+) \(code ([1-9]\d{0,8})\)$/.exec(message)
   if (diagnostic && Object.hasOwn(INTEGRATION_ERROR_LABEL_KEYS, diagnostic[1]))
     return t("{message}（错误码 {code}）", {

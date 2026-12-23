@@ -3,6 +3,10 @@ import type { InterestDecision, InterestSuggestion } from "@/lib/api/memories"
 import { agentUploadForm } from "@/lib/agent-upload"
 import { requestRun } from "@/lib/api/run-request"
 import {
+  listConversations,
+  type ConversationFilter,
+} from "@/lib/api/public-conversations"
+import {
   fetchApi,
   listQuery,
   request,
@@ -242,11 +246,13 @@ export function getPublicAgentProfile(agentId: string, token: AccessToken) {
  */
 export function listPublicAgentConversations(
   agentId: string,
-  token: AccessToken
+  token: AccessToken,
+  filter?: ConversationFilter
 ) {
-  return request<{ items: PublicAgentConversation[] }>(
+  return listConversations<PublicAgentConversation>(
     publicAgentPath(agentId, "/conversations"),
-    { token }
+    token,
+    filter
   )
 }
 
