@@ -223,7 +223,9 @@ test("validates attachments and attaches only uploaded ids to the run, then stop
   await ask()
   fireEvent.click(await screen.findByRole("button", { name: "停止生成" }))
   await screen.findByText("已取消")
-  expect((requests[2][1]?.body as FormData).getAll("files")).toHaveLength(1)
+  const body = requests[2][1]?.body
+  expect(body).toBeInstanceOf(FormData)
+  expect((body as FormData).getAll("files")).toHaveLength(1)
   expect(JSON.parse(String(requests[3]?.[1]?.body)).file_ids).toEqual(["file"])
   expect(requests[4][0]).toBe(`${root}/runs/run/cancel`)
 })

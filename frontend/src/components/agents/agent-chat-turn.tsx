@@ -182,11 +182,23 @@ export function AgentChatTurn({
     )
   }
 
-  const inputs = run.session_inputs ?? []
-  const pending = inputs.filter(
-    (input) => input.status !== "applied" && !input.previous_answer
-  )
+  const history: React.ReactNode[] = []
+  const pending: React.ReactNode[] = []
   let completedIndex = 0
+  for (const input of run.session_inputs ?? []) {
+    const followUp = (
+      <React.Fragment key={input.input_id}>
+        {input.previous_answer &&
+          renderReply(segments[completedIndex++], input.previous_answer, true)}
+        {renderFollowUp(input.content)}
+      </React.Fragment>
+    )
+    if (input.status !== "applied" && !input.previous_answer) {
+      pending.push(followUp)
+    } else {
+      history.push(followUp)
+    }
+  }
   const isEditing = editDraft !== null
   return (
     <article className="space-y-4">
@@ -267,26 +279,9 @@ export function AgentChatTurn({
         </span>
       </div>
 
-      {inputs.map((input) => {
-        if (input.status !== "applied" && !input.previous_answer) return null
-        return (
-          <React.Fragment key={input.input_id}>
-            {input.previous_answer &&
-              renderReply(
-                segments[completedIndex++],
-                input.previous_answer,
-                true
-              )}
-            {renderFollowUp(input.content)}
-          </React.Fragment>
-        )
-      })}
+      {history}
       {renderReply(current, run.result)}
-      {pending.map((input) => (
-        <React.Fragment key={input.input_id}>
-          {renderFollowUp(input.content)}
-        </React.Fragment>
-      ))}
+      {pending}
     </article>
   )
 }

@@ -68,7 +68,7 @@ export function MarkdownImage({
   }
   const { className, ...restProps } = omitMarkdownNode(props)
   const image = (
-    // eslint-disable-next-line @next/next/no-img-element
+    // oxlint-disable-next-line nextjs/no-img-element
     <img
       className={cn(
         "my-2 max-h-64 max-w-full rounded border object-contain",
@@ -113,7 +113,7 @@ export function MarkdownImage({
             </IconButton>
           </DialogHeader>
           <div className="flex min-h-0 items-center justify-center bg-muted/40 p-2 sm:p-3">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
+            {/* oxlint-disable-next-line nextjs/no-img-element */}
             <img
               src={src}
               alt={imageLabel}

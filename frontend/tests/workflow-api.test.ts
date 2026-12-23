@@ -285,8 +285,9 @@ describe("workflow API", () => {
     )
 
     expect(requests[0]?.url).toContain("/workflows/workflow-1/uploads")
-    expect(requests[0]?.body).toBeInstanceOf(FormData)
-    expect((requests[0]?.body as FormData).getAll("files")).toEqual(files)
+    const body = requests[0]?.body
+    expect(body).toBeInstanceOf(FormData)
+    expect((body as FormData).getAll("files")).toEqual(files)
     expect(JSON.parse(String(requests[1]?.body))).toEqual({
       question: "inspect attachment",
       source: "draft",

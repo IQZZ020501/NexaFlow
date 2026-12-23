@@ -284,7 +284,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
 
   React.useEffect(() => {
     // Load the workspace catalog when its controlled context changes.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void load()
     return () => {
       requestRef.current += 1

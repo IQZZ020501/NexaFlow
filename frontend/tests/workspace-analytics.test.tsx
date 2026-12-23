@@ -1,5 +1,5 @@
 /* @jsxImportSource react */
-import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
 
 import { TopBar } from "@/components/app/top-bar"
 import { LanguageProvider } from "@/contexts/language-provider"
@@ -818,10 +818,13 @@ test("formats numeric zero tooltip labels inside ChartContainer", () => {
     )
   }
 
-  const bounds = spyOn(
-    HTMLElement.prototype,
-    "getBoundingClientRect"
-  ).mockReturnValue(new DOMRect(0, 0, 320, 200))
+  const { clientWidth, clientHeight } = Object.getOwnPropertyDescriptors(
+    HTMLElement.prototype
+  )
+  Object.defineProperties(HTMLElement.prototype, {
+    clientWidth: { configurable: true, value: 320 },
+    clientHeight: { configurable: true, value: 200 },
+  })
 
   try {
     renderPage(
@@ -836,6 +839,9 @@ test("formats numeric zero tooltip labels inside ChartContainer", () => {
     expect(screen.getByText("运行次数")).toBeTruthy()
     expect(screen.getByText("3")).toBeTruthy()
   } finally {
-    bounds.mockRestore()
+    Object.defineProperties(HTMLElement.prototype, {
+      clientWidth,
+      clientHeight,
+    })
   }
 })

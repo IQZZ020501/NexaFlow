@@ -994,7 +994,7 @@ function KnowledgeBasePageContent({
   )
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void loadKnowledgeBases()
     return () => {
       knowledgeBasesRequestRef.current += 1
@@ -1012,7 +1012,7 @@ function KnowledgeBasePageContent({
   }, [router, selectedKnowledgeBase, uploadStep])
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void loadDocuments()
     return () => {
       documentRequestRef.current += 1
@@ -1025,7 +1025,7 @@ function KnowledgeBasePageContent({
       return
     }
 
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void loadKnowledgeTasks()
     return () => {
       taskRequestRef.current += 1
@@ -1034,7 +1034,7 @@ function KnowledgeBasePageContent({
   }, [activeDetailTab, loadKnowledgeTasks])
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     setActiveDetailTab(initialDetailTab)
     setWebSource(undefined)
     setTestQuestion("")
@@ -1042,7 +1042,7 @@ function KnowledgeBasePageContent({
 
   React.useEffect(() => {
     // Reset selection and paging when the resource scope changes.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     setDocuments([])
     setDocumentError(null)
     setTaskError(null)
@@ -1072,7 +1072,7 @@ function KnowledgeBasePageContent({
       !selectedKnowledgeBaseId
     ) return
     let cancelled = false
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     setEvaluationDocuments([])
     void getKnowledgeDocumentOptions(
       token, selectedWorkspaceId, selectedKnowledgeBaseId

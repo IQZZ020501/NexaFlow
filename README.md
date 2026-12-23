@@ -106,7 +106,7 @@ docker compose logs -f opensandbox api frontend worker agent-worker
 
 ## 本地开发
 
-本地开发需要 Docker、Docker Compose v2.23.1+、Python 3.11+、[uv](https://docs.astral.sh/uv/)、Bun 1.3+ 和 GNU Make。macOS 与 Linux 直接在仓库根目录运行：
+本地开发需要 Docker、Docker Compose v2.23.1+、Python 3.11+、[uv](https://docs.astral.sh/uv/)、Node.js、Bun 和 GNU Make。建议与 CI 和应用镜像保持一致，使用 uv 0.14.0、Node.js 26.15.1 和 Bun 1.5.0。macOS 与 Linux 直接在仓库根目录运行：
 
 ```bash
 make dev

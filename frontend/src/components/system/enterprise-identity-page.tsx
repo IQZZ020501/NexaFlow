@@ -129,10 +129,10 @@ export function EnterpriseIdentityPage({
   }
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void load()
     // Data reload is intentionally keyed only by authentication and workspace.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // oxlint-disable-next-line react/exhaustive-deps
   }, [token, workspaceId])
 
   const provider = selectedProvider

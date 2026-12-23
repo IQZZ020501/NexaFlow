@@ -466,12 +466,12 @@ export function LlmPage() {
   )
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void loadProviderCatalog()
   }, [loadProviderCatalog])
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void loadModels()
   }, [loadModels])
 
@@ -1248,7 +1248,7 @@ function ProviderIcon({
         )}
       >
         {/* Local SVGs are already lightweight; next/image would add client bundle cost. */}
-        {/* eslint-disable-next-line @next/next/no-img-element */}
+        {/* oxlint-disable-next-line nextjs/no-img-element */}
         <img
           src={provider.icon}
           alt=""

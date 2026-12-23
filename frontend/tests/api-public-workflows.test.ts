@@ -237,8 +237,9 @@ describe("public workflow API", () => {
       ["POST", "/api/v1/public/workflows/wf-1/runs/run-1/feedback"],
       ["POST", "/api/v1/public/workflows/wf-1/runs/run-1/feedback"],
     ])
-    expect(requests[0]?.body).toBeInstanceOf(FormData)
-    expect((requests[0]?.body as FormData).getAll("files")).toHaveLength(1)
+    const body = requests[0]?.body
+    expect(body).toBeInstanceOf(FormData)
+    expect((body as FormData).getAll("files")).toHaveLength(1)
     expect(requests[1]?.body).toEqual({
       runtime_node_id: "node-1",
       form_data: { name: "Ada" },

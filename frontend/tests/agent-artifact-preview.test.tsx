@@ -917,7 +917,9 @@ test("shows the ZIP file count only for valid viewer metadata and offers no sour
       events={[{ ...event, output: { ...file, filename: "data.zip" } }]}
     />
   )
-  fireEvent.click(screen.getByRole("button", { name: "预览文件：data.zip" }))
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "预览文件：data.zip" }))
+  })
   const frame = (await screen.findByTitle(
     "文件预览：data.zip"
   )) as HTMLIFrameElement

@@ -776,7 +776,14 @@ export function AgentsPage({
     } finally {
       if (requestId === workspaceDataRequestRef.current) setIsLoading(false)
     }
-  }, [hasToken, reportError, router, selectedAgentId, selectedWorkspaceId])
+  }, [
+    hasToken,
+    reportError,
+    router,
+    selectedAgentId,
+    selectedWorkspaceId,
+    setAgents,
+  ])
 
   const loadMoreAgents = React.useCallback(async () => {
     if (!token || !selectedWorkspaceId) {
@@ -815,6 +822,7 @@ export function AgentsPage({
     listedAgentsCount,
     reportError,
     selectedWorkspaceId,
+    setAgents,
     token,
   ])
 
@@ -833,7 +841,7 @@ export function AgentsPage({
   )
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void loadWorkspaceData()
     return () => {
       workspaceDataRequestRef.current += 1
@@ -854,7 +862,7 @@ export function AgentsPage({
   React.useEffect(() => {
     if (!workflowCanvasMode || selectedAppType !== "workflow" || !agentsHasMore) {
       workflowAgentsRequestRef.current += 1
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+      // oxlint-disable-next-line react/set-state-in-effect
       setWorkflowAgents([])
       return
     }
@@ -873,19 +881,19 @@ export function AgentsPage({
 
   React.useEffect(() => {
     activeConversationIdRef.current = initialConversationId
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     setRegeneratingRunId(null)
     setFeedbackPendingRunId(null)
   }, [initialConversationId, selectedAgentId])
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     setActiveView(initialView)
   }, [initialView, selectedAgentId])
 
   React.useEffect(() => {
     if (!selectedAgent || form.id === selectedAgent.id) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     setForm(formFromAgent(selectedAgent))
   }, [form.id, selectedAgent])
 
@@ -2190,7 +2198,7 @@ export function AgentsPage({
           />
         }
       >
-        <div className="flex flex-col gap-3 rounded-lg border bg-background p-3 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+        <div className="sticky top-14 z-10 flex flex-col gap-3 rounded-lg border bg-background p-3 shadow-sm sm:flex-row sm:items-center sm:justify-between lg:top-0">
           <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
             <ResourceSearchInput
               value={agentSearch}

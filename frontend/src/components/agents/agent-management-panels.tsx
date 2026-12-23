@@ -196,7 +196,7 @@ function usePaginatedList<TItem>(
     return () => {
       current = false
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // oxlint-disable-next-line react/exhaustive-deps
   }, deps)
 
   return { items, pagination, total, loading, load }
@@ -304,7 +304,7 @@ export function AgentOverviewPanel({
   const [keyAction, setKeyAction] = React.useState<string | null>(null)
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     setOrigin(window.location.origin)
   }, [])
 

@@ -691,7 +691,8 @@ examples.
 
 - `frontend/` code or configuration changes: use the smallest relevant Bun
   script from `frontend/package.json` (typecheck, lint, test, build as
-  applicable). The full test suite runs as
+  applicable). `bun run typecheck` uses TypeScript 7 and `bun run lint` uses
+  Oxlint with `frontend/.oxlintrc.json`. The full test suite runs as
   `bun test --parallel` (per-file isolation is required: happy-dom state leaks
   between files in serial mode). DOM-level page tests use the happy-dom
   preload in `frontend/bunfig.toml` and helpers in `frontend/tests/helpers/dom.tsx`;

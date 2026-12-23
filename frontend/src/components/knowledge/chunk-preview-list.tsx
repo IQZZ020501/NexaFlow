@@ -88,7 +88,7 @@ function AssetImage({
   }
   return (
     // Private blob URLs cannot be passed through Next's image optimizer.
-    // eslint-disable-next-line @next/next/no-img-element
+    // oxlint-disable-next-line nextjs/no-img-element
     <img
       src={objectUrl}
       alt={asset.alt_text || asset.filename}

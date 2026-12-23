@@ -354,7 +354,7 @@ export function ResourcePermissionsPage({
   }, [actorId, canManage, resourceScope, selectedWorkspace, token, t, type])
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void loadResources()
     return () => {
       resourcesRequestRef.current += 1
@@ -524,7 +524,7 @@ export function ResourcePermissionsPage({
   ])
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void loadPermissions()
     return () => {
       permissionsRequestRef.current += 1

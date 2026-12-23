@@ -72,7 +72,7 @@ export function McpConnectionDialog({
 
   React.useEffect(() => {
     // Reset transient credentials whenever the shared dialog closes.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     if (!open) setForm(EMPTY_MCP_FORM)
   }, [open])
 

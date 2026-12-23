@@ -7,7 +7,7 @@
  * tool-call loading failures).
  */
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
-import { fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { cleanup } from "@testing-library/react"
 
 import {
@@ -475,7 +475,9 @@ async function renderDetail(
       ? { initialConversationId: opts.initialConversationId }
       : {}),
   }
-  const rendered = renderPage(<AgentsPage {...viewProps} />)
+  const rendered = await act(async () =>
+    renderPage(<AgentsPage {...viewProps} />)
+  )
   await waitFor(() => expect(screen.getByText(agent.name)).toBeTruthy())
   return rendered
 }

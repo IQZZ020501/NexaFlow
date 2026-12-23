@@ -159,7 +159,7 @@ export function ToolPicker({
   React.useEffect(() => {
     if (!open) return
     // A new picker session starts with the full catalog.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     setSearch("")
     setCategory("all")
     void load()

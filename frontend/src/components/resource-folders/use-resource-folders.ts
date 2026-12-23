@@ -46,7 +46,7 @@ export function useResourceFolders(resourceType: FolderResourceType) {
   }, [notify, resourceType, selectedWorkspaceId, t, token])
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     setSelectedFolderId(null)
     void load()
   }, [load, selectedWorkspaceId])

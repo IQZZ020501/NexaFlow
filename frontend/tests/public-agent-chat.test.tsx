@@ -346,13 +346,14 @@ const originalClipboard = navigator.clipboard
 const originalSetTimeout = globalThis.setTimeout
 
 afterEach(() => {
+  // React can flush pending effects during unmount. Keep the fetch stub active.
+  cleanup()
   Object.defineProperty(navigator, "clipboard", {
     value: originalClipboard,
     configurable: true,
   })
   globalThis.setTimeout = originalSetTimeout
   globalThis.fetch = originalFetch
-  cleanup()
 })
 beforeEach(() => {
   Object.assign(session, { token: "test-token", isSessionRestored: true })
@@ -674,8 +675,9 @@ describe("public agent API", () => {
     const uploaded = await uploadPublicAgentFiles("agent-1", "token", [file])
 
     expect(requests[0]?.url).toContain("/uploads")
-    expect(requests[0]?.body).toBeInstanceOf(FormData)
-    expect((requests[0]?.body as FormData).getAll("files")).toHaveLength(1)
+    const body = requests[0]?.body
+    expect(body).toBeInstanceOf(FormData)
+    expect((body as FormData).getAll("files")).toHaveLength(1)
     expect(uploaded[0]?.id).toBe("f1")
   })
 
@@ -860,7 +862,9 @@ describe("public workflow API", () => {
     const uploaded = await uploadPublicWorkflowFiles("wf-1", "token", [file])
 
     expect(requests[0]?.url).toContain("/uploads")
-    expect((requests[0]?.body as FormData).getAll("files")).toHaveLength(1)
+    const body = requests[0]?.body
+    expect(body).toBeInstanceOf(FormData)
+    expect((body as FormData).getAll("files")).toHaveLength(1)
     expect(uploaded[0]?.id).toBe("wf-f1")
   })
 
@@ -1621,7 +1625,9 @@ test("tracks only background work across a restored history and the mobile drawe
   expect(drawer.getByRole("status", { name: "等待执行" })).toBeTruthy()
   items[0].status = "failed"
   items[1].status = "cancelled"
-  fireEvent(document, new Event("visibilitychange"))
+  await act(async () => {
+    fireEvent(document, new Event("visibilitychange"))
+  })
   await waitFor(() => expect(drawer.queryAllByRole("status")).toHaveLength(0))
   fireEvent(document, new Event("visibilitychange"))
   expect(requests.filter((url) => url.includes("/conversations?"))).toEqual([
@@ -2001,7 +2007,7 @@ describe("PublicAgentChat", () => {
     const title = "将“Docker”加入兴趣主题吗？"
     await screen.findByText(title)
     fireEvent.click(screen.getByRole("button", { name: "不感兴趣" }))
-    await waitFor(() => expect(screen.queryByText(title)).toBeNull())
+    await waitFor(() => expect(screen.queryByText(title) === null).toBe(true))
     const base = "/api/v1/public/agents/agent-1/runs/run-1/interest-suggestions"
     expect(calls).toEqual([base, `${base}/topic-1`])
     expect(decision).toEqual({ status: "dismissed", expected_updated_at: updated })

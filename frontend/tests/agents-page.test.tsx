@@ -4,7 +4,7 @@
  * (components/agents/agents-page.tsx + lib/api/agents.ts through page flows).
  */
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
-import { fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { cleanup } from "@testing-library/react"
 
 import {
@@ -558,7 +558,9 @@ async function renderDetail(
       ? { initialConversationId: opts.initialConversationId }
       : {}),
   }
-  const rendered = renderPage(<AgentsPage {...viewProps} />)
+  const rendered = await act(async () =>
+    renderPage(<AgentsPage {...viewProps} />)
+  )
   await waitFor(() => expect(screen.getByText(agent.name)).toBeTruthy())
   return rendered
 }
@@ -593,6 +595,23 @@ describe("AgentsPage list view", () => {
     const card = cardOf("Research Assistant")
     expect(within(card).getByText("10")).toBeTruthy()
     expect(within(card).queryByText("102")).toBeNull()
+  })
+
+  test("keeps application filters and bulk actions together above scrolling cards", async () => {
+    routes = baseRoutes([makeAgent()])
+    renderPage(<AgentsPage />)
+    await screen.findByText("Research Assistant")
+
+    const toolbar = screen
+      .getByPlaceholderText("搜索应用...")
+      .closest(".sticky")
+    const sort = screen.getByRole("button", { name: "排序" })
+    const manage = screen.getByRole("button", { name: "批量管理" })
+    expect(toolbar?.classList.contains("top-14")).toBe(true)
+    expect(toolbar?.classList.contains("lg:top-0")).toBe(true)
+    expect(toolbar?.contains(sort)).toBe(true)
+    expect(toolbar?.contains(manage)).toBe(true)
+    expect(toolbar?.contains(cardOf("Research Assistant"))).toBe(false)
   })
 
   test("sorts applications and shows their update time", async () => {
@@ -702,7 +721,10 @@ describe("AgentsPage list view", () => {
         method: "POST",
         pathname: `/api/v1/workspaces/${WS}/agents/import/preview`,
         respond: (init) => {
-          const file = (init?.body as FormData).get("file") as File
+          const body = init?.body
+          if (!(body instanceof FormData)) throw new Error("Expected FormData")
+          const file = body.get("file")
+          if (!(file instanceof File)) throw new Error("Expected a file")
           previews.push(file.name)
           if (file.name === "legacy.nf") {
             return jsonResponse({
@@ -2649,7 +2671,9 @@ describe("AgentsPage detail view", () => {
       },
     ]
     navState.params.id = "agent-2"
-    renderPage(<AgentsPage />)
+    await act(async () => {
+      renderPage(<AgentsPage />)
+    })
     await expectWorkflowStub()
 
     fireEvent.click(screen.getByText("stub-save").closest("button")!)

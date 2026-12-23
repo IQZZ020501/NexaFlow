@@ -477,7 +477,7 @@ function MermaidCodeBlock({ code }: MarkdownCodeBlockProps) {
       ) : (
         <div className="overflow-x-auto p-3">
           {/* Generated SVG is kept in an image sandbox instead of injected into the DOM. */}
-          {/* eslint-disable-next-line @next/next/no-img-element */}
+          {/* oxlint-disable-next-line nextjs/no-img-element */}
           <img
             src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(renderedSvg)}`}
             alt={t("Mermaid 图表")}

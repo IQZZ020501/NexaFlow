@@ -138,12 +138,12 @@ export function OperationsPanel({
   }, [logsRequestRef, query, reportError, token])
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void loadLogs()
   }, [loadLogs])
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void loadHealth(true)
     const timer = window.setInterval(() => {
       void loadHealth(false)

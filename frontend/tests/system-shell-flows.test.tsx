@@ -353,7 +353,19 @@ describe("SystemShell access control", () => {
     handler = (url) => {
       requests.push(url)
       if (url === "/api/v1/workspaces/ws-1/memories") {
-        return jsonResponse({ enabled: true, automatic: false, items: [] })
+        return jsonResponse({
+          enabled: true,
+          automatic: false,
+          items: [
+            {
+              id: "memory-1",
+              category: "preference",
+              origin: "explicit",
+              key: "language",
+              content: "Prefer concise Chinese",
+            },
+          ],
+        })
       }
       if (url === "/api/v1/workspaces/ws-1/memories/projects") {
         return jsonResponse({ items: [] })
@@ -363,11 +375,15 @@ describe("SystemShell access control", () => {
 
     renderPage(<SystemShell activeTab="memories" />)
     const panel = await screen.findByRole("tabpanel", { name: "记忆" })
-    expect(await within(panel).findByLabelText(/^使用长期记忆/)).toBeTruthy()
+    const toggle = await within(panel).findByLabelText(/^使用长期记忆/)
     expect(
       screen.getByRole("tab", { name: "记忆" }).getAttribute("aria-selected")
     ).toBe("true")
-    expect(panel.className).toContain("lg:overflow-y-auto")
+    expect(panel.classList.contains("lg:overflow-hidden")).toBe(true)
+    const memory = await within(panel).findByRole("article")
+    const list = memory.closest(".overflow-y-auto")
+    expect(list).toBeTruthy()
+    expect(list?.contains(toggle)).toBe(false)
     expect(requests.toSorted()).toEqual([
       "/api/v1/workspaces/ws-1/memories",
       "/api/v1/workspaces/ws-1/memories/projects",

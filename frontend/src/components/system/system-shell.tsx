@@ -664,7 +664,7 @@ function SystemPageContent({
 
     if (!me.user.is_global_admin) {
       if (selectedWorkspaceId && canManageWorkspace) {
-        // eslint-disable-next-line react-hooks/set-state-in-effect
+        // oxlint-disable-next-line react/set-state-in-effect
         void loadWorkspaceMembers(selectedWorkspaceId)
       }
       return
@@ -702,7 +702,7 @@ function SystemPageContent({
     if (activeTab !== "audit" || !me.user.is_global_admin) {
       return
     }
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void loadAuditRetention()
   }, [activeTab, loadAuditRetention, me.user.is_global_admin])
 

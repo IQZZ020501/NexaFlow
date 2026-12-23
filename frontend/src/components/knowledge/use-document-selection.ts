@@ -52,11 +52,11 @@ export function useDocumentSelection(
 
   React.useEffect(() => {
     // A selection only applies to the exact filter and knowledge base it came from.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     clearSelection()
     return () => {
       // Invalidate outstanding page reads after the filter changes.
-      // eslint-disable-next-line react-hooks/exhaustive-deps
+      // oxlint-disable-next-line react/exhaustive-deps
       generation.current++
     }
   }, [scope])

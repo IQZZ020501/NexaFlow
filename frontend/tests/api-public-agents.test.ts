@@ -293,8 +293,9 @@ describe("public agent API", () => {
     const uploaded = await uploadPublicAgentFiles("agent-1", "token-1", files)
 
     expect(requests[0]?.url).toBe("/api/v1/public/agents/agent-1/uploads")
-    expect(requests[0]?.body).toBeInstanceOf(FormData)
-    expect((requests[0]?.body as FormData).getAll("files")).toEqual(files)
+    const body = requests[0]?.body
+    expect(body).toBeInstanceOf(FormData)
+    expect((body as FormData).getAll("files")).toEqual(files)
     expect(uploaded).toEqual([
       {
         id: "upload-1",

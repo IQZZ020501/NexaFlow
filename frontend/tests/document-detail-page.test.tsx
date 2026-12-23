@@ -79,7 +79,9 @@ describe("document detail page", () => {
       }
       return jsonResponse([])
     })
-    renderPage(<DocumentDetailPage />)
+    await act(async () => {
+      renderPage(<DocumentDetailPage />)
+    })
     await screen.findByText("正在处理中，请稍后刷新")
     const poll = () => fireEvent(document, new Event("visibilitychange"))
     poll()

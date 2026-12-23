@@ -188,8 +188,9 @@ describe("workflow API extras", () => {
     expect(requests[0]?.url).toBe(
       "/api/v1/workspaces/ws-1/workflows/wf-1/uploads"
     )
-    expect(requests[0]?.body).toBeInstanceOf(FormData)
-    expect((requests[0]?.body as FormData).getAll("files")).toEqual(files)
+    const body = requests[0]?.body
+    expect(body).toBeInstanceOf(FormData)
+    expect((body as FormData).getAll("files")).toEqual(files)
     expect(uploaded).toEqual([
       {
         id: "upload-1",

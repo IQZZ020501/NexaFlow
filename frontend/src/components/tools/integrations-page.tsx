@@ -99,7 +99,7 @@ export function IntegrationsCatalog({
   React.useEffect(() => {
     active.current = true
     // Load persisted installation state when this account context mounts.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void load()
     return () => {
       active.current = false
