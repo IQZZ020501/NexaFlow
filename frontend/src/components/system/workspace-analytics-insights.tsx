@@ -386,6 +386,9 @@ export const RunDistributionPanel = React.memo(function RunDistributionPanel({
 
 type RankingView = "applications" | "users" | "teams"
 
+const INSIGHT_CARD_CLASS =
+  "min-w-0 gap-4 rounded-xl py-5 shadow-xs xl:row-span-2 xl:grid xl:grid-rows-subgrid"
+
 /**
  * Displays usage rankings for applications and workflows, users, or teams.
  *
@@ -408,7 +411,7 @@ export function AnalyticsRankingPanel({
   ]
 
   return (
-    <Card className="min-w-0 gap-4 rounded-xl py-5 shadow-xs">
+    <Card className={INSIGHT_CARD_CLASS}>
       <CardHeader className="gap-3 px-5">
         <CardTitle>{t("使用排行")}</CardTitle>
         <div
@@ -557,8 +560,8 @@ export function FrequentQuestionsPanel({
   const visibleItems = items.slice(0, visibleCount)
 
   return (
-    <Card className="min-w-0 gap-4 rounded-xl py-5 shadow-xs">
-      <CardHeader className="gap-1 px-5">
+    <Card className={INSIGHT_CARD_CLASS}>
+      <CardHeader className="gap-1 px-5 xl:gap-3">
         <CardTitle className="flex items-center gap-2">
           <MessageCircleQuestionIcon aria-hidden="true" className="size-4" />
           {t("高频问题")}
@@ -582,18 +585,18 @@ export function FrequentQuestionsPanel({
         }}
       >
         {visibleItems.length ? (
-          <div className="space-y-2.5">
+          <div className="space-y-2.5 xl:space-y-3">
             {visibleItems.map((item) => (
               <div
                 key={item.question}
-                className="flex min-w-0 items-center justify-between gap-3 rounded-lg border bg-muted/15 px-3.5 py-2.5 text-sm transition-colors hover:bg-muted/35"
+                className="flex min-w-0 items-center justify-between gap-3 rounded-lg border bg-muted/15 px-3.5 py-2.5 text-sm transition-colors hover:bg-muted/35 xl:py-2"
               >
                 <p className="min-w-0 flex-1 truncate" title={item.question}>
                   {item.question}
                 </p>
                 <Badge
                   variant="secondary"
-                  className="min-w-7 shrink-0 justify-center px-2 py-0.5 font-semibold tabular-nums"
+                  className="min-w-7 shrink-0 justify-center px-2 py-0.5 font-semibold tabular-nums xl:py-px"
                 >
                   {formatNumber(item.count, locale)}
                 </Badge>

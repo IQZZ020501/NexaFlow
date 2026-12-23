@@ -98,10 +98,17 @@ test("scrolls members and resources independently under their controls", async (
     false
   )
   expect(resourceList?.classList.contains("lg:overflow-y-auto")).toBe(true)
+  expect(resourceList?.classList.contains("sm:px-0")).toBe(true)
   expect(resourceList?.contains(screen.getByText("工具"))).toBe(false)
   expect(
     screen.getByText("权限").parentElement?.classList.contains("lg:sticky")
   ).toBe(true)
+
+  fireEvent.pointerDown(screen.getByRole("button", { name: "选择工作空间" }))
+  const menu = await screen.findByRole("menu")
+  expect(document.body.hasAttribute("data-scroll-locked")).toBe(false)
+  fireEvent.click(within(menu).getByText(workspaceTwo.name))
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
 })
 
 test("keeps the permission cards mounted while data loads", async () => {

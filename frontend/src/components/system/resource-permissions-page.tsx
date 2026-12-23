@@ -88,6 +88,9 @@ const RESOURCE_PERMISSION_TYPES: ResourcePermissionPageType[] = [
   "tools",
 ]
 
+const PERMISSION_TABLE_COLUMNS =
+  "gap-4 md:grid-cols-[minmax(0,1fr)_minmax(250px,0.8fr)] md:px-6"
+
 export function ResourcePermissionNavGroup({
   activeType,
   onSelect,
@@ -677,6 +680,7 @@ export function ResourcePermissionsPage({
               <CardContent className="space-y-4 px-3 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
                 <FilterDropdown
                   ariaLabel={t("选择工作空间")}
+                  modal={false}
                   value={selectedWorkspace.id}
                   onChange={session.selectWorkspace}
                   options={manageableWorkspaces.map((workspace) => ({
@@ -747,8 +751,13 @@ export function ResourcePermissionsPage({
                   : t("选择用户")}
               </CardDescription>
             </CardHeader>
-            <CardContent className="p-0 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-contain">
-              <div className="hidden gap-4 border-b bg-muted/30 px-5 py-3 text-sm font-medium text-muted-foreground md:grid md:grid-cols-[minmax(0,1fr)_minmax(250px,0.8fr)] lg:sticky lg:top-0 lg:z-10 lg:bg-muted">
+            <CardContent className="px-0 sm:px-0 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-contain">
+              <div
+                className={cn(
+                  "hidden border-b bg-[color-mix(in_oklch,var(--muted)_55%,var(--background))] py-2.5 text-xs font-medium text-muted-foreground md:grid lg:sticky lg:top-0 lg:z-10",
+                  PERMISSION_TABLE_COLUMNS
+                )}
+              >
                 <span>{t("名称")}</span>
                 <span>{t("权限")}</span>
               </div>
@@ -788,7 +797,10 @@ export function ResourcePermissionsPage({
                   return (
                     <div
                       key={resource.id}
-                      className="grid items-center gap-4 px-5 py-4 max-md:mx-3 max-md:mt-3 max-md:rounded-xl max-md:border max-md:bg-background max-md:p-3 max-md:last:mb-3 md:grid-cols-[minmax(0,1fr)_minmax(250px,0.8fr)] md:border-b md:last:border-b-0"
+                      className={cn(
+                        "grid items-center max-md:mx-3 max-md:mt-3 max-md:rounded-xl max-md:border max-md:bg-background max-md:p-3 max-md:last:mb-3 md:border-b md:py-3.5 md:last:border-b-0",
+                        PERMISSION_TABLE_COLUMNS
+                      )}
                     >
                       <div
                         className={cn(
