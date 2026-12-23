@@ -324,10 +324,10 @@ export function AutomationExecutionInspector({
 
   const updateSource = preview.updateSource
   React.useEffect(() => {
-    const urls = previewableEntries
-      .map((entry) => entry.preview?.downloadUrl)
-      .filter((url): url is string => Boolean(url))
-    updateSource(ownerId, urls)
+    const files = previewableEntries
+      .map((entry) => entry.preview)
+      .filter((file) => file !== null)
+    updateSource(ownerId, files)
   }, [ownerId, previewableEntries, updateSource])
   React.useEffect(() => () => updateSource(ownerId), [ownerId, updateSource])
 
@@ -395,7 +395,9 @@ export function AutomationExecutionInspector({
   return (
     <AgentArtifactPreviewContext.Provider value={preview}>
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <div
+          className={`${preview.selection ? preview.companionClassName : "flex"} min-h-0 min-w-0 flex-1 flex-col overflow-hidden`}
+        >
           <div className="shrink-0 border-b bg-card">
             <div className="flex flex-wrap items-center justify-between gap-2 px-6 pt-3.5 pb-2.5">
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">

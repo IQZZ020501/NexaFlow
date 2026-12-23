@@ -72,13 +72,7 @@ export async function openSpreadsheet(
   )
   if (!sheets.length) throw new Error("No visible worksheets")
   const content = document.createElement("div")
-  const previousHeight = container.style.height
-  const previousPadding = container.style.padding
-  // Padding on the scrollport would let scrolled cells show through beside
-  // the sticky row numbers and above the column labels.
-  content.style.padding = "16px"
-  container.style.padding = "0"
-  container.style.height = "100vh"
+  container.classList.add("workbook")
   container.append(content)
   let currentSheet = -1
   const metadata = {
@@ -189,8 +183,7 @@ export async function openSpreadsheet(
       content.append(table, ...visuals)
     },
     destroy() {
-      container.style.height = previousHeight
-      container.style.padding = previousPadding
+      container.classList.remove("workbook")
       content.remove()
     },
   }

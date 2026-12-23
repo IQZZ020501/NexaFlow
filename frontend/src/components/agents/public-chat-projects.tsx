@@ -252,7 +252,9 @@ export function EditChatProjectDialog({
   React.useEffect(() => {
     updateSource?.(
       `project:${project.id}`,
-      files.map((file) => chatProjectFileUrl(agentId, project.id, file.id))
+      files
+        .map((file) => filePreview(agentId, project.id, file))
+        .filter((file) => file !== null)
     )
     // Keep a selected project preview registered after this dialog closes.
   }, [agentId, project.id, files, updateSource])

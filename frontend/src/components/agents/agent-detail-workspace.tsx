@@ -402,9 +402,9 @@ export function AgentDetailWorkspace({
     <AgentArtifactPreviewContext
       value={{
         ...artifactPreview,
-        open: (artifact, opener) => {
+        open: (...args) => {
           setActivePanel("preview")
-          artifactPreview.open(artifact, opener)
+          artifactPreview.open(...args)
         },
       }}
     >
@@ -736,7 +736,7 @@ export function AgentDetailWorkspace({
                   </section>
 
                   <section
-                    className={`${hasArtifactPreview ? "hidden md:flex md:flex-[2]" : `${activePanel === "preview" ? "flex" : "hidden"} lg:flex`} min-h-[680px] min-w-0 flex-1 flex-col bg-background lg:min-h-0`}
+                    className={`${hasArtifactPreview ? artifactPreview.companionClassName : `${activePanel === "preview" ? "flex" : "hidden"} lg:flex`} min-h-[680px] min-w-0 flex-1 flex-col bg-background lg:min-h-0`}
                   >
                     <div className="flex items-center justify-between border-b px-5 py-3">
                       <div>

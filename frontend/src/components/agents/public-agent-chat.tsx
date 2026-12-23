@@ -2049,7 +2049,7 @@ export function PublicAgentChat({
 
         <div className="flex min-h-0 min-w-0">
           <section
-            className={`${hasArtifactPreview ? "hidden md:flex md:flex-[2]" : "flex"} min-h-0 min-w-0 flex-1 flex-col`}
+            className={`${hasArtifactPreview ? artifactPreview.companionClassName : "flex"} min-h-0 min-w-0 flex-1 flex-col`}
           >
             <header className="flex min-h-16 shrink-0 items-center gap-2 border-b bg-background/95 px-3 pt-[env(safe-area-inset-top)] backdrop-blur sm:gap-3 sm:px-6">
               <Button

@@ -7,12 +7,14 @@ import { useLanguage } from "@/contexts/language-provider"
 export function ArtifactPreviewPane({
   id,
   label,
-  onClose,
+  expanded,
+  onEscape,
   children,
 }: {
   id: string
   label: string
-  onClose: () => void
+  expanded: boolean
+  onEscape: () => void
   children: React.ReactNode
 }) {
   const { t } = useLanguage()
@@ -63,58 +65,66 @@ export function ArtifactPreviewPane({
 
   return (
     <>
-      <div
-        role="separator"
-        aria-label={t("调整文件预览宽度")}
-        aria-orientation="vertical"
-        aria-controls={id}
-        aria-valuemin={Math.round(minimum)}
-        aria-valuemax={Math.round(maximum)}
-        aria-valuenow={Math.round(width)}
-        tabIndex={0}
-        data-resizing={activePointer !== null}
-        className="group relative z-20 hidden w-0 shrink-0 cursor-col-resize touch-none outline-none select-none before:absolute before:inset-y-0 before:-left-1.5 before:w-3 hover:before:bg-primary/10 focus-visible:before:bg-ring/20 data-[resizing=true]:before:bg-primary/10 md:block"
-        onPointerDown={(event) => {
-          if (event.button !== 0 || activePointer !== null) return
-          event.preventDefault()
-          event.currentTarget.focus({ preventScroll: true })
-          event.currentTarget.setPointerCapture(event.pointerId)
-          setActivePointer(event.pointerId)
-        }}
-        onPointerMove={resize}
-        onPointerUp={endResize}
-        onPointerCancel={endResize}
-        onLostPointerCapture={endResize}
-        onKeyDown={(event) => {
-          const next = {
-            ArrowLeft: width + 5,
-            ArrowRight: width - 5,
-            Home: minimum,
-            End: maximum,
-          }[event.key]
-          if (next !== undefined) {
+      {!expanded && (
+        <div
+          role="separator"
+          aria-label={t("调整文件预览宽度")}
+          aria-orientation="vertical"
+          aria-controls={id}
+          aria-valuemin={Math.round(minimum)}
+          aria-valuemax={Math.round(maximum)}
+          aria-valuenow={Math.round(width)}
+          tabIndex={0}
+          data-resizing={activePointer !== null}
+          className="group relative z-20 hidden w-0 shrink-0 cursor-col-resize touch-none outline-none select-none before:absolute before:inset-y-0 before:-left-1.5 before:w-3 hover:before:bg-primary/10 focus-visible:before:bg-ring/20 data-[resizing=true]:before:bg-primary/10 md:block"
+          onPointerDown={(event) => {
+            if (event.button !== 0 || activePointer !== null) return
             event.preventDefault()
-            setPreferredWidth(Math.max(minimum, Math.min(maximum, next)))
-          } else if (event.key === "Escape") {
-            event.preventDefault()
-            onClose()
-          }
-        }}
-      >
-        <span className="pointer-events-none absolute top-1/2 left-0 h-8 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-muted-foreground opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 group-data-[resizing=true]:opacity-100" />
-      </div>
+            event.currentTarget.focus({ preventScroll: true })
+            event.currentTarget.setPointerCapture(event.pointerId)
+            setActivePointer(event.pointerId)
+          }}
+          onPointerMove={resize}
+          onPointerUp={endResize}
+          onPointerCancel={endResize}
+          onLostPointerCapture={endResize}
+          onKeyDown={(event) => {
+            const next = {
+              ArrowLeft: width + 5,
+              ArrowRight: width - 5,
+              Home: minimum,
+              End: maximum,
+            }[event.key]
+            if (next !== undefined) {
+              event.preventDefault()
+              setPreferredWidth(Math.max(minimum, Math.min(maximum, next)))
+            } else if (event.key === "Escape") {
+              event.preventDefault()
+              onEscape()
+            }
+          }}
+        >
+          <span className="pointer-events-none absolute top-1/2 left-0 h-8 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-muted-foreground opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 group-data-[resizing=true]:opacity-100" />
+        </div>
+      )}
       <aside
         ref={panelRef}
         id={id}
         aria-label={label}
         style={
-          { "--artifact-preview-width": `${width}%` } as React.CSSProperties
+          {
+            "--artifact-preview-width": expanded ? "100%" : `${width}%`,
+          } as React.CSSProperties
         }
-        className="pb-safe flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-l bg-background md:w-[var(--artifact-preview-width)] md:flex-none"
+        className="pb-safe @container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background md:w-[var(--artifact-preview-width)] md:flex-none md:border-l"
         onKeyDown={(event) => {
-          if (event.key === "Escape" && !event.defaultPrevented) {
+          if (
+            event.key === "Escape" &&
+            !event.defaultPrevented &&
+            event.currentTarget.contains(event.target as Node)
+          ) {
             event.preventDefault()
-            onClose()
+            onEscape()
           }
         }}
       >

@@ -48,9 +48,14 @@ export async function openPdf(
   text.style.cssText =
     "position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)"
   container.append(canvas, text)
+  let currentPage = 0
   return {
     metadata: { pageCount: document.numPages, sheets: [], truncated: false },
     async render({ page, zoom }) {
+      if (currentPage !== page) {
+        container.scrollTop = container.scrollLeft = 0
+        currentPage = page
+      }
       const current = await document.getPage(page)
       const base = current.getViewport({ scale: 1 })
       const scale =

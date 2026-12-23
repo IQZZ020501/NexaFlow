@@ -208,6 +208,12 @@ test.each([
       type: "position",
       position: { page: 2, sheet: 1, zoom: 1.25 },
     })
+    fireEvent.click(screen.getByRole("button", { name: "重置缩放" }))
+    expect(send.mock.calls.at(-1)?.[0]).toMatchObject({
+      type: "position",
+      position: { page: 2, sheet: 1, zoom: 1 },
+    })
+    expect(screen.getByTitle(`文件预览：report.${format}`) === frame).toBe(true)
     fireEvent.click(screen.getByRole("button", { name: "关闭" }))
     expect(document.querySelector("iframe")).toBeNull()
     expect(loads).toBe(1)
@@ -673,6 +679,122 @@ test("shows an expired page without mounting content, and keeps its download lin
     })
   ).toBeTruthy()
   expect(screen.queryByRole("button", { name: "重试" })).toBeNull()
+})
+
+test("switches between original HTML and preview without mounting markup or reloading", async () => {
+  let loads = 0
+  withFetch(() => {
+    loads++
+    return htmlResponse()
+  })
+  renderPage(<AgentArtifactPreviews events={[event]} />)
+  fireEvent.click(screen.getByRole("button", { name: "预览文件：page.html" }))
+  const frame = await screen.findByTitle("文件预览：page.html")
+  const panel = within(screen.getByRole("complementary"))
+  const source = panel.getByRole("button", { name: "源码" })
+  fireEvent.click(source)
+  expect(source.getAttribute("aria-pressed")).toBe("true")
+  expect(frame.hidden).toBe(true)
+  expect(document.querySelector("pre code")?.textContent).toBe(html)
+  expect(document.querySelector("button[onclick]")).toBeNull()
+  expect(panel.getByRole("button", { name: "复制源码" })).toBeTruthy()
+  fireEvent.click(panel.getByRole("button", { name: "预览" }))
+  expect(frame.hidden).toBe(false)
+  expect(screen.getByTitle("文件预览：page.html") === frame).toBe(true)
+  expect(loads).toBe(1)
+})
+
+test("switches only within the selected answer and returns focus to the new card", async () => {
+  const tokens: string[] = []
+  withFetch((_url, init) => {
+    tokens.push(JSON.parse(String(init?.body)).token)
+    return htmlResponse()
+  })
+  const bundle = {
+    ...event,
+    tool_name: "bash",
+    output: {
+      artifacts: ["a", "b"].map((folder) => ({
+        ...file,
+        relative_path: `${folder}/page.html`,
+        download_url: `/api/v1/artifacts/${folder}`,
+      })),
+    },
+  }
+  renderPage(
+    <>
+      <AgentArtifactPreviews
+        events={[
+          event,
+          {
+            ...event,
+            output: {
+              ...file,
+              download_url: "/api/v1/artifacts/a",
+              relative_path: "shared/page.html",
+            },
+          },
+        ]}
+      />
+      <AgentArtifactPreviews events={[bundle]} />
+    </>
+  )
+  const first = screen.getByRole("button", { name: "预览文件：a/page.html" })
+  const second = screen.getByRole("button", { name: "预览文件：b/page.html" })
+  fireEvent.click(first)
+  await screen.findByTitle("文件预览：page.html")
+  expect(
+    screen
+      .getByRole("button", { name: "预览文件：shared/page.html" })
+      .getAttribute("aria-expanded")
+  ).toBe("false")
+  fireEvent.click(screen.getByRole("button", { name: "源码" }))
+  fireEvent.pointerDown(screen.getByRole("button", { name: "切换预览文件" }), {
+    button: 0,
+    ctrlKey: false,
+  })
+  const items = await screen.findAllByRole("menuitem")
+  expect(items.map((item) => item.textContent)).toEqual([
+    "a/page.html",
+    "b/page.html",
+  ])
+  expect(tokens).toEqual(["a"])
+  fireEvent.click(items[1]!)
+  await waitFor(() => expect(tokens).toEqual(["a", "b"]))
+  expect(second.getAttribute("aria-expanded")).toBe("true")
+  expect(first.getAttribute("aria-expanded")).toBe("false")
+  expect((await screen.findByTitle("文件预览：page.html")).hidden).toBe(false)
+  expect(document.querySelectorAll("iframe")).toHaveLength(1)
+  fireEvent.click(screen.getByRole("button", { name: "关闭" }))
+  await waitFor(() => expect(document.activeElement === second).toBe(true))
+})
+
+test("expands in place and restores the split width before closing on Escape", async () => {
+  let loads = 0
+  withFetch(() => {
+    loads++
+    return htmlResponse()
+  })
+  renderPage(<AgentArtifactPreviews events={[event]} />)
+  fireEvent.click(screen.getByRole("button", { name: "预览文件：page.html" }))
+  const frame = await screen.findByTitle("文件预览：page.html")
+  const panel = screen.getByRole("complementary")
+  const handle = screen.getByRole("separator", { name: "调整文件预览宽度" })
+  fireEvent.keyDown(handle, { key: "ArrowRight" })
+  const width = panel.style.getPropertyValue("--artifact-preview-width")
+  fireEvent.click(screen.getByRole("button", { name: "展开预览" }))
+  expect(
+    screen.queryByRole("separator", { name: "调整文件预览宽度" })
+  ).toBeNull()
+  expect(panel.style.getPropertyValue("--artifact-preview-width")).toBe("100%")
+  fireEvent.keyDown(screen.getByRole("button", { name: "恢复分栏" }), {
+    key: "Escape",
+  })
+  expect(panel.style.getPropertyValue("--artifact-preview-width")).toBe(width)
+  expect(screen.getByTitle("文件预览：page.html") === frame).toBe(true)
+  expect(loads).toBe(1)
+  fireEvent.keyDown(panel, { key: "Escape" })
+  expect(screen.queryByRole("complementary")).toBeNull()
 })
 
 test("allows retry after a transient preview load failure", async () => {

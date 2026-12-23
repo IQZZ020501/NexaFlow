@@ -454,6 +454,7 @@ test("uploads a selected project folder with its relative paths intact", async (
 }, 10000)
 
 test("previews private HTML sources in an opaque pane while keeping the composer available", async () => {
+  const otherId = "00000000-0000-4000-8000-000000000004"
   files = [
     {
       id: artifactId,
@@ -461,13 +462,18 @@ test("previews private HTML sources in an opaque pane while keeping the composer
       size_bytes: 20,
       content_hash: "hash",
     },
+    { id: otherId, path: "docs/notes.htm", size_bytes: 10, content_hash: "b" },
+    { id: "text", path: "readme.txt", size_bytes: 10, content_hash: "c" },
   ]
-  extra = (url) =>
-    url.endsWith(`/files/${artifactId}/content`)
-      ? new Response("<h1>Project guide</h1>", {
-          headers: { "Content-Type": "text/html" },
-        })
-      : null
+  extra = (url) => {
+    if (!url.endsWith("/content")) return null
+    const title = url.endsWith(`/files/${artifactId}/content`)
+      ? "Project guide"
+      : "Project notes"
+    return new Response(`<h1>${title}</h1>`, {
+      headers: { "Content-Type": "text/html" },
+    })
+  }
   renderPage(<PublicAgentChat agentId={agentId} initialProjectId={projectId} />)
   await editProject()
   fireEvent.click(
@@ -486,6 +492,32 @@ test("previews private HTML sources in an opaque pane while keeping the composer
     `Bearer ${session.token}`
   )
   expect(download.init?.credentials).toBe("omit")
+  const composer = screen.getByLabelText("请输入问题")
+  fireEvent.change(composer, { target: { value: "Draft question" } })
+  fireEvent.click(screen.getByRole("button", { name: "展开预览" }))
+  fireEvent.pointerDown(screen.getByRole("button", { name: "切换预览文件" }), {
+    button: 0,
+    ctrlKey: false,
+  })
+  const options = await screen.findAllByRole("menuitem")
+  expect(options.map((item) => item.textContent)).toEqual([
+    "guide.html",
+    "docs/notes.htm",
+  ])
+  expect(requests.filter(({ url }) => url.endsWith("/content"))).toHaveLength(1)
+  fireEvent.click(options[1]!)
+  const notes = await screen.findByTitle("文件预览：notes.htm")
+  expect(notes.getAttribute("srcdoc")).toContain("Project notes")
+  expect(notes.getAttribute("srcdoc")).not.toContain(session.token)
+  const second = requests.find(({ url }) =>
+    url.endsWith(`/files/${otherId}/content`)
+  )!
+  expect(new Headers(second.init?.headers).get("Authorization")).toBe(
+    `Bearer ${session.token}`
+  )
+  fireEvent.click(screen.getByRole("button", { name: "恢复分栏" }))
+  expect(screen.getByLabelText("请输入问题") === composer).toBe(true)
+  expect((composer as HTMLTextAreaElement).value).toBe("Draft question")
 })
 
 test("dissolves a project and preserves its conversation in ordinary history", async () => {

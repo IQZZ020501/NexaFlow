@@ -41,7 +41,26 @@ export function filePreviewDocument(origin: string, channel: string) {
   ].join("; ")
   if (!/^[a-zA-Z0-9-]+$/.test(channel))
     throw new Error("Invalid preview channel")
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;min-height:100%;background:#f3f4f6;color:#171717;font-family:system-ui,sans-serif}*{box-sizing:border-box}#preview{padding:16px;min-height:100vh;overflow:auto}canvas{display:block;margin:auto;background:white}table{border-collapse:collapse;background:white}td,th{border:1px solid #ddd;padding:6px 10px;max-width:400px;white-space:pre-wrap;overflow-wrap:anywhere}th{background:#f5f5f5;font-weight:500;position:sticky;top:0}a{pointer-events:none}img{max-width:100%}.docx-wrapper{padding:0!important;background:transparent!important}.docx-wrapper>section.docx{margin:0 auto 16px!important}</style></head><body><main id="preview"></main><script id="viewer" data-channel="${channel}" type="module" crossorigin="anonymous" src="${assetBase}viewer.js"></script></body></html>`
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
+    html,body{margin:0;color:#171717;font-family:system-ui,sans-serif}
+    *{box-sizing:border-box}
+    #preview{height:100vh;padding:16px;overflow:auto;overscroll-behavior:contain}
+    a{pointer-events:none}
+    img{max-width:100%}
+    #preview>canvas{display:block;margin:auto;background:white}
+    .docx-wrapper{padding:0!important;background:transparent!important}
+    .docx-wrapper>section.docx{margin:0 auto 16px!important}
+    .slides{display:flex}
+    .slides>div{position:relative;flex:none;margin:auto;overflow:hidden}
+    #preview>canvas,.slides>div,.docx-wrapper>section.docx{
+      box-shadow:0 0 0 1px #0001,0 2px 6px #0000000a,0 6px 20px #00000008!important
+    }
+    #preview.workbook{padding:0;background:white;font-size:13px;line-height:1.5}
+    .workbook>div:not(:has(table)){padding:16px}
+    .workbook table{border-collapse:collapse;background:white}
+    .workbook :is(td,th){border:1px solid #e4e4e7;padding:5px 9px;max-width:400px;white-space:pre-wrap;overflow-wrap:anywhere}
+    .workbook th{background:#f5f5f5;color:#52525b;font-size:12px;font-weight:500;position:sticky;top:0}
+  </style></head><body><main id="preview"></main><script id="viewer" data-channel="${channel}" type="module" crossorigin="anonymous" src="${assetBase}viewer.js"></script></body></html>`
 }
 
 /** Bound Office ZIP expansion before handing it to document libraries. */
