@@ -25,7 +25,9 @@ ACCOUNT = {
 OUTGOING = {"to": "friend@example.org", "subject": "重要", "body": "你好"}
 LOGIN = (
     b"* OK IMAP ready\r\n* CAPABILITY IMAP4rev1 ID MOVE\r\n"
-    b"A0 OK capabilities\r\nA1 OK login\r\nA2 OK id\r\n"
+    b"A0 OK capabilities\r\n"
+    # Advertise capabilities at login so imaplib can refresh them without another command.
+    b"A1 OK [CAPABILITY IMAP4rev1 ID MOVE] login\r\nA2 OK id\r\n"
 )
 SELECT = b"* 2 EXISTS\r\n* OK [UIDVALIDITY 56] IDs\r\nA3 OK selected\r\n"
 SMTP = b"220 ready\r\n250-fake\r\n250 AUTH PLAIN\r\n235 accepted\r\n"
