@@ -1,5 +1,6 @@
 /* @jsxImportSource react */
 import { describe, expect, test } from "bun:test"
+import { EdgeChangeset, NodeChangeset } from "@xyflow/react"
 
 import type {
   WorkflowEdge,
@@ -67,11 +68,11 @@ describe("workflow canvas", () => {
     const nodes = [node("a"), node("b")]
     const updated = applyWorkflowNodeChanges(
       nodes,
-      [
+      new NodeChangeset([
         { id: "a", type: "position", position: { x: 40, y: 50 } },
         { id: "b", type: "select", selected: true },
         { id: "a", type: "remove" },
-      ],
+      ]),
       false
     )
 
@@ -83,8 +84,9 @@ describe("workflow canvas", () => {
     const nodes = [node("a"), node("b"), node("c")]
     const updated = applyWorkflowNodeChanges(
       nodes,
-      [
+      new NodeChangeset([
         { id: "a", type: "position", position: { x: 999, y: 999 } },
+        { id: "b", type: "data", data: { title: "edited" } },
         { id: "b", type: "select", selected: true },
         {
           id: "c",
@@ -92,12 +94,13 @@ describe("workflow canvas", () => {
           dimensions: { width: 300, height: 150 },
         },
         { id: "a", type: "remove" },
-      ],
+      ]),
       true
     )
 
     expect(updated.map(({ id }) => id)).toEqual(["a", "b", "c"])
     expect(updated[0]?.position).toEqual({ x: 0, y: 0 })
+    expect(updated[1]?.data.title).toBe("b")
     expect((updated[1] as ChangeableNode).selected).toBe(true)
     expect((updated[2] as ChangeableNode).measured).toEqual({
       width: 300,
@@ -109,10 +112,10 @@ describe("workflow canvas", () => {
     const edges = [edge("e1"), edge("e2")]
     const updated = applyWorkflowEdgeChanges(
       edges,
-      [
+      new EdgeChangeset([
         { id: "e1", type: "select", selected: true },
         { id: "e2", type: "remove" },
-      ],
+      ]),
       false
     )
 
@@ -124,14 +127,16 @@ describe("workflow canvas", () => {
     const edges = [edge("e1"), edge("e2")]
     const updated = applyWorkflowEdgeChanges(
       edges,
-      [
+      new EdgeChangeset([
         { id: "e1", type: "select", selected: true },
         { id: "e2", type: "remove" },
-      ],
+        { id: "e1", type: "update", item: { target: "c" } },
+      ]),
       true
     )
 
     expect(updated.map(({ id }) => id)).toEqual(["e1", "e2"])
+    expect(updated[0]?.target).toBe("b")
     expect((updated[0] as ChangeableEdge).selected).toBe(true)
   })
 
