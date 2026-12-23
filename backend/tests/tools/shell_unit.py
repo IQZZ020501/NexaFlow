@@ -25,6 +25,7 @@ from app.domain.tools.runtime import build_tool_snapshot, validate_tool_output
 from app.entities.agent_skills import AgentSkillSnapshot
 from app.entities.defaults import utc_now
 from app.entities.runs import AgentRun
+from app.entities.tools import ToolSource
 from app.ports.execution import (
     ExecutionBusy,
     ExecutionNotStarted,
@@ -67,7 +68,10 @@ async def check():
         execution_deadline_at=utc_now() + timedelta(seconds=900),
     )
     runtime = UnifiedAgentToolRuntime(run, [], "worker", config, asyncio.Event())
-    snapshot = SimpleNamespace(execution_spec={"builtin": "shell"})
+    snapshot = build_tool_snapshot(
+        tool, ToolSource(id=tool.source_id, workspace_id="workspace"),
+        version, policy, "user",
+    )
     assert (
         178
         <= (
@@ -172,12 +176,6 @@ async def check():
             skill_mount_name(skill.name, skill.version_id)
         }
         access.assert_awaited_once()
-        from app.entities.tools import ToolSource
-
-        snapshot = build_tool_snapshot(
-            tool, ToolSource(id=tool.source_id, workspace_id="workspace"),
-            version, policy, "user",
-        )
         online = replace(
             config,
             opensandbox_command_network="allowlist",

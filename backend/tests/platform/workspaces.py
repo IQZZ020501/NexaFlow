@@ -1184,17 +1184,19 @@ def exercise_workspace_analytics() -> None:
             )
         assert monitoring.status_code == 200, monitoring.text
         monitor_payload = monitoring.json()
+        # Only top-level runs count. The summary run count also includes boundary_end.
         assert monitor_payload["summary"] == {
             "active_users": 3,
             "conversations": 3,
-            "runs": 5,
-            "succeeded": 3,
+            "runs": 4,
+            "succeeded": 2,
             "failed": 1,
-            "total_tokens": 1200,
+            "total_tokens": 200,
         }
         days = monitor_payload["daily"]
-        assert [day["runs"] for day in days] == [0, 1, 1, 2, 0, 0, 0]
-        assert sum(day["active_users"] for day in days) == 4
+        assert [day["runs"] for day in days] == [0, 1, 1, 1, 0, 0, 0]
+        assert days[3]["total_tokens"] == 50
+        assert sum(day["active_users"] for day in days) == 3
         summary = payload["summary"]
         assert summary["members"] == {"total": 5, "active": 4}
         assert summary["active_teams"] == 1
