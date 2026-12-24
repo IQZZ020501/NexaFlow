@@ -293,7 +293,7 @@ export function PublicChatHistory({
           <BotIcon className="size-4" />
         </span>
         <p className="min-w-0 flex-1 truncate text-sm font-semibold">
-          {profile?.name ?? t("公开 Agent")}
+          {profile?.name ?? t("Agent")}
         </p>
         {onClose ? (
           <IconButton label={t("关闭")} onClick={onClose}>

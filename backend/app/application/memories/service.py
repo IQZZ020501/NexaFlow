@@ -78,7 +78,8 @@ async def get_memory_profile(db, workspace_id, actor):
     agent_names = await repository.memory_agent_names(
         db,
         workspace_id,
-        {item.agent_id for item in items if item.agent_id},
+        {item.agent_id for item in items if item.agent_id}
+        | {source[1] for source in source_runs.values()},
         actor.id,
     )
     responses = []
@@ -89,6 +90,7 @@ async def get_memory_profile(db, workspace_id, actor):
         is_accessible_source = bool(
             source is not None
             and source[0] == profile.workspace_id
+            and source[1] in agent_names
             and source[2] == actor.id
             and source[3] == "public"
         )

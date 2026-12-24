@@ -245,6 +245,45 @@ describe("Automations UI", () => {
     expect(screen.queryByText(reason)).toBeNull()
   })
 
+  test("keeps prior automations manageable after the Agent's publication scope changes", async () => {
+    const task = sampleAutomation({
+      publication_scope: "workspace",
+      publication_scope_changed: true,
+      trigger_type: "webhook",
+      webhook_url: "https://example.test/api/v1/hooks/automations/old-hook",
+    })
+    withFetch((url) => {
+      if (url.includes("/automations?"))
+        return jsonResponse({ items: [task], total: 1, limit: 50, offset: 0 })
+      if (url.endsWith("/automations/auto-1"))
+        return jsonResponse({ ...task, status: "paused" })
+      if (url.includes("/executions?"))
+        return jsonResponse({ items: [], total: 0, limit: 50, offset: 0 })
+      return jsonResponse({}, 404)
+    })
+    const disabled = (name: string) =>
+      screen.getByRole("button", { name }).hasAttribute("disabled")
+    renderPage(<AutomationsPage />)
+    await screen.findByText(/Agent 的发布范围已变更/)
+    expect(disabled("立即执行")).toBe(true)
+    expect(disabled("编辑")).toBe(true)
+    expect(disabled("暂停")).toBe(false)
+    expect(disabled("删除自动化")).toBe(false)
+
+    cleanup()
+    renderPage(<AutomationDetailPage automationId="auto-1" />)
+    await screen.findByText(/Agent 的发布范围已变更/)
+    expect(disabled("立即执行")).toBe(true)
+    expect(disabled("编辑")).toBe(true)
+    expect(disabled("恢复")).toBe(true)
+    expect(disabled("删除自动化")).toBe(false)
+    fireEvent.click(screen.getByRole("tab", { name: "配置与接入" }))
+    expect(disabled("编辑配置")).toBe(true)
+    expect(screen.queryByText("Webhook URL")).toBeNull()
+    expect(screen.queryByText("轮换密钥")).toBeNull()
+    expect(screen.queryByText(/old-hook/)).toBeNull()
+  })
+
   test("blocks manual execution until a paused automation is resumed", async () => {
     const initial = sampleAutomation()
     let pausedState = initial
@@ -538,6 +577,7 @@ describe("Automations UI", () => {
       id: "mail-1",
       name: "早间简报",
       app_type: "agent",
+      can_edit: true,
       status: "active",
       published: false,
       is_personal_mailbox: true,
@@ -549,6 +589,7 @@ describe("Automations UI", () => {
           mail,
           { ...mail, id: "disabled", status: "disabled" },
           { ...mail, id: "draft", is_personal_mailbox: false },
+          { ...mail, id: "readonly", can_edit: false },
           {
             ...mail,
             id: "published",
@@ -601,8 +642,68 @@ describe("Automations UI", () => {
     expect(submitted[0]).not.toHaveProperty("publication_version_id")
   })
 
+  test("only offers owned private versions and limits them to schedules", async () => {
+    const app = {
+      app_type: "agent",
+      status: "active",
+      published: true,
+      can_edit: true,
+      publication_scope: "private",
+    }
+    withFetch((url) =>
+      url.includes("/agents?")
+        ? jsonResponse([
+            { ...app, id: "private", name: "Mine" },
+            { ...app, id: "shared", name: "Shared", can_edit: false },
+            {
+              ...app,
+              id: "workspace",
+              name: "Workspace",
+              is_personal_mailbox: true,
+              publication_scope: "workspace",
+            },
+          ])
+        : jsonResponse({ items: [], total: 0 })
+    )
+    renderPage(<AutomationsPage />)
+    fireEvent.click(screen.getAllByRole("button", { name: "创建自动化" })[0])
+    const dialog = within(await screen.findByRole("dialog"))
+    const picker = dialog.getByLabelText("选择目标应用")
+    await waitFor(() => expect(picker.textContent).toContain("Mine（私有）"))
+    expect(dialog.getByText(/私有 Agent 仅可由本人/)).toBeTruthy()
+    fireEvent.pointerDown(dialog.getByLabelText("触发方式"))
+    const daily = await screen.findByRole("menuitem", { name: "每天定时" })
+    expect(screen.queryByRole("menuitem", { name: "Webhook 事件" })).toBeNull()
+    fireEvent.click(daily)
+    fireEvent.pointerDown(picker)
+    const other = await screen.findByRole("menuitem", { name: /Workspace/ })
+    expect(screen.queryByRole("menuitem", { name: /Shared/ })).toBeNull()
+    fireEvent.click(other)
+    fireEvent.pointerDown(dialog.getByLabelText("触发方式"))
+    expect(await screen.findByRole("menuitem", { name: "Webhook 事件" })).toBeTruthy()
+  })
+
+  test("disallows webhooks when editing a published private Agent task", async () => {
+    renderPage(
+      <AutomationFormDialog
+        open
+        automation={sampleAutomation({ publication_scope: "private" })}
+        onOpenChange={() => undefined}
+        onSaved={() => undefined}
+      />
+    )
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(dialog.getByText(/私有 Agent 仅可由本人/)).toBeTruthy()
+    fireEvent.pointerDown(dialog.getByLabelText("触发方式"))
+    await screen.findByRole("menuitem", { name: "每天定时" })
+    expect(screen.queryByRole("menuitem", { name: "Webhook 事件" })).toBeNull()
+  })
+
   test("keeps private snapshots labeled and schedule-only when viewing or editing", async () => {
-    const task = sampleAutomation({ is_personal_mailbox: true })
+    const task = sampleAutomation({
+      is_personal_mailbox: true,
+      publication_scope: null,
+    })
     const detail = sampleExecutionDetail({
       frozen_input: { goal: "总结未读邮件" },
     })

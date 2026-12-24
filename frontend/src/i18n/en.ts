@@ -288,8 +288,8 @@ export const en = {
   邮箱已绑定: "Mailbox connected",
   "绑定成功后，需重新勾选邮箱并保存 Agent，再重新创建相关自动化。":
     "After reconnecting, select the mailbox again, save your Agent, and recreate its mailbox automations.",
-  "绑定邮箱的 Agent 仅限本人使用，不能发布。保存 Agent 后，即可在自动化中设置每日任务。":
-    "Agents with a mailbox are private and cannot be published. After saving your Agent, schedule a daily task in Automations.",
+  "绑定邮箱的 Agent 只能私有发布。保存后也可直接在自动化中设置定时任务。":
+    "Agents with a mailbox can only be published privately. You can also schedule a saved draft in Automations.",
   邮箱地址: "Email address",
   "收信 imap.{domain}:993 · 发信 smtp.{domain}:465，均使用 SSL/TLS。":
     "Incoming imap.{domain}:993 · Outgoing smtp.{domain}:465. Both use SSL/TLS.",
@@ -2160,6 +2160,33 @@ export const en = {
   调用成功: "Succeeded",
   调用失败: "Failed",
   发布: "Publish",
+  发布到工作空间: "Workspace",
+  对话页: "Chat page",
+  私有: "Private",
+  发布设置: "Publishing settings",
+  发布范围: "Publishing scope",
+  确认发布: "Publish",
+  "改为私有后，其他成员将无法使用此 Agent，API 和网站嵌入也将停用。":
+    "Making this Agent private will remove access for other members and disable API access and website embeds.",
+  "发布到工作空间后，仍然有效的 API Key 和之前启用的网站嵌入将恢复使用。":
+    "Publishing to the workspace will restore access through existing valid API keys and previously enabled website embeds.",
+  "Agent 的发布范围已变更，此自动化暂时无法执行。":
+    "This automation cannot run because the Agent’s publishing scope has changed.",
+  "选择谁可以使用已发布的 Agent。":
+    "Select who can use this Agent after publication.",
+  "仅你本人登录后可使用。支持定时任务，不支持 API、网站嵌入或 Webhook。":
+    "Only you can use this Agent after signing in. You can schedule tasks, but API access, website embeds and webhooks are unavailable.",
+  "当前工作空间的所有成员登录后均可使用。":
+    "All members of this workspace can use the Agent after signing in.",
+  "仅工作空间管理员可发布到工作空间。":
+    "Only workspace administrators can publish to the workspace.",
+  "仅创建者本人登录后可使用此 Agent。":
+    "Only the creator can use this Agent after signing in.",
+  "私有 Agent 不支持外部访问。":
+    "Private Agents do not allow external access.",
+  "私有 Agent 仅可由本人设置定时任务，不支持 Webhook。":
+    "Only the owner can schedule a private Agent. Webhooks are unavailable.",
+  "{name}（私有）": "{name} (private)",
   重新发布: "Republish",
   取消发布: "Unpublish",
   已发布: "Published",
@@ -2423,7 +2450,9 @@ export const en = {
   "仅工作空间管理员可管理 API Key。":
     "Only workspace admins can manage API keys.",
   "例如：生产服务": "Example: Production service",
-  "公开 Agent": "Public Agent",
+  "Agent 对话": "Agent chat",
+  "无法打开 Agent 对话": "Unable to open Agent chat",
+  "请在发布 Agent 时设置发布范围。": "Set who can use the Agent when publishing it.",
   公开对话: "Public conversation",
   公开访问: "Public access",
   "公开访问与 API": "Public access and API",
@@ -2523,8 +2552,8 @@ export const en = {
   回答来源: "Answer sources",
   "回答来源（{count}）": "Answer sources ({count})",
   "片段 {value}": "Segment {value}",
-  "查看公开访问、API 和控制台产生的运行记录。":
-    "Review runs from public access, API, and the console.",
+  "查看来自对话页、API、控制台和自动化的运行记录。":
+    "View runs from the chat page, API, console and automations.",
   每日运行趋势: "Daily run trend",
   活跃用户: "Active users",
   监控统计: "Monitoring",
@@ -3337,8 +3366,8 @@ export const en = {
     "Available to all members and managed by administrators.",
   "使用范围创建后不可更改，如需其他范围请重新接入。":
     "The scope is fixed after creation. Add a separate model to use another scope.",
-  "保存在当前工作空间，仅你可用；共享或发布应用请使用工作空间共享模型。":
-    "Saved in this workspace for your use only. Use workspace-shared models for shared or published apps.",
+  "保存在当前工作空间，仅你可用。共享应用或发布到工作空间时，请使用工作空间共享模型。":
+    "Saved in this workspace for your use only. Use a workspace-shared model when sharing an app or publishing it to the workspace.",
   "向当前工作空间的所有成员开放模型调用，API Key 始终加密保存。":
     "All members of this workspace can use the model. API keys are always stored encrypted.",
   无权管理此模型: "You do not have permission to manage this model",
@@ -3384,8 +3413,8 @@ export const en = {
   "管理定时触发与 Webhook 事件驱动的后台运行任务。":
     "Manage scheduled and webhook-triggered background runs for published applications.",
   暂无自动化: "No automations yet",
-  "为已发布的应用创建定时或 Webhook 任务，也可以为自己的邮箱 Agent 设置定时任务。":
-    "Create scheduled or webhook tasks for published apps, or schedule your personal mailbox Agent.",
+  "为已发布的应用或自己的邮箱 Agent 设置定时任务。发布到工作空间的应用还支持 Webhook。":
+    "Schedule a published app or your mailbox Agent. Apps published to the workspace also support webhooks.",
   目标应用: "Target app",
   "个人邮箱任务使用创建时的 Agent 快照，仅本人可用。发送邮件或更改邮箱内容需逐次确认。":
     "Only you can run this task. It uses a snapshot of your Agent taken at creation. Each send or change to your mailbox requires your approval.",
@@ -3395,8 +3424,8 @@ export const en = {
     "Personal mailbox automations do not support webhooks.",
   "个人邮箱自动化不能更换快照，请重新创建自动化。":
     "Personal mailbox automations cannot switch versions. Create a new automation.",
-  "绑定个人邮箱的 Agent 仅限本人使用，无法发布。可直接在自动化中选择该草稿。":
-    "Agents connected to personal mailboxes are private and cannot be published. Select the draft directly in Automations.",
+  "绑定个人邮箱的 Agent 只能私有发布。":
+    "Agents with a personal mailbox can only be published privately.",
   选择目标应用: "Select target app",
   绑定版本: "Pinned version",
   "可选择已发布的应用，或已绑定个人邮箱的自有 Agent 草稿。":

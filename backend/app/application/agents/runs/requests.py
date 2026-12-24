@@ -25,6 +25,10 @@ async def replay_run_request(
         raise HTTPException(404, "Agent not found.")
     if access_source == "console":
         await require_agent_view(db, agent, actor)
+    elif agent.publication_scope == "private" and (
+        access_source != "public" or consumer_id != agent.created_by_user_id
+    ):
+        raise HTTPException(404, "Published agent not found.")
     fingerprint = hashlib.sha256(
         json.dumps(
             payload,

@@ -163,9 +163,12 @@ function AutomationFormDialogBody({
     automation?.trigger_type ?? "daily"
   )
   const target = apps.find((app) => app.id === targetAppId)
-  const personal =
-    automation?.is_personal_mailbox ?? target?.is_personal_mailbox
-  const triggerType = personal && trigger === "webhook" ? "daily" : trigger
+  const personal = automation
+    ? automation.is_personal_mailbox
+    : !target?.published && target?.is_personal_mailbox
+  const privateAgent = (automation ?? target)?.publication_scope === "private"
+  const scheduleOnly = personal || privateAgent
+  const triggerType = scheduleOnly && trigger === "webhook" ? "daily" : trigger
   const [onceRunAt, setOnceRunAt] = React.useState(() =>
     automation?.trigger_config.run_at
       ? toAppDateTimeInput(automation.trigger_config.run_at)
@@ -221,7 +224,9 @@ function AutomationFormDialogBody({
           const available = items.filter(
             (item) =>
               item.status === "active" &&
-              (item.published || item.is_personal_mailbox)
+              (item.published
+                ? item.publication_scope !== "private" || item.can_edit
+                : item.is_personal_mailbox && item.can_edit)
           )
           setApps(available)
           setTargetAppId((current) =>
@@ -362,7 +367,9 @@ function AutomationFormDialogBody({
             ? t(
                 "个人邮箱任务使用创建时的 Agent 快照，仅本人可用。发送邮件或更改邮箱内容需逐次确认。"
               )
-            : t("管理定时触发与 Webhook 事件驱动的后台运行任务。")}
+            : privateAgent
+              ? t("私有 Agent 仅可由本人设置定时任务，不支持 Webhook。")
+              : t("管理定时触发与 Webhook 事件驱动的后台运行任务。")}
         </DialogDescription>
       </DialogHeader>
 
@@ -418,9 +425,11 @@ function AutomationFormDialogBody({
                   apps.length
                     ? apps.map((app) => ({
                         value: app.id,
-                        label: app.is_personal_mailbox
+                        label: !app.published && app.is_personal_mailbox
                           ? t("{name}（个人邮箱）", { name: app.name })
-                          : `${app.name} (${t(app.app_type === "workflow" ? "工作流" : "Agent")})`,
+                          : app.publication_scope === "private"
+                            ? t("{name}（私有）", { name: app.name })
+                            : `${app.name} (${t(app.app_type === "workflow" ? "工作流" : "Agent")})`,
                       }))
                     : [{ value: "", label: t("选择目标应用") }]
                 }
@@ -442,7 +451,7 @@ function AutomationFormDialogBody({
                   { value: "once", label: t("单次定时") },
                   { value: "daily", label: t("每天定时") },
                   { value: "weekly", label: t("每周定时") },
-                  ...(personal
+                  ...(scheduleOnly
                     ? []
                     : [{ value: "webhook", label: t("Webhook事件") }]),
                 ]}

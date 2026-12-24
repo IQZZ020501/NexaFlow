@@ -159,6 +159,10 @@ class Agent(Base):
             name="ck_agents_app_type",
         ),
         CheckConstraint(
+            "publication_scope IN ('workspace', 'private')",
+            name="ck_agents_publication_scope",
+        ),
+        CheckConstraint(
             "(published = false AND published_by_user_id IS NULL AND published_at IS NULL) "
             "OR (published = true AND published_by_user_id IS NOT NULL AND published_at IS NOT NULL)",
             name="ck_agents_publication",
@@ -187,6 +191,9 @@ class Agent(Base):
     )
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
     published: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    publication_scope: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="workspace", server_default="workspace"
+    )
     published_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     embed_settings: Mapped[dict[str, Any] | None] = mapped_column(
         JSON(none_as_null=True), nullable=True

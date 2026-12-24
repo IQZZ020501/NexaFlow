@@ -3,12 +3,15 @@
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.agents.access.publications import PRIVATE_PUBLICATION_SCHEMA_VERSION
 from app.domain.audit.services import record_audit_log
 from app.domain.tools.runtime import is_mailbox_tool
-from app.entities.agents import Agent
+from app.entities.agents import Agent, AgentPublicationVersion
 from app.entities.identity.user import User
+from app.entities.runs import AgentRun
 from app.entities.tools import ToolSnapshot
 from app.entities.workspaces.resource_permissions import ResourcePermission
+from app.infra.db.repositories.agents import repository as agent_repository
 from app.infra.db.repositories.workspaces import (
     resource_permissions as permission_repository,
 )
@@ -50,6 +53,68 @@ def require_agent_edit(agent: Agent, actor: User) -> None:
     raise HTTPException(status.HTTP_403_FORBIDDEN, "Agent owner required.")
 
 
+def can_run_private_publication(
+    agent: Agent,
+    version: AgentPublicationVersion,
+    *,
+    access_source: str,
+    execution_user_id: str,
+    consumer_id: str | None,
+) -> bool:
+    """Only an owner's schedule may pin an older private version."""
+    return (
+        agent.publication_scope == "private"
+        and agent.published
+        and bool(agent.current_published_version_id)
+        and agent.status == "active"
+        and agent.app_type == "agent"
+        and version.agent_id == agent.id
+        and version.workspace_id == agent.workspace_id
+        and version.schema_version == PRIVATE_PUBLICATION_SCHEMA_VERSION
+        and version.resource_snapshot.get("publication_scope") == "private"
+        and bool(consumer_id)
+        and consumer_id == execution_user_id == agent.created_by_user_id
+        and consumer_id == agent.published_by_user_id == version.published_by_user_id
+        and (
+            access_source == "automation"
+            or (access_source == "public" and version.id == agent.current_published_version_id)
+        )
+    )
+
+
+async def private_run_allowed(db: AsyncSession, run: AgentRun) -> bool:
+    """Check the frozen version and live owner before resuming or using mail."""
+    if (
+        run.depth
+        or run.parent_run_id
+        or run.root_run_id != run.id
+        or run.configuration_source != "published"
+        or not run.agent_publication_version_id
+        or run.application_snapshot.get("resources", {}).get("publication_scope") != "private"
+        or run.requested_by_user_id
+        != (run.consumer_id if run.access_source == "automation" else None)
+    ):
+        return False
+    agent = await agent_repository.get_agent_by_id(db, run.agent_id)
+    if agent is None or agent.workspace_id != run.workspace_id:
+        return False
+    version = await agent_repository.get_agent_publication_version(
+        db, run.workspace_id, run.agent_publication_version_id, include_private=True
+    )
+    return (
+        version is not None
+        and version.configuration_hash == run.application_snapshot_hash
+        and version.resource_snapshot == run.application_snapshot["resources"]
+        and can_run_private_publication(
+            agent,
+            version,
+            access_source=run.access_source,
+            execution_user_id=run.execution_user_id,
+            consumer_id=run.consumer_id,
+        )
+    )
+
+
 def require_mailbox_access(
     tools: list[ToolSnapshot],
     *,
@@ -57,12 +122,16 @@ def require_mailbox_access(
     execution_user_id: str,
     consumer_id: str | None,
     authorized_by_parent: bool = False,
+    private_publication: bool = False,
 ) -> None:
     """A publication cannot delegate access to the publisher's personal inbox."""
     for tool in tools:
         if is_mailbox_tool(tool) and (
             authorized_by_parent
-            or access_source not in {"console", "automation"}
+            or (
+                access_source not in {"console", "automation"}
+                and not (access_source == "public" and private_publication)
+            )
             or not consumer_id
             or consumer_id != execution_user_id
             or consumer_id != tool.bound_by_user_id

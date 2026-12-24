@@ -832,7 +832,16 @@ describe("AgentsPage list view", () => {
     const uploads: FormData[] = []
     routes = [
       ...baseRoutes(
-        [makeAgent({ published: true, current_published_version_id: "agent-v3" })],
+        [
+          makeAgent({ published: true, current_published_version_id: "agent-v3" }),
+          makeAgent({
+            id: "private-agent",
+            name: "Private Agent",
+            published: true,
+            publication_scope: "private",
+            current_published_version_id: "agent-v4",
+          }),
+        ],
         [
           makeTool(),
           makeTool({ id: "forbidden", display_name: "Forbidden", can_use: false }),
@@ -889,7 +898,7 @@ describe("AgentsPage list view", () => {
     async function pick(label: RegExp, target: RegExp) {
       fireEvent.pointerDown(field(label))
       const choice = await screen.findByRole("menuitem", { name: target })
-      expect(screen.queryByRole("menuitem", { name: /Forbidden|Foreign/ })).toBeNull()
+      expect(screen.queryByRole("menuitem", { name: /Forbidden|Foreign|Private Agent/ })).toBeNull()
       fireEvent.click(choice)
     }
     await pick(/知识库 · 产品文档/, /产品文档/)
@@ -943,6 +952,21 @@ describe("AgentsPage list view", () => {
     })
     await screen.findByText("当前工作空间没有可用的目标资源")
     expect(screen.getByRole("button", { name: "开始导入" }).hasAttribute("disabled")).toBe(true)
+  })
+
+  test("only the owner can open a private Agent from the card and cannot share it", async () => {
+    const owned = makeAgent({ published: true, publication_scope: "private" })
+    routes = baseRoutes([
+      owned,
+      { ...owned, id: "shared", name: "Shared", can_edit: false },
+    ])
+    renderPage(<AgentsPage />)
+    await screen.findByText("Shared")
+    expect(within(cardOf("Shared")).queryByTitle("更多")).toBeNull()
+    fireEvent.pointerDown(within(cardOf(owned.name)).getByTitle("更多"))
+    const open = await screen.findByRole("menuitem", { name: "打开链接" })
+    expect(open.getAttribute("href")).toBe("/chat/agent-1")
+    expect(screen.queryByRole("menuitem", { name: "复制链接" })).toBeNull()
   })
 
   test("offers public links from published application cards", async () => {
@@ -2544,14 +2568,19 @@ describe("AgentsPage detail view", () => {
         },
       ],
     })
-    expect(screen.getByText("发布")).toBeTruthy()
     fireEvent.click(screen.getByText("发布"))
+    expect(screen.getByRole("radio", { name: "私有", checked: true })).toBeTruthy()
+    fireEvent.click(screen.getByRole("radio", { name: "工作空间" }))
+    fireEvent.click(screen.getByText("确认发布"))
     await waitFor(() =>
       expect(notifyCalls.some((call) => call.message === "Agent 已发布")).toBe(
         true
       )
     )
-    expect(JSON.parse(patchBody)).toEqual({ published: true })
+    expect(JSON.parse(patchBody)).toEqual({
+      published: true,
+      publication_scope: "workspace",
+    })
   })
 
   test("republishes an agent with unpublished changes", async () => {
@@ -2572,6 +2601,9 @@ describe("AgentsPage detail view", () => {
       ],
     })
     fireEvent.click(screen.getByText("重新发布"))
+    const dialog = within(screen.getByRole("dialog"))
+    expect(dialog.getByRole("radio", { name: "工作空间", checked: true })).toBeTruthy()
+    fireEvent.click(dialog.getByRole("button", { name: "重新发布" }))
     await waitFor(() =>
       expect(notifyCalls.some((call) => call.message === "Agent 已发布")).toBe(
         true
@@ -2596,6 +2628,7 @@ describe("AgentsPage detail view", () => {
         },
       ],
     })
+    fireEvent.click(screen.getByText("发布设置"))
     fireEvent.click(screen.getByText("取消发布"))
     await waitFor(() =>
       expect(
@@ -2605,16 +2638,66 @@ describe("AgentsPage detail view", () => {
     expect(JSON.parse(patchBody)).toEqual({ published: false })
   })
 
-  test("hides publish for non-admin members", async () => {
+  test("members can privately publish and unpublish their own Agent", async () => {
     session.me = memberMe
     const agent = makeAgent()
-    routes = baseRoutes([agent])
-    navState.params.id = "agent-1"
-    renderPage(<AgentsPage />)
-    await waitFor(() =>
-      expect(screen.getByText("Research Assistant")).toBeTruthy()
-    )
-    expect(screen.queryByText("发布")).toBeNull()
+    const patches: unknown[] = []
+    await renderDetail({
+      agent,
+      extraRoutes: [
+        {
+          method: "PATCH",
+          pathname: `/api/v1/workspaces/${WS}/agents/agent-1`,
+          exact: true,
+          respond: (init) => {
+            const body = JSON.parse(String(init?.body))
+            patches.push(body)
+            return jsonResponse({ ...agent, ...body })
+          },
+        },
+      ],
+    })
+    fireEvent.click(screen.getByText("发布"))
+    const workspace = screen.getByRole("radio", { name: "工作空间" })
+    expect(workspace.hasAttribute("disabled")).toBe(true)
+    expect(screen.getByText("仅工作空间管理员可发布到工作空间。")).toBeTruthy()
+    fireEvent.click(screen.getByText("确认发布"))
+    const settings = await screen.findByRole("button", { name: "发布设置" })
+    expect(patches).toEqual([{ published: true, publication_scope: "private" }])
+    expect(screen.getByRole("link", { name: "打开链接" }).getAttribute("href")).toBe("/chat/agent-1")
+    expect(screen.queryByText("复制链接")).toBeNull()
+    expect(screen.queryByText("API 访问")).toBeNull()
+    expect(screen.queryByText("嵌入网站")).toBeNull()
+    fireEvent.click(settings)
+    fireEvent.click(screen.getByText("取消发布"))
+    await screen.findByRole("button", { name: "发布" })
+    expect(patches.at(-1)).toEqual({ published: false })
+  })
+
+  test("a creator can narrow a workspace release without draft edits", async () => {
+    session.me = memberMe
+    const agent = makeAgent({ published: true })
+    let patchBody = ""
+    await renderDetail({
+      agent,
+      extraRoutes: [
+        {
+          method: "PATCH",
+          pathname: `/api/v1/workspaces/${WS}/agents/agent-1`,
+          exact: true,
+          respond: (init) => {
+            patchBody = String(init?.body)
+            return jsonResponse({ ...agent, ...JSON.parse(patchBody) })
+          },
+        },
+      ],
+    })
+    fireEvent.click(screen.getByText("发布设置"))
+    expect(screen.queryByText("取消发布")).toBeNull()
+    expect(screen.getByText(/改为私有后/)).toBeTruthy()
+    fireEvent.click(screen.getByText("重新发布"))
+    await screen.findByText("仅创建者本人登录后可使用此 Agent。")
+    expect(JSON.parse(patchBody)).toEqual({ published: true, publication_scope: "private" })
   })
 
   test("redirects non-workflow apps in canvas mode", async () => {
@@ -2754,9 +2837,11 @@ describe("AgentsPage detail view", () => {
       ],
     })
     fireEvent.click(screen.getByText("发布"))
+    fireEvent.click(screen.getByText("确认发布"))
     await waitFor(() =>
       expect(notifyCalls.some((call) => call.kind === "error")).toBe(true)
     )
+    expect(screen.getByRole("dialog")).toBeTruthy()
   })
 
   test("confirms discarding dirty changes before leaving", async () => {

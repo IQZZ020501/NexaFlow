@@ -298,7 +298,6 @@ type HarnessProps = {
   onBack?: () => void
   onDelete?: () => void
   onSave?: (event: unknown) => void
-  onPublish?: () => void
   onAsk?: (event: unknown) => void
   onAskSuggestedQuestion?: (question: string) => void
   onCancelAsk?: () => void
@@ -328,7 +327,7 @@ function Harness(props: HarnessProps = {}) {
     onBack: props.onBack ?? (() => undefined),
     onDelete: props.onDelete ?? (() => undefined),
     onSave: props.onSave ?? (() => undefined),
-    onPublish: props.onPublish ?? (() => undefined),
+    onPublish: async () => true,
     onViewChange: props.onViewChange ?? (() => undefined),
     onAsk: props.onAsk ?? (() => undefined),
     onCancelAsk: props.onCancelAsk ?? (() => undefined),
@@ -482,7 +481,19 @@ describe("AgentDetailWorkspace header and navigation", () => {
         agent={makeAgent({ published: true, has_unpublished_changes: false })}
       />
     )
-    expect(screen.getByText("取消发布").closest("button")!).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "发布设置" }))
+    expect(screen.getByRole("button", { name: "取消发布" })).toBeTruthy()
+    expect(screen.getByRole("radio", { name: "工作空间", checked: true })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "重新发布" }).hasAttribute("disabled")).toBe(true)
+  })
+
+  test("warns before restoring workspace access to a private Agent", () => {
+    renderPage(
+      <Harness agent={makeAgent({ published: true, publication_scope: "private" })} />
+    )
+    fireEvent.click(screen.getByRole("button", { name: "发布设置" }))
+    fireEvent.click(screen.getByRole("radio", { name: "工作空间" }))
+    expect(screen.getByText(/仍然有效的 API Key/)).toBeTruthy()
   })
 
   test("publish is disabled while dirty or publishing", () => {
@@ -498,9 +509,33 @@ describe("AgentDetailWorkspace header and navigation", () => {
     ).toBe(true)
   })
 
-  test("hides the publish button for non-admin members", () => {
-    renderPage(<Harness canManagePublishing={false} />)
+  test("only allows private publication for mailbox drafts", () => {
+    renderPage(<Harness agent={makeAgent({ is_personal_mailbox: true })} />)
+    fireEvent.click(screen.getByRole("button", { name: "发布" }))
+    expect(screen.getByRole("radio", { name: "私有", checked: true })).toBeTruthy()
+    expect(screen.getByRole("radio", { name: "工作空间" }).hasAttribute("disabled")).toBe(true)
+    const dialog = within(screen.getByRole("dialog"))
+    expect(dialog.getByText("绑定个人邮箱的 Agent 只能私有发布。")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "取消" }))
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  test("hides private chat and API controls for view-only users", () => {
+    renderPage(
+      <Harness
+        agent={makeAgent({
+          published: true,
+          publication_scope: "private",
+          can_edit: false,
+        })}
+      />
+    )
+    expect(screen.getByText("仅创建者本人登录后可使用此 Agent。")).toBeTruthy()
     expect(screen.queryByRole("button", { name: /发布/ })).toBeNull()
+    expect(screen.queryByText("打开链接")).toBeNull()
+    expect(screen.queryByText("复制链接")).toBeNull()
+    expect(screen.queryByText("API 访问")).toBeNull()
+    expect(screen.queryByText("嵌入网站")).toBeNull()
   })
 
   test("save button is disabled until dirty", () => {
@@ -2147,6 +2182,7 @@ describe("AgentDetailWorkspace preview", () => {
         target_app_name: "Assistant",
         target_version_number: 3,
         publication_version_id: "internal-version",
+        publication_scope: "private",
         approval_mode: "ask_risky",
         trigger_type: "once",
         trigger_config: { run_at: "2026-12-15T01:02:03Z" },
@@ -2965,7 +3001,7 @@ describe("AgentLogsPanel", () => {
     await waitFor(() =>
       expect(screen.getByText("How do I reset my password?")).toBeTruthy()
     )
-    expect(screen.getByText("公开访问")).toBeTruthy()
+    expect(screen.getByText("对话页")).toBeTruthy()
     expect(screen.getByText("Visitor")).toBeTruthy()
     expect(screen.getByText("成功")).toBeTruthy()
     expect(screen.getByRole("img", { name: "点赞" })).toBeTruthy()
@@ -3260,7 +3296,7 @@ describe("AgentConversationUsersPanel", () => {
     renderPage(<Harness activeView="users" />)
     await waitFor(() => expect(screen.getByText("Visitor")).toBeTruthy())
     expect(screen.getByText("anonymous-1")).toBeTruthy()
-    expect(screen.getByText("公开访问")).toBeTruthy()
+    expect(screen.getByText("对话页")).toBeTruthy()
     expect(screen.getByText("4 / 7")).toBeTruthy()
 
     fireEvent.click(screen.getByText("刷新").closest("button")!)

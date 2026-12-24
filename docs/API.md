@@ -22,7 +22,7 @@ HTTP → api/deps.py（Bearer 校验、WorkspaceContext、角色守卫）
 - 工作空间上下文：路径参数 `/workspaces/{workspace_id}/...`；非成员按不可枚举策略返回 404，已确认成员但工作空间非 active 或操作权限不足时返回 403。
 - 状态码：创建 201、删除 204、异步任务 202；站内错误采用 FastAPI `{"detail": ...}`。对外 `/v1` 接口成功响应为 200，HTTP 错误使用 `{"error": ...}`。
 - 分页：列表端点使用 `limit` + `offset`（`offset` 统一 `ge=0`）；`limit` 上界与默认值按模块不同——多数为 `ge=1 le=200` 默认 100，Agent 会话/日志与公开会话默认 50，评测运行默认 20、公告消息默认 50（均为 `le=100`），评测用例列表为 `le=200` 默认 200。
-- 鉴权：`/auth/login|refresh|logout`、`/auth/password-reset/request|confirm`、`/auth/invitations/accept`、`/auth/enterprise/*`、`/health` 与已发布应用资料页的 `/public/agents/{agent_id}/*`、`/public/workflows/{workflow_id}/*` 不要求登录；公开资料页之外的应用访问（会话、Run 提交与流式）仍需登录 Bearer，且属于该工作空间的成员，消费方标识即登录用户 id（不存在访客 Cookie）。对外调用统一使用 `/v1/` 和应用级 API Key 进行 Bearer 鉴权。网站嵌入按[独立访问策略](#网站嵌入)签发限时凭据。其余接口使用登录 Bearer，且需完成初始改密（`require_password_changed`）。
+- `/auth/login|refresh|logout`、`/auth/password-reset/request|confirm`、`/auth/invitations/accept`、`/auth/enterprise/*`、`/health` 不要求登录。已发布应用的 `/public/agents/{agent_id}/*`、`/public/workflows/{workflow_id}/*` 包括资料、会话和 Run，均要求使用登录 Bearer 并具备工作空间访问权限，消费方标识为登录用户 ID。私有 Agent 仅允许创建者本人访问。对外调用统一使用 `/v1/` 和应用级 API Key 进行 Bearer 鉴权。网站嵌入按[独立访问策略](#网站嵌入)签发限时凭据。其余接口使用登录 Bearer，且需完成初始改密（`require_password_changed`）。
 - API 文档：后端 `/docs` 与 `/openapi.json` 保留完整 FastAPI 文档。应用概览的专属文档页支持成员登录或使用应用密钥解锁。后者通过 `GET /v1/models/{model_id}` 验证应用和类型。
 - 流式：登录态 Agent 先 `POST /runs` 持久提交，再 `GET /runs/{run_id}/stream?after={sequence}&live_after={redis_stream_id}` 订阅 NDJSON。`after` 重放 PostgreSQL 过程/终态事件，`live_after` 补发短期 Redis 答案/推理增量；实时事件的 `stream_epoch` 变化表示新 worker 已接管，客户端必须清空已累积的答案和推理后重新累积。站内公开聊天复用同一 durable Run，只输出固定枚举的安全进度摘要、知识片段数量、答案增量、模型思考过程（`reasoning_delta` 增量与 progress 累积文本）和终态白名单，不返回工具名称/参数、检索原文、System Prompt 或 trace。终态 Run 快照始终覆盖实时片段，断线不取消 Run。请求中的旧 `preview` 字段仅为兼容保留并被忽略，所有 Run 都是持久执行。所有 `/api` 和 `/v1` 响应默认 `no-store`。
 - 系统管理员可访问 `/admin/*`，并以管理员上下文治理所有工作空间；工作空间管理员只能治理自己所在空间的成员、团队和空间策略。
@@ -41,11 +41,17 @@ HTTP → api/deps.py（Bearer 校验、WorkspaceContext、角色守卫）
 | 工作空间下的 `automations`、`/hooks/automations/{hook_id}`、`/messages` | [自动化触发、执行记录和个人通知](AUTOMATIONS.md) |
 | `/artifacts` 与应用 Run 下的文件接口 | [对话文件](PROJECT_FILES.md)和[生成物的稳定访问](RUN_RELIABILITY.md#文件身份与授权) |
 
+### Agent 发布范围
+
+创建者使用 `PATCH /api/v1/workspaces/{workspace_id}/agents/{agent_id}` 提交 `{"published":true,"publication_scope":"private"}` 私有发布。发布到工作空间使用 `"workspace"`，需要创建者具有工作空间管理员权限，且不能绑定个人邮箱。范围只可在发布时指定。省略时沿用当前发布范围，未发布应用沿用旧客户端的 `workspace` 默认值。取消发布传 `{"published":false}`。工作流发布接口不变。
+
+私有发布期间，应用密钥、专属 API 文档、网站嵌入、Webhook 和工作流调用均不可用。切回工作空间后，仍有效的密钥和已启用的嵌入配置可再次使用。迁移 `202612240001` 将已有应用保留为工作空间范围。降级会取消私有发布，保留历史版本。
+
 已发布 Agent 和工作流的 `GET /conversations` 默认返回当前成员在该应用中的全部对话。可重复传入 `conversation_id` 筛选最多 100 条对话。聊天页只在有后台对话仍在执行时刷新这些记录，切换对话不会取消已提交的任务。
 
 ## OpenAI 兼容对话
 
-已发布的 Agent 和工作流推荐通过 `POST /v1/responses` 调用。将客户端的 Base URL 设为站点地址加 `/v1`，用该应用的 API Key 作为 Bearer 凭据，模型名填写应用 ID。可以在应用专属 API 文档页复制应用 ID，也可以通过 `client.models.list()` 获取。自建反向代理需把 `/v1/` 转发到后端并关闭响应缓冲。
+发布到工作空间的 Agent 和工作流推荐通过 `POST /v1/responses` 调用。将客户端的 Base URL 设为站点地址加 `/v1`，用该应用的 API Key 作为 Bearer 凭据，模型名填写应用 ID。可以在应用专属 API 文档页复制应用 ID，也可以通过 `client.models.list()` 获取。自建反向代理需把 `/v1/` 转发到后端并关闭响应缓冲。
 
 **旧客户端迁移**
 

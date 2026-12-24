@@ -21,6 +21,24 @@ describe("API error localization", () => {
         t
       )
     ).toBe("仅限邮箱绑定者本人使用。")
+    expect(
+      getErrorMessage(
+        new ApiError(403, "Private agents do not support external access."),
+        t
+      )
+    ).toBe("私有 Agent 不支持外部访问。")
+    expect(
+      getErrorMessage(
+        new ApiError(422, "Mailbox agents are private and cannot be published."),
+        t
+      )
+    ).toBe("绑定个人邮箱的 Agent 只能私有发布。")
+    expect(
+      getErrorMessage(
+        new ApiError(409, "Mailbox agents can only be published privately."),
+        t
+      )
+    ).toBe("绑定个人邮箱的 Agent 只能私有发布。")
     expect(getErrorMessage(new ApiError(403, "private"), t)).toBe(
       "资源不存在或无权访问"
     )

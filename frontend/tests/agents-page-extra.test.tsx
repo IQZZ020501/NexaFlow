@@ -745,6 +745,7 @@ describe("AgentsPage list guards and publish edges", () => {
       ],
     })
     fireEvent.click(screen.getByText("发布"))
+    fireEvent.click(screen.getByText("确认发布"))
     await waitFor(() =>
       expect(notifyCalls.some((call) => call.message === "工作流已发布")).toBe(
         true
@@ -771,6 +772,7 @@ describe("AgentsPage list guards and publish edges", () => {
         },
       ],
     })
+    fireEvent.click(screen.getByText("发布设置"))
     fireEvent.click(screen.getByText("取消发布"))
     await waitFor(() =>
       expect(

@@ -277,7 +277,7 @@ function AutomationsWorkspace() {
             <h2 className="text-base font-medium">{t("暂无自动化")}</h2>
             <p className="mt-1 max-w-md text-sm text-muted-foreground">
               {t(
-                "为已发布的应用创建定时或 Webhook 任务，也可以为自己的邮箱 Agent 设置定时任务。"
+                "为已发布的应用或自己的邮箱 Agent 设置定时任务。发布到工作空间的应用还支持 Webhook。"
               )}
             </p>
             <Button
@@ -335,12 +335,15 @@ function AutomationsWorkspace() {
                   </CardHeader>
 
                   <CardContent className="grid gap-2 text-xs">
+                    {item.publication_scope_changed ? (
+                      <p className="text-destructive">{disabledReason}</p>
+                    ) : null}
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-muted-foreground">
                         {t("下次执行时间")}
                       </span>
                       <span className="font-medium tabular-nums">
-                        {item.next_run_at
+                        {item.next_run_at && !item.publication_scope_changed
                           ? formatDateTime(item.next_run_at, locale)
                           : "—"}
                       </span>
@@ -396,7 +399,11 @@ function AutomationsWorkspace() {
                           type="button"
                           size="xs"
                           variant="outline"
-                          disabled={isBusy}
+                          disabled={
+                            isBusy ||
+                            (item.status === "paused" &&
+                              item.publication_scope_changed)
+                          }
                           onClick={() => void handleToggleStatus(item)}
                         >
                           {item.status === "paused" ? (
@@ -413,7 +420,7 @@ function AutomationsWorkspace() {
                         type="button"
                         size="xs"
                         variant="ghost"
-                        disabled={isBusy}
+                        disabled={isBusy || item.publication_scope_changed}
                         onClick={() => {
                           setEditingAutomation(item)
                           setInitialAppId(null)

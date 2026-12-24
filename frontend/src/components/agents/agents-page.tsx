@@ -129,6 +129,7 @@ import {
   type AgentApprovalMode,
   type AgentInteractionConfig,
   type AgentPermission,
+  type AgentPublicationScope,
   type AppType,
   type AgentRun,
   type AgentRunStreamEvent,
@@ -1306,26 +1307,30 @@ export function AgentsPage({
     }
   }
 
-  async function handlePublishAgent() {
+  async function handlePublishAgent(scope: AgentPublicationScope | null) {
     if (
       !token ||
       !selectedWorkspaceId ||
-      !selectedAgent ||
-      !canManagePublishing ||
+      !selectedAgent?.can_edit ||
+      (scope === "workspace" &&
+        (!canManagePublishing || selectedAgent.is_personal_mailbox)) ||
+      (scope === null &&
+        selectedAgent.publication_scope !== "private" &&
+        !canManagePublishing) ||
       isDirty ||
       isPublishing
     ) {
-      return
+      return false
     }
     setIsPublishing(true)
     try {
-      const publishing =
-        !selectedAgent.published || selectedAgent.has_unpublished_changes
       const updated = await updateAgent(
         token,
         selectedWorkspaceId,
         selectedAgent.id,
-        { published: publishing }
+        scope
+          ? { published: true, publication_scope: scope }
+          : { published: false }
       )
       setAgents((current) =>
         current.map((agent) => (agent.id === updated.id ? updated : agent))
@@ -1343,8 +1348,10 @@ export function AgentsPage({
               : "Agent 已取消发布"
         )
       )
+      return true
     } catch (error) {
       reportError(error)
+      return false
     } finally {
       setIsPublishing(false)
     }
@@ -2122,7 +2129,7 @@ export function AgentsPage({
             onBack={() => void handleBackFromAgent()}
             onDelete={() => setDeleteAgentTarget(selectedAgent)}
             onSave={handleSaveAgent}
-            onPublish={() => void handlePublishAgent()}
+            onPublish={handlePublishAgent}
             isPublishing={isPublishing}
             activeView={activeView}
             onViewChange={handleViewChange}
@@ -2259,6 +2266,9 @@ export function AgentsPage({
               <div className={resourceCardGridClass}>
                 {filteredAgents.map((agent) => {
                   const selected = selectedAgentIds.includes(agent.id)
+                  const isPrivate = agent.publication_scope === "private"
+                  const canOpenChat =
+                    agent.published && (!isPrivate || agent.can_edit)
 
                   return (
                     <ResourceCard
@@ -2301,6 +2311,8 @@ export function AgentsPage({
                                 <Badge variant="secondary">
                                   {t(agent.published ? "已发布" : "未发布")}
                                 </Badge>
+                              ) : agent.published && isPrivate ? (
+                                <Badge variant="secondary">{t("私有")}</Badge>
                               ) : null}
                               <StatusBadge status={agent.status} />
                               <PermissionBadge
@@ -2329,7 +2341,7 @@ export function AgentsPage({
                             </ResourceCardMeta>
                           </div>
                         </div>
-                        {agent.can_edit || agent.published ? (
+                        {agent.can_edit || canOpenChat ? (
                           <ResourceCardActions>
                             {isBatchManaging && agent.can_edit ? (
                               <input
@@ -2360,9 +2372,9 @@ export function AgentsPage({
                                 <PencilIcon className="size-4" />
                               </IconButton>
                             ) : null}
-                            {agent.published || agent.can_edit ? (
+                            {canOpenChat || agent.can_edit ? (
                               <CardMoreMenu label={t("更多")}>
-                                {agent.published ? (
+                                {canOpenChat ? (
                                   <>
                                     <DropdownMenuItem asChild>
                                       <a
@@ -2374,14 +2386,16 @@ export function AgentsPage({
                                         {t("打开链接")}
                                       </a>
                                     </DropdownMenuItem>
-                                    <DropdownMenuItem
-                                      onSelect={() =>
-                                        void copyPublicLink(agent.id)
-                                      }
-                                    >
-                                      <CopyIcon />
-                                      {t("复制链接")}
-                                    </DropdownMenuItem>
+                                    {!isPrivate ? (
+                                      <DropdownMenuItem
+                                        onSelect={() =>
+                                          void copyPublicLink(agent.id)
+                                        }
+                                      >
+                                        <CopyIcon />
+                                        {t("复制链接")}
+                                      </DropdownMenuItem>
+                                    ) : null}
                                     {agent.can_edit ? (
                                       <DropdownMenuSeparator />
                                     ) : null}

@@ -105,8 +105,11 @@ async def list_agent_publication_versions(
 ) -> AgentPublicationVersionListResponse:
     agent = await get_agent(db, workspace_id, agent_id)
     await require_agent_view(db, agent, actor)
+    private = agent.publication_scope == "private"
+    if private and not can_edit_agent(agent, actor):
+        return AgentPublicationVersionListResponse(items=[])
     versions = await _agent_repository.list_agent_publication_versions(
-        db, workspace_id, agent_id
+        db, workspace_id, agent_id, private=private
     )
     return AgentPublicationVersionListResponse(
         items=[

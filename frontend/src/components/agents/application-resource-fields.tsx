@@ -97,6 +97,7 @@ export async function loadResourceChoices(
           active(agent) &&
           agent.app_type === "agent" &&
           agent.published &&
+          agent.publication_scope !== "private" &&
           agent.current_published_version_id
       )
       .map((agent) => ({

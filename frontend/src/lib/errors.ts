@@ -38,7 +38,15 @@ const INTEGRATION_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Personal mailbox automations cannot switch versions.":
     "个人邮箱自动化不能更换快照，请重新创建自动化。",
   "Mailbox agents are private and cannot be published.":
-    "绑定个人邮箱的 Agent 仅限本人使用，无法发布。可直接在自动化中选择该草稿。",
+    "绑定个人邮箱的 Agent 只能私有发布。",
+  "Mailbox agents can only be published privately.":
+    "绑定个人邮箱的 Agent 只能私有发布。",
+  "Publication scope requires publishing the agent.":
+    "请在发布 Agent 时设置发布范围。",
+  "Private agents do not support external access.":
+    "私有 Agent 不支持外部访问。",
+  "Private Agent automations do not support webhooks.":
+    "私有 Agent 仅可由本人设置定时任务，不支持 Webhook。",
   "Feishu user permission is missing. Ask the integration owner to reauthorize Feishu under Tools > Integrations.":
     "飞书用户授权不足，请联系集成所有者在「工具 → 集成」中重新授权飞书。",
   "The Feishu app lacks the required permission. Contact the app administrator.":
@@ -777,7 +785,8 @@ export function getErrorMessage(error: unknown, t: TFunction) {
     if (
       error.status === 403 &&
       (error.message === "Mailbox server is not allowed." ||
-        error.message === "Mailbox access requires the account owner.")
+        error.message === "Mailbox access requires the account owner." ||
+        error.message === "Private agents do not support external access.")
     )
       return localizedMessage(error.message, t)
     if (error.status === 403 || error.status === 404) {

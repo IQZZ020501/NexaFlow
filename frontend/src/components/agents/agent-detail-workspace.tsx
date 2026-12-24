@@ -24,7 +24,6 @@ import {
   RocketIcon,
   SaveIcon,
   Trash2Icon,
-  Undo2Icon,
   WrenchIcon,
 } from "lucide-react"
 import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
@@ -43,6 +42,7 @@ import type { AgentDetailView } from "@/lib/agent-views"
 import type {
   Agent,
   AgentApprovalMode,
+  AgentPublicationScope,
   AgentRun,
   AgentToolCall,
 } from "@/lib/api/agents"
@@ -54,6 +54,7 @@ import { splitAgentSessionEvents } from "@/lib/agent-session-handoff"
 import { isRegularTool } from "@/lib/tool-visibility"
 import { toolBindingGroups } from "@/lib/tool-groups"
 
+import { AgentPublicationDialog } from "./agent-publication-dialog"
 import { AgentConfigFields } from "./agent-config-fields"
 import { appendAttachmentFiles } from "./agent-attachment-list"
 import {
@@ -104,7 +105,7 @@ type AgentDetailWorkspaceProps = {
   onBack: () => void
   onDelete: () => void
   onSave: (event: React.FormEvent<HTMLFormElement>) => void
-  onPublish: () => void
+  onPublish: (scope: AgentPublicationScope | null) => Promise<boolean>
   onViewChange: (view: AgentDetailView) => void
   onAsk: (event: React.FormEvent<HTMLFormElement>, draftText?: string) => void
   onAskSuggestedQuestion?: (question: string) => void
@@ -128,7 +129,7 @@ export function agentPublicationAction(
   agent: Pick<Agent, "published" | "has_unpublished_changes">
 ) {
   if (!agent.published) return "publish"
-  return agent.has_unpublished_changes ? "republish" : "unpublish"
+  return agent.has_unpublished_changes ? "republish" : "settings"
 }
 
 export function processTimeline(run: AgentRun) {
@@ -362,7 +363,15 @@ export function AgentDetailWorkspace({
   const visibleRuns = [...runs].reverse()
   const { navigationItems, visibleActiveView, currentViewLabel } =
     agentWorkspaceNavigation(activeView, agent.can_edit, t)
+  const [publicationOpen, setPublicationOpen] = React.useState(false)
   const publicationAction = agentPublicationAction(agent)
+  const publicationLabel = t(
+    publicationAction === "settings"
+      ? "发布设置"
+      : publicationAction === "republish"
+        ? "重新发布"
+        : "发布"
+  )
   const renderNavItems = (
     itemClassName: string,
     activeRef?: React.RefObject<HTMLButtonElement | null>
@@ -447,7 +456,7 @@ export function AgentDetailWorkspace({
                   className="border-blue-600/20 bg-blue-500/10 text-blue-700 dark:text-blue-400"
                 >
                   <span className="mr-1.5 size-1.5 rounded-full bg-blue-500" />
-                  {t("已发布")}
+                  {t(agent.publication_scope === "private" ? "私有" : "已发布")}
                 </Badge>
               ) : null}
               {isDirty ? (
@@ -515,62 +524,44 @@ export function AgentDetailWorkspace({
           ) : null}
           {agent.can_edit ? (
             <>
-              {canManagePublishing ? (
-                <DisabledButtonHint
-                  reason={
-                    isPublishing
-                      ? t(
-                          publicationAction === "unpublish"
-                            ? "取消发布中"
-                            : "发布中"
-                        )
-                      : isSaving
-                        ? t("保存中")
-                        : isDirty
-                          ? t("请先保存更改后再发布。")
-                          : undefined
-                  }
+              <DisabledButtonHint
+                reason={
+                  isPublishing
+                    ? t("发布中")
+                    : isSaving
+                      ? t("保存中")
+                      : isDirty
+                        ? t("请先保存更改后再发布。")
+                        : undefined
+                }
+              >
+                <Button
+                  type="button"
+                  variant="outline"
+                  aria-label={publicationLabel}
+                  aria-haspopup="dialog"
+                  aria-busy={isPublishing}
+                  disabled={isSaving || isPublishing || isDirty}
+                  onClick={() => setPublicationOpen(true)}
                 >
-                  <Button
-                    type="button"
-                    variant="outline"
-                    aria-label={t(
-                      isPublishing
-                        ? publicationAction === "unpublish"
-                          ? "取消发布中"
-                          : "发布中"
-                        : publicationAction === "unpublish"
-                          ? "取消发布"
-                          : publicationAction === "republish"
-                            ? "重新发布"
-                            : "发布"
-                    )}
-                    aria-busy={isPublishing}
-                    disabled={isSaving || isPublishing || isDirty}
-                    onClick={onPublish}
-                  >
-                    {isPublishing ? (
-                      <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" />
-                    ) : publicationAction === "unpublish" ? (
-                      <Undo2Icon />
-                    ) : (
-                      <RocketIcon />
-                    )}
-                    <span className="hidden sm:inline">
-                      {t(
-                        isPublishing
-                          ? publicationAction === "unpublish"
-                            ? "取消发布中"
-                            : "发布中"
-                          : publicationAction === "unpublish"
-                            ? "取消发布"
-                            : publicationAction === "republish"
-                              ? "重新发布"
-                              : "发布"
-                      )}
-                    </span>
-                  </Button>
-                </DisabledButtonHint>
+                  {isPublishing ? (
+                    <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" />
+                  ) : (
+                    <RocketIcon />
+                  )}
+                  <span className="hidden sm:inline">{publicationLabel}</span>
+                </Button>
+              </DisabledButtonHint>
+              {publicationOpen ? (
+                <AgentPublicationDialog
+                  key={agent.id}
+                  agent={agent}
+                  canManagePublishing={canManagePublishing}
+                  pending={isPublishing}
+                  onPublish={onPublish}
+                  onClose={() => setPublicationOpen(false)}
+                  t={t}
+                />
               ) : null}
               {visibleActiveView === "settings" ? (
                 <DisabledButtonHint

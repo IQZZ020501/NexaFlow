@@ -163,6 +163,7 @@ export function WorkflowNodePalette({
       agent.app_type === "agent" &&
       agent.status === "active" &&
       agent.published &&
+      agent.publication_scope !== "private" &&
       Boolean(publishedVersionId(agent)) &&
       (!query ||
         `${agent.name} ${agent.description}`.toLowerCase().includes(query))

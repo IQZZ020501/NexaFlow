@@ -64,6 +64,7 @@ async def memory_agent_names(db, workspace_id, agent_ids, user_id) -> dict[str, 
     published = and_(
         Agent.status == "active",
         Agent.published.is_(True),
+        Agent.publication_scope == "workspace",
         User.is_active.is_(True),
         or_(User.is_global_admin.is_(True), WorkspaceMembership.id.is_not(None)),
     )

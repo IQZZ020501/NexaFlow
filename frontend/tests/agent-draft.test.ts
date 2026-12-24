@@ -177,7 +177,7 @@ describe("Agent form state", () => {
         .file_upload_setting.file_upload_type
     ).toEqual(["document", "image"])
   })
-  test("publishes drafts, republishes changed releases, and unpublishes current releases", () => {
+  test("publishes drafts, republishes changes, and manages current releases", () => {
     expect(agentPublicationAction(agent)).toBe("publish")
     expect(
       agentPublicationAction({ published: true, has_unpublished_changes: true })
@@ -187,7 +187,7 @@ describe("Agent form state", () => {
         published: true,
         has_unpublished_changes: false,
       })
-    ).toBe("unpublish")
+    ).toBe("settings")
   })
 
   test("ignores binding ordering but detects actual edits", () => {

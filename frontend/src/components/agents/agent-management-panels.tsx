@@ -115,8 +115,35 @@ export function AgentManagementPanel({
   view: Exclude<AgentDetailView, "settings">
   canManagePublishing: boolean
 }) {
-  const { agent } = props
+  const { agent, t } = props
   const key = `${agent.id}:${view}`
+  if (
+    view === "overview" &&
+    (agent.published
+      ? agent.publication_scope === "private"
+      : agent.is_personal_mailbox)
+  ) {
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+        <section className="mx-auto max-w-[1600px] space-y-3 rounded-xl border bg-background p-5 shadow-xs">
+          <h2 className="text-base font-semibold">{t("私有")}</h2>
+          <p className="text-sm text-muted-foreground">
+            {agent.published
+              ? t("仅创建者本人登录后可使用此 Agent。")
+              : t("绑定个人邮箱的 Agent 只能私有发布。")}
+          </p>
+          {agent.published && agent.can_edit ? (
+            <Button type="button" variant="outline" size="sm" asChild>
+              <a href={`/chat/${agent.id}`} target="_blank" rel="noreferrer">
+                <ExternalLinkIcon data-icon="inline-start" />
+                {t("打开链接")}
+              </a>
+            </Button>
+          ) : null}
+        </section>
+      </div>
+    )
+  }
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto bg-muted/20">
@@ -212,7 +239,7 @@ function localeFor(language: string) {
 
 function sourceLabel(source: AgentLog["access_source"], t: TFunction) {
   if (source === "automation") return t("自动化")
-  if (source === "public") return t("公开访问")
+  if (source === "public") return t("对话页")
   if (source === "api") return t("API")
   return t("控制台")
 }
@@ -828,7 +855,7 @@ export function AgentLogsPanel({
         <div>
           <h2 className="text-lg font-semibold">{t("对话日志")}</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            {t("查看公开访问、API 和控制台产生的运行记录。")}
+            {t("查看来自对话页、API、控制台和自动化的运行记录。")}
           </p>
         </div>
         <Button

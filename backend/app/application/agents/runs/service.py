@@ -31,6 +31,8 @@ from app.application.tools.runtime.service import preflight_tool_snapshot
 from app.domain.agent_skills.contracts import agent_skill_snapshot_payload
 from app.domain.agent_skills.service import resolve_application_agent_skill_snapshots
 from app.domain.agents.access.permissions import (
+    can_run_private_publication,
+    private_run_allowed,
     require_agent_view,
     require_mailbox_access,
 )
@@ -121,6 +123,7 @@ from app.application.runs.feedback import update_run_feedback
 from app.application.runs.lifecycle import (
     cancel_run_tree,
     close_cancelled_execution_sessions,
+    require_agent_run_access,
 )
 
 
@@ -591,12 +594,16 @@ async def validate_regeneration_source(
             status.HTTP_409_CONFLICT,
             "This conversation already has an active run.",
         )
+    private = source.application_snapshot.get("resources", {}).get("publication_scope") == "private"
+    if private and not await private_run_allowed(db, source):
+        raise HTTPException(409, "Published agent version is no longer active.")
     if source.configuration_source == "published":
         live_agent = await agent_repository.get_agent_by_id(db, source.agent_id)
         if (
             live_agent is None
             or not live_agent.published
             or live_agent.current_published_version_id != source.agent_publication_version_id
+            or (live_agent.publication_scope == "private") != private
         ):
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
@@ -607,6 +614,7 @@ async def validate_regeneration_source(
                 db,
                 source.workspace_id,
                 source.agent_publication_version_id,
+                include_private=private,
             )
             if source.agent_publication_version_id
             else None
@@ -617,7 +625,7 @@ async def validate_regeneration_source(
                 "The source publication is no longer available.",
             )
         try:
-            agent_publication_from_version(version)
+            agent_publication_from_version(version, allow_private=private)
         except ValueError as exc:
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
@@ -643,7 +651,7 @@ async def validate_regeneration_source(
                 "runtime_protocol",
             }
         } != {
-            "schema_version": version.schema_version,
+            "schema_version": AGENT_PUBLICATION_SCHEMA_VERSION,
             "configuration": version.configuration_snapshot,
             "resources": version.resource_snapshot,
         } or source.application_snapshot_hash != version.configuration_hash:
@@ -657,7 +665,7 @@ async def validate_regeneration_source(
             source.workspace_id,
             source.model_id,
             user_id=source.execution_user_id
-            if source.access_source == "console"
+            if source.access_source == "console" or private
             else None,
         )
     except HTTPException as exc:
@@ -680,6 +688,7 @@ async def validate_regeneration_source(
             workspace_id=source.workspace_id,
             execution_user_id=source.execution_user_id,
             access_source=source.access_source,
+            private_publication=private,
         )
         if failure is not None:
             raise HTTPException(
@@ -1035,6 +1044,8 @@ def _approval_call_id(invocation: Any) -> str:
 
 async def require_open_chat_wait(db: AsyncSession, run: AgentRun) -> None:
     """Enforce the same cutoff between sweeps, before recording a decision."""
+    if run.access_source == "public" and run.agent_publication_version_id:
+        await require_agent_run_access(db, run)
     if run.access_source not in {"console", "public"} or run.status not in (
         *AGENT_RUN_AWAITING_APPROVAL_STATUSES,
         *AGENT_RUN_AWAITING_INPUT_STATUSES,
@@ -1415,6 +1426,7 @@ async def prepare_agent_run(
     if agent.status != ACTIVE_STATUS:
         raise HTTPException(status.HTTP_409_CONFLICT, "Agent is disabled.")
     personal_mailbox = False
+    private = False
     if publication_version is not None:
         if (
             publication_version.workspace_id != workspace_id
@@ -1422,6 +1434,18 @@ async def prepare_agent_run(
         ):
             raise HTTPException(status.HTTP_409_CONFLICT, "Agent publication is invalid.")
         personal_mailbox = publication_version.resource_snapshot.get("personal_mailbox") is True
+        private = publication_version.resource_snapshot.get("publication_scope") == "private"
+        if private and (
+            authorized_by_parent
+            or not can_run_private_publication(
+                agent,
+                publication_version,
+                access_source=access_source,
+                execution_user_id=actor.id,
+                consumer_id=consumer_id,
+            )
+        ):
+            raise HTTPException(403, "Agent owner required.")
         if personal_mailbox and (
             access_source != "automation"
             or not allow_pinned_publication
@@ -1431,6 +1455,8 @@ async def prepare_agent_run(
             or publication_version.published_by_user_id != actor.id
         ):
             raise HTTPException(403, "Mailbox access requires the account owner.")
+        if not personal_mailbox and agent.publication_scope == "private" and not private:
+            raise HTTPException(409, "Agent publication changed before the run was created.")
         if access_source != "console" and not personal_mailbox and (
             not agent.published
             or not agent.published_by_user_id
@@ -1445,14 +1471,18 @@ async def prepare_agent_run(
                 "Agent publication changed before the run was created.",
             )
         publication = agent_publication_from_version(
-            publication_version, personal_mailbox=personal_mailbox
+            publication_version, personal_mailbox=personal_mailbox, allow_private=private
         )
+    elif agent.publication_scope == "private" and (
+        access_source != "console" or authorized_by_parent
+    ):
+        raise HTTPException(403, "Agent owner required.")
     model_id = publication.model_id if publication else agent.model_id
     model = await get_agent_model(
         db,
         workspace_id,
         model_id,
-        user_id=actor.id if access_source == "console" or personal_mailbox else None,
+        user_id=actor.id if access_source == "console" or personal_mailbox or private else None,
     )
     runtime_settings = settings or Settings.from_env(require_bootstrap=False)
     execution_enabled = runtime_settings.execution_enabled
@@ -1572,6 +1602,7 @@ async def prepare_agent_run(
         execution_user_id=actor.id,
         consumer_id=consumer_id,
         authorized_by_parent=authorized_by_parent,
+        private_publication=private,
     )
     knowledge_bases = await accessible_agent_knowledge_bases(
         db,
@@ -1605,6 +1636,7 @@ async def prepare_agent_run(
             execution_user_id=actor.id,
             access_source=access_source,
             mcp_calls=mcp_calls,
+            private_publication=private,
         )
         if (
             restricted_operations is not None
@@ -1706,6 +1738,8 @@ async def prepare_agent_run(
             published_chat=access_source == "public" and publication_version is not None,
             restricted_operations=restricted_operations,
         )
+        if private:
+            execution_snapshot["interactive_tools"].pop("subagents", None)
     run = AgentRun(
         workspace_id=workspace_id,
         agent_id=agent.id,

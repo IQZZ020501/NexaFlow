@@ -2484,7 +2484,7 @@ describe("PublicAgentChat", () => {
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
 
-    expect(await screen.findByText("无法打开公开对话")).toBeTruthy()
+    expect(await screen.findByText("无法打开 Agent 对话")).toBeTruthy()
     expect(screen.getByText("此 Agent 未发布或不可访问。")).toBeTruthy()
   })
 

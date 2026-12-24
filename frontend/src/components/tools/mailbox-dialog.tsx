@@ -107,7 +107,7 @@ export function MailboxDialog({
             {t(
               rebind
                 ? "绑定成功后，需重新勾选邮箱并保存 Agent，再重新创建相关自动化。"
-                : "绑定邮箱的 Agent 仅限本人使用，不能发布。保存 Agent 后，即可在自动化中设置每日任务。"
+                : "绑定邮箱的 Agent 只能私有发布。保存后也可直接在自动化中设置定时任务。"
             )}
           </DialogDescription>
         </DialogHeader>

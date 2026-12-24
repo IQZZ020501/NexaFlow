@@ -15,6 +15,9 @@ from app.entities.tools import ToolSnapshot
 from app.schemas.agents.contracts import AgentInteractionConfig
 
 AGENT_PUBLICATION_SCHEMA_VERSION = 1
+# Older servers must reject owner-only versions instead of serving them
+# through their workspace-wide publication resolver.
+PRIVATE_PUBLICATION_SCHEMA_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -114,7 +117,12 @@ def agent_publication_hash(
 ) -> str:
     encoded = json.dumps(
         {
-            "schema_version": AGENT_PUBLICATION_SCHEMA_VERSION,
+            "schema_version": (
+                PRIVATE_PUBLICATION_SCHEMA_VERSION
+                if isinstance(resource_snapshot, dict)
+                and resource_snapshot.get("publication_scope") == "private"
+                else AGENT_PUBLICATION_SCHEMA_VERSION
+            ),
             "configuration": configuration_snapshot,
             "resources": resource_snapshot,
         },
@@ -164,6 +172,7 @@ def _skill_snapshot_from_payload(payload: dict[str, Any]) -> AgentSkillSnapshot:
 
 __all__ = [
     "AGENT_PUBLICATION_SCHEMA_VERSION",
+    "PRIVATE_PUBLICATION_SCHEMA_VERSION",
     "AgentPublication",
     "agent_publication_hash",
     "build_agent_configuration_snapshot",

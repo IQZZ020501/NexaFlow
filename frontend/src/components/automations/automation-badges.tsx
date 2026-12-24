@@ -110,6 +110,8 @@ export function manualExecutionDisabledReason(
   t: TFunction,
   hasActiveExecution = automation?.has_active_execution
 ) {
+  if (automation?.publication_scope_changed)
+    return t("Agent 的发布范围已变更，此自动化暂时无法执行。")
   if (automation?.status === "paused") return t("自动化已暂停，请恢复后再执行")
   if (hasActiveExecution) return t("该自动化已有未完成的任务")
 }

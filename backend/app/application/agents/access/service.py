@@ -666,6 +666,8 @@ def _require_agent_credential_manager(
     if workspace_role != "admin":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Workspace admin required.")
     require_agent_edit(agent, actor)
+    if agent.publication_scope == "private":
+        raise HTTPException(403, "Private agents do not support external access.")
 
 
 async def _new_agent_api_credential(
@@ -995,7 +997,9 @@ async def get_external_agent_run(
     Raises:
         HTTPException: If the run does not exist or does not match the agent, access source, or consumer.
     """
-    await get_published_agent_context(db, agent_id)
+    await get_published_agent_context(
+        db, agent_id, chat_user_id=consumer_id if access_source == "public" else None
+    )
     run = await agent_repository.get_agent_run_by_id(db, run_id, include_events=True)
     if (
         run is None
@@ -1203,7 +1207,9 @@ async def list_external_agent_runs(
     Returns:
         ExternalAgentRunListResponse: Paginated external runs and their total count.
     """
-    await get_published_agent_context(db, agent_id)
+    await get_published_agent_context(
+        db, agent_id, chat_user_id=consumer_id if access_source == "public" else None
+    )
     runs = await agent_repository.list_agent_runs(
         db,
         agent_id,
@@ -1240,7 +1246,7 @@ async def list_public_agent_conversations(
 ) -> PublicAgentConversationListResponse:
     from app.infra.db.repositories.projects import chat as chat_repository
 
-    context = await get_published_agent_context(db, agent_id)
+    context = await get_published_agent_context(db, agent_id, chat_user_id=consumer_id)
     memberships = await chat_repository.list_conversations(
         db, context.agent.workspace_id, agent_id, consumer_id, conversation_ids
     )
@@ -1290,7 +1296,7 @@ async def delete_public_agent_conversation(
 ) -> None:
     from app.infra.db.repositories.projects import chat as chat_repository
 
-    await get_published_agent_context(db, agent_id)
+    await get_published_agent_context(db, agent_id, chat_user_id=consumer_id)
     membership = await chat_repository.get_conversation(
         db, agent_id, consumer_id, conversation_id
     )
@@ -1411,11 +1417,14 @@ async def list_agent_logs(
     items = []
     for run in runs:
         display_name = display_names[(run.access_source, run.consumer_id)]
-        # Operators can monitor execution without reading another user's inbox.
-        private_mail = actor.id != run.execution_user_id and any(
-            item.get("kind") == "integration"
-            and item.get("execution_spec", {}).get("provider") == "mailbox"
-            for item in run.tool_snapshots
+        # Redaction follows the frozen version even after a scope change.
+        private_content = actor.id != run.execution_user_id and (
+            run.application_snapshot.get("resources", {}).get("publication_scope") == "private"
+            or any(
+                item.get("kind") == "integration"
+                and item.get("execution_spec", {}).get("provider") == "mailbox"
+                for item in run.tool_snapshots
+            )
         )
         items.append(
             AgentLogResponse(
@@ -1426,10 +1435,10 @@ async def list_agent_logs(
                 display_name=display_name,
                 requested_by_user_id=run.requested_by_user_id,
                 execution_user_id=run.execution_user_id,
-                question="" if private_mail else run.goal,
+                question="" if private_content else run.goal,
                 status=agent_run_display_status(run.status),
-                result="" if private_mail else clean_model_text(str(run.result or "")),
-                last_error=None if private_mail else run.last_error,
+                result="" if private_content else clean_model_text(str(run.result or "")),
+                last_error=None if private_content else run.last_error,
                 model_usage=run.model_usage,
                 feedback=run.feedback,
                 feedback_updated_at=run.feedback_updated_at,

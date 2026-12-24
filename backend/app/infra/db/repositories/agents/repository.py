@@ -3,7 +3,7 @@ import hashlib
 import json
 from dataclasses import fields, replace
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import (
     Date,
@@ -311,6 +311,7 @@ async def get_agent_publication_version(
     version_id: str,
     *,
     include_personal_mailbox: bool = False,
+    include_private: bool = False,
 ) -> AgentPublicationVersionEntity | None:
     statement = select(AgentPublicationVersion).where(
         AgentPublicationVersion.workspace_id == workspace_id,
@@ -318,51 +319,73 @@ async def get_agent_publication_version(
     )
     # Only the existing, owner-checked automation may load its private snapshot.
     if not include_personal_mailbox:
-        statement = statement.where(_public_version())
+        statement = statement.where(_published_version())
+    if not include_private:
+        statement = statement.where(_workspace_version())
     row = await db.scalar(statement)
     return (
         to_entity(AgentPublicationVersionEntity, row) if row is not None else None
     )
 
 
-def _public_version():
+def _published_version():
     return AgentPublicationVersion.resource_snapshot["personal_mailbox"].as_boolean().is_not(True)
+
+
+def _workspace_version():
+    # Historical workspace versions have no scope marker.
+    return AgentPublicationVersion.resource_snapshot["publication_scope"].as_string().is_(None)
 
 
 async def list_agent_publication_versions(
     db: AsyncSession,
     workspace_id: str,
     agent_id: str,
+    *,
+    private: bool = False,
 ) -> list[AgentPublicationVersionEntity]:
     rows = await db.scalars(
         select(AgentPublicationVersion)
         .where(
             AgentPublicationVersion.workspace_id == workspace_id,
             AgentPublicationVersion.agent_id == agent_id,
-            _public_version(),
+            _published_version(),
+            AgentPublicationVersion.resource_snapshot["publication_scope"].as_string() == "private"
+            if private else _workspace_version(),
         )
         .order_by(AgentPublicationVersion.version_number.desc())
     )
     return [to_entity(AgentPublicationVersionEntity, row) for row in rows.all()]
 
 
-async def personal_mailbox_version_ids(
+async def list_agent_version_scopes(
     db: AsyncSession, workspace_id: str, version_ids: list[str]
-) -> set[str]:
-    """Read the private marker without loading the full resource catalog for a list."""
+) -> dict[str, tuple[Literal["workspace", "private"] | None, str]]:
+    """Read pinned and live scopes together without loading the tool catalogs."""
     if not version_ids:
-        return set()
-    return set(
-        await db.scalars(
-            select(AgentPublicationVersion.id).where(
-                AgentPublicationVersion.workspace_id == workspace_id,
-                AgentPublicationVersion.id.in_(version_ids),
-                AgentPublicationVersion.resource_snapshot["personal_mailbox"]
-                .as_boolean()
-                .is_(True),
-            )
+        return {}
+    version = AgentPublicationVersion
+    rows = await db.execute(
+        select(
+            version.id,
+            version.resource_snapshot["personal_mailbox"].as_boolean(),
+            version.resource_snapshot["publication_scope"].as_string(),
+            Agent.publication_scope,
+        )
+        .join(Agent, Agent.id == version.agent_id)
+        .where(
+            version.workspace_id == workspace_id,
+            Agent.workspace_id == workspace_id,
+            version.id.in_(version_ids),
         )
     )
+    return {
+        version_id: (
+            None if mailbox else "private" if scope == "private" else "workspace",
+            current,
+        )
+        for version_id, mailbox, scope, current in rows
+    }
 
 
 async def list_agent_publication_version_map(
@@ -376,7 +399,7 @@ async def list_agent_publication_version_map(
         select(AgentPublicationVersion).where(
             AgentPublicationVersion.workspace_id == workspace_id,
             AgentPublicationVersion.id.in_(version_ids),
-            _public_version(),
+            _published_version(),
         )
     )
     versions = [to_entity(AgentPublicationVersionEntity, row) for row in rows.all()]

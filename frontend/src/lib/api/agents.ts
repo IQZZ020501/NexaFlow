@@ -16,6 +16,7 @@ import type { IntegrationProvider } from "@/lib/api/integrations"
 import type { AgentSkillRef } from "@/lib/api/agent-skills"
 
 export type AppType = "agent" | "workflow"
+export type AgentPublicationScope = "private" | "workspace"
 
 export type AgentInteractionConfig = {
   prologue: string
@@ -48,6 +49,7 @@ export type Agent = {
   mcp_tools?: AgentMcpToolRef[]
   status: "active" | "disabled"
   published: boolean
+  publication_scope?: AgentPublicationScope
   is_personal_mailbox?: boolean
   has_unpublished_changes: boolean
   published_by_user_id: string | null
@@ -84,6 +86,7 @@ export type AgentPayload = {
   instructions?: string
   status?: "active" | "disabled"
   published?: boolean
+  publication_scope?: AgentPublicationScope
 }
 
 export type AgentUpload = {

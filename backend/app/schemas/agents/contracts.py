@@ -27,6 +27,7 @@ class AgentSkillRefSchema(BaseModel):
 
 
 AppType = Literal["agent", "workflow"]
+PublicationScope = Literal["workspace", "private"]
 
 FileUploadType = Literal["document", "image", "audio"]
 
@@ -94,6 +95,7 @@ class AgentResponse(BaseModel):
     mcp_tools: list[AgentMcpToolRef] = Field(default_factory=list, deprecated=True)
     status: str
     published: bool
+    publication_scope: PublicationScope = "workspace"
     current_published_version_id: str | None = None
     has_unpublished_changes: bool
     published_by_user_id: str | None
@@ -149,9 +151,12 @@ class AgentUpdateRequest(BaseModel):
     skills: list[AgentSkillRefSchema] | None = Field(default=None, max_length=4)
     status: str | None = Field(default=None, min_length=1, max_length=20)
     published: bool | None = None
+    publication_scope: PublicationScope | None = None
 
     @model_validator(mode="after")
     def validate_tool_fields(self) -> "AgentUpdateRequest":
+        if self.publication_scope is not None and self.published is not True:
+            raise ValueError("Publication scope requires publishing the agent.")
         if self.tools is not None and self.mcp_tools is not None:
             raise ValueError("Use tools or legacy mcp_tools, not both.")
         return self

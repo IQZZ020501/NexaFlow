@@ -103,7 +103,7 @@ export function AutomationConfigPanel({
             type="button"
             variant="outline"
             size="xs"
-            disabled={isActionBusy}
+            disabled={isActionBusy || automation.publication_scope_changed}
             onClick={onEdit}
           >
             <PencilIcon />
@@ -152,7 +152,7 @@ export function AutomationConfigPanel({
             <div className="flex items-center justify-between gap-4 py-2.5">
               <dt className="text-muted-foreground">{t("下次执行时间")}</dt>
               <dd className="font-medium tabular-nums">
-                {automation.next_run_at
+                {automation.next_run_at && !automation.publication_scope_changed
                   ? formatDateTime(automation.next_run_at, locale)
                   : "—"}
               </dd>
@@ -266,7 +266,8 @@ export function AutomationConfigPanel({
         </CardContent>
       </Card>
 
-      {automation.trigger_type === "webhook" ? (
+      {automation.trigger_type === "webhook" &&
+      !automation.publication_scope_changed ? (
         <Card className="lg:col-span-2">
           <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 border-b pb-4">
             <div className="space-y-1">

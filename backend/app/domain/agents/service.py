@@ -17,6 +17,7 @@ from app.domain.agents.access.permissions import (
 )
 from app.domain.agents.access.publications import (
     AGENT_PUBLICATION_SCHEMA_VERSION,
+    PRIVATE_PUBLICATION_SCHEMA_VERSION,
     AgentPublication,
     agent_publication_hash,
     build_agent_configuration_snapshot,
@@ -117,7 +118,6 @@ def validate_agent_status(value: str) -> str:
 def _personal_mailbox_candidate(agent: Agent, actor: User) -> bool:
     return (
         agent.app_type == "agent"
-        and not agent.published
         and agent.status == ACTIVE_STATUS
         and can_edit_agent(agent, actor)
     )
@@ -162,6 +162,7 @@ def agent_to_response(
         mcp_tools=legacy_mcp_tools,
         status=agent.status,
         published=agent.published,
+        publication_scope=agent.publication_scope,
         current_published_version_id=agent.current_published_version_id,
         has_unpublished_changes=has_unpublished_changes,
         published_by_user_id=agent.published_by_user_id,
@@ -234,11 +235,21 @@ def agent_publication_from_version(
     version: AgentPublicationVersion,
     *,
     personal_mailbox: bool = False,
+    allow_private: bool = False,
 ) -> AgentPublication:
+    if not isinstance(version.resource_snapshot, dict):
+        raise ValueError("Agent publication version is invalid.")
     if version.resource_snapshot.get("personal_mailbox") is True and not personal_mailbox:
         raise ValueError("Personal mailbox snapshots are not publications.")
+    scope = version.resource_snapshot.get("publication_scope", "workspace")
+    if scope != "workspace" and not (scope == "private" and allow_private):
+        raise ValueError("Private Agent publication requires the owner.")
+    schema = (
+        PRIVATE_PUBLICATION_SCHEMA_VERSION if scope == "private"
+        else AGENT_PUBLICATION_SCHEMA_VERSION
+    )
     try:
-        valid = version.schema_version == AGENT_PUBLICATION_SCHEMA_VERSION and (
+        valid = version.schema_version == schema and (
             agent_publication_hash(
                 version.configuration_snapshot,
                 version.resource_snapshot,
@@ -326,6 +337,7 @@ async def agent_has_unpublished_changes(
         db,
         agent.workspace_id,
         agent.current_published_version_id,
+        include_private=agent.publication_scope == "private",
     )
     if version is None or version.agent_id != agent.id:
         return True
@@ -363,6 +375,8 @@ def _agent_has_unpublished_changes(
         configurable_agent_tools(agent.workspace_id, tools),
         skills,
     )
+    if agent.publication_scope == "private":
+        resources["publication_scope"] = "private"
     return agent_publication_hash(configuration, resources) != version.configuration_hash
 
 
@@ -812,6 +826,7 @@ async def create_agent(
 
 def _reset_agent_publication(agent: Agent) -> None:
     agent.published = False
+    agent.publication_scope = "workspace"
     agent.published_snapshot = None
     agent.current_published_version_id = None
     agent.published_by_user_id = None
@@ -825,20 +840,21 @@ async def prepare_agent_version(
     workspace_role: str | None,
     *,
     personal_mailbox: bool = False,
+    private: bool = False,
 ) -> AgentPublicationVersion:
     """Freeze a locked Agent without publishing it or persisting an approval preview."""
-    if personal_mailbox:
+    if personal_mailbox or private:
         require_agent_edit(agent, actor)
         if (
             agent.app_type != "agent"
-            or agent.published
+            or (personal_mailbox and agent.published)
             or agent.status != ACTIVE_STATUS
         ):
             raise HTTPException(409, "Target application must be active.")
     model = await get_agent_model(
         db, agent.workspace_id, agent.model_id, user_id=actor.id
     )
-    if not personal_mailbox:
+    if not personal_mailbox and not private:
         require_shared_model(model)
     if agent.image_model_id:
         require_shared_model(
@@ -921,20 +937,21 @@ async def prepare_agent_version(
                 )
             tools_by_id[skill_tool.tool_id] = skill_tool
         publication_tools = list(tools_by_id.values())
-    if personal_mailbox:
-        if not any(is_mailbox_tool(tool) for tool in publication_tools):
+    if personal_mailbox or private:
+        if personal_mailbox and not any(is_mailbox_tool(tool) for tool in publication_tools):
             raise HTTPException(
                 409,
                 "Target application must be published before binding an automation.",
             )
         require_mailbox_access(
             publication_tools,
-            access_source="automation",
+            access_source="public" if private else "automation",
+            private_publication=private,
             consumer_id=actor.id,
             execution_user_id=actor.id,
         )
     elif any(is_mailbox_tool(tool) for tool in publication_tools):
-        raise HTTPException(409, "Mailbox agents are private and cannot be published.")
+        raise HTTPException(409, "Mailbox agents can only be published privately.")
     configuration = build_agent_configuration_snapshot(agent)
     resources = build_agent_resource_snapshot(
         publication_bindings,
@@ -943,13 +960,17 @@ async def prepare_agent_version(
     )
     if personal_mailbox:
         resources["personal_mailbox"] = True
+    if private:
+        resources["publication_scope"] = "private"
     return AgentPublicationVersion(
         workspace_id=agent.workspace_id,
         agent_id=agent.id,
         version_number=await agent_repository.next_agent_publication_version_number(
             db, agent.id
         ),
-        schema_version=AGENT_PUBLICATION_SCHEMA_VERSION,
+        schema_version=(
+            PRIVATE_PUBLICATION_SCHEMA_VERSION if private else AGENT_PUBLICATION_SCHEMA_VERSION
+        ),
         configuration_snapshot=configuration,
         resource_snapshot=resources,
         configuration_hash=agent_publication_hash(configuration, resources),
@@ -983,9 +1004,13 @@ async def apply_agent_publication(
                 status.HTTP_409_CONFLICT,
                 "Disabled agents cannot be published.",
             )
-        version = await prepare_agent_version(db, agent, actor, workspace_role)
+        scope = payload.publication_scope or agent.publication_scope
+        version = await prepare_agent_version(
+            db, agent, actor, workspace_role, private=scope == "private"
+        )
         await agent_repository.create_agent_publication_version(db, version)
         agent.published = True
+        agent.publication_scope = scope
         agent.published_snapshot = None
         agent.current_published_version_id = version.id
         agent.published_by_user_id = actor.id
@@ -1007,7 +1032,11 @@ async def update_agent(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent not found.")
     agent = locked
     details = payload.model_dump(exclude_unset=True)
-    if payload.published is not None and workspace_role != "admin":
+    if (
+        payload.published is not None
+        and (payload.publication_scope or agent.publication_scope) != "private"
+        and workspace_role != "admin"
+    ):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             "Workspace admin required to manage public access.",

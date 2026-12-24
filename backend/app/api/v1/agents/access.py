@@ -151,7 +151,7 @@ async def get_authenticated_agent_documentation(
     user: Annotated[User, Depends(require_password_changed)],
 ) -> AgentApiDocumentationResponse:
     context = await get_workspace_published_agent_context(db, agent_id, user)
-    if context.publication is None:
+    if context.publication is None or context.agent.publication_scope == "private":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Published agent not found.")
     return AgentApiDocumentationResponse(
         agent_id=context.agent.id,

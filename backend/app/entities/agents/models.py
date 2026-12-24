@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from app.entities.defaults import new_id, utc_now
 
@@ -19,6 +19,7 @@ class Agent:
     image_model_id: str | None = None
     status: str = "active"
     published: bool = False
+    publication_scope: Literal["workspace", "private"] = "workspace"
     published_snapshot: dict[str, Any] | None = None
     embed_settings: dict[str, Any] | None = None
     current_published_version_id: str | None = None

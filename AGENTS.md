@@ -355,9 +355,12 @@ not trigger unrelated cleanup.
   Job Object memory limit.
 - The personal mailbox integration uses native IMAP/SMTP over verified TLS on
   public destinations only. Keep mailbox credentials out of system SMTP, model
-  inputs, CLI jobs and logs. Mailbox tools run only in the owner's console and
-  private scheduled Agent. Require the owner's explicit approval on every write,
-  including in full access mode. Keep private snapshots out of public versions.
+  inputs, CLI jobs and logs. Mailbox tools run only in the owner's console,
+  top-level private published chat and personal schedules. Require the owner's
+  explicit approval on every write, including in full access mode. Keep private
+  Agent publications separate from unpublished mailbox schedule snapshots.
+  Neither may be shared with the workspace or used by API keys, embeds,
+  webhooks, Workflows or delegated Runs.
   See `docs/INTEGRATIONS.md` and `docs/AUTOMATIONS.md`.
 - Personal Dida, Feishu, Tencent Meeting, GitHub and Notion integrations require OpenSandbox
   for installation, catalog updates and business calls. Use isolated, single-use

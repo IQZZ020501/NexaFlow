@@ -1996,7 +1996,7 @@ export function PublicAgentChat({
             <CircleAlertIcon className="size-5" />
           </span>
           <h1 className="mt-4 text-lg font-semibold">
-            {t("无法打开公开对话")}
+            {t("无法打开 Agent 对话")}
           </h1>
           <p className="mt-2 text-sm text-muted-foreground">
             {fatalError ?? t("此 Agent 未发布或不可访问。")}
@@ -2074,7 +2074,7 @@ export function PublicAgentChat({
                 <p className="truncate text-xs text-muted-foreground">
                   {currentProject
                     ? profile.name
-                    : profile.description || t("公开对话")}
+                    : profile.description || t("Agent 对话")}
                 </p>
               </div>
             </header>

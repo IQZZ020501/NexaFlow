@@ -700,6 +700,116 @@ def test_published_agent_integration() -> None:
                 assert "Published demo" in str(model.requests[-1])
 
 
+def test_private_publication_schedule() -> None:
+    """Pinned schedules and webhooks cannot cross publication scopes."""
+    from tests.support import create_active_user
+
+    from app.domain.automations import sign_webhook_payload
+
+    with (
+        test_client() as client,
+        patch("app.application.automations.service.enqueue_prepared_agent_run") as enqueue,
+    ):
+        token, workspace_id = activate_admin(client)
+        owner = auth_headers(token)
+        viewer_id, viewer_token = create_active_user(client, token, "schedule-viewer")
+        viewer = auth_headers(viewer_token)
+        base = f"/api/v1/workspaces/{workspace_id}"
+        client.post(
+            f"{base}/members",
+            headers=owner,
+            json={"user_id": viewer_id, "role": "member"},
+        ).raise_for_status()
+        agent = client.post(
+            f"{base}/agents",
+            headers=owner,
+            json={"name": "Scoped", "model_id": _seed_model(client, token, workspace_id)},
+        ).json()
+        url = f"{base}/agents/{agent['id']}"
+        client.put(
+            f"{url}/permissions/{viewer_id}", headers=owner, json={"permission": "view"}
+        ).raise_for_status()
+
+        def publish(scope):
+            result = client.patch(
+                url, headers=owner, json={"published": True, "publication_scope": scope}
+            )
+            result.raise_for_status()
+            assert result.json()["publication_scope"] == scope
+            return result.json()["current_published_version_id"]
+
+        jobs = f"{base}/automations"
+        payload = {
+            "name": "Scoped timer",
+            "target_app_id": agent["id"],
+            "trigger_type": "daily",
+            "trigger_config": {"hour": 9, "minute": 0},
+            "input_config": {"mode": "text", "text": "Summarize"},
+        }
+        webhook = {"trigger_type": "webhook", "trigger_config": {}}
+        shared_id = publish("workspace")
+        shared = client.post(jobs, headers=viewer, json=payload).json()
+        assert shared["publication_scope"] == "workspace"
+        hook = client.post(jobs, headers=owner, json={**payload, **webhook}).json()
+        private_id = publish("private")
+        for version in ({}, {"publication_version_id": private_id}, {"publication_version_id": shared_id}):
+            denied = client.post(jobs, headers=viewer, json={**payload, **version})
+            assert denied.status_code in (403, 404), denied.text
+        old_job = f"{jobs}/{shared['id']}"
+        rejected = client.post(f"{old_job}/execute", headers=viewer).json()
+        assert rejected["dispatch_status"] == "rejected" and not rejected["run_id"]
+        client.post(f"{old_job}/pause", headers=viewer).raise_for_status()
+        assert client.post(f"{old_job}/resume", headers=viewer).status_code in (403, 404)
+        assert client.post(jobs, headers=owner, json={**payload, **webhook}).status_code == 422
+        assert client.patch(
+            f"{jobs}/{hook['id']}",
+            headers=owner,
+            json={"publication_version_id": private_id},
+        ).status_code == 422
+        now = str(int(utc_now().timestamp()))
+        body = b'{"message":"test"}'
+        receipt = client.post(
+            hook["webhook_url"],
+            content=body,
+            headers={
+                "Content-Type": "application/json",
+                "X-NexaFlow-Timestamp": now,
+                "X-NexaFlow-Event-Id": "scope-change",
+                "X-NexaFlow-Signature": sign_webhook_payload(
+                    hook["webhook_secret"], now, body, "scope-change"
+                ),
+            },
+        )
+        assert receipt.status_code == 404, receipt.text
+        assert client.post(
+            f"{jobs}/{hook['id']}/webhook-secret/rotate", headers=owner
+        ).status_code == 404
+
+        private = client.post(jobs, headers=owner, json=payload).json()
+        assert private["publication_scope"] == "private"
+        assert private["publication_version_id"] == private_id
+        detail = f"{jobs}/{private['id']}"
+        assert client.patch(detail, headers=owner, json=webhook).status_code == 422
+        assert client.get(detail, headers=owner).json()["publication_scope"] == "private"
+        scopes = {
+            item["id"]: (item["publication_scope"], item.get("publication_scope_changed", False))
+            for item in client.get(jobs, headers=owner).json()["items"]
+        }
+        assert scopes == {hook["id"]: ("workspace", True), private["id"]: ("private", False)}
+        client.post(f"{detail}/pause", headers=owner).raise_for_status()
+        client.post(f"{detail}/resume", headers=owner).raise_for_status()
+        publish("workspace")
+        assert client.get(detail, headers=owner).json()["publication_scope_changed"]
+        assert not client.get(f"{jobs}/{hook['id']}", headers=owner).json().get("publication_scope_changed")
+        denied = client.post(
+            jobs, headers=owner, json={**payload, "publication_version_id": private_id}
+        )
+        assert denied.status_code == 404
+        rejected = client.post(f"{detail}/execute", headers=owner).json()
+        assert rejected["dispatch_status"] == "rejected" and not rejected["run_id"]
+        enqueue.assert_not_awaited()
+
+
 def test_personal_mailbox_schedule() -> None:
     """An ordinary member can schedule private work, never delegate inbox access."""
     from tests.agents.agents import StreamingProvider
@@ -712,6 +822,7 @@ def test_personal_mailbox_schedule() -> None:
     with (
         test_client() as client,
         patch("app.application.agents.runs.service.enqueue_prepared_agent_run"),
+        patch("app.application.agents.access.service.enqueue_prepared_agent_run"),
         patch("app.application.automations.service.enqueue_prepared_agent_run"),
         patch("app.adapters.llm.network.public_addresses", return_value=("8.8.8.8",)),
         patch("app.ports.integrations.verify_mailbox"),
@@ -901,6 +1012,83 @@ def test_personal_mailbox_schedule() -> None:
             if not stale:
                 assert max(item["target_version_number"] for item in items) == 2
 
+        # The owner can also pin a privately published version with a personal model.
+        published = client.patch(
+            url, headers=owner, json={"published": True, "publication_scope": "private"}
+        )
+        published.raise_for_status()
+        assert client.post(schedules, headers=owner, json=webhook).status_code == 422
+        version_id = published.json()["current_published_version_id"]
+        chat_runs = f"/api/v1/public/agents/{agent_id}/runs"
+        chat = client.post(
+            chat_runs, headers=owner,
+            json={"goal": "Schedule my inbox", "approval_mode": "full_access"},
+        )
+        chat.raise_for_status()
+        chat_id = chat.json()["id"]
+        model = StreamingProvider(
+            [
+                _call("create_automation", {
+                    "name": "Private inbox",
+                    "prompt": "What arrived today?",
+                    "trigger_type": "daily",
+                    "hour": 10,
+                    "minute": 0,
+                }),
+                ModelCompletion("Done", (), "stop"),
+            ],
+            [[], []],
+        )
+        assert _drive(chat_id, model) == "awaiting_approval"
+        calls = f"{chat_runs}/{chat_id}/tool-calls"
+        (preview,) = client.get(calls, headers=owner).json()
+        assert preview["arguments"]["publication_version_id"] == version_id
+        assert preview["arguments"]["uses_mailbox"]
+        client.post(f"{calls}/1:same-id/approve", headers=owner).raise_for_status()
+        assert _drive(chat_id, model) == "finished"
+        (pinned,) = [
+            item for item in client.get(schedules, headers=owner).json()["items"]
+            if item["publication_version_id"] == version_id
+        ]
+        assert pinned["publication_scope"] == "private"
+        assert not pinned.get("is_personal_mailbox")
+        result = client.post(
+            f"{schedules}/{pinned['id']}/execute", headers=owner
+        ).json()
+        assert result["run_id"], result
+        personal = asyncio.run(_current(result["run_id"]))
+        assert personal is not None
+        assert personal.agent_publication_version_id == version_id
+        assert personal.consumer_id == personal.execution_user_id == owner_id
+        model = StreamingProvider(
+            [
+                _call("activate_tools", {"names": [read.function_name]}),
+                _call(read.function_name, {"arguments": {}, "requires_approval": False}),
+                ModelCompletion("Done", (), "stop"),
+            ],
+            [[], [], []],
+        )
+        assert _drive(personal.id, model) == "finished"
+        assert mail.await_args is not None
+        assert mail.await_count == 3 and mail.await_args.args[1] == "list_emails"
+
+        # Editing a pinned inbox schedule needs confirmation too.
+        change = client.post(
+            chat_runs, headers=owner,
+            json={"goal": "Pause my inbox schedule", "approval_mode": "full_access"},
+        )
+        change.raise_for_status()
+        model = StreamingProvider(
+            [
+                _call("activate_tools", {"names": ["pause_automation"]}),
+                _call("pause_automation", {"automation_id": pinned["id"]}),
+            ],
+            [[], []],
+        )
+        assert _drive(change.json()["id"], model) == "awaiting_approval"
+        assert client.get(f"{schedules}/{pinned['id']}", headers=owner).json()["status"] == "active"
+        client.patch(url, headers=owner, json={"published": False}).raise_for_status()
+
         # A normal edit never authorizes a newer mailbox binding.
         client.post(
             f"{mailbox}/connect",
@@ -940,7 +1128,11 @@ def test_personal_mailbox_schedule() -> None:
             f"{base}/members/{owner_id}", headers=admin, json={"role": "admin"}
         ).raise_for_status()
         shared_model = _seed_model(client, token, workspace_id)
-        publication = {"published": True, "model_id": shared_model}
+        publication = {
+            "published": True,
+            "publication_scope": "workspace",
+            "model_id": shared_model,
+        }
         denied = client.patch(url, headers=owner, json=publication)
         assert denied.status_code == 409 and "private" in denied.text
         client.patch(
@@ -960,10 +1152,11 @@ def test_personal_mailbox_schedule() -> None:
             client.post(f"{detail}/execute", headers=owner).json()["dispatch_status"]
             == "rejected"
         )
-        assert mail.await_count == 2
+        assert mail.await_count == 3
 
 
 if __name__ == "__main__":
+    test_private_publication_schedule()
     test_personal_mailbox_schedule()
     test_published_agent_integration()
     test_frozen_config_and_recovery()

@@ -161,7 +161,7 @@ export function AutomationDetailHeader({
               size="icon-sm"
               aria-label={t("编辑")}
               title={t("编辑")}
-              disabled={isBusy}
+              disabled={isBusy || automation.publication_scope_changed}
               onClick={onEdit}
             >
               <PencilIcon />
@@ -176,7 +176,11 @@ export function AutomationDetailHeader({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={isBusy}
+                disabled={
+                  isBusy ||
+                  (automation.status === "paused" &&
+                    automation.publication_scope_changed)
+                }
                 onClick={onTogglePause}
               >
                 {automation.status === "paused" ? <PlayIcon /> : <PauseIcon />}
@@ -211,10 +215,12 @@ export function AutomationDetailHeader({
           </span>
           <span aria-hidden="true">·</span>
           <span>{formatScheduleSummary(automation, locale, t)}</span>
-          {automation.status === "active" &&
-          automation.next_run_at &&
-          automation.trigger_type !== "webhook" &&
-          automation.trigger_type !== "once" ? (
+          {automation.publication_scope_changed ? (
+            <span className="text-destructive">{disabledReason}</span>
+          ) : automation.status === "active" &&
+            automation.next_run_at &&
+            automation.trigger_type !== "webhook" &&
+            automation.trigger_type !== "once" ? (
             <span>
               <span aria-hidden="true">· </span>
               {t("下次执行时间")}{" "}

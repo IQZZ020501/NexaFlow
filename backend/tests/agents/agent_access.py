@@ -20,6 +20,7 @@ from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from fastapi import HTTPException
 from sqlalchemy import JSON, delete, literal, select, update
@@ -2334,6 +2335,179 @@ def assert_http_external_access() -> None:
 
 # ---------------------------------------------------------------------------
 
+def assert_private_publication() -> None:
+    from tests.agents.embed_runtime import SITE, configure
+    from tests.automations.api import _seed_model
+
+    with test_client() as client:
+        token, workspace_id = activate_admin(client)
+        owner = auth_headers(token)
+        _, temporary = create_workspace_user(client, token, workspace_id, "scope-member")
+        member = auth_headers(activate_user(client, "scope-member", temporary, MEMBER_PASSWORD))
+        created = client.post(
+            agents_url(workspace_id),
+            headers=owner,
+            json={"name": "Scope", "model_id": _seed_model(client, token, workspace_id)},
+        )
+        created.raise_for_status()
+        agent_id = created.json()["id"]
+        url = agents_url(workspace_id, f"/{agent_id}")
+        chat = f"/api/v1/public/agents/{agent_id}"
+        embed = f"/api/v1/embed/{agent_id}/policy"
+        configure(client, url, owner)
+        assert client.patch(
+            url, headers=owner, json={"publication_scope": "private"}
+        ).status_code == 422
+        legacy = client.patch(url, headers=owner, json={"published": True})
+        assert legacy.json()["publication_scope"] == "workspace"
+        key = client.post(f"{url}/api-credentials", headers=owner, json={"name": "Existing"})
+        api = auth_headers(key.json()["token"])
+        client.get("/v1/models", headers=api).raise_for_status()
+        client.get(embed, params={"origin": SITE}).raise_for_status()
+        client.get(f"{chat}/profile", headers=member).raise_for_status()
+
+        private = {"published": True, "publication_scope": "private"}
+        assert client.patch(url, headers=member, json=private).status_code == 403
+        published = client.patch(url, headers=owner, json=private)
+        assert published.json()["publication_scope"] == "private"
+        assert not published.json()["has_unpublished_changes"]
+        assert client.get(f"{chat}/profile", headers=member).status_code == 404
+        assert client.get("/v1/models", headers=api).status_code == 404
+        assert client.get(embed, params={"origin": SITE}).status_code == 404
+        assert client.get(f"{url}/embed-settings", headers=owner).status_code == 403
+        assert client.post(
+            f"{url}/api-credentials", headers=owner, json={"name": "Private"}
+        ).status_code == 403
+        assert client.get(f"{chat}/documentation", headers=owner).status_code == 404
+        client.get(f"{chat}/profile", headers=owner).raise_for_status()
+        client.patch(url, headers=owner, json={"name": "New draft"}).raise_for_status()
+        assert client.get(f"{chat}/profile", headers=owner).json()["name"] == "Scope"
+        # A client omitting the scope cannot silently widen a private link.
+        again = client.patch(url, headers=owner, json={"published": True})
+        assert again.json()["publication_scope"] == "private"
+        assert client.get(f"{chat}/profile", headers=owner).json()["name"] == "New draft"
+        client.patch(
+            url, headers=owner, json={"published": True, "publication_scope": "workspace"}
+        ).raise_for_status()
+        client.get(f"{chat}/profile", headers=member).raise_for_status()
+        client.get("/v1/models", headers=api).raise_for_status()
+        client.get(embed, params={"origin": SITE}).raise_for_status()
+        versions = client.get(f"{url}/versions", headers=owner).json()["items"]
+        assert [v["version_number"] for v in versions] == [4, 1]
+
+
+def assert_private_mailbox_chat() -> None:
+    from tests.agents.agents import StreamingProvider
+    from tests.agents.interactive import _call, _current, _drive
+    from tests.automations.api import _seed_model
+    from tests.tools.integrations import saved_snapshot
+    from tests.tools.mailbox import ACCOUNT
+
+    from app.infra.db.repositories.analytics.repository import (
+        stream_workspace_analytics_question_groups,
+    )
+    from app.ports.llm import ModelCompletion
+
+    async def assert_no_shared_questions(workspace_id: str) -> None:
+        async with get_session_factory()() as db:
+            start = utc_now() - timedelta(days=1)
+            groups = stream_workspace_analytics_question_groups(
+                db, workspace_id, start, start + timedelta(days=2)
+            )
+            assert not [item async for item in groups]
+
+    with (
+        test_client() as client,
+        patch("app.application.agents.access.service.enqueue_prepared_agent_run"),
+        patch("app.application.agents.runs.service.enqueue_prepared_agent_run"),
+        patch("app.adapters.llm.network.public_addresses", return_value=("8.8.8.8",)),
+        patch("app.ports.integrations.verify_mailbox"),
+        patch("app.ports.integrations.call_mailbox", return_value={"text": "Private"}) as mail,
+    ):
+        token, workspace_id = activate_admin(client)
+        admin = auth_headers(token)
+        user_id, temporary = create_workspace_user(client, token, workspace_id, "inbox-member")
+        member_token = activate_user(client, "inbox-member", temporary, MEMBER_PASSWORD)
+        owner = auth_headers(member_token)
+        base = f"/api/v1/workspaces/{workspace_id}"
+        account = client.post(f"{base}/integrations/mailbox/connect", headers=owner, json=ACCOUNT)
+        account.raise_for_status()
+        read, write = [
+            asyncio.run(saved_snapshot(workspace_id, user_id, account.json()["source_id"], name))
+            for name in ("list_emails", "mark_as_read")
+        ]
+        agent = client.post(
+            f"{base}/agents", headers=owner,
+            json={
+                "name": "Inbox",
+                "model_id": _seed_model(client, member_token, workspace_id),
+                "tools": [
+                    {"tool_id": item.tool_id, "version_id": item.version_id}
+                    for item in (read, write)
+                ],
+            },
+        )
+        agent.raise_for_status()
+        agent_id = agent.json()["id"]
+        url = f"{base}/agents/{agent_id}"
+        chat = f"/api/v1/public/agents/{agent_id}"
+        published = client.patch(
+            url, headers=owner, json={"published": True, "publication_scope": "private"}
+        )
+        published.raise_for_status()
+        assert published.json()["is_personal_mailbox"]
+        assert not published.json()["has_unpublished_changes"]
+        for path in ("profile", "runs", "conversations"):
+            assert client.get(f"{chat}/{path}", headers=admin).status_code == 404
+        payload = {"goal": "Review inbox", "approval_mode": "full_access"}
+        assert client.post(f"{chat}/runs", headers=admin, json=payload).status_code == 404
+        response = client.post(f"{chat}/runs", headers=owner, json=payload)
+        response.raise_for_status()
+        run_id = response.json()["id"]
+        run = asyncio.run(_current(run_id))
+        assert run is not None
+        assert run.consumer_id == run.execution_user_id == user_id
+        assert "subagents" not in run.application_snapshot["interactive_tools"]
+        model = StreamingProvider(
+            [
+                _call("activate_tools", {"names": [read.function_name, write.function_name]}),
+                _call(read.function_name, {}),
+                _call(write.function_name, {"message_id": "1:2"}),
+                ModelCompletion("Inbox result", (), "stop"),
+            ],
+            [[], [], [], []],
+        )
+        assert _drive(run_id, model) == "awaiting_approval"
+        mail.assert_awaited_once()
+        assert mail.await_args is not None
+        assert mail.await_args.args[1] == "list_emails"
+        calls = f"{chat}/runs/{run_id}/tool-calls"
+        pending = client.get(calls, headers=owner).json()[-1]
+        assert pending["approval_required"] and pending["status"] == "awaiting_approval"
+        approval = f"{calls}/{pending['call_id']}/approve"
+        assert client.post(approval, headers=admin).status_code == 404
+        client.post(approval, headers=owner).raise_for_status()
+        assert _drive(run_id, model) == "finished"
+        assert mail.await_args is not None
+        assert mail.await_count == 2 and mail.await_args.args[1] == "mark_as_read"
+        runs = client.get(f"{chat}/runs", headers=owner).json()
+        assert runs["items"][0]["result"] == "Inbox result"
+        assert client.get(f"{chat}/conversations", headers=owner).json()["items"]
+        logs = client.get(f"{url}/logs", headers=admin).json()["items"]
+        assert logs and not logs[0]["question"] and not logs[0]["result"]
+        asyncio.run(assert_no_shared_questions(workspace_id))
+        replay = client.post(f"{chat}/runs/{run_id}/regenerate", headers=owner)
+        replay.raise_for_status()
+        client.patch(url, headers=owner, json={"published": False}).raise_for_status()
+        assert client.get(f"{chat}/profile", headers=owner).status_code == 404
+        requests = len(model.requests)
+        _drive(replay.json()["id"], model)
+        revoked = asyncio.run(_current(replay.json()["id"]))
+        assert revoked is not None and revoked.status == "failed"
+        assert len(model.requests) == requests
+        assert mail.await_count == 2
+
+
 def main() -> None:
     assert_token_helpers()
     assert_tool_payload_limits()
@@ -2342,6 +2516,8 @@ def main() -> None:
     asyncio.run(assert_sanitize_external_agent_stream())
     asyncio.run(assert_rate_limit_module())
     assert_http_external_access()
+    assert_private_publication()
+    assert_private_mailbox_chat()
     print("OK: agent_access coverage suite passed")
 
 

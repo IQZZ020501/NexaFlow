@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.tools.runtime.adapters import build_tool_adapter
 from app.application.tools.runtime.ownership import invoke_owned
+from app.domain.agents.access.permissions import private_run_allowed
 from app.domain.agents.approval import can_use_allowed_network
 from app.domain.tools.access.permissions import evaluate_tool_authorization
 from app.domain.tools.catalog.visibility import INTERACTIVE_SANDBOX_TOOLS
@@ -575,6 +576,8 @@ async def _validate_live_state(
     db: AsyncSession,
     invocation: ToolInvocation,
     snapshot: ToolSnapshot,
+    *,
+    private_publication: bool = False,
 ) -> tuple[ToolRuntimeResult | None, Any]:
     if snapshot.kind == "python" or snapshot.function_name == "inline_python":
         return _failure("tool_disabled", "Tool is disabled."), None
@@ -719,12 +722,29 @@ async def _validate_live_state(
     if snapshot.kind == "integration":
         from app.infra.db.repositories.tools import integrations
 
-        if is_mailbox_tool(snapshot) and (
-            invocation.origin != "agent"
-            or invocation.access_source not in {"console", "automation"}
-            or invocation.execution_user_id != snapshot.bound_by_user_id
-        ):
-            return _failure("tool_access_source_denied", "Mailbox access requires the account owner."), None
+        if is_mailbox_tool(snapshot):
+            # Preflight has no persisted Run. At dispatch, derive access from
+            # the immutable Run and its live publication, never caller hints.
+            if invocation.access_source == "public" and invocation.run_id:
+                run = await run_repository.get_agent_run_by_id(db, invocation.run_id)
+                private_publication = (
+                    run is not None
+                    and run.workspace_id == invocation.workspace_id
+                    and run.access_source == invocation.access_source
+                    and run.execution_user_id == invocation.execution_user_id
+                    and await private_run_allowed(db, run)
+                )
+            if (
+                invocation.origin != "agent"
+                or invocation.execution_user_id != snapshot.bound_by_user_id
+                or (
+                    invocation.access_source not in {"console", "automation"}
+                    and not (invocation.access_source == "public" and private_publication)
+                )
+            ):
+                return _failure(
+                    "tool_access_source_denied", "Mailbox access requires the account owner."
+                ), None
         connection = await integrations.connection_by_id(db, snapshot.execution_spec.get("connection_id"))
         if (
             connection is None
@@ -779,6 +799,7 @@ async def preflight_tool_snapshot(
     execution_user_id: str,
     access_source: str,
     mcp_calls: dict[str, dict] | None = None,
+    private_publication: bool = False,
 ) -> ToolRuntimeResult | None:
     invocation = ToolInvocation(
         workspace_id=workspace_id,
@@ -788,7 +809,9 @@ async def preflight_tool_snapshot(
         tool_id=snapshot.tool_id,
         tool_version_id=snapshot.version_id,
     )
-    failure, server = await _validate_live_state(db, invocation, snapshot)
+    failure, server = await _validate_live_state(
+        db, invocation, snapshot, private_publication=private_publication
+    )
     if failure is None and server is not None and mcp_calls is not None:
         options = agent_call_options(server, snapshot)
         if options:
