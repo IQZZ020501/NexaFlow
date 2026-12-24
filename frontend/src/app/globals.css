@@ -701,9 +701,8 @@ html[data-content-width="wide"] {
 }
 
 @layer components {
-  /* Keep workspace navigation still across short and tall pages. Radix
-     supplies its own scrollbar compensation while a modal is open. */
-  html:has(body:not([data-scroll-locked]) .theme-page-main) {
+  /* Keep the workspace width stable across routes and Radix scroll locks. */
+  html:has(.theme-page-main) {
     scrollbar-gutter: stable;
   }
 

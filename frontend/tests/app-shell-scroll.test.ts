@@ -6,6 +6,13 @@ const readSource = (path: string) =>
   readFileSync(join(import.meta.dir, path), "utf8")
 
 describe("App Router scroll candidates", () => {
+  test("keeps the workspace scrollbar gutter when menus lock scrolling", () => {
+    const styles = readSource("../src/app/globals.css")
+    expect(styles).toMatch(
+      /html:has\(\.theme-page-main\)\s*\{\s*scrollbar-gutter:\s*stable;/
+    )
+  })
+
   test("renders normal route content before fixed progress indicators", () => {
     const providersSource = readSource("../src/contexts/app-providers.tsx")
     expect(providersSource.indexOf("{children}")).toBeLessThan(
