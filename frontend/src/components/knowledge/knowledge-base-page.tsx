@@ -6,6 +6,8 @@ import { LazyModelIcon as ModelIcon } from "@/components/llm/lazy-model-icon"
 import {
   AlertCircleIcon,
   ArchiveIcon,
+  ChartColumnIcon,
+  GlobeIcon,
   ArrowDownIcon,
   ArrowLeftIcon,
   ArrowUpDownIcon,
@@ -13,11 +15,15 @@ import {
   CheckIcon,
   ChevronDownIcon,
   CircleCheckIcon,
-  DatabaseIcon,
   DownloadIcon,
+  FilesIcon,
   FileTextIcon,
   FolderInputIcon,
+  FolderPlusIcon,
+  HistoryIcon,
   FlaskConicalIcon,
+  LayersIcon,
+  ListTodoIcon,
   LoaderCircleIcon,
   MoreHorizontalIcon,
   PencilIcon,
@@ -25,7 +31,6 @@ import {
   RotateCcwIcon,
   SearchIcon,
   SettingsIcon,
-  SlidersHorizontalIcon,
   SquareIcon,
   Trash2Icon,
   UploadIcon,
@@ -41,6 +46,7 @@ import { DetailLoading } from "@/components/app/detail-loading"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
 import { PageLoading } from "@/components/app/page-loading"
 import { TopLoadingBar } from "@/components/app/top-progress"
+import { KnowledgeMoveDialog } from "@/components/knowledge/knowledge-move-dialog"
 import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 import { CARD_BATCH_SIZE, useFilteredCardScroll } from "@/lib/use-infinite-scroll"
 import { Button } from "@/components/ui/button"
@@ -78,7 +84,7 @@ import {
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import {
   createKnowledgeBase,
-  deleteKnowledgeDocument,
+  organizeDocuments,
   deleteKnowledgeTask,
   deleteKnowledgeTasks,
   deleteKnowledgeBase,
@@ -118,7 +124,7 @@ import { listRegisteredModels } from "@/lib/api/llm"
 import type { RegisteredModel } from "@/lib/api/llm"
 import { listWorkspaceMembers } from "@/lib/api/system"
 import type { WorkspaceMember } from "@/lib/api/system"
-import { languageLocales, type TFunction, type TranslationKey } from "@/i18n"
+import { languageLocales, type TranslationKey } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { formatDateTime, formatUserIdentity, modelLabel } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
@@ -132,22 +138,38 @@ import {
 import { knowledgeBaseDetailPath } from "@/lib/knowledge-views"
 import { KnowledgeBaseDialogs } from "@/components/knowledge/knowledge-base-dialogs"
 import { KnowledgeUploadFlow } from "@/components/knowledge/knowledge-upload-flow"
+import {
+  DocumentActiveSwitch,
+  DocumentStatus,
+  PROCESSING_DOCUMENT_STATUSES,
+} from "./document-list-controls"
+import { isPdfFile, PdfScanOption } from "./pdf-scan-option"
+import { runDocumentBatch, useDocumentSelection } from "./use-document-selection"
+import { DocumentOrganizationDialog, type OrganizationDialog } from "./document-organization-dialog"
+import { KnowledgeUsagePanel } from "@/components/knowledge/knowledge-usage"
+import { KnowledgeWebDialog } from "@/components/knowledge/knowledge-web-dialog"
 import { KnowledgeEvaluation } from "@/components/knowledge/knowledge-evaluation"
 import {
   ResourceBulkMoveBar,
   toggleResourceSelection,
 } from "@/components/resource-folders/resource-bulk-move-bar"
 import { ResourceFolderLayout } from "@/components/resource-folders/resource-folder-layout"
-import { ResourceFolderPickerDialog } from "@/components/resource-folders/resource-folder-picker-dialog"
-import { ResourceFolderTree } from "@/components/resource-folders/resource-folder-tree"
+import {
+  ResourceFolderSidebar,
+  ResourceMoveDialog,
+  type ResourceMoveTarget,
+} from "@/components/resource-folders/resource-folder-controls"
+import {
+  ResourceSearchInput,
+  ResourceSortDropdown,
+} from "@/components/resource-folders/resource-list-filters"
+import { sortResources, type ResourceSortKey } from "@/lib/resource-sort"
 import { useResourceFolders } from "@/components/resource-folders/use-resource-folders"
 import {
   getDocumentFileIcon,
   getDocumentFileIconColor,
 } from "@/components/knowledge/document-file-icon"
 import {
-  documentStatusDotClassName,
-  documentStatusLabel,
   formatBytes,
   taskDurationLabel,
   taskStatusDotClassName,
@@ -170,8 +192,6 @@ type DocumentSortKey =
   "name" | "size_bytes" | "chunk_count" | "created_at" | "updated_at"
 
 type DocumentStatusFilterKey = "all" | KnowledgeDocumentStatusFilter
-
-type KnowledgeBaseSortKey = "updated_at" | "created_at" | "name"
 
 const TaskElapsedDuration = React.memo(function TaskElapsedDuration({
   task,
@@ -197,24 +217,6 @@ const TaskElapsedDuration = React.memo(function TaskElapsedDuration({
   return <>{taskDurationLabel(task, now, t)}</>
 })
 
-function sortKnowledgeBases(
-  knowledgeBases: KnowledgeBaseListItem[],
-  sortKey: KnowledgeBaseSortKey,
-  locale: string
-) {
-  const collator = new Intl.Collator(locale, {
-    numeric: true,
-    sensitivity: "base",
-  })
-  return [...knowledgeBases].sort((left, right) => {
-    if (sortKey === "name") return collator.compare(left.name, right.name)
-    return (
-      Date.parse(right[sortKey]) - Date.parse(left[sortKey]) ||
-      collator.compare(left.name, right.name)
-    )
-  })
-}
-
 const DOCUMENT_SORT_OPTIONS: Array<{
   key: DocumentSortKey
   label: TranslationKey
@@ -226,30 +228,12 @@ const DOCUMENT_SORT_OPTIONS: Array<{
   { key: "updated_at", label: "更新时间" },
 ]
 
-const DOCUMENT_STATUS_FILTER_OPTIONS: Array<{
-  key: DocumentStatusFilterKey
-  label: TranslationKey
-}> = [
-  { key: "all", label: "全部状态" },
-  { key: "indexed", label: "已向量化" },
-  { key: "indexing", label: "向量化中" },
-  { key: "pending", label: "待向量化" },
-  { key: "failed", label: "失败" },
-]
-
 const DOCUMENT_SORT_FIELDS: Record<DocumentSortKey, KnowledgeDocumentSort> = {
   name: "filename",
   size_bytes: "size_bytes",
   chunk_count: "chunk_count",
   created_at: "created_at",
   updated_at: "updated_at",
-}
-
-const PROCESSING_DOCUMENT_STATUSES: Record<string, true> = {
-  parse_queued: true,
-  parsing: true,
-  index_queued: true,
-  indexing: true,
 }
 
 const PROCESSING_TASK_STATUSES: Record<string, true> = {
@@ -403,29 +387,6 @@ const SPLIT_SEPARATOR_OPTIONS: Array<{
   { value: ".", labelKey: "英文句号（.）" },
 ]
 
-function documentStatusText(
-  document: KnowledgeDocument,
-  tasks: KnowledgeTask[],
-  t: TFunction
-) {
-  if (document.status === "indexing") {
-    const indexTask = tasks.find(
-      (task) =>
-        task.document_id === document.id &&
-        task.task_type === "index" &&
-        task.total_items > 0
-    )
-    if (indexTask) {
-      return t("向量化中 {done}/{total}", {
-        done: indexTask.processed_items,
-        total: indexTask.total_items,
-      })
-    }
-  }
-
-  return documentStatusLabel(document.status, t)
-}
-
 /**
  * Renders the workspace-aware knowledge-base management page for the authenticated user.
  *
@@ -546,9 +507,6 @@ function KnowledgeBasePageContent({
     () => new Map(documents.map((document) => [document.id, document])),
     [documents]
   )
-  const [selectedDocumentIds, setSelectedDocumentIds] = React.useState<
-    string[]
-  >([])
   const [selectedKnowledgeTaskIds, setSelectedKnowledgeTaskIds] =
     React.useState<string[]>([])
   const [registeredModels, setRegisteredModels] = React.useState<
@@ -556,7 +514,12 @@ function KnowledgeBasePageContent({
   >([])
   const [knowledgeSearch, setKnowledgeSearch] = React.useState("")
   const [knowledgeBaseSortKey, setKnowledgeBaseSortKey] =
-    React.useState<KnowledgeBaseSortKey>("updated_at")
+    React.useState<ResourceSortKey>("updated_at")
+  const [webSource, setWebSource] = React.useState<{ url: string; folder: string }>()
+  const [testQuestion, setTestQuestion] = React.useState("")
+  const [folders, setFolders] = React.useState<string[]>([])
+  const [folder, setFolder] = React.useState<string>()
+  const [organization, setOrganization] = React.useState<OrganizationDialog | null>(null)
   const [documentSearch, setDocumentSearch] = React.useState("")
   const [documentQuery, setDocumentQuery] = React.useState("")
   const searchPending = documentSearch.trim() !== documentQuery
@@ -604,8 +567,10 @@ function KnowledgeBasePageContent({
     React.useState(false)
   const [isSubmittingDocumentTask, setIsSubmittingDocumentTask] =
     React.useState(false)
+  const [moveDocuments, setMoveDocuments] = React.useState<KnowledgeDocument[]>([])
   const [segmentDialogDocument, setSegmentDialogDocument] =
     React.useState<KnowledgeDocument | null>(null)
+  const [recognizeScans, setRecognizeScans] = React.useState(false)
   const [segmentMode, setSegmentMode] = React.useState<"smart" | "advanced">(
     "smart"
   )
@@ -629,12 +594,10 @@ function KnowledgeBasePageContent({
   )
   const [isSaving, setIsSaving] = React.useState(false)
   const [isDialogOpen, setIsDialogOpen] = React.useState(false)
-  const [moveKnowledgeBaseTarget, setMoveKnowledgeBaseTarget] =
-    React.useState<KnowledgeBaseListItem | null>(null)
+  const [moveTarget, setMoveTarget] = React.useState<ResourceMoveTarget>(null)
   const [selectedKnowledgeBaseIds, setSelectedKnowledgeBaseIds] =
     React.useState<string[]>([])
   const [isBatchManaging, setIsBatchManaging] = React.useState(false)
-  const [isBatchMoveOpen, setIsBatchMoveOpen] = React.useState(false)
   const selectAllDocumentsRef = React.useRef<HTMLInputElement>(null)
   const selectAllKnowledgeTasksRef = React.useRef<HTMLInputElement>(null)
 
@@ -643,7 +606,7 @@ function KnowledgeBasePageContent({
     (linkedBase?.id === selectedKnowledgeBaseId ? linkedBase : null)
   const selectedKnowledgeBase =
     matchingBase?.workspace_id === selectedWorkspaceId ? matchingBase : null
-  const canEditDocuments = selectedKnowledgeBase?.permission === "edit"
+  const canEditDocuments = selectedKnowledgeBase?.permission === "edit" && selectedKnowledgeBase.status === "active"
   const selectedEmbeddingModel =
     registeredModels.find(
       (model) => model.id === selectedKnowledgeBase?.embedding_model_id
@@ -665,10 +628,11 @@ function KnowledgeBasePageContent({
           )
         )
       : inFolder
-    return sortKnowledgeBases(
+    return sortResources(
       matched,
       knowledgeBaseSortKey,
-      languageLocales[language]
+      languageLocales[language],
+      (base) => base.name
     )
   }, [
     knowledgeBases,
@@ -702,20 +666,29 @@ function KnowledgeBasePageContent({
     }
     selectDocumentSort(key)
   }
-  const selectedDocuments = documents.filter((document) =>
-    selectedDocumentIds.includes(document.id)
+  const reportError = React.useCallback(
+    (error: unknown) => {
+      const message = getErrorMessage(error, t)
+      notify("error", message)
+      return message
+    },
+    [notify, t]
+  )
+
+  const {
+    selection, selectedDocuments, selectedIndexTasks, selectAll, clearSelection,
+    deselect, togglePage, loading: selectingAll,
+  } = useDocumentSelection(
+    token, selectedWorkspaceId, selectedKnowledgeBaseId, documentSearch.trim(), folder,
+    documentStatusFilter, documents, documentTasks, documentTotal, reportError,
+    () => notify("error", t("文档列表已变化，请刷新后重新选择"))
   )
   const selectedDocumentCount = selectedDocuments.length
-  const documentIndexSummary = activeRebuildIndexTask
-    ? {
-        ...documentSummary,
-        indexed: 0,
-        indexing: documentSummary.indexing + documentSummary.indexed,
-      }
-    : documentSummary
+  const isDocumentActionDisabled = !canEditDocuments || isSubmittingDocumentTask
+  const batchBusy = isDocumentLoading || isSubmittingDocumentTask || selectingAll
   const documentIndexProgressCompleted = activeRebuildIndexTask
     ? activeRebuildIndexTask.processed_items
-    : documentIndexSummary.indexed
+    : documentSummary.indexed
   const documentIndexProgressTotal = activeRebuildIndexTask
     ? activeRebuildIndexTask.total_items
     : documentSummary.total
@@ -752,10 +725,10 @@ function KnowledgeBasePageContent({
   const isAllFilteredDocumentsSelected =
     visibleDocuments.length > 0 &&
     visibleDocuments.every((document) =>
-      selectedDocumentIds.includes(document.id)
+      selection.has(document.id)
     )
   const isSomeFilteredDocumentSelected = visibleDocuments.some((document) =>
-    selectedDocumentIds.includes(document.id)
+    selection.has(document.id)
   )
 
   React.useEffect(() => {
@@ -772,15 +745,6 @@ function KnowledgeBasePageContent({
         !isAllVisibleKnowledgeTasksSelected
     }
   }, [isAllVisibleKnowledgeTasksSelected, isSomeVisibleKnowledgeTaskSelected])
-
-  const reportError = React.useCallback(
-    (error: unknown) => {
-      const message = getErrorMessage(error, t)
-      notify("error", message)
-      return message
-    },
-    [notify, t]
-  )
 
   const loadKnowledgeBases = React.useCallback(async () => {
     const request = ++knowledgeBasesRequestRef.current
@@ -922,6 +886,7 @@ function KnowledgeBasePageContent({
             limit: documentPageSize,
             offset: (documentPage - 1) * documentPageSize,
             search: documentQuery,
+            folder,
             status:
               documentStatusFilter === "all" ? undefined : documentStatusFilter,
             sortBy: DOCUMENT_SORT_FIELDS[documentSortKey],
@@ -933,11 +898,9 @@ function KnowledgeBasePageContent({
         setDocuments(result.items)
         setDocumentTotal(result.total)
         setDocumentSummary(result.summary)
+        setFolders(result.folders ?? [])
         setDocumentTasks(result.document_tasks)
         setActiveRebuildIndexTask(result.active_rebuild_task)
-        setSelectedDocumentIds((current) =>
-          current.filter((id) => result.items.some((item) => item.id === id))
-        )
       } catch (error) {
         if (requestId === documentRequestRef.current && !silent) {
           setDocuments([])
@@ -954,6 +917,7 @@ function KnowledgeBasePageContent({
       documentPage,
       documentPageSize,
       documentQuery,
+      folder,
       searchPending,
       documentStatusFilter,
       documentSortDirection,
@@ -1030,7 +994,7 @@ function KnowledgeBasePageContent({
   )
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void loadKnowledgeBases()
     return () => {
       knowledgeBasesRequestRef.current += 1
@@ -1048,7 +1012,7 @@ function KnowledgeBasePageContent({
   }, [router, selectedKnowledgeBase, uploadStep])
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void loadDocuments()
     return () => {
       documentRequestRef.current += 1
@@ -1061,7 +1025,7 @@ function KnowledgeBasePageContent({
       return
     }
 
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void loadKnowledgeTasks()
     return () => {
       taskRequestRef.current += 1
@@ -1070,13 +1034,15 @@ function KnowledgeBasePageContent({
   }, [activeDetailTab, loadKnowledgeTasks])
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     setActiveDetailTab(initialDetailTab)
+    setWebSource(undefined)
+    setTestQuestion("")
   }, [selectedKnowledgeBaseId, initialDetailTab])
 
   React.useEffect(() => {
     // Reset selection and paging when the resource scope changes.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     setDocuments([])
     setDocumentError(null)
     setTaskError(null)
@@ -1084,7 +1050,10 @@ function KnowledgeBasePageContent({
     setDocumentSummary(EMPTY_DOCUMENT_SUMMARY)
     setDocumentTasks([])
     setActiveRebuildIndexTask(null)
-    setSelectedDocumentIds([])
+    setMoveDocuments([])
+    setFolders([])
+    setFolder(undefined)
+    setOrganization(null)
     setDocumentPage(1)
     setDocumentSearch("")
     setDocumentQuery("")
@@ -1103,7 +1072,7 @@ function KnowledgeBasePageContent({
       !selectedKnowledgeBaseId
     ) return
     let cancelled = false
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     setEvaluationDocuments([])
     void getKnowledgeDocumentOptions(
       token, selectedWorkspaceId, selectedKnowledgeBaseId
@@ -1178,22 +1147,7 @@ function KnowledgeBasePageContent({
   }, [router, selectedKnowledgeBaseId])
 
   function toggleDocumentSelection(documentId: string, checked: boolean) {
-    setSelectedDocumentIds((current) =>
-      checked
-        ? current.includes(documentId)
-          ? current
-          : [...current, documentId]
-        : current.filter((id) => id !== documentId)
-    )
-  }
-
-  function toggleAllFilteredDocuments(checked: boolean) {
-    const visibleDocumentIds = visibleDocuments.map((document) => document.id)
-    setSelectedDocumentIds((current) =>
-      checked
-        ? Array.from(new Set([...current, ...visibleDocumentIds]))
-        : current.filter((id) => !visibleDocumentIds.includes(id))
-    )
+    togglePage(checked, documentId)
   }
 
   function toggleKnowledgeTaskSelection(taskId: string, checked: boolean) {
@@ -1246,7 +1200,7 @@ function KnowledgeBasePageContent({
     setDocumentSearch("")
     setDocumentQuery("")
     setDocumentStatusFilter("all")
-    setSelectedDocumentIds([])
+    clearSelection()
     setSelectedKnowledgeTaskIds([])
     setKnowledgeTasks([])
     router.push(`/app/knowledge/${knowledgeBase.id}`)
@@ -1262,6 +1216,7 @@ function KnowledgeBasePageContent({
     if (!selectedKnowledgeBaseId) {
       return
     }
+    if (tab !== "evaluation") setTestQuestion("")
     setActiveDetailTab(tab)
     window.history.pushState(
       null,
@@ -1297,12 +1252,29 @@ function KnowledgeBasePageContent({
     }
   }
 
+  function openEditKnowledgeBase(knowledgeBase: KnowledgeBase) {
+    setEditForm({
+      id: knowledgeBase.id,
+      name: knowledgeBase.name,
+      description: knowledgeBase.description,
+      embedding_model_id: knowledgeBase.embedding_model_id,
+      reranker_model_id: knowledgeBase.reranker_model_id,
+    })
+  }
+
   async function handleUpdate(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!selectedWorkspaceId || !editForm || !editForm.name.trim()) {
       return
     }
 
+    const current = selectedKnowledgeBase ?? knowledgeBases.find((base) => base.id === editForm.id)
+    if (current?.embedding_model_id && current.embedding_model_id !== editForm.embedding_model_id) {
+      if (!(await confirmAction({
+        description: t("更换向量模型后，旧向量可能无法检索。请重新向量化全部文档，维度不同时请迁移到新知识库。"),
+        confirmLabel: t("确认更换"),
+      }))) return
+    }
     setIsSaving(true)
     try {
       updateKnowledgeBaseInList(
@@ -1313,6 +1285,7 @@ function KnowledgeBasePageContent({
           reranker_model_id: editForm.reranker_model_id,
         })
       )
+      if (selectedKnowledgeBase && current?.embedding_model_id !== editForm.embedding_model_id) await loadDocuments()
       setEditForm(null)
       notify("success", t("知识库已更新"))
     } catch (error) {
@@ -1412,6 +1385,9 @@ function KnowledgeBasePageContent({
       return
     }
 
+    const options = segmentMode === "smart"
+      ? DEFAULT_KNOWLEDGE_UPLOAD_PARSE_SETTINGS
+      : { chunkSize, chunkOverlap, cleaningRules, splitSeparator }
     setIsSubmittingDocumentTask(true)
     try {
       await parseKnowledgeDocument(
@@ -1419,23 +1395,15 @@ function KnowledgeBasePageContent({
         selectedWorkspaceId,
         selectedKnowledgeBase.id,
         document.id,
-        segmentMode === "smart"
-          ? {
-              strategy: "hierarchical",
-              chunk_size: SMART_CHUNK_SIZE,
-              chunk_overlap: SMART_CHUNK_OVERLAP,
-              cleaning_rules: SMART_CLEANING_RULES,
-              split_separator: SMART_SPLIT_SEPARATOR,
-              auto_index: true,
-            }
-          : {
-              strategy: "flat",
-              chunk_size: chunkSize,
-              chunk_overlap: chunkOverlap,
-              cleaning_rules: cleaningRules,
-              split_separator: splitSeparator,
-              auto_index: true,
-            }
+        {
+          strategy: segmentMode === "smart" ? "hierarchical" : "flat",
+          chunk_size: options.chunkSize,
+          chunk_overlap: options.chunkOverlap,
+          cleaning_rules: options.cleaningRules,
+          split_separator: options.splitSeparator,
+          auto_index: true,
+          ...(recognizeScans && isPdfFile(document.filename) ? { recognize_scans: true } : {}),
+        }
       )
       setSegmentDialogDocument(null)
       await loadDocuments()
@@ -1459,18 +1427,22 @@ function KnowledgeBasePageContent({
 
     setIsSubmittingDocumentTask(true)
     try {
-      await Promise.all(
-        targetDocuments.map((document) =>
-          indexKnowledgeDocument(
-            token,
-            selectedWorkspaceId,
-            selectedKnowledgeBase.id,
-            document.id
-          )
-        )
+      const results = await runDocumentBatch(targetDocuments, (document) =>
+        indexKnowledgeDocument(token, selectedWorkspaceId, selectedKnowledgeBase.id, document.id)
       )
-      await loadDocuments()
-      await loadKnowledgeTasks()
+      await Promise.all([loadDocuments(), loadKnowledgeTasks()])
+      const failures = results.filter((result) => result.status === "rejected")
+      if (failures.length === results.length) {
+        reportError(failures[0].reason)
+        return
+      }
+      if (failures.length) {
+        notify("error", t("已提交 {submitted} 个向量化任务，{failed} 个提交失败", {
+          submitted: results.length - failures.length,
+          failed: failures.length,
+        }))
+        return
+      }
       notify(
         "success",
         targetDocuments.length === 1
@@ -1486,8 +1458,36 @@ function KnowledgeBasePageContent({
     }
   }
 
+  async function handleStopSelectedIndexTasks() {
+    if (!selectedWorkspaceId || !selectedKnowledgeBase || !selectedIndexTasks.length) return
+    if (!(await confirmAction({
+      description: t("停止所选的 {value} 个向量化任务？", { value: selectedIndexTasks.length }),
+      confirmLabel: t("停止"),
+    }))) return
+
+    setIsSubmittingDocumentTask(true)
+    try {
+      const results = await runDocumentBatch(selectedIndexTasks, (task) =>
+        stopKnowledgeTask(token, selectedWorkspaceId, selectedKnowledgeBase.id, task.id)
+      )
+      const failures = results.filter((result) => result.status === "rejected")
+      await Promise.all([loadDocuments(), loadKnowledgeTasks()])
+      if (failures.length) {
+        notify("error", t("{value} 个任务未能停止", { value: failures.length }))
+      } else {
+        notify("success", t("已停止任务"))
+      }
+    } finally {
+      setIsSubmittingDocumentTask(false)
+    }
+  }
+
   async function handleIndexAllDocuments(scope: KnowledgeDocumentIndexScope) {
     if (!selectedWorkspaceId || !selectedKnowledgeBase) return
+    if (scope === "all" && !(await confirmAction({
+      description: t("将重新向量化全库内已分段的文档，包括已有向量的文档。可能产生模型费用。"),
+      confirmLabel: t("全部重新向量化"),
+    }))) return
     setIsSubmittingDocumentTask(true)
     try {
       const result = await indexKnowledgeDocuments(
@@ -1496,7 +1496,7 @@ function KnowledgeBasePageContent({
         selectedKnowledgeBase.id,
         scope
       )
-      setSelectedDocumentIds([])
+      clearSelection()
       await Promise.all([loadDocuments(), loadKnowledgeTasks()])
       notify(
         "success",
@@ -1546,9 +1546,54 @@ function KnowledgeBasePageContent({
       setDocuments((current) =>
         current.map((item) => (item.id === updated.id ? updated : item))
       )
+      if (document.status === "indexed" && document.is_active !== updated.is_active) {
+        const change = updated.is_active ? 1 : -1
+        setDocumentSummary((current) => ({
+          ...current,
+          ready: (current.ready ?? current.indexed) + change,
+          inactive: (current.inactive ?? 0) - change,
+        }))
+        if (
+          document.meta.version_group ||
+          (document.meta.indexed_model_id && document.meta.indexed_model_id !== selectedKnowledgeBase.embedding_model_id) ||
+          documentStatusFilter === "ready" ||
+          documentStatusFilter === "inactive"
+        ) {
+          deselect([document.id])
+          await loadDocuments()
+        }
+      }
       notify("success", t(updated.is_active ? "文档已启用" : "文档已停用"))
     } catch (error) {
       reportError(error)
+    } finally {
+      setIsSubmittingDocumentTask(false)
+    }
+  }
+
+  async function handleBatchActive(active: boolean) {
+    if (!selectedWorkspaceId || !selectedKnowledgeBase) return
+    if (active) {
+      const groups = selectedDocuments.map((doc) => doc.meta.version_group).filter(Boolean)
+      if (new Set(groups).size !== groups.length) {
+        notify("error", t("同一文档只能启用一个版本，请调整选择。"))
+        return
+      }
+    }
+    setIsSubmittingDocumentTask(true)
+    try {
+      const results = await runDocumentBatch(selectedDocuments, (document) =>
+        setKnowledgeDocumentActive(token, selectedWorkspaceId, selectedKnowledgeBase.id, document.id, active)
+      )
+      const successful = selectedDocuments.filter((_, i) => results[i].status === "fulfilled")
+      deselect(successful.map((document) => document.id))
+      await loadDocuments()
+      const failed = results.length - successful.length
+      if (failed) {
+        notify("error", t("已更新 {done} 个文档，{failed} 个失败", { done: successful.length, failed }))
+      } else {
+        notify("success", t("已更新 {count} 个文档", { count: successful.length }))
+      }
     } finally {
       setIsSubmittingDocumentTask(false)
     }
@@ -1565,7 +1610,7 @@ function KnowledgeBasePageContent({
 
     if (
       !(await confirmAction({
-        description: t("永久删除选中的 {value} 个文档？此操作不可恢复。", {
+        description: t("将选中的 {value} 个文档移入回收站？", {
           value: selectedDocuments.length,
         }),
         confirmLabel: t("删除"),
@@ -1577,27 +1622,20 @@ function KnowledgeBasePageContent({
 
     setIsSubmittingDocumentTask(true)
     try {
-      await Promise.all(
-        selectedDocuments.map((document) =>
-          deleteKnowledgeDocument(
-            token,
-            selectedWorkspaceId,
-            selectedKnowledgeBase.id,
-            document.id
-          )
-        )
+      const results = await runDocumentBatch(selectedDocuments, (document) =>
+        organizeDocuments(token, selectedWorkspaceId, selectedKnowledgeBase.id, "trash", [document.id])
       )
-      const deletedIds = new Set(
-        selectedDocuments.map((document) => document.id)
-      )
-      setDocuments((current) =>
-        current.filter((item) => !deletedIds.has(item.id))
-      )
-      setSelectedDocumentIds([])
+      const removed = selectedDocuments.filter((_, i) => results[i].status === "fulfilled")
+      deselect(removed.map((document) => document.id))
       await Promise.all([loadDocuments(), loadKnowledgeTasks()])
+      const failure = results.find((result) => result.status === "rejected")
+      if (failure) {
+        reportError(failure.reason)
+        return
+      }
       notify(
         "success",
-        t("已删除 {value} 个文档", { value: selectedDocuments.length })
+        t("已将 {value} 个文档移入回收站", { value: selectedDocuments.length })
       )
     } catch (error) {
       reportError(error)
@@ -1611,6 +1649,10 @@ function KnowledgeBasePageContent({
       return
     }
 
+    if (!(await confirmAction({
+      description: t("重建全库已索引的分段，可能产生模型费用。待向量化和失败文档需单独处理。"),
+      confirmLabel: t("重建索引"),
+    }))) return
     setIsSubmittingDocumentTask(true)
     try {
       const task = await rebuildKnowledgeIndex(
@@ -1764,7 +1806,7 @@ function KnowledgeBasePageContent({
 
     if (
       !(await confirmAction({
-        description: t("永久删除 {name}？此操作不可恢复。", {
+        description: t("将“{name}”移入回收站？", {
           name: document.filename,
         }),
         confirmLabel: t("删除"),
@@ -1775,20 +1817,13 @@ function KnowledgeBasePageContent({
     }
 
     try {
-      await deleteKnowledgeDocument(
-        token,
-        selectedWorkspaceId,
-        selectedKnowledgeBase.id,
-        document.id
-      )
+      await organizeDocuments(token, selectedWorkspaceId, selectedKnowledgeBase.id, "trash", [document.id])
       setDocuments((current) =>
         current.filter((item) => item.id !== document.id)
       )
-      setSelectedDocumentIds((current) =>
-        current.filter((id) => id !== document.id)
-      )
+      deselect([document.id])
       await Promise.all([loadDocuments(), loadKnowledgeTasks()])
-      notify("success", t("文档已删除"))
+      notify("success", t("文档已移入回收站"))
     } catch (error) {
       reportError(error)
     }
@@ -1885,8 +1920,64 @@ function KnowledgeBasePageContent({
     { key: "documents", label: t("文档"), icon: FileTextIcon },
     { key: "tasks", label: t("任务"), icon: RotateCcwIcon },
     { key: "evaluation", label: t("检索评测"), icon: FlaskConicalIcon },
+    { key: "usage", label: t("使用统计"), icon: ChartColumnIcon },
     { key: "settings", label: t("设置"), icon: SettingsIcon },
   ]
+
+  function renderKnowledgeActions(knowledgeBase: KnowledgeBase) {
+    return (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="outline"
+            className="h-9"
+            aria-label={t("更多操作")}
+            disabled={!canEditDocuments || isSubmittingDocumentTask}
+          >
+            <MoreHorizontalIcon />
+            {t("更多")}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="start"
+          sideOffset={6}
+          className="w-max min-w-32"
+        >
+          <DropdownMenuItem
+            onSelect={() => openEditKnowledgeBase(knowledgeBase)}
+          >
+            <PencilIcon />
+            {t("编辑知识库")}
+          </DropdownMenuItem>
+          {canManagePermissions(knowledgeBase) ? (
+            <DropdownMenuItem
+              onSelect={() => void handleOpenPermissions(knowledgeBase)}
+            >
+              <UsersIcon />
+              {t("资源授权")}
+            </DropdownMenuItem>
+          ) : null}
+          <DropdownMenuItem onSelect={() => setWebSource({ url: "", folder: folder ?? "" })}>
+            <GlobeIcon />
+            {t("同步网页")}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => setOrganization({ action: "trash" })}>
+            <Trash2Icon />
+            {t("回收站")}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            disabled={Boolean(activeRebuildIndexTask)}
+            onSelect={() => void handleRebuildIndex()}
+          >
+            <RotateCcwIcon />
+            {t("重建索引")}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    )
+  }
 
   function renderDocumentActionMenu(document: KnowledgeDocument) {
     return (
@@ -1897,7 +1988,7 @@ function KnowledgeBasePageContent({
             variant="ghost"
             size="icon-sm"
             className="text-muted-foreground hover:text-foreground"
-            disabled={!canEditDocuments || isSubmittingDocumentTask}
+            disabled={isDocumentActionDisabled}
             aria-label={t("操作 {value}", {
               value: document.filename,
             })}
@@ -1915,22 +2006,37 @@ function KnowledgeBasePageContent({
             <DownloadIcon />
             {t("下载原文")}
           </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onSelect={() =>
-              router.push(
-                `/app/knowledge/${selectedKnowledgeBaseId}/documents/${document.id}`
-              )
-            }
-          >
-            <FileTextIcon />
-            {t("预览切片")}
+          {typeof document.meta.source_url === "string" && document.is_active ? (
+            <DropdownMenuItem
+              disabled={Boolean(PROCESSING_DOCUMENT_STATUSES[document.status])}
+              onSelect={() => setWebSource({ url: String(document.meta.source_url), folder: String(document.meta.folder ?? "") })}
+            >
+              <GlobeIcon />
+              {t("同步网页")}
+            </DropdownMenuItem>
+          ) : null}
+          <DropdownMenuItem onSelect={() => setOrganization({ action: "versions", document })}>
+            <HistoryIcon />
+            {t("历史版本")}
           </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          {folders.length ? (
+            <DropdownMenuItem onSelect={() => setOrganization({ action: "move", ids: [document.id] })}>
+              <FolderInputIcon />
+              {t("移动到文件夹")}
+            </DropdownMenuItem>
+          ) : null}
           <DropdownMenuItem
-            onSelect={() => void handleIndexDocuments([document])}
+            disabled={
+              selectedKnowledgeBase?.status !== "active" ||
+              Boolean(activeRebuildIndexTask) ||
+              Boolean(document.meta.replaces_document_id) ||
+              Boolean(PROCESSING_DOCUMENT_STATUSES[document.status])
+            }
+            onSelect={() => setMoveDocuments([document])}
           >
-            <SlidersHorizontalIcon />
-            {t("向量化")}
+            <FolderInputIcon />
+            {t("迁移到知识库")}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem
@@ -2103,7 +2209,7 @@ function KnowledgeBasePageContent({
       <>
         <div className="-mx-4 grid min-h-[calc(100svh-6.5rem)] grid-cols-1 content-start overflow-hidden border-y bg-background sm:-mx-6 lg:-mx-8 lg:h-[calc(100svh-6.5rem)] lg:min-h-0 lg:grid-cols-[220px_minmax(0,1fr)] lg:content-stretch">
           <aside className="border-b bg-muted/30 p-3 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:border-r lg:border-b-0 lg:p-4">
-            <div className="mb-6 flex items-center gap-2">
+            <div className="mb-2 flex items-center gap-2 lg:mb-6">
               <Button
                 type="button"
                 variant="ghost"
@@ -2114,14 +2220,17 @@ function KnowledgeBasePageContent({
               >
                 <ArrowLeftIcon />
               </Button>
-              <span className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-                <KnowledgeIcon className="size-4" />
-              </span>
-              <span className="min-w-0 truncate text-sm font-semibold">
+              <ResourceCardIcon tone="blue" className="size-8">
+                <KnowledgeIcon className="size-5" />
+              </ResourceCardIcon>
+              <span
+                className="min-w-0 truncate text-sm font-semibold"
+                title={selectedKnowledgeBase.name}
+              >
                 {selectedKnowledgeBase.name}
               </span>
             </div>
-            <nav className="flex flex-wrap gap-2 lg:flex-col lg:flex-nowrap lg:overflow-visible">
+            <nav className="flex gap-1 overflow-x-auto lg:flex-col lg:gap-2 lg:overflow-visible">
               {detailTabs.map((tab) => {
                 const TabIcon = tab.icon
                 const isActive = activeDetailTab === tab.key
@@ -2131,13 +2240,13 @@ function KnowledgeBasePageContent({
                     key={tab.key}
                     type="button"
                     className={cn(
-                      "flex h-10 shrink-0 items-center gap-2 rounded-md px-3 text-sm font-medium text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring lg:w-full",
+                      "flex h-9 shrink-0 items-center gap-2 rounded-md px-2 text-sm font-medium text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring sm:px-3 lg:h-10 lg:w-full",
                       isActive && "bg-primary/10 text-primary"
                     )}
                     aria-current={isActive ? "page" : undefined}
                     onClick={() => changeDetailTab(tab.key)}
                   >
-                    <TabIcon className="size-4" />
+                    <TabIcon className="hidden size-4 sm:block" />
                     {tab.label}
                   </button>
                 )
@@ -2155,16 +2264,34 @@ function KnowledgeBasePageContent({
                   aria-label={t("进度")}
                   className="mb-3 rounded-lg border bg-background px-4 py-3"
                 >
-                  <div className="grid gap-4 md:grid-cols-[minmax(220px,1.2fr)_minmax(0,2fr)] md:items-center">
-                    <div>
+                  <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between xl:gap-6">
+                    <div className="min-w-0 xl:min-w-[240px] xl:max-w-sm xl:flex-1">
                       <div className="flex items-baseline justify-between gap-4">
                         <p className="text-sm font-medium">
                           {documentIndexProgressLabel}
+                          {documentSummary.queued ? (
+                            <span className="ml-2 text-xs text-muted-foreground">
+                              {t("{value} 个排队中", { value: documentSummary.queued })}
+                            </span>
+                          ) : null}
                           <span className="ml-2 font-normal text-muted-foreground tabular-nums">
                             {documentIndexProgressCompleted} /{" "}
                             {documentIndexProgressTotal}
                           </span>
                         </p>
+                        {documentSummary.uploaded || documentStatusFilter === "uploaded" ? (
+                          <button
+                            type="button"
+                            className="text-xs text-muted-foreground hover:underline aria-pressed:text-primary"
+                            aria-pressed={documentStatusFilter === "uploaded"}
+                            onClick={() => {
+                              setDocumentPage(1)
+                              setDocumentStatusFilter(documentStatusFilter === "uploaded" ? "all" : "uploaded")
+                            }}
+                          >
+                            {t("{count} 个文档待解析", { count: documentSummary.uploaded ?? 0 })}
+                          </button>
+                        ) : null}
                         <span className="text-sm font-semibold text-emerald-700 tabular-nums dark:text-emerald-400">
                           {documentIndexProgress}%
                         </span>
@@ -2183,58 +2310,113 @@ function KnowledgeBasePageContent({
                         />
                       </div>
                     </div>
-                    <div className="grid grid-cols-4">
+                    <div
+                      role="group"
+                      aria-label={t("状态")}
+                      className="inline-flex w-fit max-w-full flex-wrap items-center gap-0.5 rounded-lg bg-muted/60 p-1"
+                    >
                       {[
-                        {
-                          label: t("已向量化"),
-                          value: documentIndexSummary.indexed,
-                          dotClassName: "bg-emerald-500",
-                        },
-                        {
-                          label: t("向量化中"),
-                          value: documentIndexSummary.indexing,
-                          dotClassName: "bg-sky-500",
-                        },
-                        {
-                          label: t("待向量化"),
-                          value: documentIndexSummary.pending,
-                          dotClassName: "bg-amber-500",
-                        },
-                        {
-                          label: t("失败"),
-                          value: documentIndexSummary.failed,
-                          dotClassName: "bg-destructive",
-                        },
-                      ].map((item) => (
-                        <div
-                          key={item.label}
-                          role="group"
-                          aria-label={item.label}
-                          className="min-w-0 border-l px-3 first:border-l-0 first:pl-0 last:pr-0"
-                        >
-                          <p className="flex items-center gap-1.5 truncate text-[11px] font-medium text-muted-foreground sm:text-xs">
+                        { label: t("全部文档"), status: "all" as const, value: documentSummary.total, dotClassName: null },
+                        { label: t("可检索"), status: "ready" as const, value: documentSummary.ready ?? documentSummary.indexed, dotClassName: "bg-emerald-500" },
+                        { label: t("处理中"), status: "processing" as const, value: documentSummary.processing, dotClassName: "bg-sky-500" },
+                        { label: t("待向量化"), status: "parsed" as const, value: documentSummary.parsed ?? documentSummary.pending, dotClassName: "bg-amber-500" },
+                        { label: t("失败"), status: "failed" as const, value: documentSummary.failed, dotClassName: "bg-destructive" },
+                        { label: t("已停用"), status: "inactive" as const, value: documentSummary.inactive ?? 0, dotClassName: "bg-muted-foreground" },
+                      ].map((item) => {
+                        const isActive =
+                          documentStatusFilter === item.status ||
+                          (item.status === "failed" && documentStatusFilter.endsWith("_failed"))
+                        const hasCount = item.value > 0
+
+                        return (
+                          <button
+                            type="button"
+                            key={item.status}
+                            aria-label={item.label}
+                            aria-pressed={isActive}
+                            disabled={batchBusy}
+                            onClick={() => {
+                              setDocumentQuery(documentSearch.trim())
+                              setDocumentStatusFilter(
+                                documentStatusFilter === item.status ? "all" : item.status
+                              )
+                              setDocumentPage(1)
+                            }}
+                            className={cn(
+                              "inline-flex min-h-[var(--theme-control-small-height)] shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none",
+                              isActive
+                                ? "bg-background text-foreground shadow-xs ring-1 ring-border/50 dark:ring-border"
+                                : "text-muted-foreground hover:bg-background/60 hover:text-foreground"
+                            )}
+                          >
+                            {item.dotClassName ? (
+                              <span
+                                aria-hidden="true"
+                                className={cn(
+                                  "size-1.5 shrink-0 rounded-full",
+                                  item.dotClassName,
+                                  !isActive && !hasCount && "opacity-50"
+                                )}
+                              />
+                            ) : null}
+                            <span>{item.label}</span>
                             <span
                               className={cn(
-                                "size-1.5 shrink-0 rounded-full",
-                                item.dotClassName
+                                "ml-0.5 tabular-nums",
+                                item.status === "failed" && hasCount
+                                  ? "font-semibold text-destructive"
+                                  : isActive || hasCount
+                                    ? "font-semibold text-foreground"
+                                    : "font-normal text-muted-foreground"
                               )}
-                            />
-                            {item.label}
-                          </p>
-                          <p className="mt-1 text-lg font-semibold tracking-tight tabular-nums">
-                            {item.value}
-                          </p>
-                        </div>
-                      ))}
+                            >
+                              {item.value}
+                            </span>
+                          </button>
+                        )
+                      })}
                     </div>
                   </div>
+                  {documentSummary.stale || documentStatusFilter === "stale" ? (
+                    <Button
+                      className="mt-2 h-auto whitespace-normal text-left"
+                      size="sm"
+                      variant={documentStatusFilter === "stale" ? "secondary" : "outline"}
+                      onClick={() => {
+                        setDocumentPage(1)
+                        setDocumentStatusFilter(documentStatusFilter === "stale" ? "all" : "stale")
+                      }}
+                    >
+                      <AlertCircleIcon />
+                      {t("向量模型已变更，{count} 个文档需重新向量化", { count: documentSummary.stale ?? 0 })}
+                    </Button>
+                  ) : null}
+                  {documentStatusFilter.endsWith("failed") ? (
+                    <div className="mt-3 flex flex-wrap gap-2 border-t pt-3">
+                      {(["parse_failed", "index_failed"] as const).map((stage) => (
+                        <Button
+                          key={stage}
+                          variant={documentStatusFilter === stage ? "secondary" : "outline"}
+                          size="sm"
+                          aria-pressed={documentStatusFilter === stage}
+                          onClick={() => {
+                            setDocumentStatusFilter(documentStatusFilter === stage ? "failed" : stage)
+                            setDocumentPage(1)
+                          }}
+                        >
+                          {stage === "parse_failed" ? t("解析失败") : t("向量化失败")}
+                          {documentSummary[stage] ?? 0}
+                        </Button>
+                      ))}
+                    </div>
+                  ) : null}
                 </section>
                 <div
                   aria-busy={isDocumentLoading}
                   className="overflow-hidden rounded-lg border bg-background"
                 >
                   {isRefreshingDocuments ? <TopLoadingBar /> : null}
-                  <div className="flex flex-col gap-3 border-b p-3 sm:p-4 xl:flex-row xl:items-center xl:justify-between">
+                  <div className="flex flex-col gap-3 border-b p-3 sm:p-4 xl:flex-row xl:flex-wrap xl:items-center xl:justify-between">
                     <div className="flex flex-wrap gap-2">
                       <Button
                         type="button"
@@ -2242,13 +2424,18 @@ function KnowledgeBasePageContent({
                         disabled={!canEditDocuments}
                         onClick={() =>
                           router.push(
-                            knowledgeUploadPath(selectedKnowledgeBase.id)
+                            knowledgeUploadPath(selectedKnowledgeBase.id) + (folder ? "?folder=" + encodeURIComponent(folder) : "")
                           )
                         }
                       >
                         <UploadIcon data-icon="inline-start" />
                         {t("上传文档")}
                       </Button>
+                      {canEditDocuments ? (
+                        <Button className="h-9" variant="outline" onClick={() => setOrganization({ action: "create_folder" })}>
+                          <FolderPlusIcon />{t("新建文件夹")}
+                        </Button>
+                      ) : null}
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                           <Button
@@ -2259,7 +2446,7 @@ function KnowledgeBasePageContent({
                             className="h-9"
                             disabled={
                               !canEditDocuments ||
-                              isRefreshingDocuments ||
+                              batchBusy ||
                               documentSummary.total === 0 ||
                               isSubmittingDocumentTask
                             }
@@ -2270,7 +2457,7 @@ function KnowledgeBasePageContent({
                                 data-icon="inline-start"
                               />
                             ) : (
-                              <SlidersHorizontalIcon data-icon="inline-start" />
+                              <LayersIcon data-icon="inline-start" />
                             )}
                             {t("向量化")}
                             {selectedDocumentCount
@@ -2285,90 +2472,99 @@ function KnowledgeBasePageContent({
                         <DropdownMenuContent
                           align="start"
                           sideOffset={6}
-                          className="w-56 p-1.5"
+                          className="w-max min-w-48 p-1"
                         >
-                          <DropdownMenuItem
-                            className="gap-2.5 rounded-md px-2.5 py-2"
-                            onSelect={() =>
-                              void handleIndexAllDocuments("unsuccessful")
-                            }
-                          >
-                            <RotateCcwIcon className="size-4" />
-                            <span>{t("向量化未成功的文档")}</span>
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            className="gap-2.5 rounded-md px-2.5 py-2"
-                            onSelect={() => void handleIndexAllDocuments("all")}
-                          >
-                            <DatabaseIcon className="size-4" />
-                            <span>{t("向量化全部文档")}</span>
-                          </DropdownMenuItem>
                           {selectedDocumentCount ? (
                             <>
-                              <DropdownMenuSeparator className="my-1" />
                               <DropdownMenuItem
-                                className="gap-2.5 rounded-md px-2.5 py-2"
                                 onSelect={() =>
                                   void handleIndexDocuments(selectedDocuments)
                                 }
                               >
-                                <CircleCheckIcon className="size-4" />
-                                <span className="flex-1">
-                                  {t("向量化所选文档")}
-                                </span>
+                                <CircleCheckIcon />
+                                {t("所选文档")}
                                 <span
                                   aria-hidden="true"
-                                  className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground tabular-nums"
+                                  className="ml-auto pl-3 text-xs text-muted-foreground tabular-nums"
                                 >
                                   {selectedDocumentCount}
                                 </span>
                               </DropdownMenuItem>
+                              {selectedIndexTasks.length ? (
+                                <DropdownMenuItem
+                                  onSelect={() =>
+                                    void handleStopSelectedIndexTasks()
+                                  }
+                                >
+                                  <SquareIcon />
+                                  {t("停止所选任务")}
+                                </DropdownMenuItem>
+                              ) : null}
+                              <DropdownMenuSeparator />
                             </>
                           ) : null}
-                          <DropdownMenuLabel className="mt-1 rounded-md border border-border/50 bg-muted/40 px-2.5 py-2 text-xs leading-relaxed font-normal whitespace-normal text-pretty text-muted-foreground">
-                            {t("仅处理已分段文档，正在处理的文档会自动跳过。")}
+                          <DropdownMenuLabel className="text-xs text-muted-foreground">
+                            {t("整个知识库")}
+                          </DropdownMenuLabel>
+                          <DropdownMenuItem
+                            onSelect={() =>
+                              void handleIndexAllDocuments("unsuccessful")
+                            }
+                          >
+                            <ListTodoIcon />
+                            {t("待向量化及向量化失败项")}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            onSelect={() =>
+                              void handleIndexAllDocuments("failed")
+                            }
+                          >
+                            <RotateCcwIcon />
+                            {t("重试向量化失败项")}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            onSelect={() => void handleIndexAllDocuments("all")}
+                          >
+                            <FilesIcon />
+                            {t("全部重新向量化")}
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuLabel className="px-2 py-1 text-xs font-normal text-muted-foreground">
+                            {t("跳过未分段和处理中的文档")}
                           </DropdownMenuLabel>
                         </DropdownMenuContent>
                       </DropdownMenu>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className="h-9"
-                        disabled={!canEditDocuments || isSubmittingDocumentTask}
-                        onClick={() => void handleRebuildIndex()}
-                      >
-                        {isSubmittingDocumentTask ? (
-                          <LoaderCircleIcon
-                            className="animate-spin"
-                            data-icon="inline-start"
-                          />
-                        ) : (
-                          <RotateCcwIcon data-icon="inline-start" />
-                        )}
-                        {t("重建索引")}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant={
-                          selectedDocumentCount ? "destructive" : "outline"
-                        }
-                        className="h-9"
-                        disabled={
-                          !canEditDocuments ||
-                          isRefreshingDocuments ||
-                          selectedDocumentCount === 0 ||
-                          isSubmittingDocumentTask
-                        }
-                        onClick={() => void handleDeleteSelectedDocuments()}
-                      >
-                        <Trash2Icon data-icon="inline-start" />
-                        {t("删除")}
-                        {selectedDocumentCount
-                          ? `(${selectedDocumentCount})`
-                          : ""}
-                      </Button>
+                      {renderKnowledgeActions(selectedKnowledgeBase)}
+                      {selectedDocumentCount ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="h-9"
+                          disabled={
+                            !canEditDocuments || selectedKnowledgeBase.status !== "active" ||
+                            batchBusy ||
+                            Boolean(activeRebuildIndexTask)
+                          }
+                          onClick={() => setMoveDocuments(selectedDocuments)}
+                        >
+                          <FolderInputIcon data-icon="inline-start" />
+                          {t("迁移到知识库")}
+                        </Button>
+                      ) : null}
+                      {selectedDocumentCount ? (
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          className="h-9"
+                          disabled={!canEditDocuments || batchBusy}
+                          onClick={() => void handleDeleteSelectedDocuments()}
+                        >
+                          <Trash2Icon data-icon="inline-start" />
+                          {t("删除")}({selectedDocumentCount})
+                        </Button>
+                      ) : null}
                     </div>
-                    <div className="grid min-w-0 grid-cols-2 gap-2 sm:flex sm:items-center">
+                    <div className="grid min-w-0 grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
                       <div className="relative col-span-2 min-w-0 sm:w-64 xl:w-72">
                         <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
                         <Input
@@ -2381,24 +2577,21 @@ function KnowledgeBasePageContent({
                           placeholder={t("按名称搜索")}
                         />
                       </div>
-                      <FilterDropdown
-                        ariaLabel={t("文件状态")}
-                        value={documentStatusFilter}
-                        options={DOCUMENT_STATUS_FILTER_OPTIONS.map(
-                          (option) => ({
-                            value: option.key,
-                            label: t(option.label),
-                          })
-                        )}
-                        className="h-9 sm:w-32"
-                        onChange={(value) => {
-                          setDocumentQuery(documentSearch.trim())
-                          setDocumentStatusFilter(
-                            value as DocumentStatusFilterKey
-                          )
-                          setDocumentPage(1)
-                        }}
-                      />
+                      {folders.length ? (
+                        <FilterDropdown
+                          ariaLabel={t("文件夹")} className="h-9 sm:w-40"
+                          value={folder ?? "/"}
+                          options={[
+                            { value: "/", label: t("全部文件夹") },
+                            { value: "", label: t("根目录") },
+                            ...folders.map((path) => ({ value: path, label: path })),
+                          ]}
+                          onChange={(path) => {
+                            setDocumentPage(1)
+                            setFolder(path === "/" ? undefined : path)
+                          }}
+                        />
+                      ) : null}
                       <FilterDropdown
                         ariaLabel={t("排序")}
                         value={documentSortKey}
@@ -2414,6 +2607,36 @@ function KnowledgeBasePageContent({
                     </div>
                   </div>
 
+                  {selectedDocumentCount > 0 ? (
+                    <div className="flex flex-wrap items-center gap-2 border-b bg-muted/30 px-4 py-2 text-sm">
+                      {t("已选择 {count} 个文档", { count: selectedDocumentCount })}
+                      {selectedDocumentCount < documentTotal ? (
+                        <Button size="sm" variant="link" disabled={batchBusy} onClick={() => void selectAll()}>
+                          {selectingAll ? <LoaderCircleIcon className="animate-spin" /> : null}
+                          {t("跨页全选 {count} 个", { count: documentTotal })}
+                        </Button>
+                      ) : null}
+                      <Button size="sm" variant="ghost" onClick={clearSelection} disabled={isSubmittingDocumentTask}>
+                        {t("取消选择")}
+                      </Button>
+                      {canEditDocuments ? (
+                        <>
+                          {folders.length ? (
+                            <Button size="sm" variant="outline" disabled={batchBusy}
+                              onClick={() => setOrganization({ action: "move", ids: [...selection.keys()] })}>
+                              {t("移动到文件夹")}
+                            </Button>
+                          ) : null}
+                          <Button size="sm" variant="outline" disabled={batchBusy} onClick={() => void handleBatchActive(true)}>
+                            {t("批量启用")}
+                          </Button>
+                          <Button size="sm" variant="outline" disabled={batchBusy} onClick={() => void handleBatchActive(false)}>
+                            {t("批量停用")}
+                          </Button>
+                        </>
+                      ) : null}
+                    </div>
+                  ) : null}
                   {documentError ? (
                     renderLoadError(documentError, loadDocuments)
                   ) : isPhoneListLayout ? (
@@ -2427,11 +2650,9 @@ function KnowledgeBasePageContent({
                         </li>
                       ) : visibleDocuments.length ? (
                         visibleDocuments.map((document) => {
-                          const isSelected = selectedDocumentIds.includes(
+                          const isSelected = selection.has(
                             document.id
                           )
-                          const isDocumentActionDisabled =
-                            !canEditDocuments || isSubmittingDocumentTask
 
                           return (
                             <li
@@ -2451,6 +2672,7 @@ function KnowledgeBasePageContent({
                                       value: document.filename,
                                     })}
                                     checked={isSelected}
+                                    disabled={batchBusy}
                                     onChange={(event) =>
                                       toggleDocumentSelection(
                                         document.id,
@@ -2484,6 +2706,9 @@ function KnowledgeBasePageContent({
                                   }
                                 >
                                   {document.filename}
+                                  {typeof document.meta.folder === "string" && document.meta.folder && !folder ? (
+                                    <span className="block truncate text-xs font-normal text-muted-foreground">{document.meta.folder}</span>
+                                  ) : null}
                                 </button>
                               </div>
 
@@ -2491,27 +2716,13 @@ function KnowledgeBasePageContent({
                                 <div className="min-w-0">
                                   <dt className="sr-only">{t("文件状态")}</dt>
                                   <dd className="inline-flex w-fit max-w-full items-center gap-1.5 rounded-full border bg-background px-2.5 py-1 font-medium text-foreground">
-                                    {PROCESSING_DOCUMENT_STATUSES[
-                                      document.status
-                                    ] ? (
-                                      <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-primary" />
-                                    ) : (
-                                      <span
-                                        className={cn(
-                                          "size-2 shrink-0 rounded-full",
-                                          documentStatusDotClassName(
-                                            document.status
-                                          )
-                                        )}
-                                      />
-                                    )}
-                                    <span className="truncate">
-                                      {documentStatusText(
-                                        document,
-                                        documentTasks,
-                                        t
-                                      )}
-                                    </span>
+                                    <DocumentStatus
+                                      document={document}
+                                      tasks={documentTasks}
+                                      modelId={
+                                        selectedKnowledgeBase.embedding_model_id
+                                      }
+                                    />
                                   </dd>
                                 </div>
                                 <div className="flex items-center gap-1">
@@ -2529,43 +2740,12 @@ function KnowledgeBasePageContent({
                                 <div className="flex items-center gap-2">
                                   <dt>{t("启用状态")}</dt>
                                   <dd className="flex items-center gap-2">
-                                    <button
-                                      type="button"
-                                      role="switch"
-                                      aria-checked={document.is_active}
-                                      aria-label={t(
-                                        document.is_active
-                                          ? "停用 {value}"
-                                          : "启用 {value}",
-                                        { value: document.filename }
-                                      )}
+                                    <DocumentActiveSwitch
+                                      phone
+                                      document={document}
                                       disabled={isDocumentActionDisabled}
-                                      onClick={() =>
-                                        void handleToggleDocumentActive(
-                                          document
-                                        )
-                                      }
-                                      className={cn(
-                                        "relative h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors outline-none after:absolute after:-inset-2 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-                                        document.is_active
-                                          ? "bg-primary"
-                                          : "bg-muted-foreground/35"
-                                      )}
-                                    >
-                                      <span
-                                        className={cn(
-                                          "block size-4 rounded-full bg-background shadow-sm transition-transform",
-                                          document.is_active
-                                            ? "translate-x-[18px]"
-                                            : "translate-x-0.5"
-                                        )}
-                                      />
-                                    </button>
-                                    <span>
-                                      {t(
-                                        document.is_active ? "已启用" : "已停用"
-                                      )}
-                                    </span>
+                                      onToggle={handleToggleDocumentActive}
+                                    />
                                   </dd>
                                 </div>
                                 <div className="flex w-full items-center gap-1">
@@ -2598,6 +2778,7 @@ function KnowledgeBasePageContent({
                                     setSplitSeparator(SMART_SPLIT_SEPARATOR)
                                     setCleaningRules(SMART_CLEANING_RULES)
                                     setSegmentMode("smart")
+                                    setRecognizeScans(false)
                                     setSegmentDialogDocument(document)
                                   }}
                                 >
@@ -2614,7 +2795,7 @@ function KnowledgeBasePageContent({
                                     void handleIndexDocuments([document])
                                   }
                                 >
-                                  <SlidersHorizontalIcon />
+                                  <LayersIcon />
                                   {t("向量化")}
                                 </Button>
                                 <div className="ml-auto">
@@ -2647,9 +2828,9 @@ function KnowledgeBasePageContent({
                             className="size-4 accent-primary"
                             aria-label={t("选择所有文档")}
                             checked={isAllFilteredDocumentsSelected}
-                            disabled={!documents.length}
+                            disabled={!documents.length || batchBusy}
                             onChange={(event) =>
-                              toggleAllFilteredDocuments(event.target.checked)
+                              togglePage(event.target.checked)
                             }
                           />
                         </label>
@@ -2727,7 +2908,7 @@ function KnowledgeBasePageContent({
                         </div>
                       ) : visibleDocuments.length ? (
                         visibleDocuments.map((document) => {
-                          const isSelected = selectedDocumentIds.includes(
+                          const isSelected = selection.has(
                             document.id
                           )
 
@@ -2747,6 +2928,7 @@ function KnowledgeBasePageContent({
                                     value: document.filename,
                                   })}
                                   checked={isSelected}
+                                  disabled={batchBusy}
                                   onChange={(event) =>
                                     toggleDocumentSelection(
                                       document.id,
@@ -2784,7 +2966,7 @@ function KnowledgeBasePageContent({
                                     {document.filename}
                                   </button>
                                   <p className="mt-1 truncate text-xs text-muted-foreground">
-                                    {t("创建时间")} ·{" "}
+                                    {typeof document.meta.folder === "string" && document.meta.folder && !folder ? document.meta.folder : t("创建时间")} ·{" "}
                                     {formatDateTime(
                                       document.created_at,
                                       locale
@@ -2798,27 +2980,13 @@ function KnowledgeBasePageContent({
                                 </div>
                               </div>
                               <span className="inline-flex w-fit max-w-[132px] items-center gap-1.5 justify-self-center rounded-full border bg-background px-2.5 py-1 text-xs font-medium">
-                                {PROCESSING_DOCUMENT_STATUSES[
-                                  document.status
-                                ] ? (
-                                  <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-primary" />
-                                ) : (
-                                  <span
-                                    className={cn(
-                                      "size-2 shrink-0 rounded-full",
-                                      documentStatusDotClassName(
-                                        document.status
-                                      )
-                                    )}
-                                  />
-                                )}
-                                <span className="truncate">
-                                  {documentStatusText(
-                                    document,
-                                    documentTasks,
-                                    t
-                                  )}
-                                </span>
+                                <DocumentStatus
+                                  document={document}
+                                  tasks={documentTasks}
+                                  modelId={
+                                    selectedKnowledgeBase.embedding_model_id
+                                  }
+                                />
                               </span>
                               <span className="text-center text-muted-foreground">
                                 {formatBytes(document.size_bytes)}
@@ -2827,42 +2995,11 @@ function KnowledgeBasePageContent({
                                 {document.chunk_count}
                               </span>
                               <span className="flex items-center justify-center gap-2">
-                                <button
-                                  type="button"
-                                  role="switch"
-                                  aria-checked={document.is_active}
-                                  aria-label={t(
-                                    document.is_active
-                                      ? "停用 {value}"
-                                      : "启用 {value}",
-                                    { value: document.filename }
-                                  )}
-                                  disabled={
-                                    !canEditDocuments ||
-                                    isSubmittingDocumentTask
-                                  }
-                                  onClick={() =>
-                                    void handleToggleDocumentActive(document)
-                                  }
-                                  className={cn(
-                                    "relative h-5 w-9 cursor-pointer rounded-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-                                    document.is_active
-                                      ? "bg-primary"
-                                      : "bg-muted-foreground/35"
-                                  )}
-                                >
-                                  <span
-                                    className={cn(
-                                      "block size-4 rounded-full bg-background shadow-sm transition-transform",
-                                      document.is_active
-                                        ? "translate-x-[18px]"
-                                        : "translate-x-0.5"
-                                    )}
-                                  />
-                                </button>
-                                <span className="text-xs text-muted-foreground">
-                                  {t(document.is_active ? "已启用" : "已停用")}
-                                </span>
+                                <DocumentActiveSwitch
+                                  document={document}
+                                  disabled={isDocumentActionDisabled}
+                                  onToggle={handleToggleDocumentActive}
+                                />
                               </span>
                               <span className="text-center text-xs whitespace-nowrap text-muted-foreground">
                                 {formatDateTime(document.updated_at, locale)}
@@ -2873,10 +3010,7 @@ function KnowledgeBasePageContent({
                                   variant="ghost"
                                   size="icon-sm"
                                   className="text-muted-foreground hover:text-foreground"
-                                  disabled={
-                                    !canEditDocuments ||
-                                    isSubmittingDocumentTask
-                                  }
+                                  disabled={isDocumentActionDisabled}
                                   aria-label={t("重新分段 {value}", {
                                     value: document.filename,
                                   })}
@@ -2889,6 +3023,7 @@ function KnowledgeBasePageContent({
                                     setSplitSeparator(SMART_SPLIT_SEPARATOR)
                                     setCleaningRules(SMART_CLEANING_RULES)
                                     setSegmentMode("smart")
+                                    setRecognizeScans(false)
                                     setSegmentDialogDocument(document)
                                   }}
                                 >
@@ -2899,10 +3034,7 @@ function KnowledgeBasePageContent({
                                   variant="ghost"
                                   size="icon-sm"
                                   className="text-muted-foreground hover:text-foreground"
-                                  disabled={
-                                    !canEditDocuments ||
-                                    isSubmittingDocumentTask
-                                  }
+                                  disabled={isDocumentActionDisabled}
                                   aria-label={t("向量化 {value}", {
                                     value: document.filename,
                                   })}
@@ -2913,7 +3045,7 @@ function KnowledgeBasePageContent({
                                     void handleIndexDocuments([document])
                                   }
                                 >
-                                  <SlidersHorizontalIcon />
+                                  <LayersIcon />
                                 </Button>
                                 {renderDocumentActionMenu(document)}
                               </span>
@@ -2949,6 +3081,49 @@ function KnowledgeBasePageContent({
               </div>
             ) : null}
 
+            {folder && !documentSummary.total && canEditDocuments && !isDocumentLoading ? (
+              <Button variant="ghost" onClick={async () => {
+                try {
+                  await organizeDocuments(token, selectedKnowledgeBase.workspace_id, selectedKnowledgeBase.id, "remove_folder", [], folder)
+                  setFolder(undefined)
+                } catch (error) { reportError(error) }
+              }}>{t("删除空文件夹")}</Button>
+            ) : null}
+            {organization && canEditDocuments ? (
+              <DocumentOrganizationDialog
+                token={token} base={selectedKnowledgeBase} dialog={organization}
+                folders={folders} current={folder}
+                onClose={() => setOrganization(null)}
+                onChanged={(ids, path) => {
+                  deselect(ids)
+                  if (path !== undefined && path !== folder) {
+                    setFolder(path)
+                    setDocumentPage(1)
+                  } else void loadDocuments()
+                }}
+              />
+            ) : null}
+            {moveDocuments.length > 0 &&
+            moveDocuments[0].knowledge_base_id === selectedKnowledgeBase.id &&
+            moveDocuments[0].workspace_id === selectedWorkspaceId &&
+            canEditDocuments ? (
+              <KnowledgeMoveDialog
+                token={token}
+                source={selectedKnowledgeBase}
+                documents={moveDocuments}
+                onClose={() => setMoveDocuments([])}
+                onMoved={(ids, message) => {
+                  deselect(ids)
+                  const lastPage = Math.max(
+                    1, Math.ceil((documentTotal - ids.length) / documentPageSize)
+                  )
+                  if (documentPage > lastPage) setDocumentPage(lastPage)
+                  else void loadDocuments()
+                  notify("success", message)
+                }}
+              />
+            ) : null}
+
             <Dialog
               open={segmentDialogDocument !== null}
               onOpenChange={(open) => {
@@ -2957,7 +3132,7 @@ function KnowledgeBasePageContent({
                 }
               }}
             >
-              <DialogContent>
+              <DialogContent className="max-h-[90svh] overflow-y-auto">
                 <DialogHeader>
                   <DialogTitle>{t("重新分段")}</DialogTitle>
                   <DialogDescription>
@@ -3133,6 +3308,13 @@ function KnowledgeBasePageContent({
                         </div>
                       </>
                     ) : null}
+                    {segmentDialogDocument && isPdfFile(segmentDialogDocument.filename) ? (
+                      <PdfScanOption
+                        checked={recognizeScans}
+                        disabled={isSubmittingDocumentTask}
+                        onChange={setRecognizeScans}
+                      />
+                    ) : null}
                   </FieldGroup>
                   <DialogFooter className="pt-5">
                     <Button
@@ -3189,38 +3371,22 @@ function KnowledgeBasePageContent({
                       )}
                       {t("刷新")}
                     </Button>
-                    <Button
-                      type="button"
-                      variant="destructive"
-                      disabled={
-                        !canEditDocuments ||
-                        selectedKnowledgeTasks.length === 0 ||
-                        isKnowledgeTaskMutationBusy
-                      }
-                      onClick={() => void handleDeleteSelectedKnowledgeTasks()}
-                    >
-                      {isDeletingKnowledgeTasks ? (
-                        <LoaderCircleIcon
-                          className="animate-spin"
-                          data-icon="inline-start"
-                        />
-                      ) : (
-                        <Trash2Icon data-icon="inline-start" />
-                      )}
-                      {t("批量删除")}
-                      {selectedKnowledgeTasks.length
-                        ? `(${selectedKnowledgeTasks.length})`
-                        : ""}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={!canEditDocuments || isSubmittingDocumentTask}
-                      onClick={() => void handleRebuildIndex()}
-                    >
-                      <SlidersHorizontalIcon data-icon="inline-start" />
-                      {t("重建索引")}
-                    </Button>
+                    {selectedKnowledgeTasks.length ? (
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        disabled={!canEditDocuments || isKnowledgeTaskMutationBusy}
+                        onClick={() => void handleDeleteSelectedKnowledgeTasks()}
+                      >
+                        {isDeletingKnowledgeTasks ? (
+                          <LoaderCircleIcon className="animate-spin" data-icon="inline-start" />
+                        ) : (
+                          <Trash2Icon data-icon="inline-start" />
+                        )}
+                        {t("批量删除")}({selectedKnowledgeTasks.length})
+                      </Button>
+                    ) : null}
+                    {renderKnowledgeActions(selectedKnowledgeBase)}
                   </div>
                 </div>
 
@@ -3471,8 +3637,35 @@ function KnowledgeBasePageContent({
               </div>
             ) : null}
 
+            {webSource && canEditDocuments ? (
+              <KnowledgeWebDialog
+                token={token}
+                base={selectedKnowledgeBase}
+                source={webSource}
+                onClose={() => setWebSource(undefined)}
+                onSynced={(changed) => {
+                  setWebSource(undefined)
+                  notify("success", changed ? t("已提交网页解析任务") : t("网页内容没有变化"))
+                  if (changed) void Promise.all([loadDocuments(), loadKnowledgeTasks()])
+                }}
+              />
+            ) : null}
+
+            {activeDetailTab === "usage" ? (
+              <KnowledgeUsagePanel
+                key={selectedKnowledgeBase.id}
+                token={token}
+                base={selectedKnowledgeBase}
+                onTest={(question) => {
+                  setTestQuestion(question)
+                  changeDetailTab("evaluation")
+                }}
+              />
+            ) : null}
+
             {activeDetailTab === "evaluation" ? (
               <KnowledgeEvaluation
+                initialQuery={testQuestion}
                 token={token}
                 workspaceId={selectedKnowledgeBase.workspace_id}
                 knowledgeBaseId={selectedKnowledgeBase.id}
@@ -3545,15 +3738,7 @@ function KnowledgeBasePageContent({
                         type="button"
                         variant="outline"
                         onClick={() =>
-                          setEditForm({
-                            id: selectedKnowledgeBase.id,
-                            name: selectedKnowledgeBase.name,
-                            description: selectedKnowledgeBase.description,
-                            embedding_model_id:
-                              selectedKnowledgeBase.embedding_model_id,
-                            reranker_model_id:
-                              selectedKnowledgeBase.reranker_model_id,
-                          })
+                          openEditKnowledgeBase(selectedKnowledgeBase)
                         }
                       >
                         <PencilIcon data-icon="inline-start" />
@@ -3693,51 +3878,23 @@ function KnowledgeBasePageContent({
       ) : (
         <ResourceFolderLayout
           sidebar={
-            <ResourceFolderTree
-              folders={resourceFolders.folders}
-              selectedFolderId={resourceFolders.selectedFolderId}
-              canManageAllFolders={me?.user.is_global_admin ?? false}
-              currentUserId={me?.user.id ?? null}
-              isLoading={resourceFolders.isLoading}
-              onSelect={resourceFolders.setSelectedFolderId}
-              onCreate={resourceFolders.create}
-              onRename={resourceFolders.rename}
-              onDelete={resourceFolders.remove}
-              onFolderDeleted={(folderId, parentId) =>
-                setKnowledgeBases((current) =>
-                  current.map((knowledgeBase) =>
-                    knowledgeBase.folder_id === folderId
-                      ? { ...knowledgeBase, folder_id: parentId }
-                      : knowledgeBase
-                  )
-                )
-              }
+            <ResourceFolderSidebar
+              state={resourceFolders}
+              user={me.user}
+              setResources={setKnowledgeBases}
             />
           }
         >
           <div className="flex flex-col gap-3 rounded-lg border bg-background p-3 shadow-sm sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
-              <div className="relative min-w-0 sm:w-[320px]">
-                <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={knowledgeSearch}
-                  onChange={(event) => setKnowledgeSearch(event.target.value)}
-                  placeholder={t("搜索{label}...", { label: t("知识库") })}
-                  className="pl-9"
-                />
-              </div>
-              <FilterDropdown
-                ariaLabel={t("排序")}
+              <ResourceSearchInput
+                value={knowledgeSearch}
+                onChange={setKnowledgeSearch}
+                placeholder={t("搜索{label}...", { label: t("知识库") })}
+              />
+              <ResourceSortDropdown
                 value={knowledgeBaseSortKey}
-                options={[
-                  { value: "updated_at", label: t("最近更新") },
-                  { value: "created_at", label: t("创建时间") },
-                  { value: "name", label: t("名称") },
-                ]}
-                className="h-9 sm:w-32"
-                onChange={(value) =>
-                  setKnowledgeBaseSortKey(value as KnowledgeBaseSortKey)
-                }
+                onChange={setKnowledgeBaseSortKey}
               />
             </div>
             <ResourceBulkMoveBar
@@ -3746,7 +3903,7 @@ function KnowledgeBasePageContent({
               isManaging={isBatchManaging}
               onSelectedIdsChange={setSelectedKnowledgeBaseIds}
               onManagingChange={setIsBatchManaging}
-              onMove={() => setIsBatchMoveOpen(true)}
+              onMove={() => setMoveTarget("batch")}
             />
           </div>
 
@@ -3854,15 +4011,7 @@ function KnowledgeBasePageContent({
                                   label={t("编辑知识库")}
                                   onClick={(event) => {
                                     event.stopPropagation()
-                                    setEditForm({
-                                      id: knowledgeBase.id,
-                                      name: knowledgeBase.name,
-                                      description: knowledgeBase.description,
-                                      embedding_model_id:
-                                        knowledgeBase.embedding_model_id,
-                                      reranker_model_id:
-                                        knowledgeBase.reranker_model_id,
-                                    })
+                                    openEditKnowledgeBase(knowledgeBase)
                                   }}
                                 >
                                   <PencilIcon className="size-4" />
@@ -3872,7 +4021,7 @@ function KnowledgeBasePageContent({
                                 {selectable ? (
                                   <DropdownMenuItem
                                     onSelect={() =>
-                                      setMoveKnowledgeBaseTarget(knowledgeBase)
+                                      setMoveTarget(knowledgeBase)
                                     }
                                   >
                                     <FolderInputIcon />
@@ -3997,46 +4146,21 @@ function KnowledgeBasePageContent({
         </ResourceFolderLayout>
       )}
 
-      <ResourceFolderPickerDialog
-        open={isBatchMoveOpen}
-        folders={resourceFolders.folders}
-        currentFolderId={resourceFolders.selectedFolderId}
-        onOpenChange={setIsBatchMoveOpen}
-        onMove={async (folderId) => {
-          const resourceIds = selectedKnowledgeBaseIds.filter((id) =>
-            movableKnowledgeBaseIds.includes(id)
+      <ResourceMoveDialog
+        state={resourceFolders}
+        setResources={setKnowledgeBases}
+        target={moveTarget}
+        selectedIds={selectedKnowledgeBaseIds}
+        movableIds={movableKnowledgeBaseIds}
+        onClose={() => setMoveTarget(null)}
+        onMoved={(movedId) =>
+          setSelectedKnowledgeBaseIds((current) =>
+            current.filter((id) => id !== movedId)
           )
-          await resourceFolders.moveMany(resourceIds, folderId)
-          setKnowledgeBases((current) =>
-            current.map((knowledgeBase) =>
-              resourceIds.includes(knowledgeBase.id)
-                ? { ...knowledgeBase, folder_id: folderId }
-                : knowledgeBase
-            )
-          )
+        }
+        onBatchMoved={() => {
           setSelectedKnowledgeBaseIds([])
           setIsBatchManaging(false)
-        }}
-      />
-
-      <ResourceFolderPickerDialog
-        open={moveKnowledgeBaseTarget !== null}
-        folders={resourceFolders.folders}
-        currentFolderId={moveKnowledgeBaseTarget?.folder_id ?? null}
-        onOpenChange={(open) => !open && setMoveKnowledgeBaseTarget(null)}
-        onMove={async (folderId) => {
-          if (!moveKnowledgeBaseTarget) return
-          await resourceFolders.move(moveKnowledgeBaseTarget.id, folderId)
-          setKnowledgeBases((current) =>
-            current.map((knowledgeBase) =>
-              knowledgeBase.id === moveKnowledgeBaseTarget.id
-                ? { ...knowledgeBase, folder_id: folderId }
-                : knowledgeBase
-            )
-          )
-          setSelectedKnowledgeBaseIds((current) =>
-            current.filter((id) => id !== moveKnowledgeBaseTarget.id)
-          )
         }}
       />
 

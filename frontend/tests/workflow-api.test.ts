@@ -285,8 +285,9 @@ describe("workflow API", () => {
     )
 
     expect(requests[0]?.url).toContain("/workflows/workflow-1/uploads")
-    expect(requests[0]?.body).toBeInstanceOf(FormData)
-    expect((requests[0]?.body as FormData).getAll("files")).toEqual(files)
+    const body = requests[0]?.body
+    expect(body).toBeInstanceOf(FormData)
+    expect((body as FormData).getAll("files")).toEqual(files)
     expect(JSON.parse(String(requests[1]?.body))).toEqual({
       question: "inspect attachment",
       source: "draft",
@@ -294,7 +295,7 @@ describe("workflow API", () => {
     })
   })
 
-  test("uses workflow-specific public and API routes", async () => {
+  test("uses the member route for chat and model lookup for API keys", async () => {
     const requests: Array<{
       url: string
       body?: string
@@ -310,7 +311,11 @@ describe("workflow API", () => {
         authorization:
           new Headers(init?.headers).get("Authorization") ?? undefined,
       })
-      return Response.json({})
+      return Response.json({
+        id: "workflow-1",
+        name: "Onboarding",
+        application_type: "workflow",
+      })
     }) as typeof fetch
 
     await createPublicWorkflowRun(
@@ -326,7 +331,7 @@ describe("workflow API", () => {
       question: "release",
       conversation_id: "conversation-1",
     })
-    expect(requests[1]?.url).toContain("/workflow-api/workflow-1/documentation")
+    expect(requests[1]?.url).toBe("/v1/models/workflow-1")
     expect(requests[1]?.authorization).toBe("Bearer nxf_key")
   })
 

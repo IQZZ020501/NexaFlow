@@ -23,13 +23,14 @@ from app.application.tools.runtime.service import preflight_tool_snapshot
 from app.application.uploads.service import resolve_workspace_workflow_files
 from app.domain.agent_skills.contracts import agent_skill_snapshot_payload
 from app.domain.agents.access.permissions import require_agent_edit, require_agent_view
-from app.domain.agents.approval import AgentApprovalMode
+from app.domain.agents.approval import AgentApprovalMode, is_responses_run
 from app.domain.agents.models import (
     agent_run_display_status,
     agent_run_generation,
     queued_agent_run_status,
 )
 from app.domain.agents.service import ACTIVE_STATUS, get_agent_model
+from app.domain.applications.admission import aware
 from app.domain.applications.runtime import runtime_protocol
 from app.domain.tools.execution import sandbox_requirements
 from app.domain.tools.runtime import (
@@ -62,7 +63,7 @@ from app.infra.config.settings import Settings
 from app.infra.db.repositories.agents import repository as agent_repository
 from app.infra.db.repositories.tools import repository as tool_repository
 from app.infra.db.repositories.workflows import repository as workflow_repository
-from app.infra.db.session import get_session_factory
+from app.infra.db.session import database_now, get_session_factory
 from app.infra.execution.profile import execution_profile
 from app.ports.runs import enqueue_agent_run
 from app.schemas.workflows.contracts import (
@@ -502,10 +503,13 @@ async def prepare_workflow_run(
     workflow_version_id: str | None = None,
     persist: bool = True,
     approval_mode: AgentApprovalMode = "always_ask",
+    responses: dict | None = None,
 ) -> tuple[AgentRun, WorkflowRunDetail]:
     """Prepare a workflow run and its companion detail record."""
     if access_source not in {"console", "public", "api", "automation"}:
         raise ValueError("Invalid workflow run access source.")
+    if responses and access_source != "api":
+        raise ValueError("Responses requires an API workflow run.")
     if access_source != "console" and payload.source != "published":
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -691,6 +695,7 @@ async def prepare_workflow_run(
             "application_type": "workflow",
             "runtime_protocol": runtime_protocol("workflow"),
             **({"approval_mode": approval_mode} if access_source == "automation" else {}),
+            **({"responses": responses} if responses else {}),
             "source": payload.source,
             "graph_hash": graph_hash(parsed),
             "resources": resource_snapshot,
@@ -765,6 +770,7 @@ async def create_workflow_run(
     consumer_id: str | None = None,
     conversation_id: str | None = None,
     files: list[dict[str, Any]] | None = None,
+    responses: dict | None = None,
 ) -> WorkflowRunResponse:
     """Create and queue a workflow run for execution."""
     run, _detail = await prepare_workflow_run(
@@ -780,6 +786,7 @@ async def create_workflow_run(
         conversation_id=conversation_id,
         files=files,
         persist=True,
+        responses=responses,
     )
     await enqueue_agent_run(run.id, settings, generation="unified")
     current = await agent_repository.get_agent_run_by_id(db, run.id)
@@ -1023,13 +1030,18 @@ async def resume_workflow_form(
     submissions[payload.runtime_node_id] = form_data
     checkpoint["workflow_form_submissions"] = submissions
     checkpoint.pop("workflow_form", None)
-    now = utc_now()
     deadline_reset = True
-    if run.access_source != "automation":
+    if is_responses_run(run):
+        now = await database_now(db)
+        if aware(detail.deadline_at) <= now or (
+            run.execution_deadline_at and aware(run.execution_deadline_at) <= now
+        ):
+            raise HTTPException(409, "Workflow run has expired.")
+    elif run.access_source != "automation":
         deadline_reset = await workflow_repository.reset_waiting_run_deadline(
             db,
             run.id,
-            now + timedelta(seconds=settings.agent_run_timeout_seconds),
+            utc_now() + timedelta(seconds=settings.agent_run_timeout_seconds),
         )
     queued = await agent_repository.queue_agent_run_from_input(db, run.id, checkpoint)
     if not deadline_reset or not queued:

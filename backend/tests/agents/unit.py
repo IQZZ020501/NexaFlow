@@ -271,6 +271,12 @@ def test_agent_runtime_snapshots_are_versioned_and_fail_closed() -> None:
     assert "api_key_ciphertext" not in snapshot
     require_model_runtime_snapshot(model, snapshot)
 
+    model.meta["image_inputs_override"] = None
+    require_model_runtime_snapshot(model, snapshot)
+    model.meta["image_inputs_override"] = False
+    assert build_model_runtime_snapshot(model)["fingerprint"] != snapshot["fingerprint"]
+    del model.meta["image_inputs_override"]
+
     model.model_name = "model-v2"
     try:
         require_model_runtime_snapshot(model, snapshot)
@@ -830,6 +836,19 @@ def test_agent_approval_modes_only_change_interactive_consent() -> None:
     assert agent_mcp_requires_approval("always_ask", "disabled") is False
 
     mcp = replace(risky, kind="mcp")
+    mailbox = replace(
+        risky, kind="integration", execution_spec={"provider": "mailbox"}
+    )
+    for mode in ("always_ask", "ask_risky", "full_access"):
+        assert agent_tool_requires_approval(
+            mode, mailbox, model_decides_mcp=True, model_requires_approval=False
+        )
+        assert agent_tool_requires_approval(
+            mode,
+            replace(mailbox, approval="auto", effect="external_read"),
+            model_decides_mcp=True,
+            model_requires_approval=False,
+        ) is (mode == "always_ask")
     for decision in (True, False, None):
         options = {
             "model_decides_mcp": True,
@@ -5138,7 +5157,61 @@ def test_exact_references_preserve_historical_run_id_and_failed_result_id() -> N
     assert "ignored-failed-artifact" not in refs["artifacts"]
 
 
+def test_openai_live_answer_only_accepts_contiguous_current_text() -> None:
+    from unittest.mock import patch
+
+    from tests.support import settings
+
+    from app.application.chat_completions.live import LiveAnswer
+
+    def new_answer():
+        with patch("app.application.chat_completions.live.AgentLiveStreamReader"):
+            return LiveAnswer(settings(), "run")
+
+    def delta(text, offset=0, epoch="current"):
+        return {
+            "type": "answer_delta",
+            "stream_epoch": epoch,
+            "answer_offset": offset,
+            "delta": text,
+        }
+
+    def consume(answer, *events):
+        return answer.consume("current", [(str(i), e) for i, e in enumerate(events)])
+
+    reset = {"type": "answer_reset", "stream_epoch": "current"}
+    answer = new_answer()
+    assert consume(
+        answer,
+        delta("old worker", epoch="other"),
+        {**delta("private"), "type": "tool_input_delta"},
+        {**delta("private"), "type": "reasoning_delta"},
+        {**delta("private"), "type": "command_log"},
+        {"type": "answer_delta", "stream_epoch": "current", "delta": "draft"},
+        delta("draft"),
+        reset,
+        delta("你"),
+        delta("好", 1),
+    ) == "你好"
+    assert consume(answer, reset, delta("replacement")) == ""
+    assert answer.stopped
+    answer = new_answer()
+    assert consume(answer, delta("truncated", 8)) == "" and answer.stopped
+    answer = new_answer()
+    assert consume(answer, delta("prefix")) == "prefix"
+    assert consume(answer, delta("prefix")) == "" and answer.stopped
+    answer = new_answer()
+    assert consume(answer, delta("a")) == "a"
+    assert answer.consume("new", [("1", delta("b", epoch="new"))]) == ""
+    assert answer.stopped
+    answer = new_answer()
+    assert consume(answer, delta("safe<|DS")) == "safe"
+    assert consume(answer, delta("ML|invoke>hidden", 8)) == ""
+    assert consume(new_answer(), delta("safe&lt;|DSML|invoke>hidden")) == "safe"
+
+
 def main() -> None:
+    test_openai_live_answer_only_accepts_contiguous_current_text()
     test_lease_loss_cancels_in_flight_operation()
     test_maintain_agent_run_lease_retries_transient_errors()
     test_related_question_generation()

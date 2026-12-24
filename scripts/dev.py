@@ -26,8 +26,13 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
+VENDOR_IMAGES = tomllib.loads(
+    (ROOT / "deploy" / "vendor-images.toml").read_text(encoding="utf-8")
+)
 LAUNCHER_PID = os.getppid()
 BACKEND = ROOT / "backend"
+# The root launcher can have its own .venv. Always use the backend project environment.
+BACKEND_PYTHON = ("uv", "run", "--no-active", "python")
 FRONTEND = ROOT / "frontend"
 ENV_FILE = ROOT / ".env"
 ENV_EXAMPLE = ROOT / ".env.example"
@@ -36,12 +41,13 @@ OPEN_SANDBOX_CONFIG = OPEN_SANDBOX_STATE_DIR / "server.toml"
 OPEN_SANDBOX_DEFAULT_URL = "http://127.0.0.1:8088"
 OPEN_SANDBOX_DEFAULT_IMAGE = "nexaflow/execution:local"
 OPEN_SANDBOX_HEADER = "OPEN-SANDBOX-API-KEY"
-POSTGRES_DEFAULT_IMAGE = "nexaflow/postgres-pg-search:0.25.2"
+POSTGRES_DEFAULT_IMAGE = "nexaflow/postgres-pg-search:0.28.3"
 BUILD_INPUTS_LABEL = "io.nexaflow.dev.build-inputs-sha256"
 SENSITIVE_BACKEND_ENV_KEYS = {
     "DATABASE_URL",
     "JWT_SECRET_KEY",
     "MODEL_SECRET_KEY",
+    "NF_FILE_SECRET_KEY",
     "OPENSANDBOX_API_KEY",
     "POSTGRES_PASSWORD",
     "BOOTSTRAP_ADMIN_PASSWORD",
@@ -395,18 +401,32 @@ def ensure_local_opensandbox(
     else:
         content = OPEN_SANDBOX_CONFIG.read_text(encoding="utf-8")
         # Upgrade only the known generated default; preserve operator settings.
-        if content.startswith("# Generated for opensandbox-server==0.2.3;"):
+        if content.startswith((
+            "# Generated for opensandbox-server==0.2.3;",
+            "# Generated for opensandbox-server==1.3.1;",
+        )):
             updated = re.sub(
                 r"(?m)^max_sandbox_timeout_seconds = 360$",
                 "max_sandbox_timeout_seconds = 1860",
                 content,
                 count=1,
             )
+            for previous in (
+                "opensandbox/execd:v1.0.22",
+                (
+                    "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd"
+                    "@sha256:6cf7dba2f21f0b536e100563d841ac58a9f31c2b0a081b7ac76796a24d6f47e2"
+                ),
+            ):
+                updated = re.sub(
+                    rf'(?m)^execd_image = "{re.escape(previous)}"$',
+                    f'execd_image = "{VENDOR_IMAGES["execd"]}"',
+                    updated,
+                    count=1,
+                )
             updated = re.sub(
-                r'(?m)^execd_image = "opensandbox/execd:v1\.0\.22"$',
-                'execd_image = "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/'
-                "opensandbox/execd@sha256:"
-                '6cf7dba2f21f0b536e100563d841ac58a9f31c2b0a081b7ac76796a24d6f47e2"',
+                r'(?m)^\[egress\]\nimage = "opensandbox/egress:v1\.1\.7"$',
+                f'[egress]\nimage = "{VENDOR_IMAGES["egress"]}"',
                 updated,
                 count=1,
             )
@@ -469,6 +489,8 @@ def infrastructure_configuration(values: dict[str, str]) -> dict:
         'PGAPPNAME=nexaflow-healthcheck pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"',
     ]
     database["ports"] = [f"127.0.0.1:{values.get('POSTGRES_PORT', '5432')}:5432"]
+    for name in ("redis", "qdrant"):
+        infrastructure[name]["image"] = VENDOR_IMAGES[name]
     infrastructure["redis"]["ports"] = ["127.0.0.1:6379:6379"]
     infrastructure["qdrant"]["ports"] = ["127.0.0.1:6333:6333"]
     # Preserve the project and container names used by the former dev override.
@@ -507,16 +529,46 @@ def start_infrastructure(
     )
 
 
+def docker_image_exists(image: str) -> bool:
+    return subprocess.run(
+        ["docker", "image", "inspect", image],
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    ).returncode == 0
+
+
+def preload_opensandbox_images() -> None:
+    """Keep first-run downloads out of the Agent's execution deadline."""
+    with OPEN_SANDBOX_CONFIG.open("rb") as stream:
+        config = tomllib.load(stream)
+    for name, section, key in (
+        ("execd", "runtime", "execd_image"),
+        ("egress", "egress", "image"),
+    ):
+        image = VENDOR_IMAGES[name]
+        if config.get(section, {}).get(key) != image:
+            continue  # Leave operator-managed images alone.
+        if not docker_image_exists(image):
+            run(["docker", "pull", image])
+        # Pulling by digest alone leaves Docker's image list without a short tag.
+        tag = image.partition("@")[0].replace(":release-", ":")
+        if not docker_image_exists(tag):
+            run(["docker", "image", "tag", image, tag])
+
+
 def prepare(
     values: dict[str, str],
     *,
     local_opensandbox: bool,
     rebuild_images: bool = False,
 ) -> None:
-    run(["uv", "sync", "--dev", "--frozen"], cwd=BACKEND)
+    run(["uv", "sync", "--no-active", "--dev", "--frozen"], cwd=BACKEND)
     run(["bun", "install", "--frozen-lockfile"], cwd=FRONTEND)
     start_infrastructure(values, rebuild_images=rebuild_images)
     if local_opensandbox:
+        preload_opensandbox_images()
         image = (
             values.get("OPENSANDBOX_IMAGE", "").strip() or OPEN_SANDBOX_DEFAULT_IMAGE
         )
@@ -536,7 +588,7 @@ def prepare(
             ),
             force=rebuild_images,
         )
-    run(["uv", "run", "python", "-m", "alembic", "upgrade", "head"], cwd=BACKEND)
+    run([*BACKEND_PYTHON, "-m", "alembic", "upgrade", "head"], cwd=BACKEND)
 
 
 def _request_status(url: str, *, headers: dict[str, str] | None = None) -> int | None:
@@ -731,7 +783,7 @@ def start_stack(
                         "tool",
                         "run",
                         "--from",
-                        "opensandbox-server==0.2.3",
+                        "opensandbox-server==1.3.1",
                         "opensandbox-server",
                         "--config",
                         str(OPEN_SANDBOX_CONFIG),
@@ -769,9 +821,7 @@ def start_stack(
         api = ManagedProcess.start(
             "api",
             [
-                "uv",
-                "run",
-                "python",
+                *BACKEND_PYTHON,
                 "scripts/dev.py",
                 "--host",
                 "127.0.0.1",
@@ -787,7 +837,7 @@ def start_stack(
 
         worker = ManagedProcess.start(
             "worker",
-            ["uv", "run", "python", "scripts/worker.py"],
+            [*BACKEND_PYTHON, "scripts/worker.py"],
             cwd=BACKEND,
             env=backend_env,
             log_level=log_level,

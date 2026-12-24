@@ -38,6 +38,7 @@ from app.entities.workflows import (
     WorkflowVersion as WorkflowVersionEntity,
 )
 from app.infra.db.mapping import refresh_entity, save, to_entity, to_orm
+from app.infra.db.repositories.runs.responses import response_snapshot_exists
 
 
 async def create_upload(
@@ -54,6 +55,8 @@ async def list_uploads(
     agent_id: str,
     uploaded_by_user_id: str,
     upload_ids: list[str],
+    *,
+    embed_consumer_id: str | None = None,
 ) -> list[WorkflowUploadEntity]:
     if not upload_ids:
         return []
@@ -62,6 +65,7 @@ async def list_uploads(
             WorkflowUpload.workspace_id == workspace_id,
             WorkflowUpload.agent_id == agent_id,
             WorkflowUpload.uploaded_by_user_id == uploaded_by_user_id,
+            WorkflowUpload.embed_consumer_id == embed_consumer_id,
             WorkflowUpload.id.in_(upload_ids),
             WorkflowUpload.expires_at > utc_now(),
         ).with_for_update()
@@ -311,6 +315,20 @@ async def list_versions(
     return [to_entity(WorkflowVersionEntity, row) for row in rows.all()]
 
 
+async def list_draft_graphs(
+    db: AsyncSession, workspace_id: str, agent_ids: list[str],
+) -> dict[str, dict[str, Any]]:
+    if not agent_ids:
+        return {}
+    rows = await db.execute(
+        select(WorkflowDefinition.agent_id, WorkflowDefinition.graph).where(
+            WorkflowDefinition.workspace_id == workspace_id,
+            WorkflowDefinition.agent_id.in_(agent_ids),
+        )
+    )
+    return dict(rows.all())
+
+
 async def map_graph_hashes(
     db: AsyncSession,
     workspace_id: str,
@@ -403,9 +421,11 @@ async def set_first_run_deadline(
                 AgentRunState.run_id == run_id,
                 AgentRunState.worker_task_id == worker_task_id,
                 # Waiting releases the retry attempt, so attempts == 1 alone
-                # cannot distinguish an automation's first claim from a resume.
+                # cannot distinguish the first claim from a resume. Automations
+                # and Responses keep the original wall-clock deadline.
                 or_(
-                    AgentRunState.access_source != "automation",
+                    (AgentRunState.access_source != "automation")
+                    & ~response_snapshot_exists(),
                     WorkflowRunDetail.deadline_at <= AgentRunState.started_at,
                 ),
             )

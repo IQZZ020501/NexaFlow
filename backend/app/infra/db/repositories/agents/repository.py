@@ -1,7 +1,7 @@
 # ruff: noqa: F401
 import hashlib
 import json
-from dataclasses import fields
+from dataclasses import fields, replace
 from datetime import date, datetime
 from typing import Any
 
@@ -76,6 +76,7 @@ from app.entities.runs import AgentRunEvent as AgentRunEventEntity
 from app.entities.tools import ToolEffect
 from app.entities.tools import ToolInvocation as ToolInvocationEntity
 from app.infra.db.mapping import (
+    apply_to_orm,
     refresh_entity,
     save,
     to_entity,
@@ -223,6 +224,11 @@ async def get_agent_by_id(db: AsyncSession, agent_id: str) -> AgentEntity | None
     return to_entity(AgentEntity, row) if row is not None else None
 
 
+async def agent_name_exists(db: AsyncSession, workspace_id: str, name: str) -> bool:
+    match = exists().where(Agent.workspace_id == workspace_id, Agent.name == name)
+    return bool(await db.scalar(select(match)))
+
+
 async def list_agent_names_by_ids(
     db: AsyncSession, agent_ids: list[str]
 ) -> dict[str, str]:
@@ -243,13 +249,32 @@ async def lock_agent(db: AsyncSession, agent_id: str) -> AgentEntity | None:
 
 
 async def create_agent(db: AsyncSession, entity: AgentEntity) -> AgentEntity:
-    orm = await save(db, Agent, entity)
+    orm = to_orm(Agent, replace(entity, embed_settings=None))
+    db.add(orm)
+    await db.flush()
     return to_entity(AgentEntity, orm)
 
 
 async def save_agent(db: AsyncSession, entity: AgentEntity) -> AgentEntity:
-    orm = await save(db, Agent, entity)
+    # A stale draft or publication must never restore a revoked embed policy.
+    orm = await db.get(Agent, entity.id)
+    if orm is None:
+        return await create_agent(db, entity)
+    apply_to_orm(orm, replace(entity, embed_settings=orm.embed_settings))
+    await db.flush()
     return to_entity(AgentEntity, orm)
+
+
+async def update_agent_embed_settings(
+    db: AsyncSession, workspace_id: str, agent_id: str, settings: dict[str, Any]
+) -> bool:
+    result = await db.scalar(
+        update(Agent)
+        .where(Agent.workspace_id == workspace_id, Agent.id == agent_id)
+        .values(embed_settings=settings)
+        .returning(Agent.id)
+    )
+    return result is not None
 
 
 async def refresh_agent(db: AsyncSession, entity: AgentEntity) -> AgentEntity:
@@ -284,16 +309,24 @@ async def get_agent_publication_version(
     db: AsyncSession,
     workspace_id: str,
     version_id: str,
+    *,
+    include_personal_mailbox: bool = False,
 ) -> AgentPublicationVersionEntity | None:
-    row = await db.scalar(
-        select(AgentPublicationVersion).where(
-            AgentPublicationVersion.workspace_id == workspace_id,
-            AgentPublicationVersion.id == version_id,
-        )
+    statement = select(AgentPublicationVersion).where(
+        AgentPublicationVersion.workspace_id == workspace_id,
+        AgentPublicationVersion.id == version_id,
     )
+    # Only the existing, owner-checked automation may load its private snapshot.
+    if not include_personal_mailbox:
+        statement = statement.where(_public_version())
+    row = await db.scalar(statement)
     return (
         to_entity(AgentPublicationVersionEntity, row) if row is not None else None
     )
+
+
+def _public_version():
+    return AgentPublicationVersion.resource_snapshot["personal_mailbox"].as_boolean().is_not(True)
 
 
 async def list_agent_publication_versions(
@@ -306,10 +339,30 @@ async def list_agent_publication_versions(
         .where(
             AgentPublicationVersion.workspace_id == workspace_id,
             AgentPublicationVersion.agent_id == agent_id,
+            _public_version(),
         )
         .order_by(AgentPublicationVersion.version_number.desc())
     )
     return [to_entity(AgentPublicationVersionEntity, row) for row in rows.all()]
+
+
+async def personal_mailbox_version_ids(
+    db: AsyncSession, workspace_id: str, version_ids: list[str]
+) -> set[str]:
+    """Read the private marker without loading the full resource catalog for a list."""
+    if not version_ids:
+        return set()
+    return set(
+        await db.scalars(
+            select(AgentPublicationVersion.id).where(
+                AgentPublicationVersion.workspace_id == workspace_id,
+                AgentPublicationVersion.id.in_(version_ids),
+                AgentPublicationVersion.resource_snapshot["personal_mailbox"]
+                .as_boolean()
+                .is_(True),
+            )
+        )
+    )
 
 
 async def list_agent_publication_version_map(
@@ -323,6 +376,7 @@ async def list_agent_publication_version_map(
         select(AgentPublicationVersion).where(
             AgentPublicationVersion.workspace_id == workspace_id,
             AgentPublicationVersion.id.in_(version_ids),
+            _public_version(),
         )
     )
     versions = [to_entity(AgentPublicationVersionEntity, row) for row in rows.all()]
@@ -497,6 +551,7 @@ async def list_agent_runs(
         _run_query()
         .where(
             AgentRun.agent_id == agent_id,
+            AgentRun.parent_run_id.is_(None),
             AgentRun.access_source == access_source,
             AgentRun.consumer_id == consumer_id,
         )
@@ -557,7 +612,7 @@ async def count_agent_runs(
         select(func.count())
         .select_from(AgentRun)
         .join(AgentRunState, AgentRunState.run_id == AgentRun.id)
-        .where(AgentRun.agent_id == agent_id)
+        .where(AgentRun.agent_id == agent_id, AgentRun.parent_run_id.is_(None))
     )
     if access_source is not None:
         statement = statement.where(AgentRun.access_source == access_source)
@@ -601,6 +656,7 @@ async def list_agent_runs_for_management(
         .where(
             AgentRun.workspace_id == workspace_id,
             AgentRun.agent_id == agent_id,
+            AgentRun.parent_run_id.is_(None),
         )
         .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
         .limit(limit)
@@ -630,6 +686,7 @@ async def list_agent_consumer_stats(
         .where(
             AgentRun.workspace_id == workspace_id,
             AgentRun.agent_id == agent_id,
+            AgentRun.parent_run_id.is_(None),
         )
         .group_by(AgentRun.access_source, AgentRun.consumer_id)
         .subquery()
@@ -675,6 +732,7 @@ async def get_agent_monitoring_totals(
         .where(
             AgentRun.workspace_id == workspace_id,
             AgentRun.agent_id == agent_id,
+            AgentRun.parent_run_id.is_(None),
             AgentRun.created_at >= since,
         )
         .cte("monitoring_runs")
@@ -730,6 +788,7 @@ async def list_consumer_conversations(
     agent_id: str,
     access_source: str,
     consumer_id: str,
+    conversation_ids: list[str] | None = None,
 ) -> list[AgentConsumerConversation]:
     """
     List conversations for a consumer, including their latest visible run and activity totals.
@@ -738,6 +797,7 @@ async def list_consumer_conversations(
         agent_id (str): Identifier of the agent.
         access_source (str): Source through which the consumer accesses the agent.
         consumer_id (str): Identifier of the consumer.
+        conversation_ids: Restrict the history to the requested conversations.
     
     Returns:
         list[tuple]: Rows containing the latest run ID, conversation ID, goal, status,
@@ -745,9 +805,12 @@ async def list_consumer_conversations(
     """
     scope = (
         AgentRun.agent_id == agent_id,
+        AgentRun.parent_run_id.is_(None),
         AgentRun.access_source == access_source,
         AgentRun.consumer_id == consumer_id,
     )
+    if conversation_ids is not None:
+        scope += (AgentRun.conversation_id.in_(conversation_ids),)
     successor = aliased(AgentRun)
     successor_state = aliased(AgentRunState)
     visible = (
@@ -837,6 +900,7 @@ async def delete_consumer_conversation(
         return False, False
     scope = (
         AgentRun.agent_id == agent_id,
+        AgentRun.parent_run_id.is_(None),
         AgentRun.access_source == access_source,
         AgentRun.consumer_id == consumer_id,
         AgentRun.conversation_id == conversation_id,
@@ -879,6 +943,7 @@ async def latest_agent_conversation_id(
         select(AgentRun.conversation_id)
         .where(
             AgentRun.agent_id == agent_id,
+            AgentRun.parent_run_id.is_(None),
             AgentRun.access_source == access_source,
             AgentRun.consumer_id == consumer_id,
         )
@@ -1092,6 +1157,51 @@ async def list_agent_child_runs(
     return await _to_agent_run_entities(db, [tuple(row) for row in rows.all()])
 
 
+async def has_active_child(db: AsyncSession, parent_id: str, targets: list[str]) -> bool:
+    return bool(await db.scalar(
+        select(AgentRun.id)
+        .join(AgentRunState, AgentRunState.run_id == AgentRun.id)
+        .where(
+            AgentRun.parent_run_id == parent_id,
+            AgentRun.id.in_(targets),
+            AgentRunState.status.in_(AGENT_RUN_ACTIVE_STATUSES),
+        )
+        .limit(1)
+    ))
+
+
+async def child_model_usage(db: AsyncSession, parent_id: str) -> list[dict]:
+    return list(await db.scalars(
+        select(AgentRunState.model_usage)
+        .join(AgentRun, AgentRun.id == AgentRunState.run_id)
+        .where(AgentRun.parent_run_id == parent_id)
+    ))
+
+
+async def subagent_parents_to_reconcile(db: AsyncSession) -> list[str]:
+    """Recover missed completions and collect children of failed chat Runs."""
+    parent = aliased(AgentRunState)
+    rows = await db.scalars(
+        select(parent.run_id)
+        .join(AgentRun, AgentRun.parent_run_id == parent.run_id)
+        .join(AgentRunState, AgentRunState.run_id == AgentRun.id)
+        .join(AgentRunSnapshot, AgentRunSnapshot.run_id == AgentRun.id)
+        .where(
+            AgentRunSnapshot.application_snapshot["subagent"]["call_id"].as_string().is_not(None),
+            or_(
+                parent.status.in_(AGENT_RUN_AWAITING_CHILD_STATUSES),
+                and_(
+                    parent.status.notin_(AGENT_RUN_ACTIVE_STATUSES),
+                    AgentRunState.status.in_(AGENT_RUN_ACTIVE_STATUSES),
+                ),
+            ),
+        )
+        .distinct()
+        .order_by(parent.run_id)
+    )
+    return list(rows)
+
+
 async def list_terminal_children_for_waiting_parents(
     db: AsyncSession,
     limit: int = 200,
@@ -1117,6 +1227,7 @@ async def list_terminal_children_for_waiting_parents(
                 )
             ),
             parent_state.status.in_(AGENT_RUN_AWAITING_CHILD_STATUSES),
+            AgentRunSnapshot.application_snapshot["subagent"]["call_id"].as_string().is_(None),
         )
         .order_by(AgentRunState.finished_at, AgentRun.id)
         .limit(limit)

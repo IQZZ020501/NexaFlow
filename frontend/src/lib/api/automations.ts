@@ -107,6 +107,7 @@ export type Automation = {
   publication_version_id: string | null
   workflow_version_id: string | null
   target_version_number: number
+  is_personal_mailbox?: boolean
   approval_mode: AutomationApprovalMode
   trigger_type: AutomationTriggerType
   trigger_config: AutomationTriggerConfig

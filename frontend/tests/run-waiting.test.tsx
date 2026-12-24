@@ -58,6 +58,148 @@ test("waiting preserves live output, progress and the existing stream cursor", (
   expect(resumed.result).toBe("partial answer")
 })
 
+test("live execution events clear queued waiting state before the next poll", () => {
+  const queuedConsole = {
+    id: "run-1",
+    status: "queued",
+    result: "",
+    events: [],
+    waiting: { reason: "worker" },
+  } as unknown as AgentRun
+  const queuedPublic = {
+    id: "run-1",
+    status: "queued",
+    result: "",
+    progress: [],
+    waiting: { reason: "worker" },
+  } as unknown as ExternalAgentRun
+
+  for (const event of [
+    {
+      type: "process",
+      sequence: 2,
+      event: {
+        type: "thought",
+        turn: 1,
+        tool_name: "",
+        status: "running",
+        summary: "agent.analyzing",
+        call_id: "",
+        tool_label: "",
+        tool_kind: "unknown",
+        server_name: "",
+        input: {},
+        output: null,
+        duration_ms: 0,
+      },
+    },
+    {
+      type: "reasoning_delta",
+      turn: 1,
+      delta: "thinking",
+      stream_epoch: "worker-1",
+      live_sequence: "1-0",
+    },
+    {
+      type: "tool_input_delta",
+      turn: 1,
+      call_id: "call-1",
+      tool_name: "knowledge_search",
+      field: "query",
+      delta: "files",
+      stream_epoch: "worker-1",
+      live_sequence: "2-0",
+    },
+    {
+      type: "answer_delta",
+      delta: "Found it",
+      stream_epoch: "worker-1",
+      live_sequence: "3-0",
+    },
+  ] as const) {
+    const next = mergeAgentRunStreamEvent(
+      [queuedConsole],
+      "run-1",
+      event as never
+    )[0]
+    expect(next.status).toBe("running")
+    expect(next.waiting).toBeNull()
+  }
+
+  for (const event of [
+    {
+      type: "progress",
+      sequence: 2,
+      event: {
+        id: "analysis-1",
+        type: "analysis",
+        status: "running",
+        stage: "running",
+        turn: 1,
+        count: null,
+        hits: [],
+      },
+    },
+    {
+      type: "reasoning_delta",
+      turn: 1,
+      delta: "thinking",
+      stream_epoch: "worker-1",
+      live_sequence: "1-0",
+    },
+    {
+      type: "tool_input_delta",
+      id: "tool-1",
+      turn: 1,
+      tool_name: "knowledge_search",
+      field: "query",
+      delta: "files",
+      stream_epoch: "worker-1",
+      live_sequence: "2-0",
+    },
+    {
+      type: "answer_delta",
+      delta: "Found it",
+      stream_epoch: "worker-1",
+      live_sequence: "3-0",
+    },
+  ] as const) {
+    const next = mergePublicRunEvent(
+      [queuedPublic],
+      "run-1",
+      event as never,
+      "pending"
+    )[0]
+    expect(next.status).toBe("running")
+    expect(next.waiting).toBeNull()
+  }
+
+  const replayed = mergeAgentRunStreamEvent(
+    [{ ...queuedConsole, waiting_sequence: 5 }],
+    "run-1",
+    {
+      type: "process",
+      sequence: 4,
+      event: {
+        type: "thought",
+        turn: 1,
+        tool_name: "",
+        status: "running",
+        summary: "agent.analyzing",
+        call_id: "",
+        tool_label: "",
+        tool_kind: "unknown",
+        server_name: "",
+        input: {},
+        output: null,
+        duration_ms: 0,
+      },
+    } as never
+  )[0]
+  expect(replayed.status).toBe("queued")
+  expect(replayed.waiting?.reason).toBe("worker")
+})
+
 test("late wait events cannot revive terminal runs", () => {
   for (const status of ["cancelled", "succeeded", "failed"]) {
     const run = { id: "run-1", status, outputs: { result: "kept" } }

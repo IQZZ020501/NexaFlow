@@ -19,6 +19,7 @@ type ProcessStep = AgentQuestion | AgentRunEvent | ExternalAgentProgressEvent
 function completedTool(step: ProcessStep, t: TFunction) {
   if (!("type" in step) || step.status !== "succeeded" || !step.tool_name)
     return
+  if (step.tool_name === "spawn_agent") return
   if (step.type === "knowledge")
     return { ...step, tool_kind: "knowledge" as const }
   if (step.type === "tool" && !commandFailure(step, t)) return step
@@ -84,6 +85,7 @@ export function renderProcessSteps<T extends ProcessStep>(
 /** A compact tool summary that keeps the full input and result on demand. */
 export function AgentToolCallRow({
   title,
+  agentName,
   functionName,
   sourceName,
   icon,
@@ -95,6 +97,7 @@ export function AgentToolCallRow({
   children,
 }: {
   title: string
+  agentName?: string
   functionName?: string
   sourceName?: string
   icon: React.ReactNode
@@ -110,20 +113,33 @@ export function AgentToolCallRow({
   const summary = toolInputSummary(input)
   const heading = (
     <>
-      <span className="bui-tool-icon" aria-hidden="true">
-        <span className="bui-tool-icon-glyph">{icon}</span>
+      {agentName && icon}
+      <span
+        className={cn("bui-tool-icon", agentName && "order-last")}
+        aria-hidden="true"
+      >
+        {!agentName && <span className="bui-tool-icon-glyph">{icon}</span>}
         {expandable ? <ChevronRightIcon className="bui-tool-chevron" /> : null}
       </span>
       <span className="bui-tool-main">
-        <span
-          className="bui-tool-label"
-          title={sourceName ? `${title} @ ${sourceName}` : title}
-        >
-          <span>{title}</span>
-          {sourceName ? (
-            <span className="bui-tool-source">@ {sourceName}</span>
-          ) : null}
-        </span>
+        {agentName ? (
+          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+            <span className="bui-tool-label">{agentName}</span>
+            <span className="truncate text-xs" title={title}>
+              {title}
+            </span>
+          </span>
+        ) : (
+          <span
+            className="bui-tool-label"
+            title={sourceName ? `${title} @ ${sourceName}` : title}
+          >
+            <span>{title}</span>
+            {sourceName ? (
+              <span className="bui-tool-source">@ {sourceName}</span>
+            ) : null}
+          </span>
+        )}
         {summary && !isOpen ? (
           <span className={cn("bui-tool-chip", summary.isCode && "font-mono")}>
             {summary.text}

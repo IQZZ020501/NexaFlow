@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from time import monotonic
 
 import httpx
+import httpx2
 
 from app.ports.llm import ModelProviderError, ModelProviderTimeoutError
 
@@ -38,7 +39,7 @@ class ResponseBudget:
             yield chunk
         self.remaining_time()
 
-    def prepare_request(self, request: httpx.Request) -> None:
+    def prepare_request(self, request: httpx.Request | httpx2.Request) -> None:
         # Avoid unbounded allocations inside compression codecs before byte counting.
         request.headers["Accept-Encoding"] = "identity"
         remaining = self.remaining_time()
@@ -48,7 +49,7 @@ class ResponseBudget:
             for key, value in timeouts.items()
         }
 
-    def limit_response(self, response: httpx.Response) -> None:
+    def limit_response(self, response: httpx.Response | httpx2.Response) -> None:
         encoding = response.headers.get("content-encoding", "identity").strip().lower()
         if encoding != "identity":
             raise ModelProviderError("Model response uses an unsupported content encoding.")
@@ -58,7 +59,7 @@ class ResponseBudget:
         return {"request": [self.prepare_request], "response": [self.limit_response]}
 
 
-class _LimitedStream(httpx.SyncByteStream):
+class _LimitedStream(httpx.SyncByteStream, httpx2.SyncByteStream):
     def __init__(self, stream, budget):
         self.stream = stream
         self.budget = budget

@@ -63,6 +63,7 @@ from app.infra.db.mapping import (
     to_entity,
     to_orm,
 )
+from app.infra.db.repositories.runs.responses import response_snapshot_exists
 
 
 async def claim_agent_run(
@@ -235,11 +236,26 @@ async def expire_agent_chat_waits(
         ToolInvocation.run_id == AgentRunState.run_id,
         ToolInvocation.status == "uncertain",
     )
-    query = select(AgentRunState.run_id).where(
+    chat_expired = and_(
         AgentRunState.access_source.in_(("console", "public")),
-        AgentRunState.status.in_(waiting),
         ~exists().where(WorkflowRunDetail.run_id == AgentRunState.run_id),
         or_(AgentRunState.updated_at <= now - AGENT_CHAT_WAIT_LIMIT, uncertain),
+    )
+    response_expired = and_(
+        AgentRunState.access_source == "api",
+        response_snapshot_exists(),
+        or_(
+            AgentRunState.execution_deadline_at <= now,
+            exists().where(
+                WorkflowRunDetail.run_id == AgentRunState.run_id,
+                WorkflowRunDetail.deadline_at <= now,
+            ),
+            AgentRunState.updated_at <= now - AGENT_CHAT_WAIT_LIMIT,
+            uncertain,
+        ),
+    )
+    query = select(AgentRunState.run_id).where(
+        AgentRunState.status.in_(waiting), or_(chat_expired, response_expired)
     )
     if run_id is not None:
         query = query.where(AgentRunState.run_id == run_id)
@@ -275,6 +291,16 @@ async def expire_agent_chat_waits(
         await tools.settle_exhausted_agent_tool_invocations(
             db, ids, now, failure_message=message
         )
+    await db.execute(
+        update(WorkflowNodeExecution)
+        .where(
+            WorkflowNodeExecution.run_id.in_(list(expired)),
+            WorkflowNodeExecution.status.in_(("awaiting_input", "awaiting_approval")),
+        )
+        .values(
+            status="failed", error=AGENT_CHAT_WAIT_ERROR, finished_at=now, updated_at=now
+        )
+    )
     await sessions.close_runs(db, list(expired))
     return expired
 
@@ -291,6 +317,7 @@ async def _resumed_execution_deadline(
                 AgentRunState.execution_deadline_at,
                 AgentRunState.updated_at,
                 AgentRunState.access_source,
+                response_snapshot_exists().label("is_response"),
             )
             .where(
                 AgentRunState.run_id == run_id,
@@ -301,6 +328,8 @@ async def _resumed_execution_deadline(
     ).first()
     if paused is None or paused.execution_deadline_at is None:
         return None
+    if paused.is_response:
+        return paused.execution_deadline_at
     return resumed_execution_deadline(
         paused.execution_deadline_at, paused.updated_at, resumed_at, paused.access_source
     )
@@ -439,6 +468,13 @@ async def cancel_agent_run_tree(
     run_id: str,
     finished_at: datetime,
 ) -> list[str]:
+    # Serialize with spawn before enumerating children. Under READ COMMITTED
+    # the next statement also sees a child committed while this lock waited.
+    await db.execute(
+        select(AgentRunState.run_id)
+        .where(AgentRunState.run_id == run_id)
+        .with_for_update()
+    )
     cancelled = list(
         await db.scalars(
             select(AgentRun.id)
@@ -447,7 +483,7 @@ async def cancel_agent_run_tree(
                 or_(AgentRun.id == run_id, AgentRun.root_run_id == run_id),
                 AgentRunState.status.in_(AGENT_RUN_ACTIVE_STATUSES),
             )
-            .with_for_update()
+            .with_for_update(of=AgentRunState)
         )
     )
     if not cancelled:
@@ -478,7 +514,7 @@ async def cancel_agent_run_tree(
         .where(
             WorkflowNodeExecution.run_id.in_(cancelled),
             WorkflowNodeExecution.status.in_(
-                ("running", "awaiting_input", "awaiting_child")
+                ("running", "awaiting_input", "awaiting_approval", "awaiting_child")
             ),
         )
         .values(

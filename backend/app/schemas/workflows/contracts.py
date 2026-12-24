@@ -4,7 +4,11 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.infra.runtime.workflow_templates import workflow_template_variables
+from app.infra.execution.network import http_destination
+from app.infra.runtime.workflow_templates import (
+    REFERENCE_PATTERN,
+    workflow_template_variables,
+)
 from app.schemas.agent_skills.contracts import AgentSkillRefSchema
 from app.schemas.agents.contracts import (
     AgentInteractionConfig,
@@ -20,6 +24,9 @@ WorkflowNodeType = Literal[
     "llm",
     "classifier",
     "knowledge",
+    "http",
+    "iteration",
+    "iteration-end",
     "reranker-node",
     "form-node",
     "document-extract-node",
@@ -91,6 +98,62 @@ class EndNodeConfig(BaseModel):
     outputs: dict[str, Any] = Field(default_factory=dict, max_length=50)
 
 
+class FailurePolicy(BaseModel):
+    retry_count: int = Field(default=0, ge=0, le=3, strict=True, exclude_if=lambda v: not v)
+    error_branch: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
+
+
+class HttpNodeConfig(FailurePolicy):
+    model_config = ConfigDict(extra="forbid")
+
+    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] = "GET"
+    url: str = Field(min_length=1, max_length=2048)
+    params: dict[str, Any] = Field(default_factory=dict, max_length=50)
+    body: Any = None
+    timeout_seconds: int = Field(default=10, ge=1, le=30, strict=True)
+
+    @model_validator(mode="after")
+    def validate_request(self) -> "HttpNodeConfig":
+        http_destination(self.url)
+        if self.method == "GET" and self.body is not None:
+            raise ValueError("Use query parameters for GET requests.")
+        if self.method != "GET" and self.retry_count:
+            raise ValueError("Only GET requests may be retried.")
+        return self
+
+
+class IterationNodeConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["each", "repeat"] = "each"
+    items: list[Any] | str = Field(default_factory=list)
+    count: int = Field(default=1, ge=1, le=32, strict=True)
+    initial: Any = None
+
+    @model_validator(mode="after")
+    def validate_items(self) -> "IterationNodeConfig":
+        if isinstance(self.items, list):
+            if len(self.items) > 32:
+                raise ValueError("Workflow iteration requires an array of at most 32 items.")
+        elif not REFERENCE_PATTERN.fullmatch(self.items):
+            raise ValueError("Expected an array or a single array reference.")
+        return self
+
+
+class IterationEndNodeConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    value: Any
+    stop_when: bool | str = False
+
+    @field_validator("stop_when")
+    @classmethod
+    def validate_stop(cls, value: bool | str) -> bool | str:
+        if isinstance(value, str) and not REFERENCE_PATTERN.fullmatch(value):
+            raise ValueError("Expected a boolean or a single boolean reference.")
+        return value
+
+
 class LlmMcpServer(BaseModel):
     """MCP tool reference for the LLM node; must use a read-only policy."""
 
@@ -104,7 +167,7 @@ class LlmModelSetting(BaseModel):
     reasoning_content_enable: bool = False
 
 
-class LlmNodeConfig(BaseModel):
+class LlmNodeConfig(FailurePolicy):
     prompt: str = Field(min_length=1, max_length=20000)
     system_prompt: str = Field(default="", max_length=20000)
     model_id: str | None = Field(default=None, min_length=1, max_length=36)
@@ -147,7 +210,7 @@ class ClassifierNodeConfig(BaseModel):
     model_id: str | None = Field(default=None, min_length=1, max_length=36)
 
 
-class KnowledgeNodeConfig(BaseModel):
+class KnowledgeNodeConfig(FailurePolicy):
     knowledge_base_id: str | None = Field(default=None, min_length=1, max_length=36)
     knowledge_base_ids: list[
         Annotated[str, Field(min_length=1, max_length=36)]
@@ -189,7 +252,7 @@ class RerankerSetting(BaseModel):
     max_paragraph_char_number: int = Field(default=5000, ge=1, le=20000)
 
 
-class RerankerNodeConfig(BaseModel):
+class RerankerNodeConfig(FailurePolicy):
     reranker_model_id: str = Field(min_length=1, max_length=36)
     question_reference_address: Any
     reranker_reference_list: list[Any] = Field(min_length=1, max_length=50)

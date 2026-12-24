@@ -11,7 +11,9 @@ import socket
 from urllib.parse import urlparse
 
 import httpcore
+import httpcore2
 import httpx
+import httpx2
 
 from app.adapters.llm.response_limits import ResponseBudget, active_probe
 from app.infra.http_clients import BorrowedAsyncHTTPTransport, BorrowedHTTPTransport
@@ -155,8 +157,10 @@ class _DeadlineStream(httpcore.NetworkStream):
 
 
 class PublicSyncBackend(httpcore.SyncBackend):
-    def __init__(self, budget: ResponseBudget | None = None):
+    def __init__(self, budget: ResponseBudget | None = None, *, core=httpcore):
         self.budget = budget
+        self._core = core
+        self._backend = core.SyncBackend()
 
     def connect_tcp(
         self, host, port, timeout=None, local_address=None, socket_options=None
@@ -166,19 +170,23 @@ class PublicSyncBackend(httpcore.SyncBackend):
         for address in addresses:
             try:
                 remaining = self.budget.remaining_time(timeout) if self.budget else timeout
-                stream = super().connect_tcp(
+                stream = self._backend.connect_tcp(
                     address, port, remaining, local_address, socket_options
                 )
                 return _DeadlineStream(stream, self.budget) if self.budget else stream
-            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+            except (self._core.ConnectError, self._core.ConnectTimeout) as exc:
                 error = exc
         raise error
 
     def connect_unix_socket(self, *args, **kwargs):
-        raise httpcore.ConnectError("Model Unix sockets are not allowed.")
+        raise self._core.ConnectError("Model Unix sockets are not allowed.")
 
 
 class PublicAsyncBackend(httpcore.AnyIOBackend):
+    def __init__(self, *, core=httpcore):
+        self._core = core
+        self._backend = core.AnyIOBackend()
+
     async def connect_tcp(
         self, host, port, timeout=None, local_address=None, socket_options=None
     ):
@@ -186,46 +194,53 @@ class PublicAsyncBackend(httpcore.AnyIOBackend):
         error = None
         for address in addresses:
             try:
-                return await super().connect_tcp(
+                return await self._backend.connect_tcp(
                     address, port, timeout, local_address, socket_options
                 )
-            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+            except (self._core.ConnectError, self._core.ConnectTimeout) as exc:
                 error = exc
         raise error
 
     async def connect_unix_socket(self, *args, **kwargs):
-        raise httpcore.ConnectError("Model Unix sockets are not allowed.")
+        raise self._core.ConnectError("Model Unix sockets are not allowed.")
 
 
-def public_transport(*, asynchronous=False, budget=None):
+def public_transport(*, asynchronous=False, budget=None, http=httpx):
+    core = httpcore2 if http is httpx2 else httpcore
     transport = (
-        httpx.AsyncHTTPTransport(trust_env=False)
+        http.AsyncHTTPTransport(trust_env=False)
         if asynchronous
-        else httpx.HTTPTransport(trust_env=False)
+        else http.HTTPTransport(trust_env=False)
     )
     # Same pinned-backend approach as the MCP adapter, for the HTTPX version
     # required by the model SDKs. Covered by actual TCP target regressions.
     transport._pool._network_backend = (
-        PublicAsyncBackend() if asynchronous else PublicSyncBackend(budget or active_probe.get())
+        PublicAsyncBackend(core=core)
+        if asynchronous
+        else PublicSyncBackend(budget or active_probe.get(), core=core)
     )
     return transport
 
 
-def shared_public_transport(*, asynchronous=False):
+def shared_public_transport(*, asynchronous=False, http=httpx):
+    # The two SDK transport families cannot share request or stream objects.
+    name = f"public-model-{http.__name__}"
     if asynchronous:
         return BorrowedAsyncHTTPTransport(
-            "public-model", lambda: public_transport(asynchronous=True)
+            name, lambda: public_transport(asynchronous=True, http=http)
         )
-    return BorrowedHTTPTransport("public-model", public_transport)
+    return BorrowedHTTPTransport(name, lambda: public_transport(http=http))
 
 
-def public_client(timeout=60, *, budget=None):
+def public_client(timeout=60, *, budget=None, http=httpx):
     probe = active_probe.get()
     budget = budget or probe
-    client = httpx.Client(
+    client = http.Client(
         event_hooks=budget.hooks() if budget else None,
         transport=(
-            public_transport(budget=budget) if budget else shared_public_transport()
+            public_transport(budget=budget, http=http)
+            if budget
+            else shared_public_transport(http=http)
         ),
         trust_env=False,
         follow_redirects=False,
@@ -236,9 +251,9 @@ def public_client(timeout=60, *, budget=None):
     return client
 
 
-def public_async_client(timeout=60):
-    return httpx.AsyncClient(
-        transport=shared_public_transport(asynchronous=True),
+def public_async_client(timeout=60, *, http=httpx):
+    return http.AsyncClient(
+        transport=shared_public_transport(asynchronous=True, http=http),
         trust_env=False,
         follow_redirects=False,
         timeout=timeout,

@@ -138,6 +138,8 @@ async def upload_public_workflow_files(
     user_id: str,
     uploads: list[UploadFile],
     settings: Settings,
+    *,
+    embed_consumer_id: str | None = None,
 ) -> list[WorkflowUploadResponse]:
     config = published_interaction_config(context)
     stored = await _upload_files(
@@ -148,6 +150,7 @@ async def upload_public_workflow_files(
         settings,
         config,
         "workflow",
+        embed_consumer_id=embed_consumer_id,
     )
     return [
         WorkflowUploadResponse(
@@ -199,6 +202,8 @@ async def upload_public_agent_files(
     user_id: str,
     uploads: list[UploadFile],
     settings: Settings,
+    *,
+    embed_consumer_id: str | None = None,
 ) -> list[AgentUploadResponse]:
     config = published_interaction_config(context)
     stored = await _upload_files(
@@ -209,6 +214,7 @@ async def upload_public_agent_files(
         settings,
         config,
         "agent",
+        embed_consumer_id=embed_consumer_id,
         published_model_id=context.publication.model_id if context.publication else None,
     )
     return [
@@ -264,6 +270,7 @@ async def _upload_files(
     config: AgentInteractionConfig,
     application_type: str,
     *,
+    embed_consumer_id: str | None = None,
     published_model_id: str | None = None,
 ) -> list[WorkflowUpload]:
     if application_type == "agent":
@@ -292,6 +299,12 @@ async def _upload_files(
         else:
             filename = Path(upload.filename or "").name.strip()[:255]
             category = _upload_category(filename)
+        if embed_consumer_id and (
+            "/" in filename
+            or Path(filename).suffix.lower() not in EXTRACTABLE_DOCUMENT_EXTENSIONS
+            or filename.lower().endswith(".zip")
+        ):
+            raise HTTPException(422, f"Unsupported {application_type} upload type.")
         if (
             not filename
             or category not in upload_config.file_upload_type
@@ -318,11 +331,14 @@ async def _upload_files(
         if category == "image" and "/" not in filename
     ]
     if images and (
-        application_type != "agent"
+        embed_consumer_id is not None
+        or application_type != "agent"
         or any((upload.size or 0) > MAX_ARTIFACT_BYTES for upload in images)
         or not await _can_view_images(db, agent, user_id, settings, published_model_id)
     ):
-        await _vision_text_extractor(db, agent.workspace_id, settings, user_id)
+        await _vision_text_extractor(
+            db, agent.workspace_id, settings, None if embed_consumer_id else user_id
+        )
 
     storage = create_object_storage(settings.knowledge_storage_dir, settings=settings)
     stored: list[WorkflowUpload] = []
@@ -366,6 +382,7 @@ async def _upload_files(
                         workspace_id=agent.workspace_id,
                         agent_id=agent.id,
                         uploaded_by_user_id=user_id,
+                        embed_consumer_id=embed_consumer_id,
                         filename=filename,
                         content_type=upload.content_type or "application/octet-stream",
                         size_bytes=size_bytes,
@@ -436,6 +453,7 @@ async def resolve_public_workflow_files(
     file_ids: list[str],
     settings: Settings,
     *,
+    embed_consumer_id: str | None = None,
     extract_text: bool = False,
 ) -> list[dict[str, object]]:
     return await _resolve_workflow_files(
@@ -445,6 +463,7 @@ async def resolve_public_workflow_files(
         file_ids,
         published_interaction_config(context),
         settings,
+        embed_consumer_id=embed_consumer_id,
         extract_text=extract_text,
     )
 
@@ -482,6 +501,7 @@ async def _resolve_workflow_files(
     settings: Settings,
     *,
     extract_text: bool,
+    embed_consumer_id: str | None = None,
 ) -> list[dict[str, object]]:
     if not file_ids:
         return []
@@ -495,6 +515,7 @@ async def _resolve_workflow_files(
         agent.id,
         user_id,
         file_ids,
+        embed_consumer_id=embed_consumer_id,
     )
     by_id = {item.id: item for item in uploads}
     if any(file_id not in by_id for file_id in file_ids):
@@ -505,7 +526,9 @@ async def _resolve_workflow_files(
     if extract_text:
         storage = create_object_storage(settings.knowledge_storage_dir, settings=settings)
         image_text_extractor = (
-            await _vision_text_extractor(db, agent.workspace_id, settings, user_id)
+            await _vision_text_extractor(
+                db, agent.workspace_id, settings, None if embed_consumer_id else user_id
+            )
             if any(item.category == "image" for item in ordered)
             else None
         )
@@ -557,6 +580,8 @@ async def resolve_public_agent_files(
     user_id: str,
     file_ids: list[str],
     settings: Settings,
+    *,
+    embed_consumer_id: str | None = None,
 ) -> tuple[str, list[dict[str, object]], list[dict]]:
     return await _resolve_agent_file_text(
         db,
@@ -564,6 +589,7 @@ async def resolve_public_agent_files(
         user_id,
         file_ids,
         settings,
+        embed_consumer_id=embed_consumer_id,
         published_model_id=context.publication.model_id if context.publication else None,
     )
 
@@ -595,6 +621,7 @@ async def _resolve_agent_file_text(
     file_ids: list[str],
     settings: Settings,
     *,
+    embed_consumer_id: str | None = None,
     published_model_id: str | None = None,
 ) -> tuple[str, list[dict[str, object]], list[dict]]:
     if not file_ids:
@@ -610,6 +637,7 @@ async def _resolve_agent_file_text(
         agent.id,
         user_id,
         file_ids,
+        embed_consumer_id=embed_consumer_id,
     )
     by_id = {item.id: item for item in uploads}
     if any(file_id not in by_id for file_id in file_ids):
@@ -647,7 +675,8 @@ async def _resolve_agent_file_text(
         return import_file_tree(inputs) if inputs else []
 
     try:
-        input_files = await asyncio.to_thread(read_inputs)
+        # Embedded runs use the API tool policy, without a personal file workspace.
+        input_files = [] if embed_consumer_id else await asyncio.to_thread(read_inputs)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except (OSError, ObjectTooLargeError) as exc:
@@ -657,13 +686,15 @@ async def _resolve_agent_file_text(
         for item in ordered
         if item.category == "image" and "/" not in item.filename
     }
-    viewable = image_ids - text_only
+    viewable = set() if embed_consumer_id else image_ids - text_only
     if viewable and not await _can_view_images(
         db, agent, user_id, settings, published_model_id
     ):
         viewable.clear()
     image_text_extractor = (
-        await _vision_text_extractor(db, agent.workspace_id, settings, user_id)
+        await _vision_text_extractor(
+            db, agent.workspace_id, settings, None if embed_consumer_id else user_id
+        )
         if image_ids - viewable
         else None
     )

@@ -21,6 +21,7 @@ from app.application.agents.runs.service import (
     stream_agent_run,
     tool_call_to_response,
     update_run_feedback,
+    with_mcp_timeout_details,
 )
 from app.application.agents.tools.builder import (
     knowledge_sources_from_events,
@@ -34,12 +35,14 @@ from app.application.publications.service import (
     get_published_agent_context,
     get_published_application_context,
     get_workspace_published_agent_context,
+    is_embed_consumer,
 )
 from app.application.uploads.service import resolve_public_agent_files
 from app.domain.agents.access.permissions import require_agent_edit, require_agent_ops
 from app.domain.agents.approval import (
     DEFAULT_AGENT_APPROVAL_MODE,
     AgentApprovalMode,
+    is_responses_run,
     normalize_agent_approval_mode,
 )
 from app.domain.agents.models import agent_run_display_status
@@ -48,6 +51,7 @@ from app.domain.agents.runtime.graph import ModelTextStreamFilter, clean_model_t
 from app.domain.agents.service import (
     get_agent,
 )
+from app.domain.agents.subagents import SUBAGENT_TOOLS
 from app.domain.audit.services import record_audit_log
 from app.entities.agents import (
     Agent,
@@ -347,6 +351,17 @@ def external_progress_events(
                             content=str(raw_hit.get("content") or ""),
                         )
                     )
+        progress_id = _external_progress_id(event, "tool")
+        output = None if progress_type == "knowledge" else event.get("output")
+        if tool_kind == "builtin" and event.get("tool_name") in SUBAGENT_TOOLS:
+            # The public timeline uses its existing opaque progress key. A
+            # delegated prompt and internal Run IDs stay in the private ledger.
+            raw_input = {}
+            output = (
+                {**output, "agent_id": progress_id}
+                if summary == "agent.subagent" and isinstance(output, dict)
+                else None
+            )
         bounded_input = (
             safe_event_value(raw_input, max_string_chars=None, max_list_items=None)
             if isinstance(raw_input, dict)
@@ -355,7 +370,7 @@ def external_progress_events(
         upsert(
             ExternalAgentProgressEventResponse(
                 **stream_metadata,
-                id=_external_progress_id(event, "tool"),
+                id=progress_id,
                 type=progress_type,
                 status=event_status,
                 stage=(
@@ -372,7 +387,7 @@ def external_progress_events(
                 tool_kind=tool_kind,
                 server_name=str(event.get("server_name") or ""),
                 input=bounded_input,
-                output=None if progress_type == "knowledge" else event.get("output"),
+                output=output,
                 input_truncated=False,
                 hits=hits,
             )
@@ -497,6 +512,8 @@ async def sanitize_external_agent_stream(
             _copy_external_stream_metadata(event, sanitized)
             yield sanitized
         elif event_type == "tool_input_delta":
+            if event.get("tool_name") in SUBAGENT_TOOLS:
+                continue
             progress_id = _external_progress_id(
                 {
                     "type": "tool",
@@ -793,17 +810,24 @@ async def rotate_agent_api_credential(
 
 async def authenticate_agent_api_credential(
     db: AsyncSession,
-    agent_id: str,
+    agent_id: str | None,
     token: str,
-    application_type: Literal["agent", "workflow"] = "agent",
+    application_type: Literal["agent", "workflow"] | None = "agent",
 ) -> tuple[PublishedApplicationContext, AgentApiCredential]:
     if not token.startswith("nxf_"):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid API credential.")
     credential = await agent_repository.get_agent_api_credential_by_hash(
         db, hash_agent_access_token(token)
     )
-    if credential is None or credential.agent_id != agent_id:
+    if credential is None or (agent_id is not None and credential.agent_id != agent_id):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid API credential.")
+    agent_id = credential.agent_id
+    if application_type is None:
+        # Shared endpoints resolve the type only after verifying the key.
+        agent = await agent_repository.get_agent_by_id(db, agent_id)
+        if agent is None or agent.app_type not in {"agent", "workflow"}:
+            raise HTTPException(404, "Published application not found.")
+        application_type = "workflow" if agent.app_type == "workflow" else "agent"
     try:
         context = await get_published_application_context(
             db, agent_id, application_type
@@ -867,6 +891,8 @@ async def create_external_agent_run(
     request_id: str | None = None,
     use_memory: bool = True,
     from_suggestion: bool = False,
+    *,
+    responses: dict | None = None,
 ) -> ExternalAgentRunResponse:
     from app.application.agents.runs.requests import replay_run_request
 
@@ -884,6 +910,7 @@ async def create_external_agent_run(
             "file_ids": file_ids or [],
             **({"use_memory": False} if not use_memory else {}),
             **({"from_suggestion": True} if from_suggestion else {}),
+            **({"responses": responses} if responses else {}),
             "approval_mode": DEFAULT_AGENT_APPROVAL_MODE
             if access_source == "api"
             else approval_mode,
@@ -898,7 +925,8 @@ async def create_external_agent_run(
     input_files = []
     attachments: list[dict[str, Any]] = []
     if file_ids:
-        if access_source != "public":
+        embedded = is_embed_consumer(access_source, consumer_id)
+        if access_source != "public" and not embedded:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
                 "Agent API runs do not accept public upload ids.",
@@ -906,9 +934,10 @@ async def create_external_agent_run(
         attachment_context, attachments, input_files = await resolve_public_agent_files(
             db,
             context,
-            consumer_id,
+            context.publisher.id if embedded else consumer_id,
             file_ids,
             settings,
+            embed_consumer_id=consumer_id if embedded else None,
         )
     run, _ = await prepare_agent_run(
         db,
@@ -931,6 +960,7 @@ async def create_external_agent_run(
         use_memory=use_memory,
         from_suggestion=from_suggestion,
         request_hash=fingerprint,
+        responses=responses,
     )
     await enqueue_prepared_agent_run(
         run.id,
@@ -947,6 +977,8 @@ async def get_external_agent_run(
     run_id: str,
     access_source: ExternalAccessSource,
     consumer_id: str,
+    *,
+    responses: bool = False,
 ) -> AgentRun:
     """
     Retrieve an externally accessible agent run for the specified consumer.
@@ -967,11 +999,15 @@ async def get_external_agent_run(
     run = await agent_repository.get_agent_run_by_id(db, run_id, include_events=True)
     if (
         run is None
+        or run.parent_run_id is not None
         or run.agent_id != agent_id
         or run.access_source != access_source
         or run.consumer_id != consumer_id
+        or is_responses_run(run) != responses
     ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent run not found.")
+    if access_source == "public":
+        (run,) = await with_mcp_timeout_details(db, [run])
     return run
 
 
@@ -983,7 +1019,7 @@ async def cancel_external_agent_run(
     consumer_id: str,
 ) -> ExternalAgentRunResponse:
     """Cancel an externally accessible public run owned by the consumer."""
-    if access_source != "public":
+    if access_source != "public" and not is_embed_consumer(access_source, consumer_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent run not found.")
     run = await get_external_agent_run(
         db,
@@ -1111,7 +1147,13 @@ async def list_external_agent_run_tool_calls(
     """
     run = await get_external_agent_run(db, agent_id, run_id, access_source, consumer_id)
     if run.configuration_source in {"draft", "published"}:
-        return await list_canonical_agent_run_tool_calls(db, run)
+        calls = await list_canonical_agent_run_tool_calls(db, run)
+        return [
+            call.model_copy(update={"arguments": {}})
+            if call.tool_kind == "builtin" and call.tool_name in SUBAGENT_TOOLS
+            else call
+            for call in calls
+        ]
     return [
         tool_call_to_response(call)
         for call in await agent_repository.list_agent_tool_calls(db, run_id)
@@ -1180,6 +1222,8 @@ async def list_external_agent_runs(
         conversation_id=conversation_id,
         latest_versions_only=True,
     )
+    if access_source == "public":
+        runs = await with_mcp_timeout_details(db, runs)
     return ExternalAgentRunListResponse(
         items=[external_run_to_response(run) for run in runs],
         total=total,
@@ -1192,18 +1236,19 @@ async def list_public_agent_conversations(
     db: AsyncSession,
     agent_id: str,
     consumer_id: str,
+    conversation_ids: list[str] | None = None,
 ) -> PublicAgentConversationListResponse:
     from app.infra.db.repositories.projects import chat as chat_repository
 
     context = await get_published_agent_context(db, agent_id)
     memberships = await chat_repository.list_conversations(
-        db, context.agent.workspace_id, agent_id, consumer_id
+        db, context.agent.workspace_id, agent_id, consumer_id, conversation_ids
     )
     projects_by_conversation = {
         item.conversation_id: item.project_id for item in memberships
     }
     rows = await agent_repository.list_consumer_conversations(
-        db, agent_id, "public", consumer_id
+        db, agent_id, "public", consumer_id, conversation_ids
     )
     items = [
         PublicAgentConversationResponse(
@@ -1314,6 +1359,8 @@ async def _consumer_display_names(
         if source == "public":
             user_name = user_names.get(consumer_id)
             names[(source, consumer_id)] = user_name or f"Visitor {consumer_id[:8]}"
+        elif is_embed_consumer(source, consumer_id):
+            names[(source, consumer_id)] = f"Embed {consumer_id[6:14]}"
         elif source == "api":
             credential_name = api_names.get(consumer_id)
             names[(source, consumer_id)] = (
@@ -1364,6 +1411,12 @@ async def list_agent_logs(
     items = []
     for run in runs:
         display_name = display_names[(run.access_source, run.consumer_id)]
+        # Operators can monitor execution without reading another user's inbox.
+        private_mail = actor.id != run.execution_user_id and any(
+            item.get("kind") == "integration"
+            and item.get("execution_spec", {}).get("provider") == "mailbox"
+            for item in run.tool_snapshots
+        )
         items.append(
             AgentLogResponse(
                 id=run.id,
@@ -1373,10 +1426,10 @@ async def list_agent_logs(
                 display_name=display_name,
                 requested_by_user_id=run.requested_by_user_id,
                 execution_user_id=run.execution_user_id,
-                question=run.goal,
+                question="" if private_mail else run.goal,
                 status=agent_run_display_status(run.status),
-                result=clean_model_text(str(run.result or "")),
-                last_error=run.last_error,
+                result="" if private_mail else clean_model_text(str(run.result or "")),
+                last_error=None if private_mail else run.last_error,
                 model_usage=run.model_usage,
                 feedback=run.feedback,
                 feedback_updated_at=run.feedback_updated_at,

@@ -352,7 +352,9 @@ test("saving an earlier edit preserves newer edits without resetting canvas hist
     (screen.getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled
   ).toBe(false)
   expect(published).toEqual([])
-  fireEvent.click(publish())
+  await act(async () => {
+    fireEvent.click(publish())
+  })
   await waitFor(() => expect(published).toEqual([3]))
   expect(saved).toEqual([1, 2])
   expect(canvas.dataset.revision).toBe("3")

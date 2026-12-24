@@ -132,6 +132,13 @@ test("only the requesting user in the current console workspace can see consent"
   expect(calls).toEqual([])
 })
 
+test("mailbox credentials and authorization are never requested in chat", () => {
+  render(view("mailbox"))
+  expect(screen.queryByRole("button")).toBeNull()
+  expect(screen.queryByLabelText("邮箱授权码")).toBeNull()
+  expect(calls).toEqual([])
+})
+
 test("free-form drafts and unknown decisions cannot grant integration access", () => {
   function Harness() {
     const [runs, setRuns] = React.useState([

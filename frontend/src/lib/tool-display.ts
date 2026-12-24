@@ -3,9 +3,10 @@ import {
   artifactContentUrl,
   commandOutput,
   hasArtifactOutput,
+  imageDownloadUrl,
 } from "@/lib/agent-artifacts"
 import { recoverAgentMarkdown } from "@/lib/agent-markdown"
-import { getErrorMessage } from "@/lib/errors"
+import { getErrorMessage, mcpTimeoutMessage } from "@/lib/errors"
 import { integrationSourceName, integrationToolName } from "@/lib/integrations"
 
 export function commandFailure(event: ToolOutputEvent, t: TFunction) {
@@ -25,9 +26,11 @@ export function executionWaitSummary(output: unknown, t: TFunction) {
 }
 
 type DisplayableTool = {
+  kind?: string
   function_name: string
   display_name: string
   description: string
+  availability?: string
 }
 
 type DisplayableToolSource = {
@@ -71,8 +74,11 @@ export function withAgentAnswerLinks(
 export function toolOutputText(event: ToolOutputEvent, t: TFunction) {
   if (typeof event.output !== "string")
     return JSON.stringify(event.output, null, 2)
+  if (event.tool_kind === "mcp" && event.status === "failed")
+    return mcpTimeoutMessage(event.output, t) ?? event.output
   return (event.tool_kind === "integration" ||
-    (event.tool_kind === "builtin" && isAutomationTool(event.tool_name))) &&
+    (event.tool_kind === "builtin" &&
+      (isAutomationTool(event.tool_name) || event.tool_name === "web_search"))) &&
     event.status === "failed"
     ? getErrorMessage(new Error(event.output), t)
     : event.output
@@ -101,8 +107,6 @@ const IMAGE_PREVIEW_LINK_LINE =
   /^[ \t]*(?:[-*+•]|\d+[.)])?[ \t]*(?:[*_]{1,2})?(?:预览链接|预览地址|preview (?:link|url))[ \t]*[：:][ \t]*(?:[*_]{1,2})?[^\r\n]*(?:\r?\n|$)/gim
 const IMAGE_PREVIEW_URL_LINE =
   /^[ \t]*(?:[-*+•]|\d+[.)])?[ \t]*(?:[*_]{1,2})?(?:图片)?预览[ \t]*[：:][ \t]*(?:[*_]{1,2})?[^\r\n]*(?:\r?\n|$)/gim
-const UUID_V4_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const ARTIFACT_TOOL_FUNCTIONS = new Set([
   "create_artifact",
   "documents_skill",
@@ -204,6 +208,12 @@ export function toolActivityName(
     name === "knowledge_retrieval"
   )
     return t("查阅知识库")
+  if (name === "spawn_agent") return t("分配子任务")
+  if (name === "wait_agent") return t("等待子任务")
+  if (tool.tool_kind === "builtin" && name === "send_message")
+    return t("向子任务发消息")
+  if (tool.tool_kind === "builtin" && name === "followup_task")
+    return t("追问子任务")
   if (name === "bash") return t("运行命令")
   if (name === "activate_tools") return t("启用工具")
   if (name === "search_tools") return t("搜索工具")
@@ -215,6 +225,8 @@ export function toolActivityName(
   if (name === "install_skill_dependencies") return t("安装技能依赖")
 
   const normalized = name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()
+  if (/^(?:mcp_)?tavily_research(?:_[a-f0-9]{8,56})?$/.test(normalized))
+    return t("Tavily 深度研究")
   if (
     /(?:^|_)(?:tavily_search|web_search|search_web)(?:_|$)/.test(normalized)
   ) {
@@ -294,12 +306,9 @@ export function withArtifactDownloadLinks(
       linkedUrls.has(sourceDownloadUrl)
     )
       continue
-    const artifactId =
-      typeof output.artifact_id === "string" ? output.artifact_id.trim() : ""
-    const downloadUrl =
-      isGeneratedImage && UUID_V4_PATTERN.test(artifactId)
-        ? `/api/v1/artifacts/${artifactId}`
-        : (artifactContentUrl(output) ?? sourceDownloadUrl)
+    const downloadUrl = isGeneratedImage
+      ? imageDownloadUrl(output, sourceDownloadUrl)
+      : (artifactContentUrl(output) ?? sourceDownloadUrl)
     filenames.add(sourceFilename)
     linkedUrls.add(sourceDownloadUrl)
     const sourcePreviewUrl =
@@ -413,6 +422,8 @@ export function withArtifactDownloadLinks(
  * @returns The localized display name for built-in tools or the tool's configured display name
  */
 export function toolDisplayName(tool: DisplayableTool, t: TFunction) {
+  if (tool.kind === "builtin" && tool.function_name === "web_search")
+    return t("联网搜索")
   return (
     builtinToolDisplayName(tool.function_name, t) ??
     integrationToolName(tool.function_name, t) ??
@@ -428,6 +439,11 @@ export function toolDisplayName(tool: DisplayableTool, t: TFunction) {
  * @returns The localized description for a built-in tool or the tool's configured description
  */
 export function toolDisplayDescription(tool: DisplayableTool, t: TFunction) {
+  if (tool.kind === "builtin" && tool.function_name === "web_search") {
+    return tool.availability === "unavailable"
+      ? t("尚未配置联网搜索，请联系管理员设置 SearXNG。")
+      : t("通过 SearXNG 搜索公开网页，返回标题、链接和摘要。请勿输入敏感信息。")
+  }
   const integrationLabel = integrationToolName(tool.function_name, t)
   if (integrationLabel) return integrationLabel
   if (tool.function_name === "bash") {

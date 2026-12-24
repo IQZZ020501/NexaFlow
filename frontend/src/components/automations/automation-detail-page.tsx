@@ -561,6 +561,7 @@ function AutomationDetailContent({
             <AutomationExecutionInspector
               key={visibleExecutionDetail?.id ?? "empty"}
               automationId={automationId}
+              personal={Boolean(automation?.is_personal_mailbox)}
               detail={visibleExecutionDetail}
               loading={isLoading || Boolean(isLoadingDetail)}
               locale={locale}

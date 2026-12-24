@@ -63,7 +63,12 @@ export function LanguageProvider({
   }, [])
 
   React.useEffect(() => {
-    const storedLanguage = localStorage.getItem(storageKey)
+    let storedLanguage: string | null = null
+    try {
+      storedLanguage = localStorage.getItem(storageKey)
+    } catch {
+      // Storage may be blocked in cross-site frames.
+    }
     selectLanguage(isLanguage(storedLanguage) ? storedLanguage : defaultLanguage)
     return cancelSelection
   }, [storageKey, defaultLanguage, selectLanguage, cancelSelection])

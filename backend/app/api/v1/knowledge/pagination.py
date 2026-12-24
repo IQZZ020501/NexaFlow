@@ -37,13 +37,16 @@ async def read_document_page(
     offset: Annotated[int, Query(ge=0)] = 0,
     search: Annotated[str, Query(max_length=255)] = "",
     status: KnowledgeDocumentStatusFilter | None = None,
+    folder: Annotated[str | None, Query(max_length=512)] = None,
+    trash: bool = False,
+    version_group: Annotated[str | None, Query(max_length=36)] = None,
     sort_by: KnowledgeDocumentSort = "created_at",
     sort_direction: Literal["asc", "desc"] = "desc",
     include_staged: bool = False,
 ) -> KnowledgeDocumentPageResponse:
     kb = await get_knowledge_base(db, context.workspace.id, knowledge_base_id)
     await require_knowledge_base_permission(
-        db, kb, context.user, {"edit"} if include_staged else {"view", "edit"}
+        db, kb, context.user, {"edit"} if include_staged or trash else {"view", "edit"}
     )
     return await get_knowledge_document_page(
         db,
@@ -52,6 +55,9 @@ async def read_document_page(
         offset=offset,
         search=search,
         status=status,
+        folder=folder,
+        trash=trash,
+        version_group=version_group,
         sort_by=sort_by,
         sort_direction=sort_direction,
         include_staged=include_staged,

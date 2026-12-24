@@ -1,5 +1,5 @@
 /* @jsxImportSource react */
-import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
 
 import { TopBar } from "@/components/app/top-bar"
 import { LanguageProvider } from "@/contexts/language-provider"
@@ -355,10 +355,18 @@ describe("workspace analytics", () => {
     expect(screen.getByText("按自然日统计顶层运行")).toBeTruthy()
     expect(document.querySelectorAll("[data-slot='chart']")).toHaveLength(7)
     expect(screen.queryByText(/统计时区/)).toBeNull()
-    expect(
-      screen.getByText("使用排行").closest<HTMLElement>("[data-slot='card']")
-        ?.parentElement?.className
-    ).toContain("xl:grid-cols-2")
+    const rankingCard = screen
+      .getByText("使用排行")
+      .closest<HTMLElement>("[data-slot='card']")!
+    const questionsCard =
+      frequentQuestion.closest<HTMLElement>("[data-slot='card']")!
+    expect(rankingCard.parentElement?.className).toContain("xl:grid-cols-2")
+    expect(questionsCard.parentElement).toBe(rankingCard.parentElement)
+    for (const card of [rankingCard, questionsCard]) {
+      expect(card.classList.contains("xl:row-span-2")).toBe(true)
+      expect(card.classList.contains("xl:grid")).toBe(true)
+      expect(card.classList.contains("xl:grid-rows-subgrid")).toBe(true)
+    }
     const statusSection = screen.getByText("运行状态").closest("section")!
     const succeededRow = within(statusSection)
       .getByText("运行成功")
@@ -818,10 +826,13 @@ test("formats numeric zero tooltip labels inside ChartContainer", () => {
     )
   }
 
-  const bounds = spyOn(
-    HTMLElement.prototype,
-    "getBoundingClientRect"
-  ).mockReturnValue(new DOMRect(0, 0, 320, 200))
+  const { clientWidth, clientHeight } = Object.getOwnPropertyDescriptors(
+    HTMLElement.prototype
+  )
+  Object.defineProperties(HTMLElement.prototype, {
+    clientWidth: { configurable: true, value: 320 },
+    clientHeight: { configurable: true, value: 200 },
+  })
 
   try {
     renderPage(
@@ -836,6 +847,9 @@ test("formats numeric zero tooltip labels inside ChartContainer", () => {
     expect(screen.getByText("运行次数")).toBeTruthy()
     expect(screen.getByText("3")).toBeTruthy()
   } finally {
-    bounds.mockRestore()
+    Object.defineProperties(HTMLElement.prototype, {
+      clientWidth,
+      clientHeight,
+    })
   }
 })

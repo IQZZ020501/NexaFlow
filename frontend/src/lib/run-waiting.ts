@@ -24,3 +24,21 @@ export function mergeRunWaiting<
     waiting_sequence: event.sequence,
   }
 }
+
+export function resumeRunFromEvent<
+  T extends {
+    status: string
+    waiting?: RunWaiting | null
+    waiting_sequence?: number
+  },
+>(run: T, sequence?: number): { status: T["status"]; waiting: RunWaiting | null | undefined } {
+  const clearsWaiting =
+    sequence === undefined || sequence > (run.waiting_sequence ?? -1)
+  return {
+    status:
+      clearsWaiting && run.status === "queued"
+        ? ("running" as T["status"])
+        : run.status,
+    waiting: clearsWaiting ? null : run.waiting,
+  }
+}

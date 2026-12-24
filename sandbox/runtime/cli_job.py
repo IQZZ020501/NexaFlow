@@ -358,7 +358,7 @@ def _invocation_error(provider, stdout, stderr):
         if error:
             return error
     if provider == "tencent_meeting":
-        # tmeet 1.1.4 prints plain login errors and wraps the API error JSON
+        # tmeet 1.1.5 prints plain login errors and wraps the API error JSON
         # in a status line on stderr even with --format=json.
         if stderr.strip() in (
             b"Error: user config is empty, please use 'tmeet auth login'",
@@ -369,7 +369,7 @@ def _invocation_error(provider, stdout, stderr):
             _, marker, body = stderr.partition(b", business err: ")
             if marker:
                 stderr = body.rsplit(b", trace:", 1)[0]
-    # lark-cli 1.0.100 writes a typed error envelope to stderr. Raw API
+    # lark-cli 1.0.101 writes a typed error envelope to stderr. Raw API
     # errors can instead arrive on stdout, even with a zero exit status.
     # Never propagate free text, troubleshooting URLs or arbitrary fields.
     for stream in (stderr, stdout):

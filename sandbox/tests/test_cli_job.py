@@ -30,7 +30,7 @@ _DIDA = {
 }
 _FEISHU = {
     "provider": "feishu",
-    "version": "1.0.100",
+    "version": "1.0.101",
     "credentials": {
         "brand": "lark",
         "client_id": "app",
@@ -48,13 +48,13 @@ _FEISHU = {
 }
 _TMEET = {
     "provider": "tencent_meeting",
-    "version": "1.1.4",
+    "version": "1.1.5",
     "credentials": {"profile": _PROFILE},
     "argv": ["meeting", "list", "--format=json"],
 }
 _GITHUB = {
     "provider": "github",
-    "version": "2.106.1",
+    "version": "2.108.0",
     "credentials": {"access_token": "test_github_grant"},
     "argv": ["api", "--method", "GET", "/repos/owner/repo"],
 }

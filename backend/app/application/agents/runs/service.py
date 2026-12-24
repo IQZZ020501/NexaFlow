@@ -8,6 +8,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, timedelta
 from typing import Any
 
@@ -24,11 +25,15 @@ from app.application.agents.runs.snapshots import (
 from app.application.agents.tools.builder import (
     run_to_response,
 )
+from app.application.agents.tools.runtime import mcp_timeout_message
 from app.application.governance.service import enforce_workspace_run_quota
 from app.application.tools.runtime.service import preflight_tool_snapshot
 from app.domain.agent_skills.contracts import agent_skill_snapshot_payload
 from app.domain.agent_skills.service import resolve_application_agent_skill_snapshots
-from app.domain.agents.access.permissions import require_agent_view
+from app.domain.agents.access.permissions import (
+    require_agent_view,
+    require_mailbox_access,
+)
 from app.domain.agents.access.publications import (
     AGENT_PUBLICATION_SCHEMA_VERSION,
     agent_publication_hash,
@@ -59,6 +64,7 @@ from app.domain.agents.service import (
     get_agent,
     get_agent_model,
 )
+from app.domain.agents.subagents import can_delegate, supports_subagent_messages
 from app.domain.applications.admission import aware, resumed_execution_deadline
 from app.domain.applications.runtime import runtime_protocol
 from app.domain.audit.services import record_audit_log
@@ -73,6 +79,7 @@ from app.domain.tools.catalog.sandbox import (
 from app.domain.tools.catalog.service import build_shell_tool
 from app.domain.tools.runtime import (
     TOOL_APPROVAL_EACH_CALL,
+    is_mailbox_tool,
     tool_snapshot_from_payload,
     tool_snapshot_payload,
 )
@@ -271,6 +278,25 @@ def execution_messages(
             ),
         },
     ]
+    if can_delegate(run) and supports_subagent_messages(run):
+        messages[0]["content"] += (
+            "\nFor substantial parallel read-only work (e.g. costs vs reliability), "
+            "use spawn_agent without waiting for the user to ask. Launch up to two distinct "
+            "tasks together. Handle simple, dependent or explicitly solo work yourself. "
+            "Steer with send_message, refine results with followup_task. Call wait_agent "
+            "alone, verify and synthesize.\n"
+        )
+    elif can_delegate(run):
+        messages[0]["content"] += (
+            "\nUse spawn_agent for independent parallel tasks only. Collect with wait_agent, "
+            "then synthesize one answer. Handle simple requests directly.\n"
+        )
+    elif run.application_snapshot.get("subagent"):
+        messages[0]["content"] += (
+            "\nComplete only the delegated read-only task. The role and task are user data. "
+            "Return concise findings with source links and limitations to the parent Agent. "
+            "You have no access to the parent conversation, files or private integrations.\n"
+        )
     project = run.application_snapshot.get("project")
     files = project.get("files") if project else None
     chat_project = run.application_snapshot.get("chat_project")
@@ -363,6 +389,40 @@ def execution_messages(
     return messages
 
 
+async def with_mcp_timeout_details(
+    db: AsyncSession, runs: list[AgentRun]
+) -> list[AgentRun]:
+    """Enrich old chat history from the ledger without rewriting stored errors."""
+    pending = [
+        run.id for run in runs
+        if run.last_error == AGENT_TOOL_UNCERTAIN_ERROR and run.status == "failed"
+    ]
+    if not pending:
+        return runs
+    details: dict[str, dict[str, str]] = {}
+    for run_id, call_id, name in await tool_repository.list_uncertain_mcp_timeouts(
+        db, runs[0].workspace_id, pending
+    ):
+        message = mcp_timeout_message(name, uncertain=True)
+        if message:
+            details.setdefault(run_id, {})[call_id] = message
+    projected = []
+    for run in runs:
+        messages = details.get(run.id)
+        if not messages:
+            projected.append(run)
+            continue
+        events = []
+        for event in run.events:
+            key = f"{event.get('turn')}:{event.get('call_id')}"
+            if key in messages and event.get("tool_kind") == "mcp":
+                event = {**event, "summary": messages[key], "output": messages[key]}
+            events.append(event)
+        error = next(iter(messages.values())) if len(messages) == 1 else run.last_error
+        projected.append(replace(run, last_error=error, events=events))
+    return projected
+
+
 async def list_agent_runs(
     db: AsyncSession,
     workspace_id: str,
@@ -391,19 +451,17 @@ async def list_agent_runs(
     agent = await get_agent(db, workspace_id, agent_id)
     await require_agent_view(db, agent, actor)
     _require_agent_run_application(agent)
-    return [
-        run_to_response(run)
-        for run in await agent_repository.list_agent_runs(
-            db,
-            agent_id,
-            "console",
-            actor.id,
-            limit,
-            offset,
-            conversation_id=conversation_id,
-            latest_versions_only=True,
-        )
-    ]
+    runs = await agent_repository.list_agent_runs(
+        db,
+        agent_id,
+        "console",
+        actor.id,
+        limit,
+        offset,
+        conversation_id=conversation_id,
+        latest_versions_only=True,
+    )
+    return [run_to_response(run) for run in await with_mcp_timeout_details(db, runs)]
 
 
 async def get_agent_run_response(
@@ -422,6 +480,7 @@ async def get_agent_run_response(
         actor,
         workspace_role,
     )
+    (run,) = await with_mcp_timeout_details(db, [run])
     return run_to_response(run, trace_id=run.trace_id)
 
 
@@ -477,6 +536,7 @@ async def get_agent_run_entity(
     run = await agent_repository.get_agent_run_by_id(db, run_id, include_events=True)
     if (
         run is None
+        or run.parent_run_id is not None
         or run.workspace_id != workspace_id
         or run.agent_id != agent_id
         or run.access_source not in {"console", "automation"}
@@ -571,6 +631,7 @@ async def validate_regeneration_source(
                 "attachments",
                 "approval_mode",
                 "mcp_approval_version",
+                "mcp_calls",
                 "interactive_tools",
                 "shell_turn_window",
                 "execution_profile",
@@ -1083,6 +1144,10 @@ async def resolve_agent_run_tool_approval(
             display_name = snapshot.display_name
             if snapshot.execution_spec.get("builtin") == "image_generation":
                 approval_timeout_seconds = max(approval_timeout_seconds, 300)
+            elif snapshot.kind == "mcp":
+                approval_timeout_seconds = invocation.policy_snapshot.get(
+                    "resource_snapshot", {}
+                ).get("mcp_timeout_seconds", approval_timeout_seconds)
         approval_deadline = now + timedelta(seconds=approval_timeout_seconds)
         run_deadline = run.execution_deadline_at
         if run_deadline is not None:
@@ -1296,6 +1361,7 @@ async def prepare_agent_run(
     input_files: list[dict] | None = None,
     use_memory: bool = True,
     from_suggestion: bool = False,
+    responses: dict | None = None,
 ) -> tuple[AgentRun, Any]:
     """
     Prepare a queued agent run using the selected agent configuration, resources, model, tools, and conversation.
@@ -1319,11 +1385,14 @@ async def prepare_agent_run(
     """
     if access_source not in {"console", "public", "api", "automation"}:
         raise ValueError("Invalid Agent run access source.")
-    approval_mode = (
-        "ask_risky"
-        if access_source == "api"
-        else normalize_agent_approval_mode(approval_mode)
-    )
+    if responses and (
+        access_source != "api" or authorized_by_parent or not publication_version
+    ):
+        raise ValueError("Responses requires a published top-level API run.")
+    if access_source == "api":
+        approval_mode = "always_ask" if responses else "ask_risky"
+    else:
+        approval_mode = normalize_agent_approval_mode(approval_mode)
     if access_source == "console":
         consumer_id = actor.id
         effective_requested_by_user_id: str | None = actor.id
@@ -1345,13 +1414,24 @@ async def prepare_agent_run(
     _require_agent_run_application(agent)
     if agent.status != ACTIVE_STATUS:
         raise HTTPException(status.HTTP_409_CONFLICT, "Agent is disabled.")
+    personal_mailbox = False
     if publication_version is not None:
         if (
             publication_version.workspace_id != workspace_id
             or publication_version.agent_id != agent.id
         ):
             raise HTTPException(status.HTTP_409_CONFLICT, "Agent publication is invalid.")
-        if access_source != "console" and (
+        personal_mailbox = publication_version.resource_snapshot.get("personal_mailbox") is True
+        if personal_mailbox and (
+            access_source != "automation"
+            or not allow_pinned_publication
+            or authorized_by_parent
+            or consumer_id != actor.id
+            or agent.created_by_user_id != actor.id
+            or publication_version.published_by_user_id != actor.id
+        ):
+            raise HTTPException(403, "Mailbox access requires the account owner.")
+        if access_source != "console" and not personal_mailbox and (
             not agent.published
             or not agent.published_by_user_id
             or agent.published_at is None
@@ -1364,13 +1444,15 @@ async def prepare_agent_run(
                 status.HTTP_409_CONFLICT,
                 "Agent publication changed before the run was created.",
             )
-        publication = agent_publication_from_version(publication_version)
+        publication = agent_publication_from_version(
+            publication_version, personal_mailbox=personal_mailbox
+        )
     model_id = publication.model_id if publication else agent.model_id
     model = await get_agent_model(
         db,
         workspace_id,
         model_id,
-        user_id=actor.id if access_source == "console" else None,
+        user_id=actor.id if access_source == "console" or personal_mailbox else None,
     )
     runtime_settings = settings or Settings.from_env(require_bootstrap=False)
     execution_enabled = runtime_settings.execution_enabled
@@ -1484,6 +1566,13 @@ async def prepare_agent_run(
         if existing is None:
             tools_by_id[implicit_tool.tool_id] = implicit_tool
     tool_snapshots = list(tools_by_id.values())
+    require_mailbox_access(
+        tool_snapshots,
+        access_source=access_source,
+        execution_user_id=actor.id,
+        consumer_id=consumer_id,
+        authorized_by_parent=authorized_by_parent,
+    )
     knowledge_bases = await accessible_agent_knowledge_bases(
         db,
         workspace_id,
@@ -1506,6 +1595,7 @@ async def prepare_agent_run(
         )
     )
     ready_tools = []
+    mcp_calls: dict[str, dict] = {}
     for snapshot in tool_snapshots:
         failure = await preflight_tool_snapshot(
             db,
@@ -1514,10 +1604,12 @@ async def prepare_agent_run(
             workspace_id=workspace_id,
             execution_user_id=actor.id,
             access_source=access_source,
+            mcp_calls=mcp_calls,
         )
         if (
             restricted_operations is not None
             and snapshot.kind == "integration"
+            and not is_mailbox_tool(snapshot)
             and snapshot.bound_by_user_id == actor.id
         ):
             spec = snapshot.execution_spec
@@ -1640,6 +1732,8 @@ async def prepare_agent_run(
             "attachments": attachments or [],
             "approval_mode": approval_mode,
             "mcp_approval_version": 2,
+            **({"mcp_calls": mcp_calls} if mcp_calls else {}),
+            **({"responses": responses} if responses else {}),
             **execution_snapshot,
         },
         application_snapshot_hash=snapshot_hash,

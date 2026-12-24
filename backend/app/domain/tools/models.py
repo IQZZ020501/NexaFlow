@@ -517,6 +517,9 @@ class McpServer(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     auth_mode: Mapped[str] = mapped_column(String(12), nullable=False, default="bearer", server_default="bearer")
     long_task_contracts: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
+    agent_call_settings: Mapped[dict] = mapped_column(
+        JSON, nullable=False, default=dict, server_default="{}"
+    )
     transport: Mapped[str] = mapped_column(
         String(30),
         nullable=False,

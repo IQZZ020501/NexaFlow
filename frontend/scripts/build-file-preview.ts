@@ -16,6 +16,7 @@ const result = await Bun.build({
   outdir: output,
   target: "browser",
   format: "esm",
+  define: { "process.env.NODE_ENV": '"production"' },
   splitting: true,
   minify: true,
   naming: {
@@ -47,19 +48,31 @@ for (const directory of ["cmaps", "standard_fonts", "wasm"]) {
 }
 // Preserve the licenses shipped with the distributed viewer dependencies.
 for (const name of [
+  "beautiful-mermaid",
   "docx-preview",
   "exceljs",
   "jszip",
   "pdfjs-dist",
   "pptx-preview",
+  "react",
+  "react-dom",
+  "react-markdown",
+  "remark-cjk-friendly",
+  "remark-gfm",
+  "shiki",
+  "@shikijs/core",
+  "@shikijs/engine-javascript",
+  "@shikijs/langs",
+  "@shikijs/themes",
+  "@shikijs/vscode-textmate",
 ]) {
-  const files = new Bun.Glob("{LICENSE*,LICENCE*}")
+  const files = new Bun.Glob("{LICENSE*,LICENCE*,license*}")
   for await (const license of files.scan(
     path.join(root, "node_modules", name)
   )) {
     await cp(
       path.join(root, "node_modules", name, license),
-      path.join(output, `${name}-${license}`)
+      path.join(output, `${name.replace("/", "-")}-${license}`)
     )
   }
 }

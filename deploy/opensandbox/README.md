@@ -13,7 +13,7 @@ Only the control plane receives the Docker socket. Guests receive no business
 mounts or backend credentials. [Integration CLI](../../docs/INTEGRATIONS.md)
 jobs use separate short-lived guests with only the current user's scoped credentials.
 The inline control-plane configuration explicitly selects ordinary Docker with
-dns+nft filtering and immutable official auxiliary images. This shares the host
+dns+nft filtering and versioned official auxiliary images. This shares the host
 kernel. A dedicated Kata host is an optional stronger isolation boundary.
 
 Do not give business containers a Docker socket or execute model programs
@@ -24,12 +24,12 @@ when the Run reaches a terminal state and still has a native expiry as fallback.
 
 ## Pinned runtime
 
-- Server: `opensandbox-server==0.2.3`.
-- Backend SDK: `opensandbox==0.1.16` (locked in `backend/uv.lock`).
-- Bootstrap: `opensandbox/execd:v1.1.0`, pinned to the same multi-architecture
-  digest in the generated configuration and Compose. This image includes the
-  hardening launcher cached and installed during runtime preparation.
-- Egress sidecar: `opensandbox/egress:v1.1.7`, **`dns+nft`** mode, IPv6 disabled.
+- Server: `opensandbox-server==1.3.1`.
+- Backend SDK: `opensandbox==1.3.1` (locked in `backend/uv.lock`).
+- The server, `opensandbox/execd` and `opensandbox/egress` use the
+  `release-1.3.1` multi-architecture digests in [vendor-images.toml](../vendor-images.toml).
+  The release renderer writes only their version tags to the Compose asset.
+  Keep **`dns+nft`** mode and IPv6 disabled.
 - Build the execution image separately from the business image:
 
 ```bash
@@ -42,7 +42,8 @@ Python and Node.js with locked dependencies. Build, publish, pull and pin it
 independently of the NexaFlow business image. OpenSandbox creates short-lived
 execution containers from this image; the API and Worker never run its code
 locally and never mount business data into it. Production must publish this image
-through the normal authorized release process and use an immutable image digest.
+through the normal authorized release process and set the backend's
+`OPENSANDBOX_IMAGE` to an [immutable reference](../../docs/DEPLOYMENT.md#3-https网络与执行隔离).
 Skill uploads cannot select an image, mount a host directory, provide setup
 commands or execute `requirements.txt`/`package.json` installation. An Agent may
 request exact-version PyPI or npm packages through the built-in dependency
@@ -64,12 +65,13 @@ private and authenticated. Its API key grants execution-host control, not a
 workspace permission; never expose it to browsers, MCP children or Skill code.
 
 Set `OPENSANDBOX_API_KEY` securely in the execution-host environment. Do not copy
-the business `.env` to this host. Generate a private configuration (the script
-does not start or deploy anything):
+the business `.env` to this host. Keep `deploy/vendor-images.toml` alongside
+the `deploy/opensandbox/` directory when copying the generator. Use Python
+3.11 or newer to generate the private configuration. The script starts no services.
 
 ```bash
 python3 deploy/opensandbox/configure.py --state-dir /var/lib/nexaflow-opensandbox
-uv tool run --from opensandbox-server==0.2.3 opensandbox-server \
+uv tool run --from opensandbox-server==1.3.1 opensandbox-server \
   --config /var/lib/nexaflow-opensandbox/server.toml
 ```
 
@@ -93,9 +95,16 @@ remains an alias. Reserve `scripts/dev.py --no-sandbox` for isolated tests.
 Use the manual commands above for a dedicated execution host or diagnostics.
 Generated development configurations use Docker host ports 20000–29999 to
 reduce collisions with ephemeral client ports. The next `make dev` adds this
-range to older generated defaults and upgrades the old `execd:v1.0.22` image.
+range to older generated defaults and updates the previous default execd
+and egress images.
 It preserves operator-managed configurations, explicit port bounds and custom
 images. Restart a reused control plane to load the updated configuration.
+
+Before starting local OpenSandbox, `make dev` checks the default execd and
+egress images by digest and pulls only missing ones. It adds short local
+tags such as `opensandbox/execd:1.3.1` without replacing existing tags.
+A failed pull stops startup before migrations. Custom images and external
+execution hosts skip this check.
 
 ## NexaFlow configuration
 
@@ -324,7 +333,7 @@ its tagged sandboxes and Redis namespace and emits JSON without credentials.
 `--allow-development` explicitly enables ordinary Docker functionality checks;
 these reports always keep `phase_zero_complete=false`.
 
-Server 0.2.3 strips `Authorization` and the control-plane API key from proxied
+Server 1.3.1 strips `Authorization` and the control-plane API key from proxied
 requests. Guest bridge authentication must use an application header such as
 `X-NexaFlow-MCP-Token: Bearer <token>`, which the probe tests. Newly generated
 server configuration caps sandbox TTL at 1860 seconds, covering

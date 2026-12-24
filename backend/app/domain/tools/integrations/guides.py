@@ -58,6 +58,7 @@ _DIGESTS = {
         }
     )
     for provider, operations in OPERATIONS.items()
+    if provider in CLI_VERSIONS
 }
 
 

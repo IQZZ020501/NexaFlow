@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <defs>
+    <linearGradient id="page" x1=".5" y1=".65" x2=".78" y2="1">
+      <stop stop-color="#166865"/>
+      <stop offset="1" stop-color="#328e44"/>
+    </linearGradient>
+    <linearGradient id="band" x2="1" y2=".35">
+      <stop stop-color="#2d814a"/>
+      <stop offset="1" stop-color="#4ba653"/>
+    </linearGradient>
+    <linearGradient id="top">
+      <stop stop-color="#cae2a6"/>
+      <stop offset=".32" stop-color="#75dc5e"/>
+      <stop offset=".72" stop-color="#60b33c"/>
+    </linearGradient>
+    <linearGradient id="tab">
+      <stop stop-color="#aee875"/>
+      <stop offset="1" stop-color="#7be773"/>
+    </linearGradient>
+    <linearGradient id="badge" x2="0" y2="1">
+      <stop stop-color="#4a9d5a"/>
+      <stop offset=".86" stop-color="#0f5a3b"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="2" width="16" height="20" rx="3" fill="url(#page)"/>
+  <path fill="url(#band)" d="M4 6h16v.5a2 2 0 0 1-2 2h-4a2 2 0 0 0-2 2V13a2 2 0 0 1-2 2H4Z"/>
+  <path fill="url(#top)" d="M4 11.5V5a3 3 0 0 1 3-3h11v6.5H7a3 3 0 0 0-3 3Z"/>
+  <rect x="12" y="2" width="8" height="6.5" rx="2" fill="url(#tab)"/>
+  <rect x="2" y="11" width="9" height="9" rx="1.75" fill="url(#badge)"/>
+  <path fill="white" d="M4.1 13h1.4l1 1.62L7.55 13H8.9l-1.7 2.4L9 18H7.58L6.5 16.26 5.42 18H4l1.8-2.6Z"/>
+</svg>

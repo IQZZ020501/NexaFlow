@@ -169,11 +169,17 @@ def main():
                 assert dispatch.await_count == 0
             asyncio.run(assert_queued(0))
 
+            response = client.post(url, headers=headers, json={"scope": "failed"})
+            assert response.status_code == 202, response.text
+            assert response.json() == {"queued_count": 63}
+            asyncio.run(assert_queued(63))
+            dispatch.reset_mock()
+
             response = client.post(url, headers=headers, json={"scope": "unsuccessful"})
             assert response.status_code == 202, response.text
-            assert response.json() == {"queued_count": 125}
-            assert len(dispatch.await_args.args[0]) == 125
-            assert set_pin.await_count == 2
+            assert response.json() == {"queued_count": 62}
+            assert len(dispatch.await_args.args[0]) == 62
+            assert set_pin.await_count == 3
             set_pin.assert_awaited_with(ANY, kb, "embedding-model")
             asyncio.run(assert_queued(125))
 

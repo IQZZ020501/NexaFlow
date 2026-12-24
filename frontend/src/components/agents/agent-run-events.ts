@@ -1,7 +1,7 @@
 import { compareLiveStreamIds } from "@/lib/api/agents"
 import { hasOlderQuestions, mergeAgentQuestion } from "@/lib/agent-questions"
 import { isStaleRunSnapshot, isTerminalRunStatus } from "@/lib/run-state"
-import { mergeRunWaiting } from "@/lib/run-waiting"
+import { mergeRunWaiting, resumeRunFromEvent } from "@/lib/run-waiting"
 import { sessionInputsAfterAnswerHandoff } from "@/lib/agent-session-handoff"
 import {
   agentProcessKey,
@@ -22,6 +22,7 @@ export function mergeInitialAgentRun(pendingRun: AgentRun, liveRun: AgentRun) {
     "running",
     "awaiting_approval",
     "awaiting_input",
+    "awaiting_child",
   ].includes(liveRun.status)
   return {
     ...liveRun,
@@ -89,6 +90,7 @@ export function mergeAgentRunStreamEvent(
       if (eventIndex === -1) {
         return {
           ...run,
+          ...resumeRunFromEvent(run, streamEvent.sequence),
           events: [
             ...run.events,
             { ...streamEvent.event, sequence: streamEvent.sequence },
@@ -125,6 +127,7 @@ export function mergeAgentRunStreamEvent(
           : streamEvent.event
       return {
         ...run,
+        ...resumeRunFromEvent(run, streamEvent.sequence),
         events: run.events.map((event, index) =>
           index === eventIndex
             ? mergeAgentProcessEvent(currentEvent, {
@@ -154,7 +157,11 @@ export function mergeAgentRunStreamEvent(
           output: streamEvent.tail,
         }
       })
-      return { ...run, events }
+      return {
+        ...run,
+        ...resumeRunFromEvent(run),
+        events,
+      }
     })
   }
   if (streamEvent.type === "tool_input_delta") {
@@ -231,7 +238,7 @@ export function mergeAgentRunStreamEvent(
       }
       return {
         ...run,
-        status: run.status === "queued" ? "running" : run.status,
+        ...resumeRunFromEvent(run),
         events,
         live_stream_epoch: streamEvent.stream_epoch ?? run.live_stream_epoch,
         live_stream_cursor: streamEvent.live_sequence ?? run.live_stream_cursor,
@@ -308,7 +315,7 @@ export function mergeAgentRunStreamEvent(
             }
             return {
               ...run,
-              status: run.status === "queued" ? "running" : run.status,
+              ...resumeRunFromEvent(run),
               result: sameStream ? run.result : "",
               live_stream_epoch:
                 streamEvent.stream_epoch ?? run.live_stream_epoch,
@@ -340,7 +347,7 @@ export function mergeAgentRunStreamEvent(
             }
             return {
               ...run,
-              status: run.status === "queued" ? "running" : run.status,
+              ...resumeRunFromEvent(run),
               result: sameStream
                 ? run.result + streamEvent.delta
                 : streamEvent.delta,
@@ -373,7 +380,7 @@ export function mergeAgentRunStreamEvent(
             }
             return {
               ...run,
-              status: run.status === "queued" ? "running" : run.status,
+              ...resumeRunFromEvent(run),
               result: "",
               session_inputs: sessionInputsAfterAnswerHandoff(
                 run,
@@ -394,6 +401,7 @@ export function mergeAgentRunStreamEvent(
         ? {
             ...run,
             status: "awaiting_approval" as const,
+            waiting: null,
             last_error: streamEvent.reason,
           }
         : run
@@ -402,7 +410,7 @@ export function mergeAgentRunStreamEvent(
   if (streamEvent.type === "approval_resolved") {
     return runs.map((run) =>
       run.id === runId && !isTerminalRunStatus(run.status)
-        ? { ...run, status: "queued" as const, last_error: null }
+        ? { ...run, status: "queued" as const, waiting: null, last_error: null }
         : run
     )
   }

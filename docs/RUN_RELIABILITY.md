@@ -25,7 +25,7 @@
 - 本地模型并发或 RPM/TPM 容量不足时，Agent/Workflow 保存检查点并归还 Worker，持久化 `model_capacity` 或 `model_rate_limit`。等待不消耗执行重试次数，不重置原执行截止时间。Workflow 同批已完成节点保持完成，恢复时仅重试尚未执行的节点。
 - 连续排队超过上限会失败，返回明确的排队超时原因；审批、表单或子任务恢复会初始化新的排队截止时间，并受原执行截止时间约束。
 - 模型完整响应或明确拒绝会释放模型占用；超时、取消或不确定响应保守保留有界占用，避免远端仍在执行时重复占用额度。占用到期与 Token 账务结算独立，未知用量不能自动按零结算。
-- Console 与公开 Agent/Workflow 通过快照和持久 `waiting` 事件展示等待原因。排队或模型等待不清空已输出内容，终态不被迟到等待事件恢复。公开 Workflow 支持重新打开后的观察和取消，API 的 `/runs/{run_id}/cancel` 同样按访问来源、调用方和发布权限校验。
+- Console 与公开 Agent/Workflow 通过快照和持久 `waiting` 事件展示等待原因。排队或模型等待不清空已输出内容，终态不被迟到等待事件恢复。公开 Workflow 支持重新打开后的观察和取消，对外后台任务通过 `POST /v1/responses/{response_id}/cancel` 取消，需要同一应用密钥和有效的发布权限。
 
 隔离链路压测从 `backend/` 运行，必须显式指定空的、仅供测试的本机 PostgreSQL 与 Redis 数据库；数据库名包含 `test`，脚本拒绝已有表或 Redis 键：
 
@@ -52,7 +52,7 @@ uv run python scripts/harness_load.py \
 - 审批 HTTP 响应可能晚于同一 Run 的完成事件。Console/公开聊天的快照合并拒绝把已保存终态降回运行中，避免最终回答被迟到的审批响应覆盖；持续审批流回归覆盖此竞态。
 - 持久过程携带事件 `sequence`、Worker `stream_epoch` 和已包含的 Redis `live_sequence`，快照与公开进度投影保留这些位置（公开 epoch 仍做哈希）。前端按过程版本合并，只追加水位之后的推理/参数增量；工具开始执行后输入固定，重连快照保留已显示的较新过程。NDJSON 每处理一条事件即提交恢复游标，读流异常不会退回旧位置。
 - OpenAI 兼容与专用 DeepSeek 的 Chat Completions 历史保留供应商返回的 `reasoning_content`，包含工具结果后的下一轮请求；未返回该字段的消息不补造字段，Responses API 沿用其原生序列化。两轮回归覆盖真实 Agent 循环和流式/非流式 SDK 请求，使用模拟供应商。
-- 创建、Console/公开聊天重新生成支持可选 `request_id`，长度 1–64，限 ASCII 字母、数字、`_`、`-`。同一 workspace、application、access_source、consumer 内，同键同内容返回原 Run；同键不同 goal/conversation/file IDs/approval mode 返回 `409`。不同重新生成来源也会产生冲突。
+- Console 与公开聊天的创建及重新生成支持可选 `request_id`，长度 1–64，限 ASCII 字母、数字、`_`、`-`。同一 workspace、application、access_source、consumer 内，同键同内容返回原 Run；同键不同 goal/conversation/file IDs/approval mode 返回 `409`。不同重新生成来源也会产生冲突。
 - Agent 行锁串行化请求查询和写入，数据库唯一约束兜底。重放先于一次性上传解析、配额和派发；已完成 Run 也能重放。
 - 前端为一次提交生成一个键，响应不明的网络错误或 5xx 只自动重试一次，重用原始请求体。取消和确定的 4xx 不重试。缺省不传键的旧客户端仍按原契约创建。
 
@@ -99,7 +99,7 @@ API `/metrics` 的 HTTP 指标保持原来的进程内边界；Worker 调用数�
 ## 工具租约、审批与结果
 
 - 普通调用和 MCP 长任务均核对 invocation 与所属 Run 的 Worker 身份。Run 状态接受共享的 `running` / `running_v2` 集合；普通调用在 adapter 等待期间续租，失去任一归属或收到 Run 租约丢失信号时通知并取消 adapter。结果写回再次核对归属；只有租约过期而未被接管时，已返回的成功结果仍可保存。
-- Agent API 使用 `ask_risky` 解释审批偏好，包括读取旧 Run 快照时。创建预检和执行前检查继续要求 Tool 策略为 `auto`、effect 为 `pure` 或 `external_read`，且允许 API 访问；需要交互审批的工具在创建时拒绝。Console 和公开聊天仍按用户选择审批。
+- Responses 对顶层已获授权的外部读取增加调用方确认，Chat Completions 沿用 `ask_risky`。创建预检和执行前检查继续要求 Tool 策略为 `auto`、effect 为 `pure` 或 `external_read`，且允许 API 访问；需要用户本人审批的工具在创建时拒绝。Console 和公开聊天仍按用户选择审批。
 - 统一工具领取成功并提交后，Agent 在调用适配器前持久化 `agent.tool_running` 过程事件，Console 和公开聊天据此从「等待执行」更新为「运行中」。待审批、校验失败和终态结果重放不会发出新的开始事件；完成仍以工具账本与 Run 终态为准。
 - bash 按最终 UTF-8 JSON 大小裁剪 stdout/stderr 预览，使整体结果保持在 32 KiB 内，并保留退出码和制品引用。超出预览的结果在 2 MiB 内保存到 `tool_invocations.full_result`，通过同 Run、执行用户和访问来源隔离的 `read_tool_result` 分页读取；沙箱原有的 30 KiB 日志采集上限保持不变。
 - 生图账本记录 `not_started`、`dispatched`、`completed`。请求前在短事务中检查归属并提交派发标记，制品写入在同一归属锁下提交；取消事务与这些边界按 RunState → invocation 顺序锁定。取消发生在模型配置读取期间时，不再派发供应商请求；已派发的请求仍可能收费，取消后返回的图片不会跨过归属检查落库。缺少派发标记的旧记录继续保守判定 `uncertain`。
@@ -121,7 +121,6 @@ API `/metrics` 的 HTTP 指标保持原来的进程内边界；Worker 调用数�
 | 调用方 | 稳定读取入口 | 每次读取的授权 |
 | --- | --- | --- |
 | Console / 公开聊天登录用户 | `GET /api/v1/artifacts/{artifact_id}/content` | 原会话调用者、当前成员/应用访问权；公开入口还要求当前发布和访问资格 |
-| Agent API | `GET /api/v1/agent-api/{agent_id}/runs/{run_id}/artifacts/{artifact_id}/content` | 当前有效 API 凭据、应用及 Run 所属调用方；允许该根 Run 的子运行文件 |
 
 关联 Run 的字节按原会话/应用生命周期保留，稳定入口不再受 `expires_at` 限制。已有签名 bearer URL、图片 UUID URL 和独立临时文件继续使用 24 小时有效期。图片的旧消息内联预览仍受 bearer 过期影响。
 
@@ -144,7 +143,7 @@ Redis 原子队列采用工作空间轮转、同一空间按到达顺序，跳�
 - Run 租约和命令 holder 只负责执行所有权，不能用它们的短过期时间释放 guest 容量。
 - `execution_sessions` 保存单容器预留和 `creation_pending`。受限主机准入在短 PostgreSQL advisory transaction lock 内恢复 Redis 账本、原子预留并持久化创建意图；不在锁内请求 OpenSandbox。
 - 已提交的会话及临时创建预留能在 Redis 状态丢失后重建存活 guest 和未消费的预留。无持久会话的短期独立执行也保留数据库创建预留，直到确认销毁或 native TTL。
-- 直接创建沙箱时，OpenSandbox 0.2.3 在创建执行容器前启动出站网络侧车。只有控制面明确返回 HTTP 500、`DOCKER::SANDBOX_START_FAILED` 和 `Egress sidecar container failed to start.`，且剩余原生 TTL 至少 60 秒，才在同一容量预留和截止时间内重试创建一次，由控制面重新分配端口。不会重放命令、安装、登录或业务请求。
+- 直接创建沙箱时，OpenSandbox 1.3.1 在创建执行容器前启动出站网络侧车。只有控制面明确返回 HTTP 500、`DOCKER::SANDBOX_START_FAILED` 和 `Egress sidecar container failed to start.`，且剩余原生 TTL 至少 60 秒，才在同一容量预留和截止时间内重试创建一次，由控制面重新分配端口。不会重放命令、安装、登录或业务请求。
 - 创建结果不明时，SDK 包装后的错误也不能证明没有环境存活。保留意图和容量，禁止第二次创建，等待对账或 native TTL。同一 Run 的后续执行立即返回明确的未执行失败，让 Agent 继续使用其他工具；不再将这个无法恢复的会话当作资源繁忙、逐次排队等待 300 秒。后台清理将该记录标为 closing 时也遵守此规则，实际容量不足或仍在进行的并发创建继续按原等待策略处理。已知 guest 的销毁成功或明确 404 后才释放占用。
 - 预留成员绑定会话 ID，旧会话清理不能释放新持有者；持久会话关闭后撤销预留。取消等待会话撤销队列记录，执行中取消沿用停止命令、关闭 guest 的既有流程。
 - 预留保留到 Run deadline + 60 秒的 guest native TTL；异常时可能保守多占容量，但不能因为短租约到期漏算存活环境。

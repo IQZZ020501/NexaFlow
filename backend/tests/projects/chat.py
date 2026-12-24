@@ -365,6 +365,23 @@ def main():
             expected=201,
             json={"goal": "Read sources", "conversation_id": c1},
         )
+        # A background refresh is scoped to this member's requested chats,
+        # including project conversations that have no runs yet.
+        selected = {"conversation_id": [c1, "unknown"]}
+        filtered = call("get", "/conversations", params=selected)
+        assert filtered is not None
+        rows = filtered["items"]
+        assert [row["conversation_id"] for row in rows] == [c1]
+        assert rows[0]["project_id"] == pid and rows[0]["run_count"] == 1
+        assert call(
+            "get", "/conversations", params=selected, headers=other_headers
+        ) == {"items": []}
+        filtered = call("get", "/conversations", params={"conversation_id": c2})
+        assert filtered is not None
+        rows = filtered["items"]
+        assert [row["conversation_id"] for row in rows] == [c2]
+        assert rows[0]["status"] == "empty"
+        call("get", "/conversations", params={"conversation_id": "x" * 37}, expected=422)
         run = asyncio.run(stored_run(run_json["id"]))
         frozen = deepcopy(run.application_snapshot["chat_project"])
         assert frozen["instructions"] == project["instructions"]

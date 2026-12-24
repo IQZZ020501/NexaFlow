@@ -43,12 +43,19 @@ export const integrationCatalog = [
       "搜索工作区，读取页面、内容块和数据库，创建页面并追加段落。仅限 Notion 工作区正式成员。",
     documentation: "https://developers.notion.com/cli/reference/commands",
   },
+  {
+    provider: "mailbox",
+    name: "邮箱",
+    icon: "/integration-icons/mailbox.svg",
+    description:
+      "连接 QQ、网易 163、126 或其他 IMAP/SMTP 邮箱，定时汇总邮件、整理收件箱并起草回复。",
+  },
 ] as const satisfies readonly {
   provider: IntegrationProvider
   name: TranslationKey
   icon: string
   description: TranslationKey
-  documentation: string
+  documentation?: string
 }[]
 
 export function integrationName(provider: IntegrationProvider): TranslationKey {
@@ -61,6 +68,7 @@ const sourceNames: Record<string, TranslationKey> = {
   "Tencent Meeting": "腾讯会议",
   GitHub: "GitHub",
   Notion: "Notion",
+  Mailbox: "邮箱",
 }
 
 export function integrationSourceName(name: string): TranslationKey | null {
@@ -68,6 +76,16 @@ export function integrationSourceName(name: string): TranslationKey | null {
 }
 
 const operationLabels: Record<string, TranslationKey> = {
+  mailbox_list_folders: "查看邮箱文件夹",
+  mailbox_list_emails: "查看邮件列表",
+  mailbox_search_emails: "搜索邮件",
+  mailbox_read_email: "阅读邮件",
+  mailbox_download_attachment: "下载邮件附件",
+  mailbox_create_draft: "创建邮件草稿",
+  mailbox_send_email: "发送邮件",
+  mailbox_reply_email: "回复邮件",
+  mailbox_mark_as_read: "将邮件标为已读",
+  mailbox_move_email: "移动邮件",
   github_list_repos: "查看 GitHub 仓库列表",
   github_get_repo: "读取 GitHub 仓库详情",
   github_list_issues: "查看 GitHub Issue 列表",

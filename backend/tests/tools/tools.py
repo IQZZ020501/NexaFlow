@@ -1848,6 +1848,7 @@ async def assert_workspace_system_catalog(workspace_id: str) -> None:
         assert {tool.stable_key for tool in tools} == {
             "bash",
             "network_bash",
+            "web_search",
             "install_dependencies",
             "image_generation",
             "install_skill_dependencies",
@@ -5745,12 +5746,15 @@ def test_workspace_creation_initializes_system_catalog() -> None:
         assert {item["function_name"] for item in response.json()} == {
             "documents_skill",
             "generate_image",
+            "web_search",
             "pdf_skill",
             "pptx_skill",
             "spreadsheets_skill",
             "skill_creator",
             "run_skill_script",
         }
+        search = next(item for item in response.json() if item["function_name"] == "web_search")
+        assert search["availability"] == "unavailable"
         run(seed_runtime_probe(workspace_id))
         run(assert_tool_policy_revision_compare_and_swap(workspace_id))
         run(assert_mcp_discovery_materializes_first_leaf(workspace_id))
@@ -6058,7 +6062,13 @@ def main() -> None:
         test_personal_name_migration,
         test_tool_source_permissions,
     )
+    from tests.tools.web_search import (
+        test_search_catalog_and_invocation,
+        test_search_provider,
+    )
 
+    test_search_catalog_and_invocation()
+    asyncio.run(test_search_provider())
     test_personal_configuration()
     test_tool_source_permissions()
     asyncio.run(test_personal_name_migration())

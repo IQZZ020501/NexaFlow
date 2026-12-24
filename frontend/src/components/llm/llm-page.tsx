@@ -9,7 +9,6 @@ import {
   LoaderCircleIcon,
   PencilIcon,
   PlusIcon,
-  SearchIcon,
   Trash2Icon,
   UserRoundIcon,
   UsersRoundIcon,
@@ -26,8 +25,16 @@ import {
   toggleResourceSelection,
 } from "@/components/resource-folders/resource-bulk-move-bar"
 import { ResourceFolderLayout } from "@/components/resource-folders/resource-folder-layout"
-import { ResourceFolderPickerDialog } from "@/components/resource-folders/resource-folder-picker-dialog"
-import { ResourceFolderTree } from "@/components/resource-folders/resource-folder-tree"
+import {
+  ResourceFolderSidebar,
+  ResourceMoveDialog,
+  type ResourceMoveTarget,
+} from "@/components/resource-folders/resource-folder-controls"
+import {
+  ResourceSearchInput,
+  ResourceSortDropdown,
+} from "@/components/resource-folders/resource-list-filters"
+import type { ResourceSortKey } from "@/lib/resource-sort"
 import { useResourceFolders } from "@/components/resource-folders/use-resource-folders"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -164,6 +171,7 @@ type ModelForm = {
   provider_type: string
   model_type: string
   model_name: string
+  image_inputs: boolean | null
   credential: Record<string, string>
   credential_hints: Record<string, string>
   request_params_json: string
@@ -171,8 +179,6 @@ type ModelForm = {
   tpm: string
   status: string
 }
-
-type ModelSortKey = "updated_at" | "created_at" | "name"
 
 const DEFAULT_LLM_REQUEST_PARAMS = "{}"
 
@@ -184,6 +190,7 @@ const EMPTY_MODEL_FORM: ModelForm = {
   provider_type: "openai_compatible",
   model_type: "LLM",
   model_name: "",
+  image_inputs: null,
   credential: {},
   credential_hints: {},
   request_params_json: DEFAULT_LLM_REQUEST_PARAMS,
@@ -222,12 +229,10 @@ export function LlmPage() {
   >("all")
   const [search, setSearch] = React.useState("")
   const [modelSortKey, setModelSortKey] =
-    React.useState<ModelSortKey>("updated_at")
-  const [moveModelTarget, setMoveModelTarget] =
-    React.useState<RegisteredModel | null>(null)
+    React.useState<ResourceSortKey>("updated_at")
+  const [moveTarget, setMoveTarget] = React.useState<ResourceMoveTarget>(null)
   const [selectedModelIds, setSelectedModelIds] = React.useState<string[]>([])
   const [isBatchManaging, setIsBatchManaging] = React.useState(false)
-  const [isBatchMoveOpen, setIsBatchMoveOpen] = React.useState(false)
   const [modelForm, setModelForm] = React.useState<ModelForm>(EMPTY_MODEL_FORM)
   const [isCatalogLoading, setIsCatalogLoading] = React.useState(false)
   const [isModelsLoading, setIsModelsLoading] = React.useState(
@@ -461,12 +466,12 @@ export function LlmPage() {
   )
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void loadProviderCatalog()
   }, [loadProviderCatalog])
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void loadModels()
   }, [loadModels])
 
@@ -562,6 +567,7 @@ export function LlmPage() {
       provider_type: model.provider_type,
       model_type: model.model_type,
       model_name: model.model_name,
+      image_inputs: model.image_inputs ?? null,
       credential: {},
       credential_hints: {},
       request_params_json: JSON.stringify(model.request_params ?? {}, null, 2),
@@ -588,6 +594,7 @@ export function LlmPage() {
       provider_type: provider?.provider_type ?? "openai_compatible",
       model_type: modelType,
       model_name: "",
+      image_inputs: null,
       credential: {},
       credential_hints: {},
       request_params_json:
@@ -607,6 +614,7 @@ export function LlmPage() {
       name: "",
       model_type: modelType,
       model_name: "",
+      image_inputs: null,
       request_params_json:
         modelType === "LLM" || modelType === "VISION"
           ? DEFAULT_LLM_REQUEST_PARAMS
@@ -650,9 +658,9 @@ export function LlmPage() {
       model_name: modelForm.model_name,
       credential,
       status: modelForm.status,
-      meta: {},
       request_params: requestParams,
       ...(modelForm.model_type === "LLM" ? {
+        image_inputs: modelForm.image_inputs,
         rate_limits: {
           rpm: modelForm.rpm ? Number(modelForm.rpm) : null,
           tpm: modelForm.tpm ? Number(modelForm.tpm) : null,
@@ -766,40 +774,22 @@ export function LlmPage() {
       ) : (
         <ResourceFolderLayout
           sidebar={
-            <ResourceFolderTree
-              folders={resourceFolders.folders}
-              selectedFolderId={resourceFolders.selectedFolderId}
-              canManageAllFolders={me?.user.is_global_admin ?? false}
-              currentUserId={me?.user.id ?? null}
-              isLoading={resourceFolders.isLoading}
-              onSelect={resourceFolders.setSelectedFolderId}
-              onCreate={resourceFolders.create}
-              onRename={resourceFolders.rename}
-              onDelete={resourceFolders.remove}
-              onFolderDeleted={(folderId, parentId) =>
-                setModels((current) =>
-                  current.map((model) =>
-                    model.folder_id === folderId
-                      ? { ...model, folder_id: parentId }
-                      : model
-                  )
-                )
-              }
+            <ResourceFolderSidebar
+              state={resourceFolders}
+              user={me.user}
+              setResources={setModels}
             />
           }
         >
           <section className="rounded-lg border bg-background p-3 shadow-sm">
             <div className="flex flex-col gap-3 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between">
               <div className="grid min-w-0 grid-cols-2 gap-2 sm:flex">
-                <div className="relative col-span-full min-w-0 sm:w-[320px]">
-                  <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                    className="pl-9"
-                    placeholder={t("搜索模型、供应商或 API URL...")}
-                  />
-                </div>
+                <ResourceSearchInput
+                  className="col-span-full"
+                  value={search}
+                  onChange={setSearch}
+                  placeholder={t("搜索模型、供应商或 API URL...")}
+                />
                 <DropdownMenu modal={false}>
                   <DropdownMenuTrigger asChild>
                     <Button
@@ -859,16 +849,9 @@ export function LlmPage() {
                     setIsBatchManaging(false)
                   }}
                 />
-                <FilterDropdown
-                  ariaLabel={t("排序")}
+                <ResourceSortDropdown
                   value={modelSortKey}
-                  options={[
-                    { value: "updated_at", label: t("最近更新") },
-                    { value: "created_at", label: t("创建时间") },
-                    { value: "name", label: t("名称") },
-                  ]}
-                  className="h-9 sm:w-32"
-                  onChange={(value) => setModelSortKey(value as ModelSortKey)}
+                  onChange={setModelSortKey}
                 />
                 {isCatalogLoading ? (
                   <LoaderCircleIcon className="size-4 animate-spin self-center text-muted-foreground motion-reduce:animate-none max-sm:self-start" />
@@ -880,7 +863,7 @@ export function LlmPage() {
                 isManaging={isBatchManaging}
                 onSelectedIdsChange={setSelectedModelIds}
                 onManagingChange={setIsBatchManaging}
-                onMove={() => setIsBatchMoveOpen(true)}
+                onMove={() => setMoveTarget("batch")}
               />
             </div>
           </section>
@@ -1017,7 +1000,7 @@ export function LlmPage() {
                             </IconButton>
                             <CardMoreMenu label={t("更多")}>
                               <DropdownMenuItem
-                                onSelect={() => setMoveModelTarget(model)}
+                                onSelect={() => setMoveTarget(model)}
                               >
                                 <FolderInputIcon />
                                 {t("移动到文件夹")}
@@ -1112,44 +1095,16 @@ export function LlmPage() {
         </ResourceFolderLayout>
       )}
 
-      <ResourceFolderPickerDialog
-        open={isBatchMoveOpen}
-        folders={resourceFolders.folders}
-        currentFolderId={resourceFolders.selectedFolderId}
-        onOpenChange={setIsBatchMoveOpen}
-        onMove={async (folderId) => {
-          const resourceIds = selectedModelIds.filter((id) =>
-            movableModelIds.includes(id)
-          )
-          await resourceFolders.moveMany(resourceIds, folderId)
-          setModels((current) =>
-            current.map((model) =>
-              resourceIds.includes(model.id)
-                ? { ...model, folder_id: folderId }
-                : model
-            )
-          )
+      <ResourceMoveDialog
+        state={resourceFolders}
+        setResources={setModels}
+        target={moveTarget}
+        selectedIds={selectedModelIds}
+        movableIds={movableModelIds}
+        onClose={() => setMoveTarget(null)}
+        onBatchMoved={() => {
           setSelectedModelIds([])
           setIsBatchManaging(false)
-        }}
-      />
-
-      <ResourceFolderPickerDialog
-        open={moveModelTarget !== null}
-        folders={resourceFolders.folders}
-        currentFolderId={moveModelTarget?.folder_id ?? null}
-        onOpenChange={(open) => !open && setMoveModelTarget(null)}
-        onMove={async (folderId) => {
-          if (!moveModelTarget) return
-          await resourceFolders.move(moveModelTarget.id, folderId)
-          setModels((current) =>
-            current.map((model) =>
-              model.id === moveModelTarget.id
-                ? { ...model, folder_id: folderId }
-                : model
-            )
-          )
-          setMoveModelTarget(null)
         }}
       />
 
@@ -1293,7 +1248,7 @@ function ProviderIcon({
         )}
       >
         {/* Local SVGs are already lightweight; next/image would add client bundle cost. */}
-        {/* eslint-disable-next-line @next/next/no-img-element */}
+        {/* oxlint-disable-next-line nextjs/no-img-element */}
         <img
           src={provider.icon}
           alt=""
@@ -1622,6 +1577,33 @@ function ModelDialog({
                   : t("可以从列表选择，也可以直接输入未列出的模型名。")}
               </FieldDescription>
             </Field>
+
+            {form.model_type === "LLM" ? (
+              <Field>
+                <FieldLabel htmlFor="model-image-inputs">
+                  {t("图片输入")}
+                </FieldLabel>
+                <FilterDropdown
+                  id="model-image-inputs"
+                  ariaLabel={t("图片输入")}
+                  className="h-9 px-3"
+                  disabled={isSaving}
+                  modal={false}
+                  value={String(form.image_inputs ?? "auto")}
+                  options={[
+                    { value: "auto", label: t("自动") },
+                    { value: "true", label: t("支持") },
+                    { value: "false", label: t("不支持") },
+                  ]}
+                  onChange={(value) =>
+                    onFormChange({
+                      ...form,
+                      image_inputs: value === "auto" ? null : value === "true",
+                    })
+                  }
+                />
+              </Field>
+            ) : null}
 
             {isCredentialFieldsLoading ? (
               <div className="flex h-20 items-center justify-center">

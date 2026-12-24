@@ -36,6 +36,10 @@ TOOL_INVOCATION_CLAIMABLE_STATUSES = (
 )
 
 
+def is_mailbox_tool(snapshot: ToolSnapshot) -> bool:
+    return snapshot.execution_spec.get("provider") == "mailbox" and snapshot.kind == "integration"
+
+
 def effective_tool_access_sources(
     allowed_access_sources: tuple[str, ...] | list[str],
 ) -> tuple[str, ...]:

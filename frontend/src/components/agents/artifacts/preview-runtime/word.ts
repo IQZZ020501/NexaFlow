@@ -7,6 +7,7 @@ export async function openWord(
 ): Promise<Viewer> {
   const content = document.createElement("div")
   content.style.width = "max-content"
+  content.style.margin = "0 auto"
   container.append(content)
   await renderAsync(bytes, content, undefined, {
     inWrapper: true,

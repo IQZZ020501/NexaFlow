@@ -1,21 +1,30 @@
 "use client"
 
 import type { AccessToken } from "@/lib/api-client"
+import type { AgentDetailView } from "@/lib/agent-views"
 import * as React from "react"
+import dynamic from "next/dynamic"
 import {
+  ChartNoAxesColumnIcon,
   ClipboardIcon,
+  CodeXmlIcon,
   CopyIcon,
   EyeIcon,
   ExternalLinkIcon,
   KeyRoundIcon,
+  LayoutDashboardIcon,
   LoaderCircleIcon,
   RefreshCwIcon,
+  ScrollTextIcon,
+  SettingsIcon,
   ShieldCheckIcon,
   Trash2Icon,
   ThumbsDownIcon,
   ThumbsUpIcon,
+  UsersIcon,
 } from "lucide-react"
 
+import { EmbedSettingsDialog } from "@/components/agents/embed-settings-dialog"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { MarkdownContent } from "@/components/knowledge/markdown-content"
 import { Badge } from "@/components/ui/badge"
@@ -61,6 +70,72 @@ type PanelProps = {
 type AgentOverviewPanelProps = PanelProps & {
   canViewCredentials: boolean
   canManageCredentials: boolean
+}
+
+const AgentMonitoringPanel = dynamic(
+  () =>
+    import("@/components/agents/agent-monitoring-panel").then(
+      (mod) => mod.AgentMonitoringPanel
+    ),
+  { ssr: false }
+)
+
+export function agentWorkspaceNavigation(
+  activeView: AgentDetailView,
+  canEdit: boolean,
+  t: TFunction
+) {
+  const navigationItems = [
+    { view: "overview" as const, label: t("概览"), icon: LayoutDashboardIcon },
+    { view: "settings" as const, label: t("设置"), icon: SettingsIcon },
+    { view: "logs" as const, label: t("对话日志"), icon: ScrollTextIcon },
+    {
+      view: "monitoring" as const,
+      label: t("监控统计"),
+      icon: ChartNoAxesColumnIcon,
+    },
+    { view: "users" as const, label: t("对话用户"), icon: UsersIcon },
+  ].filter(
+    (item) => canEdit || ["overview", "settings"].includes(item.view)
+  )
+  const active =
+    navigationItems.find((item) => item.view === activeView) ?? navigationItems[0]
+  return {
+    navigationItems,
+    visibleActiveView: active.view,
+    currentViewLabel: active.label,
+  }
+}
+
+export function AgentManagementPanel({
+  view,
+  canManagePublishing,
+  ...props
+}: PanelProps & {
+  view: Exclude<AgentDetailView, "settings">
+  canManagePublishing: boolean
+}) {
+  const { agent } = props
+  const key = `${agent.id}:${view}`
+
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto bg-muted/20">
+      {view === "overview" ? (
+        <AgentOverviewPanel
+          key={key}
+          {...props}
+          canViewCredentials={agent.can_edit}
+          canManageCredentials={canManagePublishing && agent.can_edit}
+        />
+      ) : view === "logs" ? (
+        <AgentLogsPanel key={key} {...props} />
+      ) : view === "monitoring" ? (
+        <AgentMonitoringPanel key={key} {...props} />
+      ) : (
+        <AgentConversationUsersPanel key={key} {...props} />
+      )}
+    </div>
+  )
 }
 
 const EMPTY_PAGINATION = { limit: 20, offset: 0 }
@@ -121,7 +196,7 @@ function usePaginatedList<TItem>(
     return () => {
       current = false
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // oxlint-disable-next-line react/exhaustive-deps
   }, deps)
 
   return { items, pagination, total, loading, load }
@@ -158,6 +233,7 @@ function statusLabel(status: string, t: TFunction) {
     cancelled: t("已取消"),
     awaiting_approval: t("等待确认"),
     awaiting_input: t("等待回答"),
+    awaiting_child: t("等待子任务"),
   }
   return labels[status] ?? status
 }
@@ -218,6 +294,7 @@ export function AgentOverviewPanel({
   const [confirmAction, confirmDialog] = useConfirmDialog()
   const [origin, setOrigin] = React.useState("")
   const [credentials, setCredentials] = React.useState<AgentApiCredential[]>([])
+  const [isEmbedOpen, setIsEmbedOpen] = React.useState(false)
   const [isKeyDialogOpen, setIsKeyDialogOpen] = React.useState(false)
   const [isLoadingKeys, setIsLoadingKeys] = React.useState(false)
   const [isKeySaving, setIsKeySaving] = React.useState(false)
@@ -227,7 +304,7 @@ export function AgentOverviewPanel({
   const [keyAction, setKeyAction] = React.useState<string | null>(null)
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     setOrigin(window.location.origin)
   }, [])
 
@@ -378,7 +455,7 @@ export function AgentOverviewPanel({
           </Badge>
         </div>
 
-        <div className="mt-5 divide-y overflow-hidden rounded-lg border xl:grid xl:grid-cols-2 xl:divide-x xl:divide-y-0">
+        <div className="mt-5 divide-y overflow-hidden rounded-lg border xl:grid xl:grid-cols-3 xl:divide-x xl:divide-y-0">
           <div className="min-w-0 p-4 sm:p-5">
             <div className="flex items-center gap-2 text-sm font-medium">
               <ExternalLinkIcon className="size-4 text-primary" />
@@ -412,6 +489,42 @@ export function AgentOverviewPanel({
                 </a>
               </Button>
             </div>
+          </div>
+
+          <div className="min-w-0 p-4 sm:p-5">
+            <div className="flex items-center gap-2 text-sm font-medium">
+              <CodeXmlIcon className="size-4 text-primary" />
+              {t("嵌入网站")}
+            </div>
+            <p className="mt-3 rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+              {t(
+                canManageCredentials
+                  ? "在网页中直接显示对话或添加悬浮窗口。"
+                  : "仅有应用编辑权限的工作空间管理员可设置嵌入。"
+              )}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-3"
+              disabled={!canManageCredentials}
+              onClick={() => setIsEmbedOpen(true)}
+            >
+              <CodeXmlIcon data-icon="inline-start" />
+              {t("获取嵌入代码")}
+            </Button>
+            {isEmbedOpen && canManageCredentials ? (
+              <EmbedSettingsDialog
+                key={agent.id}
+                agent={agent}
+                token={token}
+                workspaceId={workspaceId}
+                onClose={() => setIsEmbedOpen(false)}
+                onCopy={handleCopy}
+                notify={notify}
+              />
+            ) : null}
           </div>
 
           <div className="min-w-0 p-4 sm:p-5">

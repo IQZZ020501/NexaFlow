@@ -1,0 +1,6 @@
+# Third-party images for local development and the next release.
+redis = "redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2"
+qdrant = "qdrant/qdrant:v1.21.0@sha256:2cbc4543e574deb7df55e41eea0acfe577765ed5c3eebd850e9b6000466aeb23"
+server = "opensandbox/server:release-1.3.1@sha256:2e529fbadc4ac4758303a08020bb4661b98f2d594b758fa895d30d7b2aaa2985"
+execd = "opensandbox/execd:release-1.3.1@sha256:773e18fdef801f446f084bda3ed38271731e79549abf27e505a3e8cc8915cda8"
+egress = "opensandbox/egress:release-1.3.1@sha256:848590c0e39639f6054337834b200bbc610e3cb3a0769bad5faf978b2956c9dd"

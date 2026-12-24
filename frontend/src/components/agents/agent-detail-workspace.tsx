@@ -1,73 +1,42 @@
 "use client"
-import {
-  AgentQuestions,
-  AnsweredQuestionStep,
-  type AnswerQuestion,
-} from "./agent-questions"
-import { pendingQuestion as awaitingQuestion, questionSteps } from "@/lib/agent-questions"
+import { AgentChatTurn } from "./agent-chat-turn"
+import type { AnswerQuestion } from "./agent-questions"
+import { pendingQuestion as awaitingQuestion } from "@/lib/agent-questions"
 import { agentCallKey, agentProcessKey } from "@/lib/agent-process-stream"
 import { isTerminalRunStatus } from "@/lib/run-state"
-import { RunWaitingNotice } from "./run-waiting-notice"
 
 import { ConversationTurnWindow } from "./conversation-turn-window"
 
 import type { AccessToken } from "@/lib/api-client"
-import { InlineToolApproval } from "@/components/agents/inline-tool-approval"
-import {
-  AgentToolCallRow,
-  renderProcessSteps,
-} from "@/components/agents/agent-tool-call-row"
 
 import * as React from "react"
-import dynamic from "next/dynamic"
 import { useAutoFollowScroll } from "@/lib/use-auto-follow-scroll"
 import { LazyModelIcon as ModelIcon } from "@/components/llm/lazy-model-icon"
 import {
   ArrowLeftIcon,
   BotIcon,
-  CircleCheckIcon,
-  ChevronDownIcon,
-  CircleXIcon,
   DatabaseIcon,
   LoaderCircleIcon,
   MessageSquareIcon,
   MessageSquarePlusIcon,
-  ChartNoAxesColumnIcon,
-  LayoutDashboardIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
-  PencilIcon,
   RocketIcon,
   SaveIcon,
-  ScrollTextIcon,
-  SendIcon,
-  SettingsIcon,
   Trash2Icon,
   Undo2Icon,
-  UsersIcon,
   WrenchIcon,
 } from "lucide-react"
 import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 
-import { RunActionBar } from "@/components/app/run-action-bar"
-import { AgentSuggestedQuestions } from "@/components/agents/agent-suggested-questions"
-import { AgentApprovalModeMenu } from "@/components/agents/agent-approval-mode-menu"
-import { AgentChatSubmitButton } from "@/components/agents/agent-chat-submit-button"
+import { InterestSuggestionPrompt } from "@/components/agents/interest-suggestion-prompt"
 import {
-  AgentPromptBar,
-  AgentPromptInput,
-} from "@/components/agents/agent-prompt-bar"
-import { AgentContextCard } from "@/components/agents/agent-context-card"
-import { AgentFilePicker } from "@/components/agents/agent-file-picker"
-import {
-  AgentReasoningStep,
-  useAgentProcessDisclosure,
-} from "@/components/agents/agent-reasoning-step"
+  AgentChatComposer,
+  type AgentChatComposerApi,
+} from "@/components/agents/agent-chat-composer"
 import { useAgentFileDrop } from "@/components/agents/use-agent-file-drop"
-import { BuiltinToolIcon } from "@/components/tools/builtin-tool-icon"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { CopyButton } from "@/components/ui/copy-button"
 import { DisabledButtonHint } from "@/components/ui/disabled-button-hint"
 import type { TFunction } from "@/i18n"
 import type { AgentDetailView } from "@/lib/agent-views"
@@ -82,46 +51,16 @@ import type { KnowledgeBase } from "@/lib/api/knowledge"
 import type { RegisteredModel } from "@/lib/api/llm"
 import type { ToolSummary } from "@/lib/api/tools"
 import { splitAgentSessionEvents } from "@/lib/agent-session-handoff"
-import {
-  toolActivityName,
-  toolOutputText,
-  withAgentAnswerLinks,
-  executionWaitSummary,
-  commandFailure,
-} from "@/lib/tool-display"
 import { isRegularTool } from "@/lib/tool-visibility"
 import { toolBindingGroups } from "@/lib/tool-groups"
-import { getErrorMessage } from "@/lib/errors"
-import { commandOutput } from "@/lib/agent-artifacts"
 
 import { AgentConfigFields } from "./agent-config-fields"
+import { appendAttachmentFiles } from "./agent-attachment-list"
 import {
-  appendAttachmentFiles,
-  AgentAttachmentList,
-  RunAttachmentCards,
-  transferredFiles,
-} from "./agent-attachment-list"
-import { MessageTimestamp } from "./message-timestamp"
-import {
-  AgentAnswer,
-  agentSourcesForEvents,
-  stripAgentSourceLinks,
-} from "./agent-source-references"
-import {
-  AgentConversationUsersPanel,
-  AgentLogsPanel,
-  AgentOverviewPanel,
-} from "./agent-management-panels"
-
-const AgentMonitoringPanel = dynamic(
-  () =>
-    import("@/components/agents/agent-monitoring-panel").then(
-      (mod) => mod.AgentMonitoringPanel
-    ),
-  { ssr: false }
-)
+  AgentManagementPanel,
+  agentWorkspaceNavigation,
+} from "@/components/agents/agent-management-panels"
 import type { AgentFormState } from "./agents-page"
-import { ToolInputPreview } from "./tool-input-preview"
 import {
   AgentArtifactPreviewContext,
   useAgentArtifactPreview,
@@ -131,11 +70,6 @@ import { AgentArtifactPreviewPanel } from "./artifacts/agent-artifact-previews"
 export { isNearScrollBottom } from "@/lib/use-auto-follow-scroll"
 
 const EMPTY_TOOL_CALLS: AgentToolCall[] = []
-
-export type AgentWorkspaceComposerApi = {
-  setDraft: (value: string) => void
-  clearMatchingDraft: (expected: string) => void
-}
 
 type AgentDetailWorkspaceProps = {
   agent: Agent
@@ -152,7 +86,7 @@ type AgentDetailWorkspaceProps = {
   resolvingCallId: string | null
   question?: string
   setQuestion?: React.Dispatch<React.SetStateAction<string>>
-  composerApiRef?: React.RefObject<AgentWorkspaceComposerApi | null>
+  composerApiRef?: React.RefObject<AgentChatComposerApi | null>
   approvalMode: AgentApprovalMode
   onApprovalModeChange: (value: AgentApprovalMode) => void
   files: File[]
@@ -197,241 +131,6 @@ export function agentPublicationAction(
   return agent.has_unpublished_changes ? "republish" : "unpublish"
 }
 
-// These fixed success messages repeat the localized action in the row title.
-const completedToolSummaries = new Set([
-  "Active capabilities updated.",
-  "Capability catalog searched.",
-  "Stored Tool result read.",
-  "Original conversation source read.",
-  "Integration Skill loaded.",
-  "Pinned Skill instructions loaded.",
-  "Pinned Skill file read.",
-  "Skill script completed.",
-  "Skill dependencies installed.",
-  "Command dependencies installed.",
-])
-
-/**
- * Converts an agent run event into a localized progress message.
- *
- * @param event - The run event to summarize
- * @param run - The run whose status determines the answer-generation message
- * @returns A localized summary for recognized events, or the original event summary
- */
-function processSummary(
-  event: AgentRun["events"][number],
-  run: AgentRun,
-  t: TFunction
-) {
-  if (
-    run.status === "cancelled" &&
-    (event.status !== "succeeded" || event.summary === "agent.answer_ready")
-  )
-    return t("已停止")
-  if (event.type === "environment")
-    return t("执行环境已重建，已保存文件将恢复，未保存的临时状态可能丢失")
-  if (event.type === "compaction") {
-    const status = effectiveProcessStatus(event, run.status)
-    return t(
-      status === "running"
-        ? "正在压缩历史对话"
-        : status === "succeeded"
-          ? "历史对话已压缩"
-          : "历史对话压缩未完成"
-    )
-  }
-  if (event.summary === "agent.response_truncated")
-    return t("回答被截断，已重新尝试")
-  if (
-    event.type === "thought" &&
-    event.status === "running" &&
-    event.summary !== "agent.answer_ready" &&
-    isTerminalRunStatus(run.status)
-  )
-    return t(run.status === "succeeded" ? "已完成分析" : "已停止")
-  const failure = commandFailure(event, t)
-  if (failure) return failure
-  if (event.summary === "agent.analyzing") return t("正在分析问题")
-  if (event.summary === "agent.reviewing_tool_results")
-    return t("正在整理工具结果")
-  if (event.summary === "agent.preparing_tool_call")
-    return t("正在准备工具调用")
-  if (event.summary === "agent.tools_selected") return t("已完成分析")
-  if (event.summary === "agent.waiting_execution_resources")
-    return isTerminalRunStatus(run.status)
-      ? t("已停止")
-      : executionWaitSummary(event.output, t)
-  if (event.summary === "agent.tool_running")
-    return t("正在调用 {name}", { name: processToolName(event, t) })
-  if (event.summary === "agent.answer_ready" && run.status === "failed")
-    return t("Agent 回答失败")
-  if (event.summary === "agent.answer_ready")
-    return t(run.status === "running" ? "正在生成回答" : "回答已生成")
-  if (event.summary.startsWith("agent.knowledge_chunks_returned:")) {
-    const count = Number(event.summary.split(":")[1])
-    return t("已检索 {value} 个知识片段", { value: count })
-  }
-  const legacyKnowledgeMatch = event.summary.match(
-    /^(\d+) knowledge chunks returned\.$/
-  )
-  if (legacyKnowledgeMatch) {
-    return t("已检索 {value} 个知识片段", {
-      value: Number(legacyKnowledgeMatch[1]),
-    })
-  }
-  if (
-    event.tool_name === "ask_user" ||
-    event.tool_name === "connect_integration" ||
-    event.tool_name === "view_image"
-  )
-    return t(event.status === "failed" ? "调用失败" : "完成")
-  if (event.summary === "Automation request completed.") return t("操作已完成")
-  if (event.summary === "Automation change rejected.") return t("已拒绝")
-  if (event.summary === "Integration operation completed.")
-    return t("操作已完成")
-  if (event.status === "succeeded" && completedToolSummaries.has(event.summary))
-    return t("完成")
-  return event.status === "failed"
-    ? getErrorMessage(new Error(event.summary), t)
-    : event.summary
-}
-
-function effectiveProcessStatus(
-  event: AgentRun["events"][number],
-  runStatus: AgentRun["status"]
-) {
-  const command = commandOutput(event)
-  if (command?.timedOut || command?.code) return "failed"
-  if (
-    (runStatus === "failed" || runStatus === "cancelled") &&
-    event.summary === "agent.answer_ready"
-  )
-    return "failed"
-  if (event.status !== "running") return event.status
-  if (runStatus === "cancelled" || runStatus === "failed") return "failed"
-  if (runStatus === "succeeded") return "succeeded"
-  return "running"
-}
-
-function processToolName(event: AgentRun["events"][number], t: TFunction) {
-  return toolActivityName(event, t)
-}
-
-function ToolEventDetails({
-  event,
-  run,
-  t,
-  defaultOpen,
-}: {
-  event: AgentRun["events"][number]
-  run: AgentRun
-  t: TFunction
-  defaultOpen?: boolean
-}) {
-  const isPreparing = event.summary === "agent.preparing_tool_call"
-  const toolName = processToolName(event, t)
-  const status = effectiveProcessStatus(event, run.status)
-  const detail =
-    (event.tool_name === "ask_user" || event.tool_name === "connect_integration") &&
-    run.status === "awaiting_input" &&
-    status === "running"
-      ? t("等待回答")
-      : isPreparing
-        ? null
-        : event.summary === "agent.tool_running"
-          ? t(
-              status === "running"
-                ? "运行中"
-                : status === "failed"
-                  ? "调用失败"
-                  : "完成"
-            )
-          : processSummary(event, run, t)
-
-  return (
-    <AgentToolCallRow
-      title={toolName}
-      defaultOpen={defaultOpen}
-      functionName={event.tool_name}
-      sourceName={event.server_name}
-      input={event.input}
-      detail={detail}
-      icon={
-        <BuiltinToolIcon
-          functionName={event.tool_name}
-          toolKind={event.tool_kind}
-          provider={event.input?.provider}
-          className="size-3.5"
-        />
-      }
-      statusIcon={
-        status === "running" ? (
-          <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none" />
-        ) : status === "succeeded" ? (
-          <CircleCheckIcon className="size-3.5 shrink-0" />
-        ) : (
-          <CircleXIcon className="size-3.5 shrink-0 text-destructive" />
-        )
-      }
-    >
-      {() => (
-        <>
-          {(event.tool_name === "bash" || event.tool_name === "network_bash") &&
-          event.output &&
-          typeof event.output === "object" &&
-          "exit_code" in event.output ? (
-            <p className="font-mono text-muted-foreground">
-              {t("退出码")}: {String(event.output.exit_code)}
-            </p>
-          ) : null}
-          {Object.keys(event.input).length > 0 ? (
-            <div>
-              <p className="mb-1 font-medium text-muted-foreground">
-                {t("调用输入")}
-              </p>
-              <ToolInputPreview input={event.input} streaming={isPreparing} />
-            </div>
-          ) : null}
-          {event.output !== null && event.output !== undefined ? (
-            <div>
-              <p className="mb-1 font-medium text-muted-foreground">
-                {status === "running" && typeof event.output === "string"
-                  ? t("实时日志")
-                  : t("调用结果")}
-              </p>
-              {event.tool_kind === "knowledge" &&
-              typeof event.output === "object" &&
-              event.output &&
-              "hits" in event.output &&
-              Array.isArray(event.output.hits) ? (
-                <div className="bui-context-grid">
-                  {event.output.hits.map((hit, index) => {
-                    const item = hit as Record<string, unknown>
-                    return (
-                      <AgentContextCard
-                        key={index}
-                        title={t("片段 {value}", { value: index + 1 })}
-                        content={String(item.content ?? "")}
-                        document={String(item.document ?? t("未知文档"))}
-                        meta={String(item.knowledge_base ?? "")}
-                        t={t}
-                      />
-                    )
-                  })}
-                </div>
-              ) : (
-                <pre className="max-h-64 overflow-auto rounded-md bg-background p-3 font-mono leading-5 break-words whitespace-pre-wrap">
-                  {toolOutputText(event, t)}
-                </pre>
-              )}
-            </div>
-          ) : null}
-        </>
-      )}
-    </AgentToolCallRow>
-  )
-}
-
 export function processTimeline(run: AgentRun) {
   const deduplicated = new Map<string, AgentRun["events"][number]>()
   for (const event of run.events) deduplicated.set(agentProcessKey(event), event)
@@ -470,50 +169,6 @@ function visibleProcessTimeline(
   )
 }
 
-function processSteps(
-  timeline: ReturnType<typeof processTimeline>,
-  run: AgentRun,
-  completed = false
-) {
-  return questionSteps(
-    timeline.map(({ event }) => event),
-    run.events,
-    run.questions,
-    completed
-  )
-}
-
-function ProcessTimelineRows({
-  steps,
-  run,
-  t,
-}: {
-  steps: ReturnType<typeof processSteps>
-  run: AgentRun
-  t: TFunction
-}) {
-  return renderProcessSteps(steps, t, (event, index, defaultOpen) =>
-    "question" in event ? (
-      <AnsweredQuestionStep key={event.id} question={event} t={t} />
-    ) : event.type === "tool" ? (
-      <ToolEventDetails
-        key={`${event.call_id || `${event.turn}-${event.tool_name}`}-${index}`}
-        event={event}
-        defaultOpen={defaultOpen}
-        run={run}
-        t={t}
-      />
-    ) : (
-      <AgentReasoningStep
-        key={`${event.type}-${event.turn}-${index}`}
-        title={processSummary(event, run, t)}
-        status={effectiveProcessStatus(event, run.status)}
-        reasoning={event.reasoning}
-      />
-    )
-  )
-}
-
 export function unrenderedAgentToolCalls(
   timeline: ReturnType<typeof processTimeline>,
   calls: AgentToolCall[]
@@ -532,47 +187,6 @@ export function unrenderedAgentToolCalls(
         "running",
         "uncertain",
       ].includes(call.status) && !renderedCallIds.has(agentCallKey(call))
-  )
-}
-
-export function collapsedProcessStatusKey(
-  runStatus: AgentRun["status"],
-  hasActiveToolCall: boolean,
-  isProcessOpen: boolean
-): "等待工具调用确认" | "执行过程" | null {
-  if (isProcessOpen) return null
-  if (runStatus === "awaiting_approval") return "等待工具调用确认"
-  return hasActiveToolCall ? "执行过程" : null
-}
-
-function PendingToolEvent({
-  call,
-  run,
-  t,
-}: {
-  call: AgentToolCall
-  run: AgentRun
-  t: TFunction
-}) {
-  return (
-    <ToolEventDetails
-      event={{
-        type: "tool",
-        turn: call.turn,
-        tool_name: call.tool_name,
-        status: "running",
-        summary: "agent.tool_running",
-        call_id: call.call_id,
-        tool_label: call.tool_name,
-        tool_kind: call.tool_kind,
-        server_name: call.server_name,
-        input: call.arguments,
-        output: null,
-        duration_ms: 0,
-      }}
-      run={run}
-      t={t}
-    />
   )
 }
 
@@ -612,34 +226,6 @@ const RunExchange = React.memo(function RunExchange({
   t: TFunction
 }) {
   const timelineSegments = splitAgentRunTimeline(run)
-  const timeline = timelineSegments.at(-1) ?? []
-  const completedTimelines = timelineSegments.slice(0, -1)
-  const hasAnswerHandoffs = completedTimelines.length > 0
-  const sourcesForTimeline = (value: ReturnType<typeof processTimeline>) =>
-    hasAnswerHandoffs
-      ? agentSourcesForEvents(
-          run.sources,
-          value.map(({ event }) => event)
-        )
-      : run.sources
-  let completedTimelineIndex = 0
-  const sessionInputs = (run.session_inputs ?? []).map((input) => {
-    const inputTimeline = input.previous_answer
-      ? (completedTimelines[completedTimelineIndex++] ?? [])
-      : []
-    return {
-      input,
-      timeline: inputTimeline,
-      sources: sourcesForTimeline(inputTimeline),
-    }
-  })
-  const pendingFollowUpIds = new Set(
-    sessionInputs
-      .filter(
-        ({ input }) => input.status !== "applied" && !input.previous_answer
-      )
-      .map(({ input }) => input.input_id)
-  )
   const terminal = isTerminalRunStatus(run.status)
   const inlineCallStates = new Map(
     (terminal ? EMPTY_TOOL_CALLS : toolCalls)
@@ -654,515 +240,46 @@ const RunExchange = React.memo(function RunExchange({
       )
       .map((call) => [agentCallKey(call), call.status] as const)
   )
-  const visibleTimeline = visibleProcessTimeline(timeline, inlineCallStates)
+  const visibleTimelines = timelineSegments.map((timeline) =>
+    visibleProcessTimeline(timeline, inlineCallStates)
+  )
   const inlineToolCalls = terminal
     ? EMPTY_TOOL_CALLS
     : unrenderedAgentToolCalls(
         // Approval receipts can remain stale after a follow-up starts. A tool
         // rendered in an earlier answer must not reappear in the current one.
-        visibleProcessTimeline(timelineSegments.flat(), inlineCallStates),
+        visibleTimelines.flat(),
         toolCalls
       )
-  const steps = processSteps(visibleTimeline, run)
-  const hasProcess = steps.length > 0 || inlineToolCalls.length > 0
-  const hasUncertainToolCall = inlineToolCalls.some(
-    (call) => call.status === "uncertain"
-  )
-  const hasActiveCompaction = visibleTimeline.some(
-    ({ event }) => event.type === "compaction" && event.status === "running"
-  )
-  const hasActiveToolCall =
-    !terminal &&
-    (inlineToolCalls.length > 0 ||
-      visibleTimeline.some(
-        ({ event }) => event.type === "tool" && event.status === "running"
-      ))
-  const { isOpen: isProcessOpen, onToggle: onProcessToggle } =
-    useAgentProcessDisclosure(run.status)
+  const segments = timelineSegments.map((timeline, index) => ({
+    events: timeline.map(({ event }) => event),
+    visible: visibleTimelines[index].map(({ event }) => event),
+  }))
   const [editDraft, setEditDraft] = React.useState<string | null>(null)
-  const collapsedProcessStatus = collapsedProcessStatusKey(
-    run.status,
-    hasActiveToolCall,
-    isProcessOpen
-  )
-  const currentEvents = timeline.map(({ event }) => event)
-  const answer = withAgentAnswerLinks(run.result, currentEvents, t)
-  const currentSources = sourcesForTimeline(timeline)
-  const answerStartedAt = run.events.findLast(
-    (event) => event.summary === "agent.answer_ready"
-  )?.created_at
-  const inlineToolSteps = inlineToolCalls.map((call) =>
-    call.status === "uncertain" ? (
-      <p key={agentCallKey(call)} className="text-sm text-destructive">
-        {t("工具执行结果无法确认，请先核对外部服务的结果。")}
-      </p>
-    ) : call.status === "awaiting_approval" ? (
-      <InlineToolApproval
-        key={agentCallKey(call)}
-        runId={run.id}
-        call={call}
-        resolvingCallId={resolvingCallId}
-        onDecision={(callId, decision) =>
-          onToolCallDecision(run.id, callId, decision)
-        }
-        t={t}
-      />
-    ) : (
-      <PendingToolEvent key={agentCallKey(call)} call={call} run={run} t={t} />
-    )
-  )
   return (
-    <article className="flex flex-col gap-5">
-      <div className="ml-auto flex max-w-[85%] min-w-0 flex-col items-end gap-1">
-        <RunAttachmentCards attachments={run.attachments} t={t} />
-        {editDraft === null ? (
-          <div className="rounded-2xl rounded-br-md bg-foreground px-4 py-3 text-sm leading-6 [overflow-wrap:anywhere] break-words whitespace-pre-wrap text-background shadow-sm">
-            {run.goal}
-          </div>
-        ) : (
-          <form
-            className="w-full max-w-[min(32rem,100%)] rounded-2xl rounded-br-md border bg-background p-2 shadow-sm"
-            onSubmit={(event) => {
-              event.preventDefault()
-              const goal = editDraft.trim()
-              if (!goal || regenerateDisabled || regeneratingRunId === run.id) {
-                return
-              }
-              onRegenerateRun?.(run.id, goal)
-              setEditDraft(null)
-            }}
-          >
-            <textarea
-              autoFocus
-              aria-label={t("编辑消息")}
-              className="min-h-20 w-full resize-none bg-transparent px-2 py-1 text-base leading-6 outline-none sm:text-sm"
-              maxLength={4000}
-              value={editDraft}
-              onChange={(event) => setEditDraft(event.target.value)}
-            />
-            <div className="flex justify-end gap-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={regeneratingRunId === run.id}
-                onClick={() => setEditDraft(null)}
-              >
-                {t("取消")}
-              </Button>
-              <Button
-                type="submit"
-                size="sm"
-                disabled={
-                  !editDraft.trim() ||
-                  regenerateDisabled ||
-                  regeneratingRunId === run.id
-                }
-              >
-                {regeneratingRunId === run.id ? (
-                  <LoaderCircleIcon className="animate-spin" />
-                ) : (
-                  <SendIcon />
-                )}
-                {t("重新发送")}
-              </Button>
-            </div>
-          </form>
-        )}
-        <div className="flex items-start gap-1">
-          <CopyButton t={t} value={run.goal} />
-          {editable && editDraft === null ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              className="text-muted-foreground"
-              aria-label={t("编辑消息")}
-              title={t("编辑消息")}
-              disabled={regenerateDisabled}
-              onClick={() => setEditDraft(run.goal)}
-            >
-              <PencilIcon />
-            </Button>
-          ) : null}
-        </div>
-      </div>
-      {sessionInputs
-        .filter(({ input }) => !pendingFollowUpIds.has(input.input_id))
-        .map(({ input, timeline: completedTimeline, sources }) => (
-          <React.Fragment key={input.input_id}>
-            {input.previous_answer && (
-              <div className="flex items-start gap-3">
-                <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-foreground text-background shadow-sm">
-                  <BotIcon className="size-4" />
-                </span>
-                <div className="min-w-0 flex-1 rounded-2xl rounded-tl-md border bg-background p-4 shadow-xs">
-                  {visibleProcessTimeline(completedTimeline, inlineCallStates)
-                    .length > 0 ? (
-                    <details className="agent-beautiful bui-process group mb-4 text-sm">
-                      <summary className="bui-process-summary">
-                        <ChevronDownIcon aria-hidden="true" />
-                        <span className="flex-1">{t("执行过程")}</span>
-                      </summary>
-                      <div className="mt-2 space-y-0.5">
-                        <ProcessTimelineRows
-                          steps={processSteps(
-                            visibleProcessTimeline(completedTimeline, inlineCallStates),
-                            run,
-                            true
-                          )}
-                          run={{ ...run, status: "succeeded" }}
-                          t={t}
-                        />
-                      </div>
-                    </details>
-                  ) : null}
-                  <AgentAnswer
-                    events={completedTimeline.map(({ event }) => event)}
-                    content={withAgentAnswerLinks(
-                      input.previous_answer,
-                      completedTimeline.map(({ event }) => event),
-                      t
-                    )}
-                    sources={sources}
-                    t={t}
-                    className="text-sm leading-6"
-                  />
-                </div>
-              </div>
-            )}
-            <div className="flex flex-col items-end gap-1.5">
-              <span className="text-xs text-muted-foreground">
-                {t("后续任务")}
-              </span>
-              <div className="max-w-[85%] rounded-2xl rounded-tr-md bg-foreground px-4 py-2.5 text-sm break-words whitespace-pre-wrap text-background">
-                {input.content}
-              </div>
-              <CopyButton t={t} value={input.content} />
-            </div>
-          </React.Fragment>
-        ))}
-      <div className="flex items-start gap-3">
-        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-foreground text-background shadow-sm">
-          <BotIcon className="size-4" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="rounded-2xl rounded-tl-md border bg-background p-4 shadow-xs">
-            {hasProcess ? (
-              <details
-                className="agent-beautiful bui-process group mb-4 text-sm"
-                open={isProcessOpen}
-                onToggle={onProcessToggle}
-              >
-                <summary className="bui-process-summary">
-                  <ChevronDownIcon aria-hidden="true" />
-                  <span className="flex-1">{t("执行过程")}</span>
-                </summary>
-                <div className="mt-2 space-y-0.5">
-                  <ProcessTimelineRows
-                    steps={steps}
-                    run={run}
-                    t={t}
-                  />
-                  {isProcessOpen ? inlineToolSteps : null}
-                </div>
-              </details>
-            ) : null}
-            {!isProcessOpen && inlineToolSteps.length > 0 ? (
-              <div className="mb-3 space-y-1.5">{inlineToolSteps}</div>
-            ) : null}
-
-            {!terminal && !hasUncertainToolCall && (
-              <RunWaitingNotice waiting={run.waiting} />
-            )}
-            <AgentQuestions run={run} onAnswer={onAnswer} t={t} inConsole />
-            {run.status === "failed" ? (
-              <p className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
-                {run.last_error
-                  ? getErrorMessage(new Error(run.last_error), t)
-                  : t("Agent 未返回结果")}
-              </p>
-            ) : null}
-            {run.result ? (
-              <AgentAnswer
-                content={answer}
-                events={currentEvents}
-                sources={currentSources}
-                t={t}
-                className="text-sm leading-6"
-              />
-            ) : run.status === "failed" ||
-              run.status === "succeeded" ||
-              run.status === "awaiting_input" ||
-              hasUncertainToolCall ? null : hasActiveCompaction &&
-              run.status === "running" ? (
-              isProcessOpen ? null : (
-                <p className="text-sm text-muted-foreground">
-                  {t("正在压缩历史对话")}
-                </p>
-              )
-            ) : (run.status === "awaiting_approval" || hasActiveToolCall) &&
-              isProcessOpen ? null : collapsedProcessStatus ? (
-              <p className="text-sm text-muted-foreground">
-                {t(collapsedProcessStatus)}
-              </p>
-            ) : run.status === "queued" ? (
-              <p className="text-sm text-muted-foreground">{t("等待执行")}</p>
-            ) : run.status === "cancelled" ? (
-              <p className="text-sm text-muted-foreground">{t("运行已取消")}</p>
-            ) : (
-              <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <span className="flex gap-1" aria-label={t("正在生成回答")}>
-                  <span className="size-1.5 animate-pulse rounded-full bg-current" />
-                  <span className="size-1.5 animate-pulse rounded-full bg-current [animation-delay:150ms]" />
-                  <span className="size-1.5 animate-pulse rounded-full bg-current [animation-delay:300ms]" />
-                </span>
-                {t("正在生成回答")}
-              </div>
-            )}
-          </div>
-          {answerStartedAt || (run.status === "succeeded" && answer) ? (
-            <div className="flex items-start justify-between gap-2">
-              <MessageTimestamp value={answerStartedAt} />
-              {run.status === "succeeded" && answer ? (
-                <RunActionBar
-                  result={stripAgentSourceLinks(answer)}
-                  feedback={run.feedback}
-                  regenerateDisabled={regenerateDisabled}
-                  regenerating={regeneratingRunId === run.id}
-                  feedbackPending={feedbackPendingRunId === run.id}
-                  onRegenerate={() => onRegenerateRun?.(run.id)}
-                  onFeedback={(value) => onRunFeedback?.(run.id, value)}
-                  t={t}
-                />
-              ) : null}
-            </div>
-          ) : null}
-          {run.status === "succeeded" && run.result ? (
-            <AgentSuggestedQuestions
-              questions={run.suggested_questions}
-              onSelect={onSuggestedQuestion}
-              disabled={suggestionsDisabled}
-              t={t}
-            />
-          ) : null}
-        </div>
-      </div>
-      {sessionInputs
-        .filter(({ input }) => pendingFollowUpIds.has(input.input_id))
-        .map(({ input }) => (
-          <div key={input.input_id} className="flex flex-col items-end gap-1.5">
-            <span className="text-xs text-muted-foreground">
-              {t("后续任务")}
-            </span>
-            <div className="max-w-[85%] rounded-2xl rounded-tr-md bg-foreground px-4 py-2.5 text-sm break-words whitespace-pre-wrap text-background">
-              {input.content}
-            </div>
-            <CopyButton t={t} value={input.content} />
-          </div>
-        ))}
-    </article>
-  )
-})
-
-const AgentWorkspaceComposer = React.memo(function AgentWorkspaceComposer({
-  controlledQuestion,
-  onControlledQuestionChange,
-  composerApiRef,
-  files,
-  setFiles,
-  isReadingFiles,
-  onDrop,
-  approvalMode,
-  onApprovalModeChange,
-  answering,
-  authorizing,
-  isAsking,
-  isDirty,
-  isRunsLoading,
-  agentStatus,
-  followOutput,
-  onAsk,
-  onCancelAsk,
-  t,
-}: {
-  controlledQuestion?: string
-  onControlledQuestionChange?: React.Dispatch<React.SetStateAction<string>>
-  composerApiRef?: React.RefObject<AgentWorkspaceComposerApi | null>
-  files: File[]
-  setFiles: React.Dispatch<React.SetStateAction<File[]>>
-  isReadingFiles: boolean
-  onDrop: React.DragEventHandler<HTMLFormElement>
-  approvalMode: AgentApprovalMode
-  onApprovalModeChange: (value: AgentApprovalMode) => void
-  answering: boolean
-  authorizing: boolean
-  isAsking: boolean
-  isDirty: boolean
-  isRunsLoading: boolean
-  agentStatus: Agent["status"]
-  followOutput: () => void
-  onAsk: (event: React.FormEvent<HTMLFormElement>, draftText?: string) => void
-  onCancelAsk: () => void | Promise<void>
-  t: TFunction
-}) {
-  const [localQuestion, setLocalQuestion] = React.useState("")
-  const isControlled =
-    controlledQuestion !== undefined && onControlledQuestionChange !== undefined
-  const value = isControlled ? controlledQuestion : localQuestion
-
-  React.useImperativeHandle(
-    composerApiRef,
-    () => ({
-      setDraft(nextValue: string) {
-        if (onControlledQuestionChange) {
-          onControlledQuestionChange(nextValue)
-        } else {
-          setLocalQuestion(nextValue)
-        }
-      },
-      clearMatchingDraft(expected: string) {
-        const updater = (current: string) =>
-          current.trim() === expected ? "" : current
-        if (onControlledQuestionChange) {
-          onControlledQuestionChange(updater)
-        } else {
-          setLocalQuestion(updater)
-        }
-      },
-    }),
-    [onControlledQuestionChange]
-  )
-
-  return (
-    <AgentPromptBar
-      aria-busy={isReadingFiles}
-      onSubmit={(event) => {
-        if (isReadingFiles || authorizing) {
-          event.preventDefault()
-          return
-        }
-        followOutput()
-        const draft = value
-        if (
-          !isControlled &&
-          !isAsking &&
-          draft.trim() &&
-          !isDirty &&
-          !isRunsLoading &&
-          agentStatus === "active"
-        ) {
-          setLocalQuestion("")
-        }
-        onAsk(event, draft)
+    <AgentChatTurn
+      inConsole
+      run={run}
+      segments={segments}
+      inline={{ calls: inlineToolCalls, resolvingCallId, onToolCallDecision }}
+      editDraft={editDraft}
+      canEdit={editable}
+      regenerateDisabled={regenerateDisabled || Boolean(regeneratingRunId)}
+      suggestionsDisabled={suggestionsDisabled}
+      isRegenerating={regeneratingRunId === run.id}
+      isFeedbackPending={feedbackPendingRunId === run.id}
+      onStartEdit={() => setEditDraft(run.goal)}
+      onCancelEdit={() => setEditDraft(null)}
+      onEditDraftChange={setEditDraft}
+      onRegenerateRun={(id, goal) => {
+        onRegenerateRun?.(id, goal)
+        if (goal) setEditDraft(null)
       }}
-      onDragOver={(event) => {
-        if (event.dataTransfer.types.includes("Files")) {
-          event.preventDefault()
-        }
-      }}
-      onDrop={onDrop}
-    >
-      <AgentPromptInput
-        value={value}
-        onChange={(event) => {
-          const nextValue = event.target.value
-          if (onControlledQuestionChange) {
-            onControlledQuestionChange(nextValue)
-          } else {
-            setLocalQuestion(nextValue)
-          }
-        }}
-        onPaste={(event) => {
-          if (isAsking) return
-          const pasted = transferredFiles(event.clipboardData)
-          if (!pasted.length) return
-          event.preventDefault()
-          setFiles((current) => appendAttachmentFiles(current, pasted))
-        }}
-        onKeyDown={(event) => {
-          if (
-            event.key === "Enter" &&
-            !event.shiftKey &&
-            !event.nativeEvent.isComposing
-          ) {
-            event.preventDefault()
-            event.currentTarget.form?.requestSubmit()
-          }
-        }}
-        placeholder={
-          authorizing
-            ? t("请在上方确认是否使用集成")
-            : isDirty
-              ? t("请先保存配置后再调试")
-              : answering
-                ? t("输入你的回答")
-                : t("向 Agent 提问...")
-        }
-        aria-label={t(
-          authorizing ? "请在上方确认是否使用集成" : answering ? "输入你的回答" : "向 Agent 提问"
-        )}
-        enterKeyHint="send"
-        autoComplete="off"
-        disabled={authorizing || isDirty || isRunsLoading || agentStatus !== "active"}
-        maxLength={4000}
-        rows={1}
-      />
-      {files.length > 0 ? (
-        <div className="bui-prompt-files">
-          <AgentAttachmentList
-            files={files}
-            onRemove={(indexToRemove) =>
-              setFiles((current) =>
-                current.filter((_, index) => index !== indexToRemove)
-              )
-            }
-            t={t}
-          />
-        </div>
-      ) : null}
-      <div className="bui-prompt-toolbar justify-between">
-        <div className="bui-prompt-attach">
-          <AgentFilePicker
-            disabled={
-              isDirty ||
-              isAsking ||
-              isRunsLoading ||
-              isReadingFiles ||
-              agentStatus !== "active"
-            }
-            onFiles={(selected) =>
-              setFiles((current) => appendAttachmentFiles(current, selected))
-            }
-            t={t}
-          />
-        </div>
-        <div className="bui-prompt-actions">
-          <AgentApprovalModeMenu
-            value={approvalMode}
-            onChange={onApprovalModeChange}
-            disabled={
-              isDirty || isAsking || isRunsLoading || agentStatus !== "active"
-            }
-            t={t}
-          />
-          <AgentChatSubmitButton
-            answering={answering}
-            isRunning={isAsking}
-            hasInput={!authorizing && Boolean(value.trim())}
-            sendDisabled={
-              !isAsking &&
-              (isDirty ||
-                isRunsLoading ||
-                isReadingFiles ||
-                agentStatus !== "active")
-            }
-            onStop={onCancelAsk}
-            t={t}
-          />
-        </div>
-      </div>
-    </AgentPromptBar>
+      onRunFeedback={onRunFeedback}
+      onAnswer={onAnswer}
+      onSelectSuggestion={onSuggestedQuestion}
+      t={t}
+    />
   )
 })
 
@@ -1243,26 +360,8 @@ export function AgentDetailWorkspace({
 
   const selectedModel = models.find((model) => model.id === form.modelId)
   const visibleRuns = [...runs].reverse()
-  const navigationItems = [
-    { view: "overview" as const, label: t("概览"), icon: LayoutDashboardIcon },
-    { view: "settings" as const, label: t("设置"), icon: SettingsIcon },
-    { view: "logs" as const, label: t("对话日志"), icon: ScrollTextIcon },
-    {
-      view: "monitoring" as const,
-      label: t("监控统计"),
-      icon: ChartNoAxesColumnIcon,
-    },
-    { view: "users" as const, label: t("对话用户"), icon: UsersIcon },
-  ].filter(
-    (item) => agent.can_edit || ["overview", "settings"].includes(item.view)
-  )
-  const visibleActiveView =
-    !agent.can_edit && ["logs", "monitoring", "users"].includes(activeView)
-      ? "overview"
-      : activeView
-  const currentViewLabel =
-    navigationItems.find((item) => item.view === visibleActiveView)?.label ??
-    t("概览")
+  const { navigationItems, visibleActiveView, currentViewLabel } =
+    agentWorkspaceNavigation(activeView, agent.can_edit, t)
   const publicationAction = agentPublicationAction(agent)
   const renderNavItems = (
     itemClassName: string,
@@ -1303,9 +402,9 @@ export function AgentDetailWorkspace({
     <AgentArtifactPreviewContext
       value={{
         ...artifactPreview,
-        open: (artifact, opener) => {
+        open: (...args) => {
           setActivePanel("preview")
-          artifactPreview.open(artifact, opener)
+          artifactPreview.open(...args)
         },
       }}
     >
@@ -1637,7 +736,7 @@ export function AgentDetailWorkspace({
                   </section>
 
                   <section
-                    className={`${hasArtifactPreview ? "hidden md:flex md:flex-[2]" : `${activePanel === "preview" ? "flex" : "hidden"} lg:flex`} min-h-[680px] min-w-0 flex-1 flex-col bg-background lg:min-h-0`}
+                    className={`${hasArtifactPreview ? artifactPreview.companionClassName : `${activePanel === "preview" ? "flex" : "hidden"} lg:flex`} min-h-[680px] min-w-0 flex-1 flex-col bg-background lg:min-h-0`}
                   >
                     <div className="flex items-center justify-between border-b px-5 py-3">
                       <div>
@@ -1660,10 +759,10 @@ export function AgentDetailWorkspace({
                     <div
                       ref={previewScrollRef}
                       data-conversation-scroll
-                      className="relative min-h-0 flex-1 overflow-y-auto bg-muted/20"
+                      className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain bg-muted/20"
                     >
                       <div
-                        className={`mx-auto flex min-h-full w-full max-w-3xl flex-col px-3 py-4 ${hasArtifactPreview ? "sm:px-4" : "sm:px-8 sm:py-8"}`}
+                        className={`mx-auto flex min-h-full w-full max-w-5xl flex-col px-3 py-4 2xl:max-w-6xl ${hasArtifactPreview ? "sm:px-4" : "sm:px-8 sm:py-8"}`}
                       >
                         {isRunsLoading ? (
                           <div className="flex min-h-72 flex-1 items-center justify-center text-muted-foreground">
@@ -1686,7 +785,7 @@ export function AgentDetailWorkspace({
                             </p>
                           </div>
                         ) : (
-                          <div className="space-y-8">
+                          <div className="space-y-6 sm:space-y-8">
                             {visibleRuns.map((run, index) => (
                               <ConversationTurnWindow
                                 key={run.id}
@@ -1728,6 +827,15 @@ export function AgentDetailWorkspace({
                                   feedbackPendingRunId={feedbackPendingRunId}
                                   t={t}
                                 />
+                                {index === visibleRuns.length - 1 ? (
+                                  <InterestSuggestionPrompt
+                                    key={run.id}
+                                    workspaceId={workspaceId}
+                                    token={token}
+                                    runId={run.id}
+                                    runStatus={run.status}
+                                  />
+                                ) : null}
                               </ConversationTurnWindow>
                             ))}
                           </div>
@@ -1736,7 +844,8 @@ export function AgentDetailWorkspace({
                     </div>
 
                     <div className="shrink-0 bg-background p-2 sm:p-4">
-                      <AgentWorkspaceComposer
+                      <AgentChatComposer
+                        mode="debug"
                         controlledQuestion={question}
                         onControlledQuestionChange={setQuestion}
                         composerApiRef={composerApiRef}
@@ -1752,7 +861,7 @@ export function AgentDetailWorkspace({
                         answering={runs.some(
                           (run) => run.status === "awaiting_input"
                         )}
-                        isAsking={isAsking}
+                        isSending={isAsking}
                         isDirty={isDirty}
                         isRunsLoading={isRunsLoading}
                         agentStatus={agent.status}
@@ -1767,47 +876,15 @@ export function AgentDetailWorkspace({
                 </div>
               </>
             ) : (
-              <div className="min-h-0 flex-1 overflow-y-auto bg-muted/20">
-                {visibleActiveView === "overview" ? (
-                  <AgentOverviewPanel
-                    key={`${agent.id}:overview`}
-                    agent={agent}
-                    token={token}
-                    workspaceId={workspaceId}
-                    canViewCredentials={agent.can_edit}
-                    canManageCredentials={canManagePublishing && agent.can_edit}
-                    t={t}
-                    notify={notify}
-                  />
-                ) : visibleActiveView === "logs" ? (
-                  <AgentLogsPanel
-                    key={`${agent.id}:logs`}
-                    agent={agent}
-                    token={token}
-                    workspaceId={workspaceId}
-                    t={t}
-                    notify={notify}
-                  />
-                ) : visibleActiveView === "monitoring" ? (
-                  <AgentMonitoringPanel
-                    key={`${agent.id}:monitoring`}
-                    agent={agent}
-                    token={token}
-                    workspaceId={workspaceId}
-                    t={t}
-                    notify={notify}
-                  />
-                ) : (
-                  <AgentConversationUsersPanel
-                    key={`${agent.id}:users`}
-                    agent={agent}
-                    token={token}
-                    workspaceId={workspaceId}
-                    t={t}
-                    notify={notify}
-                  />
-                )}
-              </div>
+              <AgentManagementPanel
+                view={visibleActiveView}
+                agent={agent}
+                token={token}
+                workspaceId={workspaceId}
+                canManagePublishing={canManagePublishing}
+                t={t}
+                notify={notify}
+              />
             )}
           </div>
         </div>

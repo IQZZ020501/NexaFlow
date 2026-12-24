@@ -21,6 +21,7 @@ from backend.scripts import dev as api_dev
 from deploy.opensandbox.configure import server_config
 from scripts.dev import (
     BUILD_INPUTS_LABEL,
+    VENDOR_IMAGES,
     DevError,
     LocalImageBuild,
     ManagedProcess,
@@ -32,6 +33,7 @@ from scripts.dev import (
     ensure_local_opensandbox,
     infrastructure_configuration,
     is_managed_opensandbox_url,
+    preload_opensandbox_images,
     prepare,
     read_env,
     require_development_ports,
@@ -186,6 +188,33 @@ class OpenSandboxConfigurationTests(unittest.TestCase):
                 run_mock.assert_not_called()
                 log_mock.assert_called_once()
 
+    def test_upgrades_previously_pinned_sidecars_once(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "server.toml"
+            values = {
+                "OPENSANDBOX_URL": "http://127.0.0.1:8088",
+                "OPENSANDBOX_API_KEY": "local-test-key",
+                "OPENSANDBOX_IMAGE": "nexaflow/execution:local",
+            }
+            generated = server_config(path.parent, "local-test-key", development=True)
+            expected = generated.replace("==1.3.1;", "==0.2.3;")
+            previous = expected.replace(
+                VENDOR_IMAGES["execd"],
+                "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd"
+                "@sha256:6cf7dba2f21f0b536e100563d841ac58a9f31c2b0a081b7ac76796a24d6f47e2",
+            ).replace(VENDOR_IMAGES["egress"], "opensandbox/egress:v1.1.7")
+            path.write_text(previous, encoding="utf-8")
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                patch("scripts.dev.OPEN_SANDBOX_CONFIG", path),
+                patch("scripts.dev.read_env", return_value=values),
+                patch("scripts.dev.log") as log_mock,
+            ):
+                ensure_local_opensandbox(values)
+                ensure_local_opensandbox(values)
+                self.assertEqual(path.read_text(encoding="utf-8"), expected)
+                log_mock.assert_called_once()
+
     def test_preserves_operator_managed_execd_images(self) -> None:
         for header, image in (
             ("# Operator-managed configuration\n", "opensandbox/execd:v1.0.22"),
@@ -203,6 +232,7 @@ class OpenSandboxConfigurationTests(unittest.TestCase):
                     header + '[server]\napi_key = "local-test-key"\n'
                     "max_sandbox_timeout_seconds = 1860\n"
                     f'[runtime]\ntype = "docker"\nexecd_image = "{image}"\n'
+                    '[egress]\nimage = "custom/egress:operator-owned"\n'
                 )
                 path.write_text(original, encoding="utf-8")
                 values = {
@@ -399,6 +429,7 @@ class OpenSandboxConfigurationTests(unittest.TestCase):
 
     def test_fleet_and_control_plane_credentials_stay_out_of_web_process(self) -> None:
         values = {
+            "NF_FILE_SECRET_KEY": "test-only-independent-application-key",
             "OPENSANDBOX_HOSTS": '[{"id":"east","url":"https://east.example","api_key_env":"EAST_KEY"}]',
             "OPENSANDBOX_API_KEY": "private-key",
             "EAST_KEY": "private-east",
@@ -625,6 +656,31 @@ class DevelopmentLogTests(unittest.TestCase):
 
 
 class DevelopmentPreparationTests(unittest.TestCase):
+    def test_backend_commands_ignore_the_launchers_virtual_environment(self) -> None:
+        with (
+            patch.dict(os.environ, {"VIRTUAL_ENV": "/project/.venv"}, clear=True),
+            patch("scripts.dev.start_infrastructure"),
+            patch("scripts.dev.run") as setup,
+            patch("scripts.dev.require_development_ports"),
+            patch("scripts.dev.wait_for_http"),
+            patch("scripts.dev.time.sleep", side_effect=KeyboardInterrupt),
+            patch("scripts.dev.log"),
+            patch("scripts.dev.ManagedProcess.start") as start,
+        ):
+            start.return_value.process.poll.return_value = None
+            prepare({}, local_opensandbox=False)
+            start_stack({}, sandbox_mode="disabled", api_port=8000, frontend_port=3000)
+
+        commands = [call.args[0] for call in setup.call_args_list if call.args[0][0] == "uv"]
+        commands.extend(
+            call.args[1] for call in start.call_args_list if call.args[0] in {"api", "worker"}
+        )
+        self.assertEqual([command[1] for command in commands], ["sync", "run", "run", "run"])
+        for command in commands:
+            with self.subTest(command=command):
+                options = command[2:command.index("python")] if "python" in command else command[2:]
+                self.assertIn("--no-active", options)
+
     def test_stack_sets_the_actual_frontend_origin_and_preserves_overrides(self) -> None:
         for values, environment, expected in (
             ({}, {}, "http://127.0.0.1:3001"),
@@ -660,7 +716,9 @@ class DevelopmentPreparationTests(unittest.TestCase):
         ensure_image_mock,
         _configuration_mock,
     ) -> None:
-        prepare({}, local_opensandbox=False)
+        with patch("scripts.dev.preload_opensandbox_images") as preload:
+            prepare({}, local_opensandbox=False)
+            preload.assert_not_called()
 
         ensure_image_mock.assert_called_once()
         compose_command = next(
@@ -669,6 +727,65 @@ class DevelopmentPreparationTests(unittest.TestCase):
             if call.args[0][:2] == ["docker", "compose"]
         )
         self.assertNotIn("--build", compose_command)
+
+    def test_preloads_only_missing_local_sandbox_images(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("scripts.dev.OPEN_SANDBOX_CONFIG", Path(directory) / "server.toml") as path,
+        ):
+            config = server_config(path.parent, "test", development=True)
+            execd, egress = VENDOR_IMAGES["execd"], VENDOR_IMAGES["egress"]
+            version = execd.split(":release-")[1].split("@")[0]
+            execd_tag = f"opensandbox/execd:{version}"
+            egress_tag = f"opensandbox/egress:{version}"
+            for content, missing, expected in (
+                (
+                    config,
+                    {execd, egress, execd_tag, egress_tag},
+                    [
+                        ["docker", "pull", execd],
+                        ["docker", "image", "tag", execd, execd_tag],
+                        ["docker", "pull", egress],
+                        ["docker", "image", "tag", egress, egress_tag],
+                    ],
+                ),
+                (config, {execd}, [["docker", "pull", execd]]),
+                (config, set(), []),
+                (config, {egress_tag}, [["docker", "image", "tag", egress, egress_tag]]),
+                (config.replace(execd, "custom/execd:local"), {execd, execd_tag}, []),
+            ):
+                with (
+                    self.subTest(missing=missing),
+                    patch("scripts.dev.run") as setup,
+                    patch("scripts.dev.subprocess.run") as inspect,
+                ):
+                    path.write_text(content, encoding="utf-8")
+                    inspect.side_effect = lambda cmd, absent=missing, **_: SimpleNamespace(
+                        returncode=int(cmd[-1] in absent)
+                    )
+                    preload_opensandbox_images()
+                    self.assertEqual([call.args[0] for call in setup.call_args_list], expected)
+
+    def test_sandbox_pull_failure_stops_preparation_before_migration(self) -> None:
+        def fail_pull(command, **kwargs):
+            if command[:2] == ["docker", "pull"]:
+                raise subprocess.CalledProcessError(1, command)
+            return SimpleNamespace(returncode=1 if command[:2] == ["docker", "image"] else 0)
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("scripts.dev.OPEN_SANDBOX_CONFIG", Path(directory) / "server.toml") as path,
+            patch("scripts.dev.start_infrastructure"),
+            patch("scripts.dev.ensure_local_image"),
+            patch("scripts.dev.log"),
+            patch("scripts.dev.subprocess.run", side_effect=fail_pull) as command,
+        ):
+            config = server_config(path.parent, "test", development=True)
+            path.write_text(config, encoding="utf-8")
+            with self.assertRaisesRegex(DevError, "docker pull"):
+                prepare({}, local_opensandbox=True)
+            self.assertEqual(command.call_args.args[0], ["docker", "pull", VENDOR_IMAGES["execd"]])
+            self.assertFalse(any("alembic" in call.args[0] for call in command.call_args_list))
 
     @patch("scripts.dev.infrastructure_configuration", return_value={})
     @patch("scripts.dev.ensure_local_image")
@@ -679,9 +796,11 @@ class DevelopmentPreparationTests(unittest.TestCase):
         ensure_image_mock,
         _configuration_mock,
     ) -> None:
-        prepare(
-            {"OPENSANDBOX_IMAGE": "nexaflow/execution:test"}, local_opensandbox=True
-        )
+        with patch("scripts.dev.preload_opensandbox_images") as preload:
+            prepare(
+                {"OPENSANDBOX_IMAGE": "nexaflow/execution:test"}, local_opensandbox=True
+            )
+            preload.assert_called_once_with()
 
         builds = [call.args[0] for call in ensure_image_mock.call_args_list]
         self.assertEqual(len(builds), 2)
@@ -720,6 +839,8 @@ class InfrastructureConfigurationTests(unittest.TestCase):
             {"POSTGRES_PASSWORD": "local$credential", "POSTGRES_PORT": "15432"}
         )
         self.assertEqual(set(config["services"]), {"db", "redis", "qdrant"})
+        for service in ("redis", "qdrant"):
+            self.assertEqual(config["services"][service]["image"], VENDOR_IMAGES[service])
         database = config["services"]["db"]
         self.assertEqual(
             database["environment"]["POSTGRES_PASSWORD"], "local$$credential"

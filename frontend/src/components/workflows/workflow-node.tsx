@@ -13,7 +13,6 @@ import {
   CircleDotDashedIcon,
   LoaderCircleIcon,
   ClipboardListIcon,
-  MinusIcon,
   ChevronDownIcon,
   ChevronUpIcon,
   CopyIcon,
@@ -24,6 +23,7 @@ import {
   XIcon,
 } from "lucide-react"
 import { NODE_ICONS } from "./workflow-node-icons"
+import { WorkflowNumberField } from "./workflow-number-field"
 import { variableText } from "./workflow-variable-text"
 import { Handle, Position, type NodeProps } from "@xyflow/react"
 
@@ -54,7 +54,7 @@ import {
   upstreamWorkflowNodes,
   workflowNodeLabel,
 } from "@/lib/workflows/graph"
-import { hasMissingSource } from "@/lib/workflows/validation"
+import { failureOptions, hasMissingSource } from "@/lib/workflows/validation"
 import { CardMoreMenu } from "@/components/ui/card-more-menu"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { Button } from "@/components/ui/button"
@@ -135,6 +135,9 @@ const NODE_ACCENTS: Record<WorkflowNodeType, string> = {
   condition: "bg-orange-500/10 text-orange-600 dark:text-orange-400",
   "reply-node": "bg-amber-500/10 text-amber-600 dark:text-amber-400",
   template: "bg-cyan-500/10 text-cyan-600 dark:text-cyan-400",
+  http: "bg-sky-500/10 text-sky-600 dark:text-sky-400",
+  iteration: "bg-violet-500/10 text-violet-600 dark:text-violet-400",
+  "iteration-end": "bg-violet-500/10 text-violet-600 dark:text-violet-400",
   variable: "bg-pink-500/10 text-pink-600 dark:text-pink-400",
   tool: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400",
   agent: "bg-sky-500/10 text-sky-600 dark:text-sky-400",
@@ -169,6 +172,18 @@ const OUTPUT_FIELD_LABELS: Partial<
   condition: { branch_name: "分支名称" },
   "reply-node": { answer: "回复内容" },
   template: { text: "模板内容" },
+  http: { status_code: "状态码", body: "响应内容" },
+  iteration: {
+    item: "当前项",
+    index: "当前序号",
+    count: "循环次数",
+    previous: "上轮结果",
+  },
+  "iteration-end": {
+    results: "结果列表",
+    last: "最后一轮结果",
+    count: "循环次数",
+  },
   variable: { value: "变量值" },
   tool: { result: "工具结果" },
   agent: { result: "执行结果" },
@@ -186,6 +201,11 @@ const OUTPUT_FIELD_LABELS: Partial<
  * @returns The localized field label, or the field identifier when no label is defined
  */
 function outputFieldLabel(type: WorkflowNodeType, field: string, t: TFunction) {
+  if (
+    field === "error" &&
+    ["http", "knowledge", "reranker-node", "llm"].includes(type)
+  )
+    return t("错误信息")
   const label =
     type === "knowledge"
       ? KNOWLEDGE_OUTPUT_FIELDS.find((item) => item.field === field)?.label
@@ -483,6 +503,14 @@ function configSummary(node: WorkflowNodeData, t: TFunction) {
       return t(config.reply_type === "referencing" ? "引用变量" : "自定义")
     case "template":
       return `${t("模板内容")} · ${preview(config.template) || t("未配置")}`
+    case "http":
+      return `${String(config.method ?? "GET")} · ${preview(config.url) || t("未配置")}`
+    case "iteration":
+      return config.mode === "repeat"
+        ? `${t("指定次数")} · ${Number(config.count ?? 1)}`
+        : t("遍历数组")
+    case "iteration-end":
+      return preview(config.value) || t("未配置")
     case "variable":
       return `${t("变量值")} · ${preview(config.value) || t("未配置")}`
     case "tool": {
@@ -688,6 +716,46 @@ function FormOptionsInput({
   )
 }
 
+type InsertVariable = (
+  reference: string,
+  path: string[],
+  description: string
+) => void
+
+function VariableMenuGroup({
+  title,
+  sourceId,
+  fields,
+  onInsert,
+}: {
+  title: string
+  sourceId: string
+  fields: { value: string; label: string; description?: string }[]
+  onInsert: InsertVariable
+}) {
+  return (
+    <>
+      <p className="px-2 pt-1.5 pb-0.5 text-[10px] font-medium text-muted-foreground">
+        {title}
+      </p>
+      {fields.map(({ value, label, description }) => (
+        <DropdownMenuItem
+          key={value}
+          onSelect={() =>
+            onInsert(
+              `{{${sourceId}.${value}}}`,
+              [sourceId, value],
+              description ?? label
+            )
+          }
+        >
+          <span className="min-w-0 flex-1 truncate text-xs">{label}</span>
+        </DropdownMenuItem>
+      ))}
+    </>
+  )
+}
+
 /**
  * Provides a menu for selecting global, start-node, and upstream workflow variables.
  *
@@ -716,7 +784,7 @@ function VariablePicker({
   className?: string
   disabled?: boolean
   onAuto?: () => void
-  onInsert: (reference: string, path: string[], description: string) => void
+  onInsert: InsertVariable
 }) {
   const [open, setOpen] = React.useState(false)
   const startNodeId =
@@ -733,6 +801,14 @@ function VariablePicker({
   const upstreamFieldLabel = (sourceId: string, field: string) => {
     const source = (node.nodes ?? []).find((item) => item.id === sourceId)
     return source ? outputFieldLabel(source.data.type, field, t) : field
+  }
+  const translateField = (field: { value: string; label: TranslationKey }) => ({
+    value: field.value,
+    label: t(field.label),
+  })
+  const insert: InsertVariable = (reference, path, description) => {
+    onInsert(reference, path, description)
+    setOpen(false)
   }
   const displayLabel = label
     ? workflowVariableReferenceLabel(label, node.nodes ?? [], t)
@@ -767,86 +843,40 @@ function VariablePicker({
           </>
         ) : null}
         {upstream.map((group) => (
-          <React.Fragment key={group.id}>
-            <p className="px-2 pt-1.5 pb-0.5 text-[10px] font-medium text-muted-foreground">
-              {group.title}
-            </p>
-            {group.fields.map((field) => {
-              const displayLabel = upstreamFieldLabel(group.id, field)
-              return (
-                <DropdownMenuItem
-                  key={field}
-                  onSelect={() => {
-                    onInsert(
-                      `{{${group.id}.${field}}}`,
-                      [group.id, field],
-                      `${group.title} → ${displayLabel}`
-                    )
-                    setOpen(false)
-                  }}
-                >
-                  <span className="min-w-0 flex-1 truncate text-xs">
-                    {displayLabel}
-                  </span>
-                </DropdownMenuItem>
-              )
+          <VariableMenuGroup
+            key={group.id}
+            title={group.title}
+            sourceId={group.id}
+            fields={group.fields.map((value) => {
+              const label = upstreamFieldLabel(group.id, value)
+              return { value, label, description: `${group.title} → ${label}` }
             })}
-          </React.Fragment>
+            onInsert={insert}
+          />
         ))}
-        <p className="px-2 pt-1.5 pb-0.5 text-[10px] font-medium text-muted-foreground">
-          {t("开始节点")}
-        </p>
-        {WORKFLOW_START_FIELDS.map((field) => (
-          <DropdownMenuItem
-            key={field.value}
-            onSelect={() => {
-              onInsert(
-                `{{${startNodeId}.${field.value}}}`,
-                [startNodeId, field.value],
-                t(field.label)
-              )
-              setOpen(false)
-            }}
-          >
-            <span className="min-w-0 flex-1 truncate text-xs">
-              {t(field.label)}
-            </span>
-          </DropdownMenuItem>
-        ))}
+        <VariableMenuGroup
+          title={t("开始节点")}
+          sourceId={startNodeId}
+          fields={WORKFLOW_START_FIELDS.map(translateField)}
+          onInsert={insert}
+        />
         {node.type === "form-node" ? (
           <DropdownMenuItem
             disabled={/{{\s*form\s*}}/.test(
               String(node.config.form_content_format ?? "{{ form }}")
             )}
-            onSelect={() => {
-              onInsert("{{ form }}", ["form"], t("表单收集"))
-              setOpen(false)
-            }}
+            onSelect={() => insert("{{ form }}", ["form"], t("表单收集"))}
           >
             {t("表单收集")}
           </DropdownMenuItem>
         ) : null}
         <DropdownMenuSeparator />
-        <p className="px-2 pt-1.5 pb-0.5 text-[10px] font-medium text-muted-foreground">
-          {t("全局变量")}
-        </p>
-        {WORKFLOW_START_GLOBALS.map((field) => (
-          <DropdownMenuItem
-            key={field.value}
-            onSelect={() => {
-              onInsert(
-                `{{global.${field.value}}}`,
-                ["global", field.value],
-                t(field.label)
-              )
-              setOpen(false)
-            }}
-          >
-            <span className="min-w-0 flex-1 truncate text-xs">
-              {t(field.label)}
-            </span>
-          </DropdownMenuItem>
-        ))}
+        <VariableMenuGroup
+          title={t("全局变量")}
+          sourceId="global"
+          fields={WORKFLOW_START_GLOBALS.map(translateField)}
+          onInsert={insert}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -1082,77 +1112,6 @@ function OutputValue({
           />
         )
       ) : null}
-    </div>
-  )
-}
-
-/**
- * Provides a bounded numeric input with increment and decrement controls.
- *
- * @param id - The input element's identifier
- * @param min - The minimum permitted value
- * @param max - The maximum permitted value
- * @param step - The amount added or subtracted by the controls
- * @param readOnly - Whether value changes are disabled
- * @param onChange - Called with the clamped updated value
- */
-function NumberStepper({
-  id,
-  value,
-  min,
-  max,
-  step = 1,
-  readOnly,
-  onChange,
-  t,
-}: {
-  id: string
-  value: number
-  min: number
-  max: number
-  step?: number
-  readOnly: boolean
-  onChange: (value: number) => void
-  t: TFunction
-}) {
-  const updateValue = (next: number) =>
-    onChange(Math.min(max, Math.max(min, Number(next.toFixed(10)))))
-
-  return (
-    <div className="grid h-8 w-20 grid-cols-[minmax(0,1fr)_1.25rem] overflow-hidden rounded-lg border border-input bg-transparent shadow-xs max-sm:h-10 max-sm:w-40 max-sm:grid-cols-[minmax(0,1fr)_5rem] dark:bg-input/30">
-      <input
-        id={id}
-        className="min-w-0 appearance-none bg-transparent px-1 text-center text-xs outline-none focus-visible:bg-accent/50 max-sm:text-base [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-        type="number"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        readOnly={readOnly}
-        onChange={(event) => updateValue(Number(event.target.value))}
-      />
-      <div className="grid grid-rows-2 border-l border-input max-sm:grid-cols-2 max-sm:grid-rows-1">
-        <button
-          type="button"
-          className="grid place-items-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-30"
-          aria-label={t("增加数值")}
-          title={t("增加数值")}
-          disabled={readOnly || value >= max}
-          onClick={() => updateValue(value + step)}
-        >
-          <PlusIcon className="size-2.5 max-sm:size-4" />
-        </button>
-        <button
-          type="button"
-          className="grid place-items-center border-t border-input text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-30 max-sm:border-t-0 max-sm:border-l"
-          aria-label={t("减少数值")}
-          title={t("减少数值")}
-          disabled={readOnly || value <= min}
-          onClick={() => updateValue(value - step)}
-        >
-          <MinusIcon className="size-2.5 max-sm:size-4" />
-        </button>
-      </div>
     </div>
   )
 }
@@ -2003,6 +1962,8 @@ function NodeConfigFields({
   const resultIndex = outputEntries.findIndex(([key]) => key === "result")
   const extraOutputs = outputEntries.length - (resultIndex >= 0 ? 1 : 0)
   const outputFields = more ? outputFieldNames(node) : []
+  const failure = failureOptions(node)
+  const editorProps = { node, nodeId, t, readOnly }
   const updateOutputItem = (index: number, key: string, value: unknown) => {
     if (outputEntries.some(([itemKey], i) => i !== index && itemKey === key))
       return
@@ -2868,6 +2829,129 @@ function NodeConfigFields({
           t={t}
         />
       ) : null}
+      {node.type === "http" ? (
+        <>
+          <div className="flex min-w-0 items-center gap-2">
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={readOnly}
+                  aria-label={t("请求方法")}
+                >
+                  {String(config.method ?? "GET")} <ChevronDownIcon />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                {["GET", "POST", "PUT", "PATCH", "DELETE"].map((method) => (
+                  <DropdownMenuItem
+                    key={method}
+                    onSelect={() =>
+                      updateConfig(
+                        method === "GET"
+                          ? { method, body: null }
+                          : { method, retry_count: 0 }
+                      )
+                    }
+                  >
+                    {method}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Input
+              data-config-focus
+              aria-label={t("请求地址")}
+              placeholder={t("请求地址")}
+              className="min-w-0 flex-1 text-xs"
+              value={String(config.url ?? "")}
+              readOnly={readOnly}
+              onChange={(event) => updateConfig({ url: event.target.value })}
+            />
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {t("仅可请求管理员允许的公网域名。请勿填写密钥。")}
+          </p>
+          <JsonEditor
+            {...editorProps}
+            id={`${nodeId}-params`}
+            label={t("查询参数（JSON）")}
+            objectOnly
+            value={config.params ?? {}}
+            onChange={(params) => updateConfig({ params })}
+          />
+          {(config.method ?? "GET") !== "GET" ? (
+            <JsonEditor
+              {...editorProps}
+              id={`${nodeId}-body`}
+              label={t("请求体（JSON）")}
+              value={config.body ?? null}
+              onChange={(body) => updateConfig({ body })}
+            />
+          ) : null}
+        </>
+      ) : null}
+      {node.type === "iteration" ? (
+        <>
+          <div className="flex gap-1">
+            {(["each", "repeat"] as const).map((mode) => (
+              <Button
+                key={mode}
+                type="button"
+                size="sm"
+                className="flex-1"
+                variant={
+                  (config.mode ?? "each") === mode ? "secondary" : "outline"
+                }
+                disabled={readOnly}
+                aria-pressed={(config.mode ?? "each") === mode}
+                onClick={() =>
+                  updateConfig({
+                    mode,
+                    items: config.items ?? (mode === "repeat" ? [] : null),
+                  })
+                }
+              >
+                {mode === "each" ? t("遍历数组") : t("指定次数")}
+              </Button>
+            ))}
+          </div>
+          {config.mode === "repeat" ? (
+            <WorkflowNumberField
+              id={`${nodeId}-count`}
+              label={t("循环次数")}
+              value={Number(config.count ?? 1)}
+              min={1}
+              max={32}
+              readOnly={readOnly}
+              onChange={(count) => updateConfig({ count: Math.trunc(count) })}
+              t={t}
+            />
+          ) : (
+            <JsonEditor
+              {...editorProps}
+              id={`${nodeId}-items`}
+              label={t("输入数组")}
+              value={config.items ?? null}
+              onChange={(items) => updateConfig({ items })}
+            />
+          )}
+          <p className="text-xs text-muted-foreground">
+            {t("请在循环体后连接循环结束节点")}
+          </p>
+        </>
+      ) : null}
+      {node.type === "iteration-end" ? (
+        <JsonEditor
+          {...editorProps}
+          id={`${nodeId}-value`}
+          label={t("本轮结果")}
+          value={config.value ?? null}
+          onChange={(value) => updateConfig({ value })}
+        />
+      ) : null}
       {node.type === "variable" ? (
         <JsonEditor
           id={`${nodeId}-variable-value`}
@@ -3088,6 +3172,11 @@ function NodeConfigFields({
           />
         </>
       ) : null}
+      {failure.branch ? (
+        <p className="text-xs text-muted-foreground">
+          {t("上方成功，下方失败")}
+        </p>
+      ) : null}
       <button
         type="button"
         aria-expanded={more}
@@ -3099,6 +3188,38 @@ function NodeConfigFields({
       </button>
       {more ? (
         <>
+          {node.type === "iteration" ? (
+            <JsonEditor
+              {...editorProps}
+              id={`${nodeId}-initial`}
+              label={t("首轮初始值")}
+              value={config.initial ?? null}
+              onChange={(initial) => updateConfig({ initial })}
+            />
+          ) : null}
+          {node.type === "iteration-end" ? (
+            <JsonEditor
+              {...editorProps}
+              id={`${nodeId}-stop`}
+              label={t("提前结束条件（布尔值）")}
+              value={config.stop_when ?? false}
+              onChange={(stop_when) => updateConfig({ stop_when })}
+            />
+          ) : null}
+          {node.type === "http" ? (
+            <WorkflowNumberField
+              id={`${nodeId}-timeout`}
+              label={t("请求超时（秒）")}
+              value={Number(config.timeout_seconds ?? 10)}
+              min={1}
+              max={30}
+              readOnly={readOnly}
+              onChange={(timeout_seconds) =>
+                updateConfig({ timeout_seconds: Math.trunc(timeout_seconds) })
+              }
+              t={t}
+            />
+          ) : null}
           {node.type === "start" ? (
             <div className="grid min-w-0 gap-1.5">
               <p className="px-1 text-[10px] font-medium text-muted-foreground">
@@ -3457,63 +3578,45 @@ function NodeConfigFields({
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
-              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-xs">
-                <label
-                  className="text-muted-foreground"
-                  htmlFor={`${nodeId}-knowledge-similarity`}
-                >
-                  {t("相似度")}
-                </label>
-                <NumberStepper
-                  id={`${nodeId}-knowledge-similarity`}
-                  min={0}
-                  max={1}
-                  step={0.1}
-                  value={Number(config.similarity ?? 0.6)}
-                  readOnly={readOnly}
-                  onChange={(similarity) => updateConfig({ similarity })}
-                  t={t}
-                />
-              </div>
-              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-xs">
-                <label
-                  className="text-muted-foreground"
-                  htmlFor={`${nodeId}-knowledge-limit`}
-                >
-                  {t("引用分段数")}
-                </label>
-                <NumberStepper
-                  id={`${nodeId}-knowledge-limit`}
-                  min={1}
-                  max={8}
-                  value={Number(config.limit ?? 3)}
-                  readOnly={readOnly}
-                  onChange={(limit) => updateConfig({ limit })}
-                  t={t}
-                />
-              </div>
-              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-xs">
-                <label
-                  className="text-muted-foreground"
-                  htmlFor={`${nodeId}-knowledge-max-chars`}
-                >
-                  {t("最大引用字符数")}
-                </label>
-                <NumberStepper
-                  id={`${nodeId}-knowledge-max-chars`}
-                  min={1}
-                  max={20000}
-                  step={100}
-                  value={Number(config.max_paragraph_char_number ?? 5000)}
-                  readOnly={readOnly}
-                  onChange={(maxParagraphCharNumber) =>
-                    updateConfig({
-                      max_paragraph_char_number: maxParagraphCharNumber,
-                    })
-                  }
-                  t={t}
-                />
-              </div>
+              <WorkflowNumberField
+                id={`${nodeId}-knowledge-similarity`}
+                label={t("相似度")}
+                variant="knowledge"
+                min={0}
+                max={1}
+                step={0.1}
+                value={Number(config.similarity ?? 0.6)}
+                readOnly={readOnly}
+                onChange={(similarity) => updateConfig({ similarity })}
+                t={t}
+              />
+              <WorkflowNumberField
+                id={`${nodeId}-knowledge-limit`}
+                label={t("引用分段数")}
+                variant="knowledge"
+                min={1}
+                max={8}
+                value={Number(config.limit ?? 3)}
+                readOnly={readOnly}
+                onChange={(limit) => updateConfig({ limit })}
+                t={t}
+              />
+              <WorkflowNumberField
+                id={`${nodeId}-knowledge-max-chars`}
+                label={t("最大引用字符数")}
+                variant="knowledge"
+                min={1}
+                max={20000}
+                step={100}
+                value={Number(config.max_paragraph_char_number ?? 5000)}
+                readOnly={readOnly}
+                onChange={(maxParagraphCharNumber) =>
+                  updateConfig({
+                    max_paragraph_char_number: maxParagraphCharNumber,
+                  })
+                }
+                t={t}
+              />
             </fieldset>
           ) : null}
           {node.type === "reranker-node" ? (
@@ -3531,38 +3634,30 @@ function NodeConfigFields({
                   ],
                 ] as const
               ).map(([key, label, min, max, step]) => (
-                <div
+                <WorkflowNumberField
                   key={key}
-                  className="flex items-center justify-between gap-3 text-xs"
-                >
-                  <label
-                    htmlFor={`${nodeId}-reranker-${key}`}
-                    className="text-muted-foreground"
-                  >
-                    {t(label)}
-                  </label>
-                  <NumberStepper
-                    id={`${nodeId}-reranker-${key}`}
-                    value={Number(
-                      rerankerSetting[key] ??
-                        (key === "max_paragraph_char_number"
-                          ? 5000
-                          : key === "top_n"
-                            ? 3
-                            : 0)
-                    )}
-                    min={min}
-                    max={max}
-                    step={step}
-                    readOnly={readOnly}
-                    t={t}
-                    onChange={(value) =>
-                      updateConfig({
-                        reranker_setting: { ...rerankerSetting, [key]: value },
-                      })
-                    }
-                  />
-                </div>
+                  id={`${nodeId}-reranker-${key}`}
+                  label={t(label)}
+                  variant="reranker"
+                  value={Number(
+                    rerankerSetting[key] ??
+                      (key === "max_paragraph_char_number"
+                        ? 5000
+                        : key === "top_n"
+                          ? 3
+                          : 0)
+                  )}
+                  min={min}
+                  max={max}
+                  step={step}
+                  readOnly={readOnly}
+                  t={t}
+                  onChange={(value) =>
+                    updateConfig({
+                      reranker_setting: { ...rerankerSetting, [key]: value },
+                    })
+                  }
+                />
               ))}
             </>
           ) : null}
@@ -3608,6 +3703,34 @@ function NodeConfigFields({
             <label className="grid gap-1.5 text-xs font-medium">
               {t("已发布版本")}
               <Input value={selectedAgentVersionId} readOnly disabled />
+            </label>
+          ) : null}
+          {failure.canRetry ||
+          (failure.hasTools && Number(config.retry_count) > 0) ? (
+            <WorkflowNumberField
+              id={`${nodeId}-retry`}
+              label={t("失败重试次数")}
+              value={Number(config.retry_count ?? 0)}
+              min={0}
+              max={3}
+              readOnly={readOnly}
+              onChange={(retry_count) =>
+                updateConfig({ retry_count: Math.trunc(retry_count) })
+              }
+              t={t}
+            />
+          ) : null}
+          {failure.enabled && (!failure.hasTools || failure.branch) ? (
+            <label className="flex items-center justify-between gap-2 text-xs font-medium">
+              {t("错误分支")}
+              <input
+                type="checkbox"
+                checked={failure.branch}
+                disabled={readOnly}
+                onChange={(e) =>
+                  updateConfig({ error_branch: e.target.checked })
+                }
+              />
             </label>
           ) : null}
           {outputFields.length ? (
@@ -3734,7 +3857,9 @@ export function WorkflowNodeCard({ data, selected, id }: NodeProps) {
           ? classifierHandles
           : node.type === "end"
             ? []
-            : [null]
+            : failureOptions(node).branch
+              ? [null, "error"]
+              : [null]
   const canOperate = !node.readOnly && !["start", "end"].includes(node.type)
   const canRename = !node.readOnly && node.type === "start"
   const onRename = node.onRename as
@@ -4007,7 +4132,9 @@ export function WorkflowNodeCard({ data, selected, id }: NodeProps) {
               ? branches[index].type
               : node.type === "classifier" && Array.isArray(config.classes)
                 ? config.classes[index]?.label || t("默认出口")
-                : handle || undefined
+                : failureOptions(node).branch
+                  ? t(handle === "error" ? "失败出口" : "成功出口")
+                  : handle || undefined
           }
           top={`${((index + 1) / (sourceHandles.length + 1)) * 100}%`}
           t={t}
@@ -4072,12 +4199,14 @@ function outputFieldNames(node: WorkflowNodeData) {
   }
   if (node.type === "llm") {
     const settings = config.model_setting
-    return settings &&
+    const names =
+      settings &&
       typeof settings === "object" &&
       "reasoning_content_enable" in settings &&
       settings.reasoning_content_enable
-      ? LLM_OUTPUT_FIELDS.map((item) => item.field)
-      : ["text"]
+        ? LLM_OUTPUT_FIELDS.map((item) => item.field)
+        : ["text"]
+    return failureOptions(node).branch ? [...names, "error"] : names
   }
   if (node.type === "tool" && config.tool && typeof config.tool === "object") {
     const reference = config.tool as Partial<ToolRef>
@@ -4112,9 +4241,13 @@ function outputFieldNames(node: WorkflowNodeData) {
     condition: ["branch_name"],
     "reply-node": ["answer"],
     template: ["text"],
+    http: ["body", "status_code"],
+    iteration: ["item", "index", "count", "previous"],
+    "iteration-end": ["results", "last", "count"],
     variable: ["value"],
     agent: ["result"],
     mcp: ["result"],
   }
-  return fields[node.type] ?? []
+  const names = fields[node.type] ?? []
+  return failureOptions(node).branch ? [...names, "error"] : names
 }

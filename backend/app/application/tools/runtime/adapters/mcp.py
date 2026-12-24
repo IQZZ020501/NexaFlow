@@ -1,5 +1,6 @@
 """Provider adapters behind the unified Tool runtime contract."""
 
+from dataclasses import replace
 from typing import Any
 
 from app.application.tools.runtime.adapters._common import _failure
@@ -40,9 +41,13 @@ class McpToolAdapter:
                     snapshot, arguments, context, self.settings
                 )
             else:
+                settings = self.settings
+                timeout = context.resource_snapshot.get("mcp_timeout_seconds")
+                if context.origin == "agent" and timeout is not None:
+                    settings = replace(settings, mcp_request_timeout_seconds=timeout)
                 result = await call_mcp_tool(
                     await resolved_mcp_server_connection(self.server, self.settings),
-                    self.settings,
+                    settings,
                     tool_name,
                     arguments,
                     idempotency_key=context.idempotency_key,

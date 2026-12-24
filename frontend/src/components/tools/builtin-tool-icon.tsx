@@ -1,4 +1,4 @@
-/* eslint-disable @next/next/no-img-element -- tiny local tool icons do not need image optimization */
+/* oxlint-disable nextjs/no-img-element -- tiny local tool icons do not need image optimization */
 import type { ComponentType } from "react"
 import {
   CalendarDaysIcon,

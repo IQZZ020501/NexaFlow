@@ -36,7 +36,8 @@ Existing exceptions in the codebase are not precedents for new code and should
 not trigger unrelated cleanup.
 
 - `backend/` is a Python project using `pyproject.toml`, Python `>=3.11`, and
-  `uv.lock`. `backend/app/` contains the FastAPI backend package.
+  `uv.lock`. Local development, CI and Python images default to Python 3.14.
+  `backend/app/` contains the FastAPI backend package.
 - Backend routes are async FastAPI with SQLAlchemy `AsyncSession`; do not add
   new synchronous database access paths.
 - Backend code follows a layer-first, feature-second layout: technical layers
@@ -133,14 +134,22 @@ not trigger unrelated cleanup.
   in checkpoint; enqueue and successful finalization share the RunState lock.
   Do not bypass the tool ledger or reset frozen budgets when adding input.
   Top-level console and public Runs freeze implicit interactive capabilities
-  in `application_snapshot.interactive_tools`. `ask_user` pauses for an answer
+  in `application_snapshot.interactive_tools`. `spawn_agent` and `wait_agent`
+  delegate at most four read-only tasks per chat Run, two concurrently.
+  Subagents v2 adds `send_message` for active tasks and `followup_task` for
+  successful tasks within that same parent Run. Reuse the child's input
+  queue, checkpoint and remaining budget. Keep one-level lineage, the original
+  deadline, limited tool access, parent-only chat history and the unified
+  invocation ledger intact. See `docs/AGENTS_RUNTIME.md`.
+  `ask_user` pauses for an answer
   tied to the invocation ID. `view_image` needs authorized sandbox execution
   and native image inputs or an accessible VISION model. Keep preview bytes
   out of checkpoints, Run events and tool results.
   Loading an authorized Skill with `.py` or `.js` files automatically activates
   `run_skill_script` only when that Tool is already in the Run's capability
   catalog; the active loadout persists in the checkpoint.
-- Workspace automations pin published Agent/Workflow versions and freeze inputs at
+- Workspace automations pin published Agent/Workflow versions or the immutable
+  private snapshot of an owner's unpublished mailbox Agent. Freeze inputs at
   receipt time. `automation_executions` is the deduplicated receipt/dispatch ledger;
   the existing four Run tables remain authoritative for execution. Lock the
   automation before its execution receipt. Background Beat recovers dispatches
@@ -167,11 +176,15 @@ not trigger unrelated cleanup.
 - Root `docker-compose.yml` is the only Compose file and is self-contained for
   single-host pull-only deployment: edit `x-settings` credentials and website
   values, then use standard `docker compose pull` / `up -d --wait`. Published
-  version-tagged immutable image digests live in `x-images`; release images use
+  images use explicit version tags only in `x-images` and inline TOML. Release images use
   `nexaflow-app`, `nexaflow-postgres`, and `nexaflow-sandbox` with the same SemVer
   tag. For each release, sync the verified Compose asset back to the root
-  through a PR. Keep the release header, version tags and manifest digests
-  identical to the asset. `scripts/release.py` verifies published tags, digests
+  through a PR. Keep the release header and version tags
+  identical to the asset. Pin third-party images for local development and
+  the next release in `deploy/vendor-images.toml`. Keep OpenSandbox server,
+  SDK, execd and egress on the same release. The release renderer updates
+  both the preload anchors and inline TOML.
+  `scripts/release.py` verifies published tags, digests
   and both Linux architectures, then packages this template and `SHA256SUMS` without
   publishing or starting services. The manually dispatched Release workflow
   requires a successful CI run on `main`, publishes all three images, checks
@@ -204,6 +217,10 @@ not trigger unrelated cleanup.
   values only seed an empty store and a regenerated or edited `.env` cannot
   invalidate sessions or orphan stored ciphertext. Never re-derive these keys
   from anything else, and never log them.
+- Application exports use a portable, checksummed `.nf` v2 file. Do not
+  include credentials or rely on matching deployment keys. Only legacy v1
+  imports read the existing `nf_file_encryption_key` row. Recheck resource
+  access in the destination workspace before creating an unpublished draft.
 - `backend/alembic/` contains database migrations; production data is
   PostgreSQL-backed.
 - Add indexes on existing large PostgreSQL tables in dedicated Alembic
@@ -214,10 +231,10 @@ not trigger unrelated cleanup.
   successful completion, and `frontend` depends on `api` (`service_healthy`);
   the `migrate` service reuses the application image rather than requiring a
   separate migration image.
-- Knowledge keyword retrieval uses `pg_search` 0.25.2 BM25 over
+- Knowledge keyword retrieval uses `pg_search` 0.28.3 BM25 over
   `knowledge_document_chunks.search_text` with the Jieba tokenizer. The bundled
   PostgreSQL 17 image installs that pinned extension plus its `pgvector`
-  dependency; external PostgreSQL deployments must install both before running
+  1.0.0 dependency. External PostgreSQL deployments must install both before running
   migrations and preload `pg_search` before PostgreSQL starts. Qdrant remains
   the application vector store. Do not silently fall back to `ts_rank_cd`,
   because that changes the declared ranking semantics.
@@ -241,7 +258,8 @@ not trigger unrelated cleanup.
 - Root `make dev` is the complete local development entrypoint. Its standard-library
   Python supervisor creates missing private local configuration, syncs dependencies,
   builds the local PostgreSQL and OpenSandbox execution images when inputs
-  change, starts PostgreSQL/Redis/Qdrant and local OpenSandbox by default,
+  change, preloads missing pinned execd and egress images for the local
+  control plane, starts PostgreSQL/Redis/Qdrant and local OpenSandbox by default,
   applies Alembic migrations, then supervises Uvicorn, Celery and Next.js with
   one shutdown boundary. External hosts must be reachable when configured.
   Use `--no-sandbox` only for isolated local tests. Use root `make dev-rebuild`
@@ -315,7 +333,9 @@ not trigger unrelated cleanup.
   encrypted `email_deliveries` and recovered by Celery Beat; password-reset
   links store only a token hash and expire after 30 minutes.
 - Knowledge parsing uses MarkItDown for DOCX, PPTX, XLSX, XLS, HTML, CSV, and
-  ZIP; PDF parsing uses pypdf to extract existing text layers without OCR. The
+  ZIP. PDF parsing uses pypdf for text layers. Only an explicit
+  `recognize_scans` request renders non-text pages with pypdfium2 and Pillow
+  and sends nonblank pages to an authorized VISION model. The
   knowledge upload UI and API accept exactly DOCX, MD, MARKDOWN, PDF, TXT,
   PPTX, XLSX, XLS, HTML, CSV, JSON, XML, and ZIP. Every parsed document,
   including QA-table imports, persists a canonical UTF-8 Markdown artifact;
@@ -333,6 +353,12 @@ not trigger unrelated cleanup.
   selected upstream field. Linux enforces `RLIMIT_AS`/`RLIMIT_CPU`, Darwin
   restricts syntax to a non-amplifying subset, and Windows fails closed via a
   Job Object memory limit.
+- The personal mailbox integration uses native IMAP/SMTP over verified TLS on
+  public destinations only. Keep mailbox credentials out of system SMTP, model
+  inputs, CLI jobs and logs. Mailbox tools run only in the owner's console and
+  private scheduled Agent. Require the owner's explicit approval on every write,
+  including in full access mode. Keep private snapshots out of public versions.
+  See `docs/INTEGRATIONS.md` and `docs/AUTOMATIONS.md`.
 - Personal Dida, Feishu, Tencent Meeting, GitHub and Notion integrations require OpenSandbox
   for installation, catalog updates and business calls. Use isolated, single-use
   guests with fixed commands and per-action network domains. Only a credential-free
@@ -356,8 +382,12 @@ not trigger unrelated cleanup.
   encrypted; remote endpoints may use HTTP or HTTPS, while private and loopback
   addresses require `MCP_ALLOW_PRIVATE_NETWORKS=true`.
   MCP responses preserve content blocks, structured content and metadata.
-  Within a Run, remote Streamable HTTP sessions are reused per worker process and
-  closed when the Run ends or idles for 60 seconds. Only a call that may have
+  Agent MCP timeouts and optional owner-reviewed read grants are frozen per
+  tool version in `application_snapshot.mcp_calls`. Only full-access chats may
+  delegate these grants. Recheck them before dispatch. See `docs/MCP.md`.
+  Within a Run, remote Streamable HTTP sessions with matching transport timeouts
+  are reused per worker process and closed when the Run ends or idles for 60
+  seconds. Only a call that may have
   reached the server marks a side-effecting Tool uncertain; connection or
   start-up failures are confirmed failures. MCP results up to 2 MiB retain
   their complete JSON in `tool_invocations.full_result` when larger than the
@@ -366,15 +396,19 @@ not trigger unrelated cleanup.
   prefix-only notice rather than failing an already executed call.
 - `frontend/` is a Next.js (App Router) + TypeScript app using Bun, shadcn/ui,
   and Tailwind CSS. Pages live under the `src/app/` route groups `(auth)`,
-  `(platform)`, `(dashboard)`, and `(public)` (anonymous share pages for
-  published agents and Agent API docs); shared components in `src/components/`,
+  `(platform)`, `(dashboard)`, and `(public)` (member chat, API docs and
+  opt-in embedded chat). Only `/embed/[id]` permits approved cross-origin
+  framing via `src/proxy.ts`. Keep embed credentials separate from login
+  and API credentials. Shared components live in `src/components/`,
   providers in `src/contexts/`, trilingual dictionaries in `src/i18n/`, and
   feature API modules in `src/lib/api/`.
-- Agent file cards preview HTML, PDF, DOCX, XLSX, and PPTX in a right-side
-  panel. Keep generated markup and Office renderers in opaque sandboxed iframes;
+- Agent file cards preview HTML, Markdown, text and source files, JSON, CSV/TSV,
+  images, Mermaid diagrams, ZIP listings, PDF, DOCX, XLSX, and PPTX in a
+  right-side panel. Keep generated markup and documents in opaque sandboxed iframes;
   never grant `allow-same-origin`, mount document HTML in the host, or send
-  signed download tokens to the viewer. PDF/Office dependencies load from the
-  public `/file-preview/` asset directory only, with scoped anonymous CORS.
+  signed download tokens to the viewer. Markdown, image, diagram, PDF and Office
+  dependencies load from the public `/file-preview/` asset directory only, with
+  scoped anonymous CORS.
   `frontend/scripts/build-file-preview.ts` generates that gitignored directory
   before `bun run dev` and `bun run build`; after viewer-only edits during
   development, run `bun run build:file-preview`. The application image's
@@ -494,7 +528,8 @@ not trigger unrelated cleanup.
 - Root `docker-compose.yml` selects ordinary Docker + dns+nft for default
   single-host deployment. Only the required OpenSandbox control plane mounts
   the Docker socket. `deploy/opensandbox/configure.py` remains the optional dedicated Kata generator and never automatically falls back from Kata. `deploy/dockerfiles/sandbox.Dockerfile` builds the execution image independently from the business image. Local development renders the same root Compose and applies private infrastructure settings in memory before passing JSON on stdin; preserve the previous local project/container names and `deploy/data` mounts.
-  Production execution images use immutable digests. Agent runs freeze the
+  Production still requires an immutable execution reference in the backend's
+  `OPENSANDBOX_IMAGE` setting. See `docs/DEPLOYMENT.md`. Agent runs freeze the
   non-secret image/network fingerprint so retries cannot silently switch it.
   `scripts/setup-hooks.sh` enables the repository Git hooks.
 - Use `rg` / `rg --files` for code search. Do not invent project commands;
@@ -663,7 +698,8 @@ examples.
 
 - `frontend/` code or configuration changes: use the smallest relevant Bun
   script from `frontend/package.json` (typecheck, lint, test, build as
-  applicable). The full test suite runs as
+  applicable). `bun run typecheck` uses TypeScript 7 and `bun run lint` uses
+  Oxlint with `frontend/.oxlintrc.json`. The full test suite runs as
   `bun test --parallel` (per-file isolation is required: happy-dom state leaks
   between files in serial mode). DOM-level page tests use the happy-dom
   preload in `frontend/bunfig.toml` and helpers in `frontend/tests/helpers/dom.tsx`;
@@ -672,13 +708,17 @@ examples.
 - `backend/` Python changes: use the project's Python tooling. Run `compileall`
   over the touched packages, then run the affected suite from `backend/` with
   `uv run python -m tests.<suite>` (agents.agents, agents.unit, agents.evaluation, agents.harness, agents.admission, agents.agent_access,
+  agents.embed_settings, agents.embed_runtime, agents.chat_completions, agents.responses,
+  agents.openai_streaming, agents.response_approvals, agents.transfer,
   agents.agent_services_coverage, agents.agent_runtime_coverage, workflows.workflows,
-  workflows.unit, workflows.workflow_run_coverage, workflows.workflow_node_coverage,
+  workflows.unit, workflows.control_flow, workflows.workflow_run_coverage, workflows.workflow_node_coverage,
   knowledge.knowledge, knowledge.unit, knowledge.graph_removal,
+  knowledge.organization, knowledge.move, knowledge.pagination, knowledge.batch_indexing,
   knowledge.knowledge_domain_coverage,
   knowledge.knowledge_api_coverage, tools.tools, tools.unit, tools.shell_unit,
   tools.integrations, tools.integration_providers, tools.cli, tools.feishu,
-  tools.dida, tools.github, tools.notion, tools.tencent_meeting, artifacts.conversations, identity.identity,
+  tools.dida, tools.github, tools.notion, tools.tencent_meeting, tools.mailbox,
+  tools.mailbox_transport, artifacts.conversations, identity.identity,
   identity.enterprise_identity, identity.email, identity.smtp,
   platform.workspaces, platform.unit, platform.workspace_admin_coverage,
   platform.teams, platform.system_governance, platform.resource_folders,
@@ -689,8 +729,10 @@ examples.
   run Alembic against the target database or a temporary explicit test
   database. For Celery wiring changes, verify the expected tasks register on
   `celery_app`.
-  Run `tests.tools.integration_concurrency` only with an explicitly isolated,
-  migrated PostgreSQL database in `NEXAFLOW_TEST_DATABASE_URL`.
+  Run `tests.tools.integration_concurrency` and `tests.knowledge.postgres` only
+  with an explicitly isolated, migrated PostgreSQL database in
+  `NEXAFLOW_TEST_DATABASE_URL`. The knowledge suite exercises the deployed
+  `pg_search` extension through the Agent tool.
   Storage contracts run with `tests.infra.object_storage`; optional live S3
   uses explicit `NEXAFLOW_TEST_S3_*` settings. `tests.governance.tokens`
   uses SQLite by default, or explicitly isolated `NEXAFLOW_TEST_DATABASE_URL`

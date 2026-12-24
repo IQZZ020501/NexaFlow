@@ -27,7 +27,11 @@ import { AgentArtifactPreviewContext } from "@/components/agents/artifacts/agent
 import { ArtifactDownloadLink } from "@/components/knowledge/markdown-content"
 import { useLanguage } from "@/contexts/language-provider"
 import { getErrorMessage } from "@/lib/errors"
-import type { PreviewArtifact, PreviewFormat } from "@/lib/agent-artifacts"
+import {
+  artifactPreviewFormat,
+  MAX_PREVIEW_BYTES,
+  type PreviewArtifact,
+} from "@/lib/agent-artifacts"
 import {
   chatProjectFileUrl,
   createChatProject,
@@ -192,14 +196,14 @@ function filePreview(
   projectId: string,
   file: ChatProjectFile
 ): PreviewArtifact | null {
-  const extension = file.path.split(".").pop()?.toLowerCase()
-  const format = extension === "htm" ? "html" : extension
-  if (!format || !["html", "pdf", "docx", "xlsx", "pptx"].includes(format))
-    return null
+  const filename = file.path.split("/").pop()!
+  const format =
+    filename.includes(".") && artifactPreviewFormat(filename.split(".").pop()!)
+  if (!format || file.size_bytes > MAX_PREVIEW_BYTES) return null
   return {
-    filename: file.path.split("/").pop()!,
+    filename,
     relativePath: file.path,
-    format: format as PreviewFormat,
+    format,
     downloadUrl: chatProjectFileUrl(agentId, projectId, file.id),
   }
 }
@@ -252,7 +256,9 @@ export function EditChatProjectDialog({
   React.useEffect(() => {
     updateSource?.(
       `project:${project.id}`,
-      files.map((file) => chatProjectFileUrl(agentId, project.id, file.id))
+      files
+        .map((file) => filePreview(agentId, project.id, file))
+        .filter((file) => file !== null)
     )
     // Keep a selected project preview registered after this dialog closes.
   }, [agentId, project.id, files, updateSource])

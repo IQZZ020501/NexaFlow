@@ -60,6 +60,7 @@ from app.domain.knowledge.models import (  # noqa: F401
 from app.domain.memories.models import (  # noqa: F401
     MemoryJob,
     MemoryPreferences,
+    UserInterest,
     UserMemory,
 )
 from app.domain.models.registered import RegisteredModel  # noqa: F401

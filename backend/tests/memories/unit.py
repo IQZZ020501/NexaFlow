@@ -5,21 +5,175 @@ import json
 import unittest
 from datetime import timedelta
 from types import SimpleNamespace
+from unittest import mock
 from unittest.mock import AsyncMock
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.application.agents.runs.suggestions import generate_suggested_questions
+from app.application.memories.interests import record_interests
 from app.domain.agents.runtime.capabilities import CapabilityRegistry
 from app.domain.agents.runtime.extensions import ExtensionRuntime
 from app.domain.agents.runtime.session import PERSONAL_CONTEXT_MARKER, AgentSession
 from app.domain.agents.runtime.usage import empty_usage
+from app.domain.memories.interests import InterestSignal, interest_signals
 from app.domain.memories.services import parse_candidates, select_memories
 from app.entities.defaults import utc_now
-from app.entities.memories import UserMemory
+from app.entities.memories import UserInterest, UserMemory
 
 
 class MemoryTests(unittest.TestCase):
+    def test_only_distinct_recent_conversations_count_toward_suggestion(self):
+        now = utc_now()
+        observation = UserInterest(
+            topic="Agent",
+            topic_key="agent",
+            conversations={
+                "old": (now - timedelta(days=31)).timestamp(),
+                "recent": (now - timedelta(days=8)).timestamp(),
+            },
+        )
+        signal = InterestSignal("Agent", [], "Agent 如何工作", False)
+        run = SimpleNamespace(id="run", created_at=now, conversation_id="current")
+        with mock.patch(
+            "app.application.memories.interests.repository", new=AsyncMock()
+        ) as data:
+            data.list_interests.return_value = [observation]
+            asyncio.run(record_interests(None, "profile", run, [signal]))
+            self.assertEqual(set(observation.conversations), {"recent", "current"})
+            self.assertEqual(observation.status, "observed")
+            self.assertFalse(observation.source_quote)
+            run.conversation_id = "another"
+            asyncio.run(record_interests(None, "profile", run, [signal]))
+            self.assertEqual(observation.status, "pending")
+            self.assertEqual(observation.source_quote, signal.quote)
+
+    def test_interest_signals_require_user_evidence_and_never_become_memories(self):
+        source = "我长期关注 AI Agent 的运行时"
+        signal = {
+            "category": "interest",
+            "source_index": 0,
+            "topic": "AI Agent",
+            "quote": source,
+            "keywords": ["AI", "ai", "运行时", "模型自行补充"],
+        }
+        text = json.dumps([signal, signal])
+        [accepted] = interest_signals(text, [source])
+        self.assertTrue(accepted.explicit)
+        self.assertEqual(accepted.keywords, ["AI", "运行时"])
+        self.assertFalse(
+            parse_candidates(text, [source], automatic=True, project_id="")
+        )
+        for quote, explicit in (
+            ("如何部署 AI Agent？", False),
+            ("我對 AI Agent 很感興趣", True),
+            ("我想持续关注 AI Agent 的新进展", True),
+            ("我最近对 AI Agent 比较感兴趣", True),
+            ("以后 AI Agent 有更新请告诉我", True),
+            ("I follow AI Agent development", True),
+        ):
+            [result] = interest_signals(
+                json.dumps([{**signal, "quote": quote, "explicit": True}]), [quote]
+            )
+            self.assertEqual(result.explicit, explicit)
+        for patch in (
+            {"topic": "系统生成"},
+            {"topic": ["AI"]},
+            {"category": "preference"},
+            {"source_index": True},
+            {"source_index": 1},
+            {"quote": "助手说的话"},
+            {"keywords": 1},
+        ):
+            self.assertFalse(
+                interest_signals(json.dumps([{**signal, **patch}]), [source])
+            )
+        for suffix in (
+            "，但现在不再关注",
+            " password",
+            " Bearer secret",
+            " 1234567890",
+        ):
+            self.assertFalse(interest_signals(text, [source + suffix]))
+        for message in (
+            "如果我长期关注 AI，应该选什么？",
+            "用户说‘我长期关注 AI’",
+            "我长期关注 AI 的并不是技术",
+            "例如我长期关注 AI",
+            "我长期关注 AIGC",
+            "我长期关注 AI 是什么意思？",
+            "我长期关注 AI 吗？",
+        ):
+            excerpt = {**signal, "quote": "我长期关注 AI", "topic": "AI"}
+            matches = interest_signals(json.dumps([excerpt]), [message])
+            self.assertFalse(any(result.explicit for result in matches), message)
+        for invalid in ("{}", "[]", "not JSON", "[null]"):
+            self.assertFalse(interest_signals(invalid, [source]))
+
+    def test_task_recall_requires_exact_scope_and_handles_short_followups(self):
+        now = utc_now()
+        scope = {"agent_id": "a", "access_source": "public"}
+        items = [
+            UserMemory(
+                **scope, project_id="p", category="progress", key="论文", content="已完成引言"
+            ),
+            UserMemory(
+                **scope, project_id="p", category="experience", key="xlsx",
+                content="先核对表头", recall_terms="电子表格 Excel",
+            ),
+            UserMemory(
+                **scope, project_id="p", category="episode", key="月报", content="已生成月报"
+            ),
+        ]
+        for change in ({"agent_id": "b"}, {"access_source": "console"}):
+            self.assertEqual(
+                select_memories(items, "继续写论文", "p", now, **{**scope, **change}), []
+            )
+        for project_id in ("", "q"):
+            self.assertEqual(select_memories(items, "论文", project_id, now, **scope), [])
+        self.assertEqual(select_memories(items, "继续", "p", now), [])
+        self.assertEqual(select_memories(items, "天气", "p", now, **scope), [])
+        for query, category in (
+            ("接着做", "progress"), ("继续", "progress"), ("pick up where we left off", "progress"),
+            ("电子表格", "experience"), ("上次月报", "episode"),
+        ):
+            selected = select_memories(items, query, "p", now, **scope)
+            self.assertEqual(selected[0]["category"], category)
+            self.assertNotIn("recall_terms", selected[0])
+        items[0].expires_at = now
+        self.assertEqual(select_memories(items, "继续", "p", now, **scope), [])
+
+    def test_task_evidence_cannot_write_shared_preferences_or_fake_success(self):
+        answer = "处理销售表格时跳过前三行后成功读取了数据。"
+        task = {"answer": answer, "tools": [{"kind": "bash", "status": "succeeded"}]}
+        candidate = {
+            "action": "upsert", "category": "experience", "scope": "task",
+            "key": "表头读取", "content": "处理销售表格时跳过前三行。",
+            "quote": "跳过前三行后成功读取了数据", "recall_terms": ["Excel", "电子表格"],
+        }
+
+        def parse(patch=None, **kwargs):
+            options = {"automatic": True, "project_id": "p", "task": task, **kwargs}
+            return parse_candidates(
+                json.dumps([{**candidate, **(patch or {})}]), ["处理销售表格"], **options
+            )
+
+        accepted = parse()[0]
+        self.assertEqual(accepted["project_id"], "p")
+        self.assertEqual(accepted["origin"], "automatic")
+        self.assertIn("Excel", accepted["recall_terms"])
+        self.assertFalse(parse(automatic=False))
+        self.assertFalse(parse(task=None))
+        self.assertFalse(parse(task={**task, "tools": []}))
+        self.assertFalse(parse({"category": "progress"}, project_id=""))
+        self.assertTrue(parse({"category": "episode"}, project_id=""))
+        for patch in (
+            {"quote": "编造的工作结果"}, {"category": "preference", "source_index": 0},
+            {"scope": "user"}, {"action": "delete"}, {"key": "password"},
+            {"content": "/api/v1/artifacts/private"}, {"content": "Bearer testing-secret"},
+        ):
+            self.assertFalse(parse(patch))
+
     def test_scope_expiry_and_relevance(self):
         now = utc_now()
         items = [

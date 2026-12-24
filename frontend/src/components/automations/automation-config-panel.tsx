@@ -5,6 +5,7 @@ import { ArrowUpRightIcon, KeyRoundIcon, PencilIcon } from "lucide-react"
 
 import {
   approvalModeLabelKey,
+  automationVersionLabel,
   formatScheduleSummary,
   triggerTypeLabelKey,
 } from "@/components/automations/automation-badges"
@@ -122,8 +123,8 @@ export function AutomationConfigPanel({
                     {automation.target_app_type === "workflow"
                       ? "Workflow"
                       : "Agent"}{" "}
-                    · {automation.target_app_name} v
-                    {automation.target_version_number}
+                    · {automation.target_app_name}{" "}
+                    {automationVersionLabel(automation, t)}
                   </span>
                   <ArrowUpRightIcon className="size-3 text-muted-foreground" />
                 </Link>

@@ -14,8 +14,10 @@ from app.domain.agents.models import (
     AGENT_RUN_RUNNING_STATUSES,
     AgentRun,
     AgentRunEvent,
+    AgentRunSnapshot,
     AgentRunState,
 )
+from app.domain.agents.subagents import MAX_PARALLEL_SUBAGENTS
 from app.domain.applications.admission import (
     AdmissionLimits,
     RunQueueFull,
@@ -139,6 +141,8 @@ async def prepare_queue(db, run, limits: AdmissionLimits):
         raise RunQueueFull("Workspace run queue is full. Please try again later.")
     run.queued_at = now
     run.queue_deadline_at = now + timedelta(seconds=limits.wait_seconds)
+    if run.execution_deadline_at:
+        run.queue_deadline_at = min(run.queue_deadline_at, aware(run.execution_deadline_at))
     run.next_attempt_at = now
     run.wait_reason = "worker"
 
@@ -230,6 +234,20 @@ async def candidates(db, now, limits: AdmissionLimits):
             )
         ).all()
     )
+    # The ordinary consumer ceiling often already bounds siblings. Retain
+    # the per-parent limit when operators raise that ceiling.
+    parents = {}
+    if limits.consumer_concurrency > MAX_PARALLEL_SUBAGENTS and waiting:
+        parents = dict((await db.execute(
+            select(AgentRun.id, AgentRun.parent_run_id)
+            .join(AgentRunSnapshot, AgentRunSnapshot.run_id == AgentRun.id)
+            .where(
+                AgentRun.id.in_([item.run_id for item in (*live, *waiting)]),
+                AgentRun.parent_run_id.is_not(None),
+                AgentRunSnapshot.application_snapshot["subagent"]["call_id"].as_string().is_not(None),
+            )
+        )).all())
+    siblings = Counter(parents[item.run_id] for item in live if item.run_id in parents)
     queues = defaultdict(deque)
     for item in waiting:
         queues[item.workspace_id].append(item)
@@ -258,6 +276,7 @@ async def candidates(db, now, limits: AdmissionLimits):
                     for item in queue
                     if consumers[(workspace, item.access_source, item.consumer_id)]
                     < limits.consumer_concurrency
+                    and siblings[parents.get(item.run_id)] < MAX_PARALLEL_SUBAGENTS
                 ),
                 None,
             )
@@ -265,6 +284,8 @@ async def candidates(db, now, limits: AdmissionLimits):
                 continue
             queue.remove(candidate)
             selected.append(candidate)
+            if candidate.run_id in parents:
+                siblings[parents[candidate.run_id]] += 1
             free -= 1
             workspaces[workspace] += 1
             consumers[(workspace, candidate.access_source, candidate.consumer_id)] += 1

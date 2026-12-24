@@ -98,6 +98,7 @@ from app.infra.db.repositories.knowledge.documents import (
     delete_document_chunks,
     delete_knowledge_attachment,
     delete_knowledge_document,
+    document_name_exists,
     get_document_asset,
     get_knowledge_attachment_by_id,
     get_knowledge_document_by_id,

@@ -12,19 +12,19 @@ import {
   reauthorizeFeishu,
   type Integration,
   type IntegrationAuthorization,
-  type IntegrationProvider,
+  type CliIntegrationProvider,
 } from "@/lib/api/integrations"
 import { useEventCallback } from "@/lib/use-event-callback"
 
 import { showIntegrationLoading } from "./integration-loading"
 
 type Authorization = IntegrationAuthorization & {
-  provider: IntegrationProvider
+  provider: CliIntegrationProvider
 }
 
 // The Feishu app registration flow must keep its popup for a second
 // navigation. Only let a verified platform origin retain window.opener.
-const authOrigins: Record<IntegrationProvider, string[]> = {
+const authOrigins: Record<CliIntegrationProvider, string[]> = {
   dida: ["https://dida365.com"],
   feishu: [
     "https://open.feishu.cn",
@@ -38,7 +38,7 @@ const authOrigins: Record<IntegrationProvider, string[]> = {
 }
 
 function validAuthorization(
-  provider: IntegrationProvider,
+  provider: CliIntegrationProvider,
   step: IntegrationAuthorization
 ) {
   try {
@@ -142,7 +142,7 @@ export function useIntegrationAuthorization({
     setAuthorization(null)
   }
 
-  function cancel(provider: IntegrationProvider) {
+  function cancel(provider: CliIntegrationProvider) {
     const attempt = current.current
     if (!attempt) return
     attempt.cancelled = true
@@ -160,7 +160,7 @@ export function useIntegrationAuthorization({
   }
 
   async function start(
-    provider: IntegrationProvider,
+    provider: CliIntegrationProvider,
     action: "install" | "reauthorize" = "install"
   ) {
     if (current.current) return

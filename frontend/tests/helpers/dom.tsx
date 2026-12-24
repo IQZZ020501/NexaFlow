@@ -132,7 +132,7 @@ export function mockNextNavigation(options: {
  * Mocks `next/image` with a native `<img>` test stub.
  */
 export function mockNextImage() {
-  /* eslint-disable @next/next/no-img-element -- test stub for next/image */
+  /* oxlint-disable nextjs/no-img-element -- test stub for next/image */
   mock.module("next/image", () => ({
     default: ({ priority, ...props }: Record<string, unknown>) => (
       <img
@@ -142,7 +142,7 @@ export function mockNextImage() {
       />
     ),
   }))
-  /* eslint-enable @next/next/no-img-element */
+  /* oxlint-enable nextjs/no-img-element */
 }
 
 /**

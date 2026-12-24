@@ -45,9 +45,13 @@ function omitMarkdownNode<T extends { node?: unknown }>(props: T) {
  * @param props - Image attributes parsed from the Markdown content.
  * @returns A same-origin image or a localized placeholder.
  */
-function MarkdownImage(
-  props: React.ImgHTMLAttributes<HTMLImageElement> & { node?: unknown },
-) {
+export function MarkdownImage({
+  onPreview,
+  ...props
+}: React.ImgHTMLAttributes<HTMLImageElement> & {
+  node?: unknown
+  onPreview?: (opener: HTMLButtonElement) => void
+}) {
   const { t } = useLanguage()
   const [previewOpen, setPreviewOpen] = React.useState(false)
   const src = String(props.src ?? "")
@@ -64,7 +68,7 @@ function MarkdownImage(
   }
   const { className, ...restProps } = omitMarkdownNode(props)
   const image = (
-    // eslint-disable-next-line @next/next/no-img-element
+    // oxlint-disable-next-line nextjs/no-img-element
     <img
       className={cn(
         "my-2 max-h-64 max-w-full rounded border object-contain",
@@ -85,7 +89,9 @@ function MarkdownImage(
         type="button"
         aria-label={`${t("预览")}：${imageLabel}`}
         className="inline-block max-w-full cursor-zoom-in rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-        onClick={() => setPreviewOpen(true)}
+        onClick={(event) =>
+          onPreview ? onPreview(event.currentTarget) : setPreviewOpen(true)
+        }
       >
         {image}
       </button>
@@ -107,7 +113,7 @@ function MarkdownImage(
             </IconButton>
           </DialogHeader>
           <div className="flex min-h-0 items-center justify-center bg-muted/40 p-2 sm:p-3">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
+            {/* oxlint-disable-next-line nextjs/no-img-element */}
             <img
               src={src}
               alt={imageLabel}

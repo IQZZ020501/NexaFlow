@@ -320,6 +320,39 @@ def test_reasoning_content_round_trips_in_chat_history() -> None:
     assert "input" in payload
 
 
+def test_registered_image_inputs() -> None:
+    from app.adapters.llm.runtime import build_registered_chat_model
+    from app.ports.llm import accepts_image_inputs
+
+    credentials = {"api_base": "https://example.invalid/v1", "api_key": "test"}
+    settings = tests.support.settings()
+    cases = [
+        ("deepseek", "deepseek-flash", None, True),
+        ("deepseek", "deepseek-v4-flash", None, True),
+        ("deepseek", "deepseek-v4-flash-vision-exp", None, True),
+        ("deepseek", "deepseek-v4-pro", None, False),
+        ("deepseek", "deepseek-flash", False, False),
+        ("kimi", "kimi-k3", None, True),
+        ("custom", "kimi-k3", None, False),
+        ("custom", "deployment-1", True, True),
+        ("custom", "deployment-1", None, False),
+    ]
+    with patch(
+        "app.adapters.llm.runtime._registered_model_credentials", return_value=credentials
+    ):
+        for provider, name, override, expected in cases:
+            registered = SimpleNamespace(
+                provider=f"model_{provider}_provider",
+                provider_type=(
+                    "deepseek" if provider == "deepseek" else "openai_compatible"
+                ),
+                model_name=name,
+                meta={"image_inputs_override": override} if override is not None else {},
+            )
+            model = build_registered_chat_model(registered, settings)
+            assert accepts_image_inputs(model) is expected, (provider, name, override)
+
+
 def test_metered_chat_preserves_context_window_through_binding() -> None:
     from langchain_deepseek import ChatDeepSeek
 
@@ -755,6 +788,7 @@ def main() -> None:
     test_embedding_rate_limit_preserves_provider_retry_headers()
     test_embedding_cooldown_shares_waits_and_falls_back_locally()
     test_metered_chat_preserves_context_window_through_binding()
+    test_registered_image_inputs()
     test_reasoning_content_round_trips_in_chat_history()
     test_chat_adapters_normalize_sync_async_and_stream_finish_reasons()
     test_model_type_normalization()

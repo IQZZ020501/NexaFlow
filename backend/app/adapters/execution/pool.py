@@ -72,7 +72,6 @@ async def acquire(platform, profile, lifetime):
                 idle_timeout=timedelta(seconds=240),
                 primary_lock_ttl=timedelta(seconds=120),
                 warmup_ready_timeout=timedelta(seconds=60),
-                reconcile_interval=timedelta(seconds=5),
             )
             await pool.start()
             _pools[key] = pool

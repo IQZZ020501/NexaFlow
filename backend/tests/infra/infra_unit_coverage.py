@@ -29,6 +29,7 @@ from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from mcp.types import Tool as McpTool
 from mcp.types import ToolAnnotations
 from openai import APIStatusError, OpenAIError
+from openai.types.chat import ChatCompletion
 from sqlalchemy import URL, func, make_url, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import NullPool, StaticPool
@@ -366,15 +367,7 @@ def test_openai_compatible_chat_model_reasoning() -> None:
     assert result.generations[0].message.content == "ok"
     assert result.generations[0].message.additional_kwargs["reasoning_content"] == "think-step"
 
-    # pydantic-backed response object path
-    class _Payload:
-        def __init__(self, data):
-            self._data = data
-
-        def model_dump(self, **kwargs):
-            return self._data
-
-    object_response = _Payload(response)
+    object_response = ChatCompletion.model_validate(response)
     result = model._create_chat_result(object_response)
     assert result.generations[0].message.additional_kwargs["reasoning_content"] == "think-step"
 
@@ -2303,6 +2296,86 @@ def test_deployment_secret_keys_are_created_once_and_immutable() -> None:
         assert asyncio.run(stored_keys()) == generated
         keyring.reset_secret_keys()
         assert asyncio.run(keyring.initialize_secret_keys(settings())) == generated
+    keyring.reset_secret_keys()
+
+
+def test_legacy_encrypted_application_file_preview() -> None:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    from app.entities.platform.models import PlatformSecret
+    from app.infra.db.repositories.platform import secrets as secret_repository
+    from app.infra.security import keyring
+    from app.infra.security.application_file import (
+        LegacyFileKeyError,
+        pack_application_file,
+        unpack_application_file,
+    )
+
+    draft = {"name": "Legacy draft", "app_type": "agent", "model_id": "old-model"}
+    document = json.dumps(
+        {"format": "nexaflow.application", "version": 1, "application": draft}
+    ).encode()
+    # Reproduce the v1 writer independently of the production reader.
+    secret = "legacy-test-deployment"
+    salt, nonce = os.urandom(16), os.urandom(12)
+    header = b"NEXAFLOW\x01" + salt + nonce
+    key = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=salt,
+        info=b"nexaflow.application.file.v1",
+    ).derive(secret.encode())
+    legacy = header + AESGCM(key).encrypt(nonce, document, header)
+    assert unpack_application_file(legacy, legacy_key=secret) == document
+    expect_error(lambda: unpack_application_file(legacy), LegacyFileKeyError)
+    expect_error(
+        lambda: unpack_application_file(legacy, legacy_key="wrong"), LegacyFileKeyError
+    )
+    expect_error(lambda: unpack_application_file(header, legacy_key=secret), ValueError)
+    tampered = legacy[:-1] + bytes([legacy[-1] ^ 1])
+    for damaged in (legacy[:-1], tampered):
+        expect_error(
+            lambda: unpack_application_file(damaged, legacy_key=secret), LegacyFileKeyError
+        )
+
+    portable = pack_application_file(document)
+    assert portable.startswith(b"NEXAFLOW\x02")
+    assert unpack_application_file(portable) == document
+    assert unpack_application_file(portable, legacy_key="wrong") == document
+
+    async def check_missing_key(*, seed: bool = False) -> None:
+        async with get_session_factory()() as db:
+            name = "nf_file_encryption_key"
+            assert await secret_repository.get(db, name) is None
+            if seed:
+                await secret_repository.create(db, PlatformSecret(name=name, value=secret))
+                await db.commit()
+
+    keyring.reset_secret_keys()
+    with test_client() as client:
+        run(check_missing_key())
+        token, workspace_id = activate_admin(client)
+        url = f"/api/v1/workspaces/{workspace_id}/agents/import/preview"
+
+        def preview(data):
+            return client.post(
+                url, headers=auth_headers(token),
+                files={"file": ("draft.nf", data, "application/octet-stream")},
+            )
+
+        missing = preview(legacy)
+        assert missing.status_code == 422, missing.text
+        assert missing.json()["detail"] == (
+            "This encrypted file must be re-exported from the original deployment."
+        )
+        expected = {**draft, "image_model_id": None}
+        assert preview(portable).json() == expected
+        run(check_missing_key(seed=True))
+        restored = preview(legacy)
+        assert restored.status_code == 200, restored.text
+        assert restored.json() == expected
     keyring.reset_secret_keys()
 
 
@@ -4746,6 +4819,7 @@ def main() -> None:
     test_production_requires_a_bounded_secure_execution_plane()
     test_settings_accept_database_managed_secret_keys()
     test_deployment_secret_keys_are_created_once_and_immutable()
+    test_legacy_encrypted_application_file_preview()
     test_settings_from_env()
 
     test_security_tokens()

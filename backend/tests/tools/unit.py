@@ -1199,7 +1199,8 @@ def test_mcp_adapter_marks_only_sent_writes_uncertain() -> None:
             patch.object(mcp_adapter, "call_mcp_tool", AsyncMock(side_effect=failure)),
         ):
             return await adapter.invoke(
-                snapshot, {}, SimpleNamespace(idempotency_key="idem", origin="agent")
+                snapshot, {},
+                SimpleNamespace(idempotency_key="idem", origin="agent", resource_snapshot={}),
             )
 
     sent = asyncio.run(

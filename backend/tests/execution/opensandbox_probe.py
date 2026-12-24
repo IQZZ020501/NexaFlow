@@ -57,7 +57,7 @@ def prerequisite_complete(report: dict) -> bool:
     checks = report["checks"]
     return (
         report.get("mode") == "kata"
-        and report.get("sdk_version") == "0.1.16"
+        and report.get("sdk_version") == "1.3.1"
         and report.get("runtime_verified") == "kata-runtime"
         and all(
             checks.get(name, {}).get("status") == "passed" for name in REQUIRED_CHECKS
@@ -213,8 +213,8 @@ class Probe:
             )
             response.raise_for_status()
             observed = response.json().get("version")
-        if observed != "0.2.3":
-            raise RuntimeError("The probe requires server 0.2.3")
+        if observed != "1.3.1":
+            raise RuntimeError("The probe requires server 1.3.1")
         return {"version": observed}
 
     async def filtered_infos(self, metadata):
@@ -463,7 +463,6 @@ ThreadingHTTPServer(('0.0.0.0', 19081), Handler).serve_forever()
                 warmup_sandbox_preparer=prepare,
                 idle_timeout=timedelta(seconds=240),
                 primary_lock_ttl=timedelta(seconds=120),
-                reconcile_interval=timedelta(seconds=1),
                 warmup_ready_timeout=timedelta(seconds=60),
             )
             self.pools.append(pool)
@@ -508,8 +507,8 @@ ThreadingHTTPServer(('0.0.0.0', 19081), Handler).serve_forever()
 
     async def cleanup(self):
         failures = []
-        # Stop warmup before enumerating owned sandboxes. A shutdown alone does
-        # not kill idle entries in SDK 0.1.16, so remove the tagged instances too.
+        # Stop warmup before enumerating owned sandboxes. Explicitly clean
+        # up any tagged idle instances left behind by the SDK.
         for pool in self.pools:
             try:
                 await pool.resize(0)

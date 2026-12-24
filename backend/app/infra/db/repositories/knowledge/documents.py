@@ -172,6 +172,7 @@ async def list_knowledge_documents(
         KnowledgeDocumentORM.knowledge_base_id == knowledge_base.id,
         KnowledgeDocumentORM.status != DOCUMENT_DELETED_STATUS,
     )
+    statement = statement.where(KnowledgeDocumentORM.status != "trashed")
     if not include_staged:
         statement = statement.where(*_visible_document_conditions(KnowledgeDocumentORM))
     statement = statement.order_by(
@@ -260,6 +261,58 @@ async def list_knowledge_content_revisions(
         }
         for row in rows.all()
     ]
+
+async def folder_has_documents(db: AsyncSession, base: KnowledgeBase, folder: str) -> bool:
+    return await db.scalar(select(KnowledgeDocumentORM.id).where(
+        KnowledgeDocumentORM.workspace_id == base.workspace_id,
+        KnowledgeDocumentORM.knowledge_base_id == base.id,
+        KnowledgeDocumentORM.status != DOCUMENT_DELETED_STATUS,
+        KnowledgeDocumentORM.meta["folder"].as_string() == folder,
+    ).limit(1)) is not None
+
+
+async def active_versions(db: AsyncSession, base: KnowledgeBase, group: str) -> list[KnowledgeDocument]:
+    rows = await db.scalars(select(KnowledgeDocumentORM).where(
+        KnowledgeDocumentORM.workspace_id == base.workspace_id,
+        KnowledgeDocumentORM.knowledge_base_id == base.id,
+        KnowledgeDocumentORM.meta["version_group"].as_string() == group,
+        KnowledgeDocumentORM.is_active.is_(True),
+        _visible_document_conditions(KnowledgeDocumentORM),
+    ))
+    return [to_entity(KnowledgeDocument, row) for row in rows]
+
+
+async def source_documents(
+    db: AsyncSession, base: KnowledgeBase, url: str, folder: str,
+) -> list[KnowledgeDocument]:
+    rows = await db.scalars(
+        select(KnowledgeDocumentORM).where(
+            KnowledgeDocumentORM.workspace_id == base.workspace_id,
+            KnowledgeDocumentORM.knowledge_base_id == base.id,
+            KnowledgeDocumentORM.meta["source_url"].as_string() == url,
+            func.coalesce(KnowledgeDocumentORM.meta["folder"].as_string(), "") == folder,
+            _visible_document_conditions(KnowledgeDocumentORM),
+        )
+    )
+    return [to_entity(KnowledgeDocument, row) for row in rows]
+
+
+async def document_name_exists(
+    db: AsyncSession, knowledge_base: KnowledgeBase, filename: str, folder: str = "", *, active_only: bool = False
+) -> bool:
+    return await db.scalar(
+        select(KnowledgeDocumentORM.id)
+        .where(
+            KnowledgeDocumentORM.workspace_id == knowledge_base.workspace_id,
+            KnowledgeDocumentORM.knowledge_base_id == knowledge_base.id,
+            KnowledgeDocumentORM.filename == filename,
+            KnowledgeDocumentORM.is_active.is_(True) if active_only else True,
+            func.coalesce(KnowledgeDocumentORM.meta["folder"].as_string(), "") == folder,
+            _visible_document_conditions(KnowledgeDocumentORM),
+        )
+        .limit(1)
+    ) is not None
+
 
 async def get_knowledge_document_by_id(
     db: AsyncSession,
@@ -480,6 +533,14 @@ async def list_indexable_chunks(
         )
     if statuses is not None:
         statement = statement.where(KnowledgeDocumentChunkORM.status.in_(statuses))
+    if document_id is None:
+        statement = statement.where(KnowledgeDocumentChunkORM.document_id.in_(
+            select(KnowledgeDocumentORM.id).where(
+                KnowledgeDocumentORM.workspace_id == knowledge_base.workspace_id,
+                KnowledgeDocumentORM.knowledge_base_id == knowledge_base.id,
+                KnowledgeDocumentORM.status != 'trashed',
+            )
+        ))
     result = await db.scalars(
         statement.order_by(
             KnowledgeDocumentChunkORM.document_id,
@@ -508,6 +569,15 @@ async def list_chunks_for_documents(
         )
     )
     return [to_entity(KnowledgeDocumentChunk, row) for row in result]
+
+async def remove_chunk(db: AsyncSession, chunk: KnowledgeDocumentChunk) -> None:
+    await db.execute(delete(KnowledgeDocumentChunkORM).where(
+        KnowledgeDocumentChunkORM.id == chunk.id,
+        KnowledgeDocumentChunkORM.workspace_id == chunk.workspace_id,
+        KnowledgeDocumentChunkORM.knowledge_base_id == chunk.knowledge_base_id,
+        KnowledgeDocumentChunkORM.document_id == chunk.document_id,
+    ))
+
 
 async def save_knowledge_document_chunk(
     db: AsyncSession,
@@ -583,6 +653,50 @@ async def replace_document_chunks(
     if chunk_asset_links:
         await db.flush()
 
+async def vector_exclusions(
+    db: AsyncSession, knowledge_base: KnowledgeBase
+) -> tuple[list[str], list[str]]:
+    """Exclude retained versions and muted chunks before the vector store's top-k."""
+    document = KnowledgeDocumentORM
+    chunk = KnowledgeDocumentChunkORM
+    model_id = knowledge_base.embedding_model_id
+    # Older rows have no model provenance. Only reject an explicit mismatch.
+    hidden = or_(
+        document.is_active.is_(False),
+        document.status == "trashed",
+        func.coalesce(document.meta["indexed_model_id"].as_string(), model_id) != model_id,
+    )
+    # Only edited documents can contain disabled children. A hidden document
+    # needs one payload filter regardless of its number of chunks.
+    rows = await db.execute(
+        select(document.id, func.coalesce(chunk.vector_id, chunk.id))
+        .outerjoin(
+            chunk,
+            and_(
+                ~hidden,
+                document.meta["edited_chunks"].as_boolean().is_(True),
+                chunk.workspace_id == document.workspace_id,
+                chunk.knowledge_base_id == document.knowledge_base_id,
+                chunk.document_id == document.id,
+                chunk.meta["disabled"].as_boolean().is_(True),
+            ),
+        )
+        .where(
+            document.workspace_id == knowledge_base.workspace_id,
+            document.knowledge_base_id == knowledge_base.id,
+            document.status != DOCUMENT_DELETED_STATUS,
+            or_(hidden, chunk.id.is_not(None)),
+        )
+    )
+    documents, points = [], []
+    for document_id, point_id in rows:
+        if point_id is None:
+            documents.append(document_id)
+        else:
+            points.append(point_id)
+    return documents, points
+
+
 async def list_chunks_by_ids(
     db: AsyncSession,
     knowledge_base: KnowledgeBase,
@@ -596,6 +710,7 @@ async def list_chunks_by_ids(
             KnowledgeDocumentChunkORM.knowledge_base_id == knowledge_base.id,
             KnowledgeDocumentChunkORM.status == CHUNK_INDEXED_STATUS,
             KnowledgeDocumentChunkORM.id.in_(chunk_ids),
+            KnowledgeDocumentChunkORM.meta["disabled"].as_boolean().is_not(True),
         )
     )
     return [to_entity(KnowledgeDocumentChunk, row) for row in result]

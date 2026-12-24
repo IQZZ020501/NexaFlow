@@ -1,6 +1,6 @@
 """Bounded knowledge lists; totals and status counts cover the whole scope."""
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.knowledge.models import KnowledgeDocument as DocumentOrm
@@ -11,6 +11,8 @@ from app.entities.knowledge import (
     DOCUMENT_INDEX_QUEUED_STATUS,
     DOCUMENT_INDEXED_STATUS,
     DOCUMENT_INDEXING_STATUS,
+    DOCUMENT_PARSE_QUEUED_STATUS,
+    DOCUMENT_PARSING_STATUS,
     DOCUMENT_STAGED_META_KEY,
     TASK_CANCELLING_STATUS,
     TASK_QUEUED_STATUS,
@@ -36,30 +38,60 @@ async def document_page(
     sort_by: str,
     sort_direction: str,
     include_staged: bool,
-) -> tuple[list[KnowledgeDocument], int, dict[str, int]]:
+    folder: str | None = None,
+    trash: bool = False,
+    version_group: str | None = None,
+) -> tuple[list[KnowledgeDocument], int, dict[tuple[str, bool], int]]:
     scope = [
         DocumentOrm.workspace_id == kb.workspace_id,
         DocumentOrm.knowledge_base_id == kb.id,
         DocumentOrm.status != DOCUMENT_DELETED_STATUS,
     ]
-    if not include_staged:
+    if trash:
+        scope.append(DocumentOrm.status == "trashed")
+    else:
+        scope.append(DocumentOrm.status != "trashed")
+    if folder is not None:
+        scope.append(func.coalesce(DocumentOrm.meta["folder"].as_string(), "") == folder)
+    if version_group is not None:
+        scope.append(func.coalesce(DocumentOrm.meta["version_group"].as_string(), DocumentOrm.id) == version_group)
+    if not include_staged and not trash:
         scope.append(_visible_document_conditions(DocumentOrm))
-    statuses = dict(
-        (
-            await db.execute(
-                select(DocumentOrm.status, func.count())
-                .where(*scope)
-                .group_by(DocumentOrm.status)
-            )
-        ).all()
+    indexed_model = DocumentOrm.meta["indexed_model_id"].as_string()
+    stale = and_(
+        DocumentOrm.status == DOCUMENT_INDEXED_STATUS,
+        indexed_model.is_not(None),
+        indexed_model != kb.embedding_model_id,
     )
+    state = case((stale, "stale"), else_=DocumentOrm.status).label("effective_status")
+    counts = await db.execute(
+        select(state, DocumentOrm.is_active, func.count())
+        .where(*scope)
+        .group_by("effective_status", DocumentOrm.is_active)
+    )
+    statuses = {(state, active): count for state, active, count in counts}
     if search.strip():
         scope.append(
             func.lower(DocumentOrm.filename).contains(
                 search.strip().lower(), autoescape=True
             )
         )
-    if status == "indexed":
+    if status == "stale":
+        scope.append(stale)
+    elif status in {"ready", "inactive"}:
+        scope.extend([
+            ~stale,
+            DocumentOrm.status == DOCUMENT_INDEXED_STATUS,
+            DocumentOrm.is_active.is_(status == "ready"),
+        ])
+    elif status == "processing":
+        scope.append(DocumentOrm.status.in_((
+            DOCUMENT_PARSE_QUEUED_STATUS, DOCUMENT_PARSING_STATUS,
+            DOCUMENT_INDEX_QUEUED_STATUS, DOCUMENT_INDEXING_STATUS,
+        )))
+    elif status in {"uploaded", "parsed", "parse_failed", "index_failed"}:
+        scope.append(DocumentOrm.status == status)
+    elif status == "indexed":
         scope.append(DocumentOrm.status == DOCUMENT_INDEXED_STATUS)
     elif status == "indexing":
         scope.append(
@@ -190,7 +222,11 @@ async def document_tasks(
 
 async def document_options(db: AsyncSession, kb: KnowledgeBase):
     rows = await db.execute(
-        select(DocumentOrm.id, DocumentOrm.filename, DocumentOrm.is_active)
+        select(
+            DocumentOrm.id, DocumentOrm.filename, DocumentOrm.is_active,
+            func.coalesce(DocumentOrm.meta["folder"].as_string(), "").label("folder"),
+            DocumentOrm.meta["content_hash"].as_string().label("content_hash"),
+        )
         .where(
             DocumentOrm.workspace_id == kb.workspace_id,
             DocumentOrm.knowledge_base_id == kb.id,

@@ -25,7 +25,7 @@ import { Input } from "@/components/ui/input"
 import { useLanguage } from "@/contexts/language-provider"
 import { useSession } from "@/contexts/session-context"
 import type { TranslationKey } from "@/i18n"
-import { listAllAgents, type Agent } from "@/lib/api/agents"
+import { getAgent, listAllAgents, type Agent } from "@/lib/api/agents"
 import {
   createAutomation,
   updateAutomation,
@@ -146,7 +146,7 @@ function AutomationFormDialogBody({
   const showAppPicker = !isEditing && !initialAppId
 
   const [apps, setApps] = React.useState<Agent[]>([])
-  const [isLoadingApps, setIsLoadingApps] = React.useState(false)
+  const [isLoadingApps, setIsLoadingApps] = React.useState(!isEditing)
   const [isSubmitting, setIsSubmitting] = React.useState(false)
   const [formError, setFormError] = React.useState<string | null>(null)
 
@@ -159,9 +159,13 @@ function AutomationFormDialogBody({
     React.useState<AutomationApprovalMode>(
       automation?.approval_mode ?? "ask_risky"
     )
-  const [triggerType, setTriggerType] = React.useState<AutomationTriggerType>(
+  const [trigger, setTriggerType] = React.useState<AutomationTriggerType>(
     automation?.trigger_type ?? "daily"
   )
+  const target = apps.find((app) => app.id === targetAppId)
+  const personal =
+    automation?.is_personal_mailbox ?? target?.is_personal_mailbox
+  const triggerType = personal && trigger === "webhook" ? "daily" : trigger
   const [onceRunAt, setOnceRunAt] = React.useState(() =>
     automation?.trigger_config.run_at
       ? toAppDateTimeInput(automation.trigger_config.run_at)
@@ -200,22 +204,35 @@ function AutomationFormDialogBody({
     )
 
   React.useEffect(() => {
-    if (!token || !selectedWorkspaceId || !showAppPicker) return
+    if (!token || !selectedWorkspaceId || isEditing) return
     let active = true
     const timer = window.setTimeout(() => {
       setIsLoadingApps(true)
-      void listAllAgents(token, selectedWorkspaceId)
+      const choices = initialAppId
+        ? getAgent(
+            token,
+            selectedWorkspaceId,
+            encodeURIComponent(initialAppId)
+          ).then((app) => [app])
+        : listAllAgents(token, selectedWorkspaceId)
+      void choices
         .then((items) => {
           if (!active) return
-          const publishedApps = items.filter(
-            (item) => item.published && item.status === "active"
+          const available = items.filter(
+            (item) =>
+              item.status === "active" &&
+              (item.published || item.is_personal_mailbox)
           )
-          setApps(publishedApps)
+          setApps(available)
           setTargetAppId((current) =>
-            publishedApps.some((item) => item.id === current)
+            initialAppId || available.some((item) => item.id === current)
               ? current
-              : (publishedApps[0]?.id ?? "")
+              : (available.find((item) => item.published)?.id ??
+                available[0]?.id ??
+                "")
           )
+          if (initialAppId && !available.length)
+            setFormError(t("请选择目标应用"))
         })
         .catch((error) => {
           if (!active) return
@@ -229,7 +246,7 @@ function AutomationFormDialogBody({
       active = false
       window.clearTimeout(timer)
     }
-  }, [selectedWorkspaceId, showAppPicker, t, token])
+  }, [selectedWorkspaceId, isEditing, initialAppId, t, token])
 
   function toggleWeekday(day: number) {
     setWeekdays((current) =>
@@ -248,8 +265,8 @@ function AutomationFormDialogBody({
       setFormError(t("自动化名称不能为空"))
       return
     }
-    if (!automation && !targetAppId) {
-      setFormError(t("请选择已发布应用"))
+    if (!automation && (!target || isLoadingApps)) {
+      setFormError(t("请选择目标应用"))
       return
     }
 
@@ -341,7 +358,11 @@ function AutomationFormDialogBody({
       <DialogHeader>
         <DialogTitle>{t(isEditing ? "编辑自动化" : "创建自动化")}</DialogTitle>
         <DialogDescription>
-          {t("管理定时触发与 Webhook 事件驱动的后台运行任务。")}
+          {personal
+            ? t(
+                "个人邮箱任务使用创建时的 Agent 快照，仅本人可用。发送邮件或更改邮箱内容需逐次确认。"
+              )
+            : t("管理定时触发与 Webhook 事件驱动的后台运行任务。")}
         </DialogDescription>
       </DialogHeader>
 
@@ -390,21 +411,23 @@ function AutomationFormDialogBody({
               </FieldLabel>
               <FilterDropdown
                 id="automation-target-app"
-                ariaLabel={t("选择已发布应用")}
+                ariaLabel={t("选择目标应用")}
                 value={targetAppId}
                 disabled={isLoadingApps || !apps.length}
                 options={
                   apps.length
                     ? apps.map((app) => ({
                         value: app.id,
-                        label: `${app.name} (${t(app.app_type === "workflow" ? "工作流" : "Agent")})`,
+                        label: app.is_personal_mailbox
+                          ? t("{name}（个人邮箱）", { name: app.name })
+                          : `${app.name} (${t(app.app_type === "workflow" ? "工作流" : "Agent")})`,
                       }))
-                    : [{ value: "", label: t("选择已发布应用") }]
+                    : [{ value: "", label: t("选择目标应用") }]
                 }
                 onChange={setTargetAppId}
               />
               <FieldDescription>
-                {t("仅可选择已激活且已发布的 Agent 或工作流。")}
+                {t("可选择已发布的应用，或已绑定个人邮箱的自有 Agent 草稿。")}
               </FieldDescription>
             </Field>
           ) : null}
@@ -419,7 +442,9 @@ function AutomationFormDialogBody({
                   { value: "once", label: t("单次定时") },
                   { value: "daily", label: t("每天定时") },
                   { value: "weekly", label: t("每周定时") },
-                  { value: "webhook", label: t("Webhook事件") },
+                  ...(personal
+                    ? []
+                    : [{ value: "webhook", label: t("Webhook事件") }]),
                 ]}
                 onChange={(value) =>
                   setTriggerType(value as AutomationTriggerType)
@@ -588,7 +613,7 @@ function AutomationFormDialogBody({
           >
             {t("取消")}
           </Button>
-          <Button type="submit" disabled={isSubmitting}>
+          <Button type="submit" disabled={isSubmitting || isLoadingApps}>
             {isSubmitting ? (
               <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" />
             ) : null}

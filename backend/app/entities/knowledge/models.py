@@ -19,6 +19,7 @@ VISIBLE_DOCUMENT_STATUSES = (
 )
 
 # Document lifecycle statuses (business state machine).
+DOCUMENT_TRASHED_STATUS = "trashed"
 DOCUMENT_DELETED_STATUS = "deleted"
 DOCUMENT_PARSE_QUEUED_STATUS = "parse_queued"
 DOCUMENT_PARSING_STATUS = "parsing"
@@ -54,6 +55,7 @@ class KnowledgeBase:
     workspace_id: str = ""
     name: str = ""
     folder_id: str | None = None
+    document_folders: list[str] = field(default_factory=list)
     description: str = ""
     status: str = "active"
     embedding_model_id: str | None = None
@@ -61,6 +63,18 @@ class KnowledgeBase:
     created_by_user_id: str = ""
     created_at: datetime = field(default_factory=utc_now)
     updated_at: datetime = field(default_factory=utc_now)
+
+
+@dataclass
+class KnowledgeQueryUsage:
+    id: str
+    workspace_id: str
+    knowledge_base_id: str
+    duration_ms: float
+    first_document_id: str | None
+    user_id: str | None
+    missed_query: str | None
+    created_at: datetime = field(default_factory=utc_now)
 
 
 @dataclass
@@ -72,6 +86,7 @@ class KnowledgeAttachment:
     content_type: str = ""
     size_bytes: int = 0
     object_key: str = ""
+    content_hash: str | None = None
     status: str = "available"
     created_by_user_id: str = ""
     created_at: datetime = field(default_factory=utc_now)

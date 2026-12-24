@@ -32,6 +32,7 @@ from app.ports.tools import (
     ToolInvocationContext,
     ToolRuntimeResult,
 )
+from app.ports.web_search import WebSearchError, search_web
 
 
 class BuiltinToolAdapter:
@@ -47,6 +48,20 @@ class BuiltinToolAdapter:
         context: ToolInvocationContext,
     ) -> ToolRuntimeResult:
         builtin = snapshot.execution_spec.get("builtin")
+        if builtin == "web_search":
+            try:
+                results = await search_web(self.settings.searxng_url, arguments["query"])
+            except WebSearchError as exc:
+                return _failure("web_search_failed", str(exc))
+            return ToolRuntimeResult(
+                ok=True,
+                data={"results": results},
+                summary=f"Web search returned {len(results)} results.",
+                error_code=None,
+                error_message=None,
+                outcome="confirmed",
+                usage={},
+            )
         if builtin == "skill_guide":
             from app.domain.tools.catalog.guides import BUILTIN_GUIDE_NAMES
 

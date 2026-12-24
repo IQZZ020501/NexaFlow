@@ -2,9 +2,9 @@
 
 CLI_VERSIONS = {
     "dida": "0.1.16",
-    "feishu": "1.0.100",
-    "tencent_meeting": "1.1.4",
-    "github": "2.106.1",
+    "feishu": "1.0.101",
+    "tencent_meeting": "1.1.5",
+    "github": "2.108.0",
     "notion": "0.23.38",
 }
 CLI_DOMAINS: dict[str, dict[str, tuple[str, ...]]] = {
@@ -90,6 +90,18 @@ async def feishu_authorization(action, credentials):
     from app.adapters.integrations.client import feishu_authorization as request
 
     return await request(action, credentials)
+
+
+async def verify_mailbox(account):
+    from app.adapters.integrations.mailbox import verify
+
+    await verify(account)
+
+
+async def call_mailbox(account, operation, arguments):
+    from app.adapters.integrations.mailbox import execute
+
+    return await execute(account, operation, arguments)
 
 
 async def call_integration(

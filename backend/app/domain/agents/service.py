@@ -13,6 +13,7 @@ from app.domain.agents.access.permissions import (
     can_edit_agent,
     require_agent_edit,
     require_agent_view,
+    require_mailbox_access,
 )
 from app.domain.agents.access.publications import (
     AGENT_PUBLICATION_SCHEMA_VERSION,
@@ -23,7 +24,11 @@ from app.domain.agents.access.publications import (
     normalized_interaction_config,
     publication_from_snapshots,
 )
-from app.domain.applications.definitions import default_workflow_graph, graph_hash
+from app.domain.applications.definitions import (
+    PreparedWorkflowDraft,
+    default_workflow_graph,
+    graph_hash,
+)
 from app.domain.audit.services import record_audit_log
 from app.domain.knowledge.service import (
     get_knowledge_base,
@@ -40,6 +45,7 @@ from app.domain.tools.access.bindings import (
 from app.domain.tools.catalog.service import get_tool_catalog_detail, stable_catalog_id
 from app.domain.tools.catalog.visibility import INTERACTIVE_SANDBOX_TOOLS
 from app.domain.tools.mcp.service import resolve_mcp_tools
+from app.domain.tools.runtime import is_mailbox_tool
 from app.domain.uploads.service import queue_upload_cleanups
 from app.entities.agent_skills import AgentSkillRef, AgentSkillSnapshot
 from app.entities.agents import Agent, AgentPublicationVersion
@@ -108,6 +114,15 @@ def validate_agent_status(value: str) -> str:
     return value
 
 
+def _personal_mailbox_candidate(agent: Agent, actor: User) -> bool:
+    return (
+        agent.app_type == "agent"
+        and not agent.published
+        and agent.status == ACTIVE_STATUS
+        and can_edit_agent(agent, actor)
+    )
+
+
 def agent_to_response(
     agent: Agent,
     knowledge_base_ids: list[str],
@@ -117,6 +132,7 @@ def agent_to_response(
     actor: User,
     *,
     has_unpublished_changes: bool,
+    tool_snapshots: list[ToolSnapshot] | None = None,
     creator: User | None = None,
     tool_group_count: int = 0,
 ) -> AgentResponse:
@@ -139,6 +155,10 @@ def agent_to_response(
         ],
         skills=[{"skill_id": item.skill_id, "version_id": item.version_id} for item in skills],
         tool_group_count=tool_group_count,
+        is_personal_mailbox=(
+            _personal_mailbox_candidate(agent, actor)
+            and any(is_mailbox_tool(t) for t in tool_snapshots or [])
+        ),
         mcp_tools=legacy_mcp_tools,
         status=agent.status,
         published=agent.published,
@@ -212,7 +232,11 @@ def agent_publication_from_snapshot(agent: Agent) -> AgentPublication | None:
 
 def agent_publication_from_version(
     version: AgentPublicationVersion,
+    *,
+    personal_mailbox: bool = False,
 ) -> AgentPublication:
+    if version.resource_snapshot.get("personal_mailbox") is True and not personal_mailbox:
+        raise ValueError("Personal mailbox snapshots are not publications.")
     try:
         valid = version.schema_version == AGENT_PUBLICATION_SCHEMA_VERSION and (
             agent_publication_hash(
@@ -581,6 +605,7 @@ async def list_agents(
                 skill_ref_map[agent.id],
                 actor,
                 creator=creators.get(agent.created_by_user_id),
+                tool_snapshots=tool_snapshot_map[agent.id],
                 tool_group_count=tool_group_counts[agent.id],
                 has_unpublished_changes=(
                     _workflow_publication_differs(
@@ -620,6 +645,11 @@ async def get_agent_response(
         db, [agent.id]
     )
     skill_ref_map = await list_agent_skill_ref_map(db, agent.workspace_id, [agent.id])
+    snapshots = None
+    if tool_bindings[agent.id] and _personal_mailbox_candidate(agent, actor):
+        snapshots = (
+            await resolve_application_tool_snapshot_map(db, agent.workspace_id, [agent.id])
+        )[agent.id]
     knowledge_bases = await accessible_agent_knowledge_bases(
         db,
         agent.workspace_id,
@@ -633,6 +663,7 @@ async def get_agent_response(
         legacy_mcp_bindings[agent.id],
         skill_ref_map[agent.id],
         actor,
+        tool_snapshots=snapshots,
         tool_group_count=tool_group_counts[agent.id],
         has_unpublished_changes=await agent_has_unpublished_changes(
             db,
@@ -648,6 +679,8 @@ async def create_agent(
     payload: AgentCreateRequest,
     actor: User,
     workspace_role: str | None,
+    *,
+    workflow_draft: PreparedWorkflowDraft | None = None,
 ) -> AgentResponse:
     if payload.skills and payload.app_type != "agent":
         raise HTTPException(
@@ -664,21 +697,25 @@ async def create_agent(
         if payload.image_model_id
         else None
     )
-    tool_snapshots = await resolve_requested_agent_tools(
-        db,
-        workspace_id,
-        payload.tools,
-        payload.mcp_tools,
-        actor,
-        workspace_role,
-    )
-    skill_snapshots = await resolve_agent_skill_refs(
-        db,
-        workspace_id,
-        payload.skills,
-        actor,
-        workspace_role,
-    )
+    if workflow_draft is not None:
+        tool_snapshots = workflow_draft.tools
+        skill_snapshots = workflow_draft.skills
+    else:
+        tool_snapshots = await resolve_requested_agent_tools(
+            db,
+            workspace_id,
+            payload.tools,
+            payload.mcp_tools,
+            actor,
+            workspace_role,
+        )
+        skill_snapshots = await resolve_agent_skill_refs(
+            db,
+            workspace_id,
+            payload.skills,
+            actor,
+            workspace_role,
+        )
     knowledge_bases = await resolve_agent_knowledge_bases(
         db,
         workspace_id,
@@ -702,7 +739,7 @@ async def create_agent(
     try:
         agent = await agent_repository.create_agent(db, agent)
         if agent.app_type == "workflow":
-            graph = default_workflow_graph()
+            graph = workflow_draft.graph if workflow_draft else default_workflow_graph()
             await workflow_repository.create_definition(
                 db,
                 WorkflowDefinition(
@@ -768,6 +805,7 @@ async def create_agent(
         [AgentSkillRef(skill_id=item.skill_id, version_id=item.version_id) for item in skill_snapshots],
         actor,
         has_unpublished_changes=False,
+        tool_snapshots=tool_snapshots,
         tool_group_count=tool_group_counts[agent.id],
     )
 
@@ -778,6 +816,145 @@ def _reset_agent_publication(agent: Agent) -> None:
     agent.current_published_version_id = None
     agent.published_by_user_id = None
     agent.published_at = None
+
+
+async def prepare_agent_version(
+    db: AsyncSession,
+    agent: Agent,
+    actor: User,
+    workspace_role: str | None,
+    *,
+    personal_mailbox: bool = False,
+) -> AgentPublicationVersion:
+    """Freeze a locked Agent without publishing it or persisting an approval preview."""
+    if personal_mailbox:
+        require_agent_edit(agent, actor)
+        if (
+            agent.app_type != "agent"
+            or agent.published
+            or agent.status != ACTIVE_STATUS
+        ):
+            raise HTTPException(409, "Target application must be active.")
+    model = await get_agent_model(
+        db, agent.workspace_id, agent.model_id, user_id=actor.id
+    )
+    if not personal_mailbox:
+        require_shared_model(model)
+    if agent.image_model_id:
+        require_shared_model(
+            await get_agent_image_model(
+                db, agent.workspace_id, agent.image_model_id, user_id=actor.id
+            )
+        )
+    publication_bindings = (await agent_repository.list_binding_map(db, [agent.id]))[
+        agent.id
+    ]
+    await resolve_agent_knowledge_bases(
+        db,
+        agent.workspace_id,
+        publication_bindings,
+        actor,
+        workspace_role,
+    )
+    for knowledge_base_id in publication_bindings:
+        knowledge_base = await get_knowledge_base(
+            db, agent.workspace_id, knowledge_base_id
+        )
+        for model_id, model_type in (
+            (knowledge_base.embedding_model_id, "EMBEDDING"),
+            (knowledge_base.reranker_model_id, "RERANKER"),
+        ):
+            model = await get_knowledge_model(
+                db, agent.workspace_id, model_id, model_type, user_id=actor.id
+            )
+            if model is not None:
+                require_shared_model(model)
+    publication_tools = await resolve_application_tool_snapshots(
+        db,
+        agent.workspace_id,
+        agent.id,
+    )
+    publication_tools = configurable_agent_tools(agent.workspace_id, publication_tools)
+    if not personal_mailbox and len(publication_tools) != len(
+        await tools_repository.list_application_tool_bindings(
+            db, agent.workspace_id, agent.id
+        )
+    ):
+        await sync_application_tool_bindings(
+            db, agent.workspace_id, agent.id, publication_tools, actor.id
+        )
+    publication_skills = await resolve_application_agent_skill_snapshots(
+        db,
+        agent.workspace_id,
+        agent.id,
+    )
+    skill_tool_refs: dict[str, ToolRef] = {}
+    for skill_snapshot in publication_skills:
+        definition = AgentSkillDefinition.model_validate(skill_snapshot.definition)
+        for skill_tool in definition.tools:
+            reference = ToolRef(
+                tool_id=skill_tool.tool_id,
+                version_id=skill_tool.version_id,
+            )
+            existing = skill_tool_refs.get(reference.tool_id)
+            if existing is not None and existing.version_id != reference.version_id:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "Agent Skills bind conflicting Tool versions.",
+                )
+            skill_tool_refs[reference.tool_id] = reference
+    if skill_tool_refs:
+        skill_tools = await resolve_tool_refs_for_actor(
+            db,
+            agent.workspace_id,
+            list(skill_tool_refs.values()),
+            actor,
+            workspace_role,
+        )
+        tools_by_id = {item.tool_id: item for item in publication_tools}
+        for skill_tool in skill_tools:
+            existing = tools_by_id.get(skill_tool.tool_id)
+            if existing is not None and existing.version_id != skill_tool.version_id:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "Agent and Agent Skill bind conflicting Tool versions.",
+                )
+            tools_by_id[skill_tool.tool_id] = skill_tool
+        publication_tools = list(tools_by_id.values())
+    if personal_mailbox:
+        if not any(is_mailbox_tool(tool) for tool in publication_tools):
+            raise HTTPException(
+                409,
+                "Target application must be published before binding an automation.",
+            )
+        require_mailbox_access(
+            publication_tools,
+            access_source="automation",
+            consumer_id=actor.id,
+            execution_user_id=actor.id,
+        )
+    elif any(is_mailbox_tool(tool) for tool in publication_tools):
+        raise HTTPException(409, "Mailbox agents are private and cannot be published.")
+    configuration = build_agent_configuration_snapshot(agent)
+    resources = build_agent_resource_snapshot(
+        publication_bindings,
+        publication_tools,
+        publication_skills,
+    )
+    if personal_mailbox:
+        resources["personal_mailbox"] = True
+    return AgentPublicationVersion(
+        workspace_id=agent.workspace_id,
+        agent_id=agent.id,
+        version_number=await agent_repository.next_agent_publication_version_number(
+            db, agent.id
+        ),
+        schema_version=AGENT_PUBLICATION_SCHEMA_VERSION,
+        configuration_snapshot=configuration,
+        resource_snapshot=resources,
+        configuration_hash=agent_publication_hash(configuration, resources),
+        published_by_user_id=actor.id,
+    )
 
 
 async def apply_agent_publication(
@@ -806,120 +983,8 @@ async def apply_agent_publication(
                 status.HTTP_409_CONFLICT,
                 "Disabled agents cannot be published.",
             )
-        require_shared_model(
-            await get_agent_model(
-                db, agent.workspace_id, agent.model_id, user_id=actor.id
-            )
-        )
-        if agent.image_model_id:
-            require_shared_model(
-                await get_agent_image_model(
-                    db, agent.workspace_id, agent.image_model_id, user_id=actor.id
-                )
-            )
-        publication_bindings = (
-            await agent_repository.list_binding_map(db, [agent.id])
-        )[agent.id]
-        await resolve_agent_knowledge_bases(
-            db,
-            agent.workspace_id,
-            publication_bindings,
-            actor,
-            workspace_role,
-        )
-        for knowledge_base_id in publication_bindings:
-            knowledge_base = await get_knowledge_base(
-                db, agent.workspace_id, knowledge_base_id
-            )
-            for model_id, model_type in (
-                (knowledge_base.embedding_model_id, "EMBEDDING"),
-                (knowledge_base.reranker_model_id, "RERANKER"),
-            ):
-                model = await get_knowledge_model(
-                    db, agent.workspace_id, model_id, model_type, user_id=actor.id
-                )
-                if model is not None:
-                    require_shared_model(model)
-        publication_tools = await resolve_application_tool_snapshots(
-            db,
-            agent.workspace_id,
-            agent.id,
-        )
-        publication_tools = configurable_agent_tools(
-            agent.workspace_id, publication_tools
-        )
-        if len(publication_tools) != len(
-            await tools_repository.list_application_tool_bindings(
-                db, agent.workspace_id, agent.id
-            )
-        ):
-            await sync_application_tool_bindings(
-                db, agent.workspace_id, agent.id, publication_tools, actor.id
-            )
-        publication_skills = await resolve_application_agent_skill_snapshots(
-            db,
-            agent.workspace_id,
-            agent.id,
-        )
-        skill_tool_refs: dict[str, ToolRef] = {}
-        for skill_snapshot in publication_skills:
-            definition = AgentSkillDefinition.model_validate(skill_snapshot.definition)
-            for skill_tool in definition.tools:
-                reference = ToolRef(
-                    tool_id=skill_tool.tool_id,
-                    version_id=skill_tool.version_id,
-                )
-                existing = skill_tool_refs.get(reference.tool_id)
-                if existing is not None and existing.version_id != reference.version_id:
-                    raise HTTPException(
-                        status.HTTP_409_CONFLICT,
-                        "Agent Skills bind conflicting Tool versions.",
-                    )
-                skill_tool_refs[reference.tool_id] = reference
-        if skill_tool_refs:
-            skill_tools = await resolve_tool_refs_for_actor(
-                db,
-                agent.workspace_id,
-                list(skill_tool_refs.values()),
-                actor,
-                workspace_role,
-            )
-            tools_by_id = {item.tool_id: item for item in publication_tools}
-            for skill_tool in skill_tools:
-                existing = tools_by_id.get(skill_tool.tool_id)
-                if existing is not None and existing.version_id != skill_tool.version_id:
-                    raise HTTPException(
-                        status.HTTP_409_CONFLICT,
-                        "Agent and Agent Skill bind conflicting Tool versions.",
-                    )
-                tools_by_id[skill_tool.tool_id] = skill_tool
-            publication_tools = list(tools_by_id.values())
-        configuration = build_agent_configuration_snapshot(agent)
-        resources = build_agent_resource_snapshot(
-            publication_bindings,
-            publication_tools,
-            publication_skills,
-        )
-        version = await agent_repository.create_agent_publication_version(
-            db,
-            AgentPublicationVersion(
-                workspace_id=agent.workspace_id,
-                agent_id=agent.id,
-                version_number=(
-                    await agent_repository.next_agent_publication_version_number(
-                        db, agent.id
-                    )
-                ),
-                schema_version=AGENT_PUBLICATION_SCHEMA_VERSION,
-                configuration_snapshot=configuration,
-                resource_snapshot=resources,
-                configuration_hash=agent_publication_hash(
-                    configuration,
-                    resources,
-                ),
-                published_by_user_id=actor.id,
-            ),
-        )
+        version = await prepare_agent_version(db, agent, actor, workspace_role)
+        await agent_repository.create_agent_publication_version(db, version)
         agent.published = True
         agent.published_snapshot = None
         agent.current_published_version_id = version.id
@@ -1084,6 +1149,15 @@ async def update_agent(
                 if detail.version is not None
                 else binding.version_id
             )
+            if (
+                live != binding.version_id
+                and detail.version is not None
+                and detail.version.execution_spec.get("provider") == "mailbox"
+            ):
+                # Sync replaces the entire selection. Keep its original pins
+                # until the owner explicitly chooses the new mailbox account.
+                drifted = False
+                break
             drifted = drifted or live != binding.version_id
             healed_refs.append(
                 ToolRef(tool_id=binding.tool_id, version_id=live)

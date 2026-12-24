@@ -197,6 +197,7 @@ async def reconcile_mcp_discovery(
             tool.updated_at = timestamp
             await repository.save_tool(db, tool)
 
+    active_versions = set()
     for definition in normalized:
         tool_name = definition["name"]
         tool = by_key.get(tool_name)
@@ -320,6 +321,15 @@ async def reconcile_mcp_discovery(
         tool.availability = "available"
         tool.updated_at = timestamp
         await repository.save_tool(db, tool)
+        active_versions.add(version.id)
+
+    # Re-discovery can reuse a historical version ID. Removing or changing an
+    # operation must permanently drop any previous delegation grant for it.
+    if getattr(server, "agent_call_settings", None):
+        server.agent_call_settings = {
+            key: value for key, value in server.agent_call_settings.items()
+            if key in active_versions
+        }
 
 
 @dataclass(frozen=True)
@@ -1054,6 +1064,7 @@ async def ensure_workspace_system_catalog(
         build_dependency_installer_tool,
         build_network_shell_tool,
     )
+    from app.domain.tools.catalog.web_search import build_web_search_tool
     from app.infra.db.repositories.tools import repository
 
     source = ToolSource(
@@ -1091,6 +1102,7 @@ async def ensure_workspace_system_catalog(
     await ensure_tool(*build_dependency_installer_tool(workspace_id))
     await ensure_tool(*build_network_shell_tool(workspace_id))
     await ensure_tool(*build_image_generation_tool(workspace_id))
+    await ensure_tool(*build_web_search_tool(workspace_id))
     for skill_name, *_ in BUILTIN_SKILL_DEFINITIONS:
         await ensure_tool(*build_skill_artifact_tool(workspace_id, skill_name))
 

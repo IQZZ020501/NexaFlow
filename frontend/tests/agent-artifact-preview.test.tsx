@@ -18,6 +18,7 @@ import {
   htmlPreviewDocument,
   MAX_PREVIEW_BYTES,
   PREVIEW_MIME_TYPES,
+  matchesPreviewType,
   type ArtifactEvent,
 } from "@/lib/agent-artifacts"
 import {
@@ -33,6 +34,7 @@ import {
   filePreviewDocument,
   validateOfficeArchive,
 } from "@/components/agents/artifacts/preview-protocol"
+import { openMarkdown } from "@/components/agents/artifacts/preview-runtime/markdown"
 import { openSpreadsheet } from "@/components/agents/artifacts/preview-runtime/spreadsheet"
 import ExcelJS from "exceljs"
 import JSZip from "jszip"
@@ -73,14 +75,30 @@ afterEach(() => {
   globalThis.fetch = originalFetch
 })
 
-test("uses the matching decorative icon for each generated file in a bundle", () => {
+test("uses the matching decorative icon for each generated file in a bundle", async () => {
   const files = [
-    ["report.PDF", "pdf.png"],
-    ["plan.docx", "docx.png"],
-    ["sales.xlsx", "excel.png"],
-    ["slides.pptx", "pptx.png"],
-    ["dashboard.html", "html.svg"],
-    ["index.HTM", "html.svg"],
+    ["report.PDF", "/skill-icons/pdf.png"],
+    ["plan.docx", "/artifact-icons/word.svg"],
+    ["sales.xlsx", "/artifact-icons/excel.svg"],
+    ["slides.pptx", "/artifact-icons/powerpoint.svg"],
+    ["dashboard.html", "/artifact-icons/html.svg"],
+    ["index.HTM", "/artifact-icons/html.svg"],
+    ["report.MD", "/artifact-icons/markdown.svg"],
+    ["notes.markdown", "/artifact-icons/markdown.svg"],
+    ["readme.txt", "/artifact-icons/text.svg"],
+    ["events.log", "/artifact-icons/log.svg"],
+    ["totals.csv", "/artifact-icons/table.svg"],
+    ["totals.tsv", "/artifact-icons/table.svg"],
+    ["data.json", "/artifact-icons/json.svg"],
+    ["rows.jsonl", "/artifact-icons/json.svg"],
+    ["photo.jpeg", "/artifact-icons/image.svg"],
+    ["logo.svg", "/artifact-icons/vector.svg"],
+    ["flow.mermaid", "/artifact-icons/diagram.svg"],
+    ["bundle.zip", "/artifact-icons/archive.svg"],
+    ["settings.yml", "/artifact-icons/config.svg"],
+    ["query.sql", "/artifact-icons/database.svg"],
+    ["run.sh", "/artifact-icons/terminal.svg"],
+    ["main.go", "/artifact-icons/code.svg"],
   ] as const
   renderPage(
     <AgentArtifactPreviews
@@ -99,15 +117,20 @@ test("uses the matching decorative icon for each generated file in a bundle", ()
     />
   )
   for (const [filename, icon] of files) {
-    const button = screen.getByRole("button", { name: `预览文件：${filename}` })
+    const button = await screen.findByRole("button", {
+      name: `预览文件：${filename}`,
+    })
     const image = button.querySelector("img")
-    expect(image?.getAttribute("src")).toBe(`/skill-icons/${icon}`)
+    expect(image?.getAttribute("src")).toBe(icon)
+    const asset = Bun.file(new URL(`../public${icon}`, import.meta.url))
+    expect(await asset.exists()).toBe(true)
     expect(image?.getAttribute("alt")).toBe("")
     expect(image?.getAttribute("aria-hidden")).toBe("true")
   }
 })
 
 test.each([
+  ["md", "create_artifact"],
   ["pdf", "pdf_skill"],
   ["docx", "documents_skill"],
   ["xlsx", "spreadsheets_skill"],
@@ -119,7 +142,12 @@ test.each([
     withFetch(() => {
       loads++
       return new Response("fixture", {
-        headers: { "Content-Type": PREVIEW_MIME_TYPES[format] },
+        headers: {
+          "Content-Type":
+            format === "md"
+              ? "text/markdown; charset=utf-8"
+              : PREVIEW_MIME_TYPES[format],
+        },
       })
     })
     renderPage(
@@ -204,6 +232,12 @@ test.each([
       type: "position",
       position: { page: 2, sheet: 1, zoom: 1.25 },
     })
+    fireEvent.click(screen.getByRole("button", { name: "重置缩放" }))
+    expect(send.mock.calls.at(-1)?.[0]).toMatchObject({
+      type: "position",
+      position: { page: 2, sheet: 1, zoom: 1 },
+    })
+    expect(screen.getByTitle(`文件预览：report.${format}`) === frame).toBe(true)
     fireEvent.click(screen.getByRole("button", { name: "关闭" }))
     expect(document.querySelector("iframe")).toBeNull()
     expect(loads).toBe(1)
@@ -221,6 +255,43 @@ test("viewer CSP allows only its bundled assets and rejects invalid channels", (
   expect(() =>
     filePreviewDocument("https://app.example", '"><script>')
   ).toThrow()
+})
+
+test("renders Markdown with tables and code but no active HTML, links or images", () => {
+  const container = document.createElement("div")
+  const bytes = new TextEncoder().encode(
+    [
+      "# 周报",
+      "",
+      "| 状态 |",
+      "| --- |",
+      "| **完成** |",
+      "",
+      "```js",
+      "const a = 1",
+      "```",
+      "",
+      "[参考](https://example.org) ![插图](https://example.org/diagram.png)",
+      "",
+      "<script>window.injected = true</script>",
+    ].join("\n")
+  )
+  let viewer!: ReturnType<typeof openMarkdown>
+  act(() => {
+    viewer = openMarkdown(container, bytes.buffer)
+  })
+  expect(container.querySelector("h1")?.textContent).toBe("周报")
+  expect(container.querySelector("td strong")?.textContent).toBe("完成")
+  expect(container.querySelector("pre code")?.textContent).toContain(
+    "const a = 1"
+  )
+  expect(container.textContent).toContain("参考 插图")
+  expect(container.querySelector("script, a, img")).toBeNull()
+  viewer.render({ page: 1, sheet: 0, zoom: 1.25 })
+  expect(container.querySelector("article")?.style.zoom).toBe("1.25")
+  act(() => viewer.destroy())
+  expect(container.childElementCount).toBe(0)
+  expect(() => openMarkdown(container, new Uint8Array([0xff]).buffer)).toThrow()
 })
 
 test("Office archive guard rejects excessive expansion, encryption and malformed packages", async () => {
@@ -512,7 +583,7 @@ test("selects only platform HTML files from successful file tools, including bun
     {
       ...event,
       output: {
-        filename: "readme.txt",
+        filename: "archive.bin",
         download_url: "/api/v1/artifacts/text",
       },
     },
@@ -538,6 +609,97 @@ test("selects only platform HTML files from successful file tools, including bun
       format: "html",
     },
   ])
+})
+
+test("recognizes generated text, tables, images, diagrams and archives by extension", () => {
+  const formats = [
+    "txt",
+    "log",
+    "csv",
+    "tsv",
+    "json",
+    "jsonl",
+    "png",
+    "jpg",
+    "webp",
+    "gif",
+    "svg",
+    "md",
+    "py",
+    "js",
+    "ts",
+    "java",
+    "go",
+    "rs",
+    "cpp",
+    "c",
+    "h",
+    "cs",
+    "rb",
+    "php",
+    "swift",
+    "kt",
+    "jsx",
+    "tsx",
+    "vue",
+    "css",
+    "yaml",
+    "toml",
+    "ini",
+    "xml",
+    "sql",
+    "sh",
+    "ps1",
+    "bat",
+    "mmd",
+    "zip",
+  ] as const
+  const extensions = [
+    ...formats,
+    "MARKDOWN",
+    "JPEG",
+    "yml",
+    "mermaid",
+    "exe",
+    "mp4",
+    "doc",
+  ]
+  const artifacts = extensions.map((ext) => ({
+    filename: `sample.${ext}`,
+    download_url: `/api/v1/artifacts/test-${ext}`,
+  }))
+  const files = previewArtifactsForEvents([
+    { tool_name: "bash", status: "succeeded", output: { artifacts } },
+  ])
+  expect(files.map((item) => item.format)).toEqual([
+    ...formats,
+    "md",
+    "jpg",
+    "yaml",
+    "mmd",
+  ])
+})
+
+test("accepts historical type guesses only for their own source formats", () => {
+  expect(matchesPreviewType("ts", "main.ts", "video/mp2t")).toBe(true)
+  expect(
+    matchesPreviewType(
+      "mmd",
+      "flow.mmd",
+      "application/vnd.chipnuts.karaoke-mmd"
+    )
+  ).toBe(true)
+  expect(
+    matchesPreviewType("md", "notes.markdown", "application/octet-stream")
+  ).toBe(true)
+  expect(matchesPreviewType("ts", "main.ts", "text/html")).toBe(false)
+  expect(matchesPreviewType("md", "notes.md", "application/octet-stream")).toBe(
+    false
+  )
+  expect(
+    matchesPreviewType("zip", "files.zip", "application/octet-stream")
+  ).toBe(false)
+  expect(matchesPreviewType("jpg", "photo.jpg", "image/svg+xml")).toBe(false)
 })
 
 test("keeps same-named paths separate and old versions immutable with stable identities", () => {
@@ -669,6 +831,219 @@ test("shows an expired page without mounting content, and keeps its download lin
     })
   ).toBeTruthy()
   expect(screen.queryByRole("button", { name: "重试" })).toBeNull()
+})
+
+test("switches between original HTML and preview without mounting markup or reloading", async () => {
+  let loads = 0
+  withFetch(() => {
+    loads++
+    return htmlResponse()
+  })
+  renderPage(<AgentArtifactPreviews events={[event]} />)
+  fireEvent.click(screen.getByRole("button", { name: "预览文件：page.html" }))
+  const frame = await screen.findByTitle("文件预览：page.html")
+  const panel = within(screen.getByRole("complementary"))
+  const source = panel.getByRole("button", { name: "源码" })
+  fireEvent.click(source)
+  expect(source.getAttribute("aria-pressed")).toBe("true")
+  expect(frame.hidden).toBe(true)
+  expect(document.querySelector("pre code")?.textContent).toBe(html)
+  expect(document.querySelector("button[onclick]")).toBeNull()
+  expect(panel.getByRole("button", { name: "复制源码" })).toBeTruthy()
+  fireEvent.click(panel.getByRole("button", { name: "预览" }))
+  expect(frame.hidden).toBe(false)
+  expect(screen.getByTitle("文件预览：page.html") === frame).toBe(true)
+  expect(loads).toBe(1)
+})
+
+function viewerMessage(
+  frame: HTMLIFrameElement,
+  type: string,
+  metadata?: object
+) {
+  const channel = /data-channel="([^"]+)"/.exec(frame.srcdoc)![1]
+  act(() => {
+    window.dispatchEvent(
+      new window.MessageEvent("message", {
+        source: frame.contentWindow,
+        origin: "null",
+        data: { channel, type, metadata },
+      })
+    )
+  })
+}
+
+test("shares the original text between source, copy and fallback without reloading", async () => {
+  const source = 'name,value\n"unfinished,<img src=x>'
+  let loads = 0
+  withFetch(() => {
+    loads++
+    return new Response(source, {
+      headers: { "Content-Type": "text/csv; charset=utf-8" },
+    })
+  })
+  renderPage(
+    <AgentArtifactPreviews
+      events={[{ ...event, output: { ...file, filename: "data.csv" } }]}
+    />
+  )
+  fireEvent.click(screen.getByRole("button", { name: "预览文件：data.csv" }))
+  const frame = (await screen.findByTitle(
+    "文件预览：data.csv"
+  )) as HTMLIFrameElement
+  expect(frame.srcdoc).not.toContain("unfinished")
+  fireEvent.click(screen.getByRole("button", { name: "源码" }))
+  expect(screen.getByLabelText("源码", { selector: "pre" }).textContent).toBe(
+    source
+  )
+  expect(screen.getByRole("button", { name: "复制源码" })).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "预览" }))
+  expect(screen.getByTitle("文件预览：data.csv")).toBe(frame)
+  viewerMessage(frame, "ready")
+  viewerMessage(frame, "failed")
+  expect(screen.getByText("无法渲染预览，已显示原文。")).toBeTruthy()
+  expect(document.querySelector("pre code")?.textContent).toBe(source)
+  expect(document.querySelector("iframe, img[src=x]")).toBeNull()
+  expect(loads).toBe(1)
+})
+
+test("shows the ZIP file count only for valid viewer metadata and offers no source mode", async () => {
+  withFetch(
+    () =>
+      new Response("zip", { headers: { "Content-Type": "application/zip" } })
+  )
+  renderPage(
+    <AgentArtifactPreviews
+      events={[{ ...event, output: { ...file, filename: "data.zip" } }]}
+    />
+  )
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "预览文件：data.zip" }))
+  })
+  const frame = (await screen.findByTitle(
+    "文件预览：data.zip"
+  )) as HTMLIFrameElement
+  viewerMessage(frame, "ready")
+  const meta = { pageCount: 0, sheets: [], truncated: false }
+  viewerMessage(frame, "rendered", { ...meta, fileCount: -1 })
+  expect(screen.queryByText("文件数量：-1")).toBeNull()
+  viewerMessage(frame, "rendered", { ...meta, fileCount: 5 })
+  expect(screen.getByText("文件数量：5")).toBeTruthy()
+  expect(screen.queryByRole("button", { name: "源码" })).toBeNull()
+})
+
+test("rejects binary content with text extensions before preview or source display", async () => {
+  for (const data of [new Uint8Array([0xff]), new Uint8Array([0, 65])]) {
+    withFetch(
+      () =>
+        new Response(data, {
+          headers: { "Content-Type": "application/octet-stream" },
+        })
+    )
+    renderPage(
+      <AgentArtifactPreviews
+        events={[{ ...event, output: { ...file, filename: "main.ts" } }]}
+      />
+    )
+    fireEvent.click(screen.getByRole("button", { name: "预览文件：main.ts" }))
+    await screen.findByText("文件预览失败，可重试或下载原文件查看。")
+    expect(document.querySelector("iframe, pre")).toBeNull()
+    expect(screen.queryByRole("button", { name: "源码" })).toBeNull()
+    cleanup()
+  }
+})
+
+test("switches only within the selected answer and returns focus to the new card", async () => {
+  const tokens: string[] = []
+  withFetch((_url, init) => {
+    tokens.push(JSON.parse(String(init?.body)).token)
+    return htmlResponse()
+  })
+  const bundle = {
+    ...event,
+    tool_name: "bash",
+    output: {
+      artifacts: ["a", "b"].map((folder) => ({
+        ...file,
+        relative_path: `${folder}/page.html`,
+        download_url: `/api/v1/artifacts/${folder}`,
+      })),
+    },
+  }
+  renderPage(
+    <>
+      <AgentArtifactPreviews
+        events={[
+          event,
+          {
+            ...event,
+            output: {
+              ...file,
+              download_url: "/api/v1/artifacts/a",
+              relative_path: "shared/page.html",
+            },
+          },
+        ]}
+      />
+      <AgentArtifactPreviews events={[bundle]} />
+    </>
+  )
+  const first = screen.getByRole("button", { name: "预览文件：a/page.html" })
+  const second = screen.getByRole("button", { name: "预览文件：b/page.html" })
+  fireEvent.click(first)
+  await screen.findByTitle("文件预览：page.html")
+  expect(
+    screen
+      .getByRole("button", { name: "预览文件：shared/page.html" })
+      .getAttribute("aria-expanded")
+  ).toBe("false")
+  fireEvent.click(screen.getByRole("button", { name: "源码" }))
+  fireEvent.pointerDown(screen.getByRole("button", { name: "切换预览文件" }), {
+    button: 0,
+    ctrlKey: false,
+  })
+  const items = await screen.findAllByRole("menuitem")
+  expect(items.map((item) => item.textContent)).toEqual([
+    "a/page.html",
+    "b/page.html",
+  ])
+  expect(tokens).toEqual(["a"])
+  fireEvent.click(items[1]!)
+  await waitFor(() => expect(tokens).toEqual(["a", "b"]))
+  expect(second.getAttribute("aria-expanded")).toBe("true")
+  expect(first.getAttribute("aria-expanded")).toBe("false")
+  expect((await screen.findByTitle("文件预览：page.html")).hidden).toBe(false)
+  expect(document.querySelectorAll("iframe")).toHaveLength(1)
+  fireEvent.click(screen.getByRole("button", { name: "关闭" }))
+  await waitFor(() => expect(document.activeElement === second).toBe(true))
+})
+
+test("expands in place and restores the split width before closing on Escape", async () => {
+  let loads = 0
+  withFetch(() => {
+    loads++
+    return htmlResponse()
+  })
+  renderPage(<AgentArtifactPreviews events={[event]} />)
+  fireEvent.click(screen.getByRole("button", { name: "预览文件：page.html" }))
+  const frame = await screen.findByTitle("文件预览：page.html")
+  const panel = screen.getByRole("complementary")
+  const handle = screen.getByRole("separator", { name: "调整文件预览宽度" })
+  fireEvent.keyDown(handle, { key: "ArrowRight" })
+  const width = panel.style.getPropertyValue("--artifact-preview-width")
+  fireEvent.click(screen.getByRole("button", { name: "展开预览" }))
+  expect(
+    screen.queryByRole("separator", { name: "调整文件预览宽度" })
+  ).toBeNull()
+  expect(panel.style.getPropertyValue("--artifact-preview-width")).toBe("100%")
+  fireEvent.keyDown(screen.getByRole("button", { name: "恢复分栏" }), {
+    key: "Escape",
+  })
+  expect(panel.style.getPropertyValue("--artifact-preview-width")).toBe(width)
+  expect(screen.getByTitle("文件预览：page.html") === frame).toBe(true)
+  expect(loads).toBe(1)
+  fireEvent.keyDown(panel, { key: "Escape" })
+  expect(screen.queryByRole("complementary")).toBeNull()
 })
 
 test("allows retry after a transient preview load failure", async () => {

@@ -271,6 +271,9 @@ describe("WorkflowNodeCard", () => {
       ["condition", "条件分支"],
       ["reply-node", "指定回复"],
       ["template", "模板转换"],
+      ["http", "HTTP 请求"],
+      ["iteration", "循环开始"],
+      ["iteration-end", "循环结束"],
       ["variable", "变量赋值"],
       ["tool", "工具"],
       ["agent", "Agent"],
@@ -1464,6 +1467,101 @@ describe("WorkflowNodeCard", () => {
       screen.getByRole("menuitem", { name: "检索结果的分段列表" })
     )
     expect(updates.at(-1)?.config.template).toContain("{{kb-1.paragraph_list}}")
+  })
+
+  test("HTTP edits static URL, typed parameters, failure handling and safe methods", async () => {
+    const updates: WorkflowNodeData[] = []
+    const calls: (string | null)[] = []
+    const { unmount } = renderNode(
+      nodeData("http", {
+        config: {
+          url: "https://api.example.org/list",
+          retry_count: 1,
+          error_branch: true,
+        },
+        onUpdate: (data) => updates.push(data),
+        onAddNext: (_, handle) => calls.push(handle),
+      })
+    )
+    fireEvent.change(screen.getByLabelText("请求地址"), {
+      target: { value: "https://api.example.org/search" },
+    })
+    expect(updates.at(-1)?.config.url).toBe("https://api.example.org/search")
+    fireEvent.change(screen.getByLabelText("查询参数（JSON）"), {
+      target: { value: '{"page":2}' },
+    })
+    expect(updates.at(-1)?.config.params).toEqual({ page: 2 })
+    fireEvent.click(screen.getByRole("button", { name: /成功出口/ }))
+    fireEvent.click(screen.getByRole("button", { name: /失败出口/ }))
+    expect(calls).toEqual([null, "error"])
+    openMore()
+    fireEvent.change(screen.getByLabelText("请求超时（秒）"), {
+      target: { value: "90" },
+    })
+    expect(updates.at(-1)?.config.timeout_seconds).toBe(30)
+    fireEvent.change(screen.getByLabelText("失败重试次数"), {
+      target: { value: "9" },
+    })
+    expect(updates.at(-1)?.config.retry_count).toBe(3)
+    fireEvent.click(screen.getByRole("checkbox", { name: "错误分支" }))
+    expect(updates.at(-1)?.config.error_branch).toBe(false)
+    fireEvent.keyDown(screen.getByRole("button", { name: "请求方法" }), {
+      key: "Enter",
+    })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "POST" }))
+    expect(updates.at(-1)?.config).toMatchObject({
+      method: "POST",
+      retry_count: 0,
+    })
+    unmount()
+    renderNode(
+      nodeData("http", {
+        config: { method: "POST" },
+        onUpdate: (data) => updates.push(data),
+      })
+    )
+    fireEvent.change(screen.getByLabelText("请求体（JSON）"), {
+      target: { value: '{"q":true}' },
+    })
+    expect(updates.at(-1)?.config.body).toEqual({ q: true })
+    openMore()
+    expect(screen.queryByLabelText("失败重试次数")).toBeNull()
+  })
+
+  test("iteration cards edit source, repeat count, initial value, result and stop condition", () => {
+    const updates: WorkflowNodeData[] = []
+    const onUpdate = (data: WorkflowNodeData) => updates.push(data)
+    const first = renderNode(nodeData("iteration", { onUpdate }))
+    fireEvent.change(screen.getByLabelText("输入数组"), {
+      target: { value: "[1,2]" },
+    })
+    expect(updates.at(-1)?.config.items).toEqual([1, 2])
+    openMore()
+    fireEvent.change(screen.getByLabelText("首轮初始值"), {
+      target: { value: "0" },
+    })
+    expect(updates.at(-1)?.config.initial).toBe(0)
+    fireEvent.click(screen.getByRole("button", { name: "指定次数" }))
+    expect(updates.at(-1)?.config.mode).toBe("repeat")
+    first.unmount()
+    const repeat = renderNode(
+      nodeData("iteration", { onUpdate, config: { mode: "repeat" } })
+    )
+    fireEvent.change(screen.getByLabelText("循环次数"), {
+      target: { value: "40" },
+    })
+    expect(updates.at(-1)?.config.count).toBe(32)
+    repeat.unmount()
+    renderNode(nodeData("iteration-end", { onUpdate }))
+    fireEvent.change(screen.getByLabelText("本轮结果"), {
+      target: { value: '"{{each.item}}"' },
+    })
+    expect(updates.at(-1)?.config.value).toBe("{{each.item}}")
+    openMore()
+    fireEvent.change(screen.getByLabelText("提前结束条件（布尔值）"), {
+      target: { value: "true" },
+    })
+    expect(updates.at(-1)?.config.stop_when).toBe(true)
   })
 
   test("variable node edits its JSON value", () => {

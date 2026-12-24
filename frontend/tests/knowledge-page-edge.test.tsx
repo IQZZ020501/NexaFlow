@@ -636,7 +636,7 @@ describe("KnowledgeBasePage upload flow callbacks", () => {
     await waitFor(() => {
       expect(screen.getByText(/已选择 1 个文件/)).toBeTruthy()
     })
-    fireEvent.click(screen.getByRole("button", { name: "下一步" }))
+    fireEvent.click(screen.getByRole("button", { name: "自定义导入" }))
 
     await waitFor(() => {
       expect(

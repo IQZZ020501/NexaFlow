@@ -1,12 +1,17 @@
 "use client"
 
 import * as React from "react"
+import type { KnowledgeImportMode } from "@/lib/knowledge-upload-route"
 import type { KnowledgeDocument } from "@/lib/api/knowledge"
 
 type Upload = () => Promise<KnowledgeDocument[]>
 
 const KnowledgeUploadStateContext = React.createContext<{
   files: File[]
+  retryFiles: File[]
+  setRetryFiles: (files: File[]) => void
+  filesMode: KnowledgeImportMode
+  setFilesMode: (mode: KnowledgeImportMode) => void
   setFiles: React.Dispatch<React.SetStateAction<File[]>>
   prepareUpload: (upload: Upload) => void
   startUpload: () => Promise<KnowledgeDocument[]> | null
@@ -23,6 +28,8 @@ export function KnowledgeUploadStateProvider({
   children: React.ReactNode
 }) {
   const [files, setFilesState] = React.useState<File[]>([])
+  const [retryFiles, setRetryFiles] = React.useState<File[]>([])
+  const [filesMode, setFilesMode] = React.useState<KnowledgeImportMode>("document")
   const uploadRef = React.useRef<Upload | null>(null)
   const uploadPromiseRef = React.useRef<Promise<KnowledgeDocument[]> | null>(
     null,
@@ -48,8 +55,11 @@ export function KnowledgeUploadStateProvider({
   }, [])
 
   const value = React.useMemo(
-    () => ({ files, setFiles, prepareUpload, startUpload }),
-    [files, prepareUpload, setFiles, startUpload],
+    () => ({
+      files, setFiles, prepareUpload, startUpload,
+      retryFiles, setRetryFiles, filesMode, setFilesMode,
+    }),
+    [files, prepareUpload, setFiles, startUpload, retryFiles, filesMode],
   )
 
   return (

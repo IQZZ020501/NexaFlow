@@ -3,7 +3,7 @@
 from typing import Literal, TypeAlias
 
 from app.domain.tools.catalog.visibility import INTERACTIVE_SANDBOX_TOOLS
-from app.domain.tools.runtime import TOOL_APPROVAL_EACH_CALL
+from app.domain.tools.runtime import TOOL_APPROVAL_EACH_CALL, is_mailbox_tool
 from app.entities.runs import AgentRun
 from app.entities.tools import ToolSnapshot
 
@@ -24,11 +24,20 @@ def normalize_agent_approval_mode(value: object) -> AgentApprovalMode:
     return DEFAULT_AGENT_APPROVAL_MODE
 
 
+def is_responses_run(run: AgentRun) -> bool:
+    return (
+        run.access_source == "api"
+        and run.depth == 0
+        and not run.parent_run_id
+        and bool(run.application_snapshot.get("responses"))
+    )
+
+
 def run_agent_approval_mode(run: AgentRun) -> AgentApprovalMode:
     if run.access_source == "api":
-        # Machine callers cannot resolve interactive consent. The frozen Tool
-        # policy and API preflight still reject non-auto or unsafe tools.
-        return "ask_risky"
+        # Responses can require extra confirmation for otherwise permitted reads.
+        # API preflight and the Tool runtime still enforce the machine policy.
+        return "always_ask" if is_responses_run(run) else "ask_risky"
     return normalize_agent_approval_mode(run.application_snapshot.get("approval_mode"))
 
 
@@ -104,6 +113,8 @@ def agent_tool_requires_approval(
     """Apply interactive consent without weakening the frozen Tool policy."""
     if snapshot.execution_spec.get("builtin") in (*INTERACTIVE_SANDBOX_TOOLS, "skill_dependency_install"):
         return True
+    if is_mailbox_tool(snapshot) and snapshot.effect != "external_read":
+        return True
     if mode == "full_access":
         return False
     if mode == "always_ask":
@@ -141,6 +152,7 @@ __all__ = [
     "automation_change_requires_approval",
     "can_manage_automations",
     "can_use_allowed_network",
+    "is_responses_run",
     "model_decides_mcp_approval",
     "normalize_agent_approval_mode",
     "run_agent_approval_mode",

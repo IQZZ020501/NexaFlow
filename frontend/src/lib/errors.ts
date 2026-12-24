@@ -2,6 +2,43 @@ import { ApiError } from "@/lib/api-client"
 import { zhHans, type TFunction, type TranslationKey } from "@/i18n"
 
 const INTEGRATION_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
+  "Mailbox authentication failed.": "邮箱认证失败，请检查授权码并重新绑定。",
+  "Mailbox request rejected.": "邮箱服务器拒绝了请求。",
+  "Mailbox operation failed.": "邮箱操作失败，请检查服务器连接和授权。",
+  "Specify the drafts folder.": "请指定草稿箱文件夹。",
+  "Mailbox changed. List messages again.":
+    "邮箱内容已变更，请重新获取邮件列表。",
+  "Mailbox server rejected the email.": "邮箱服务器拒绝发送该邮件。",
+  "Mailbox message not found.": "未找到该邮件。",
+  "Mailbox server does not support MOVE.": "该邮箱服务器不支持移动邮件。",
+  "Unsupported mailbox operation.": "不支持该邮箱操作。",
+  "Invalid mailbox address.": "邮箱地址无效。",
+  "Mailbox message has too many parts.": "邮件包含过多内容片段，无法处理。",
+  "Mailbox message exceeds the size limit.": "邮件大小超出限制。",
+  "Mailbox attachment exceeds the size limit.": "邮件附件大小超出限制。",
+  "Mailbox attachment not found.": "未找到该邮件附件。",
+  "Mailbox attachment is unavailable or too large.":
+    "邮件附件不可用或超出大小限制。",
+  "Mailbox attachment is invalid or too large.":
+    "邮件附件无效或超出大小限制。",
+  "Reply recipient does not match the message.":
+    "收件人与原邮件的回复地址不一致。",
+  "Invalid mailbox subject.": "邮件主题无效。",
+  "Mailbox attachments exceed the size limit.": "邮件附件总大小超出限制。",
+  "Mailbox verification failed.":
+    "邮箱验证失败，请检查邮箱地址、授权码和服务器设置。",
+  "Mailbox server is not allowed.":
+    "不允许连接该邮箱服务器，请检查主机名或联系管理员。",
+  "Invalid mailbox settings.": "邮箱设置无效，请检查后重试。",
+  "Mailbox access requires the account owner.": "仅限邮箱绑定者本人使用。",
+  "Mailbox connection has changed.":
+    "邮箱连接已变更，请重新勾选邮箱并保存 Agent。",
+  "Personal mailbox automations do not support webhooks.":
+    "个人邮箱自动化不支持 Webhook 触发。",
+  "Personal mailbox automations cannot switch versions.":
+    "个人邮箱自动化不能更换快照，请重新创建自动化。",
+  "Mailbox agents are private and cannot be published.":
+    "绑定个人邮箱的 Agent 仅限本人使用，无法发布。可直接在自动化中选择该草稿。",
   "Feishu user permission is missing. Ask the integration owner to reauthorize Feishu under Tools > Integrations.":
     "飞书用户授权不足，请联系集成所有者在「工具 → 集成」中重新授权飞书。",
   "The Feishu app lacks the required permission. Contact the app administrator.":
@@ -33,6 +70,10 @@ const INTEGRATION_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
 
 const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   ...INTEGRATION_ERROR_LABEL_KEYS,
+  "Web search is not configured.": "尚未配置联网搜索，请联系管理员设置 SearXNG。",
+  "Enter a web search query.": "请输入搜索关键词。",
+  "Web search timed out.": "联网搜索超时。",
+  "Web search is unavailable.": "联网搜索暂时不可用。",
   "No external task was created. For scheduled work use create_automation. If unavailable or declined, explain that scheduling did not succeed. Ask before creating a separate reminder.":
     "未写入第三方应用。定时执行请使用平台自动化，创建待办或日程需要明确指定。",
   "Use the originally connected Feishu account. The existing connection was kept.":
@@ -89,6 +130,9 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Agent image model not found.": "所选模型不存在或当前用户无权使用",
   "Uncertain tool calls cannot be retried through approval; verify the external state and reject the retry to continue.":
     "此调用可能已执行，无法通过批准操作重试。请核对结果后选择“不重试并继续”。",
+  "Tool definition changed.": "工具定义已变更，请重新打开设置。",
+  "This MCP tool is not eligible for read-only delegation.":
+    "此 MCP 工具不符合子任务只读调用条件。",
   "Tool invocation deadline expired.":
     "工具执行已超时，请先核对外部服务的结果。",
   "Tool outcome is uncertain. Check the external service before retrying.":
@@ -188,6 +232,12 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Memory limit reached.": "最多保存 100 条记忆，请先删除不再需要的条目",
   "Memory contains sensitive information.":
     "记忆中不能保存密码、密钥等敏感信息",
+  "Interest topic already exists.": "兴趣主题已存在，请编辑现有主题",
+  "Interest limit reached.": "兴趣主题已达上限，请先删除不再需要的主题",
+  "Interest contains sensitive information.": "兴趣主题不能包含敏感信息",
+  "Interest not found.": "兴趣主题不存在或不可访问",
+  "Interest suggestion changed.": "该兴趣建议已变更，请在记忆中查看",
+  "Invalid interest topic or keywords.": "请检查兴趣主题名称和关键词",
   "Chat project not found.": "项目不存在或不可访问",
   "Chat project is archived.": "项目已归档，请先恢复项目",
   "Chat project file not found.": "项目资料不存在或已移除",
@@ -251,6 +301,23 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
     "绑定的技能授权已失效，请重新配置",
   "Knowledge model must be embedding.": "请选择 Embedding 类型的模型",
   "Knowledge model must be reranker.": "请选择 Rerank 类型的模型",
+  "Document changed during edit.": "文档已变化，请刷新后再编辑",
+  "Keep at least one chunk.": "至少保留一个分段",
+  "Cannot merge these chunks.": "无法合并这些分段",
+  "PDF scan recognition failed.": "扫描页识别失败，请检查视觉模型后重试",
+  "Cannot read public knowledge page.": "网页读取失败，请检查网址、网页格式和大小。",
+  "Chunk content is required.": "请填写分段内容",
+  "Chunk contains linked images.": "此分段包含关联图片",
+  "Invalid folder path.": "文件夹路径无效",
+  "Folder not found.": "文件夹不存在",
+  "Folder is not empty.": "文件夹非空，请先移出文档和子文件夹",
+  "Invalid document selection.": "请选择有效的文档",
+  "Target document already exists.": "目标知识库已有同名文档，已跳过",
+  "Knowledge embedding models differ.": "向量模型已变化，请刷新后重新确认迁移",
+  "Source vectors are incomplete.": "原文档向量不完整，请重新向量化后再迁移",
+  "Document changed during move.": "文档或知识库已变化，请刷新后重试",
+  "Replacement is not indexed yet.": "请先完成同名文档的替换",
+  "Replacement target is unavailable.": "原文档已变更或正在处理，请刷新后重试",
   "Knowledge task is already running.": "知识库已有任务运行中，请完成后重试",
   "Agent Skill is disabled.": "技能已停用，请启用后重试",
   "A bound Agent Skill is disabled.": "绑定的技能已停用或已删除，请重新配置",
@@ -281,6 +348,12 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Invitation is invalid or expired.": "邀请链接无效或已过期",
   "String should have at least 20 characters": "输入内容过短，请检查后重试",
   "New password must be different.": "新密码不能与原密码相同",
+  "Invalid application resource mapping.": "资源匹配无效，请重新选择目标资源。",
+  "Invalid or damaged NexaFlow application file.":
+    "应用文件无效或已损坏。",
+  "This encrypted file must be re-exported from the original deployment.":
+    "请在原部署环境中导入此旧版加密文件，再重新导出。",
+  "Application file exceeds 8 MiB.": "应用文件不能超过 8 MiB。",
   "Agent name already exists.": "应用名称已存在",
   "Agent file delivery incomplete.": "部分文件未交付，已生成的文件仍可下载。",
   "Agent file delivery failed.": "文件未生成，请重试。",
@@ -363,6 +436,17 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Workflow run is already finished.": "任务已结束，请发送新消息",
   "Agent turn limit reached.": "已达到最大对话轮数，请新建任务",
   "Agent tool call limit reached.": "已达到工具调用次数上限",
+  "Subagent limit reached. Collect existing tasks with wait_agent.": "子任务数量已达上限",
+  "Subagent queue is full. Continue without delegation.": "任务排队已满，请稍后重试",
+  "Invalid delegation arguments. Check the tool schema.": "输入参数无效，请检查后重试",
+  "Select only agent_ids returned by spawn_agent in this Run.": "子任务不可用",
+  "Only a successful subtask can be continued. Use send_message for active work.":
+    "只有成功完成的子任务才能追问",
+  "Subtask is no longer active. Use followup_task only after success.":
+    "子任务已结束，无法发送消息",
+  "Subtask has no remaining time, turns or message capacity.":
+    "子任务已达到时间、轮次或消息上限",
+  "Insufficient budget to collect another task. Finish directly.": "剩余执行次数不足，无法分配子任务",
   "Workflow model tool call limit reached.": "已达到工具调用次数上限",
   "Agent compacted context exceeds the model window.":
     "对话内容超过模型上下文限制，请新建对话",
@@ -565,6 +649,20 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Copy failed": "复制失败",
 }
 
+export function mcpTimeoutMessage(message: string, t: TFunction) {
+  const match =
+    /^MCP tool ([A-Za-z0-9_.-]{1,128}) timed out\.( Tool outcome is uncertain\. Check the external service before retrying\.)?$/.exec(
+      message
+    )
+  if (!match) return null
+  return t(
+    match[2]
+      ? "工具 {name} 调用超时，可能已在外部服务执行。请先核对结果再重试。"
+      : "工具 {name} 调用超时。",
+    { name: match[1] }
+  )
+}
+
 function localizedMessage(
   message: string,
   t: TFunction,
@@ -578,6 +676,8 @@ function localizedMessage(
       : undefined) ??
     (Object.hasOwn(zhHans, message) ? (message as TranslationKey) : undefined)
   if (key) return t(key)
+  const timeout = mcpTimeoutMessage(message, t)
+  if (timeout) return timeout
   const diagnostic = /^(.+) \(code ([1-9]\d{0,8})\)$/.exec(message)
   if (diagnostic && Object.hasOwn(INTEGRATION_ERROR_LABEL_KEYS, diagnostic[1]))
     return t("{message}（错误码 {code}）", {
@@ -674,6 +774,12 @@ export function getErrorMessage(error: unknown, t: TFunction) {
       return t("账号或密码错误")
     }
     if (error.status === 401) return t("请重新登录")
+    if (
+      error.status === 403 &&
+      (error.message === "Mailbox server is not allowed." ||
+        error.message === "Mailbox access requires the account owner.")
+    )
+      return localizedMessage(error.message, t)
     if (error.status === 403 || error.status === 404) {
       return t("资源不存在或无权访问")
     }

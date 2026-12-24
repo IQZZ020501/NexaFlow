@@ -11,7 +11,10 @@ import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session-context"
 import type { TFunction } from "@/i18n"
 import type { AccessToken } from "@/lib/api-client"
-import type { IntegrationProvider } from "@/lib/api/integrations"
+import type {
+  CliIntegrationProvider,
+  IntegrationProvider,
+} from "@/lib/api/integrations"
 import { getErrorMessage } from "@/lib/errors"
 import { integrationCatalog, integrationName } from "@/lib/integrations"
 
@@ -31,10 +34,11 @@ export function IntegrationQuestion({
     !isAuthenticated ||
     me?.user.id !== ownerId ||
     selectedWorkspaceId !== props.workspaceId ||
+    props.provider === "mailbox" ||
     !integrationCatalog.some((entry) => entry.provider === props.provider)
   )
     return null
-  return <ConsentCard {...props} token={getToken} />
+  return <ConsentCard {...props} provider={props.provider} token={getToken} />
 }
 
 function ConsentCard({
@@ -43,7 +47,7 @@ function ConsentCard({
   token,
   onSubmit,
   t,
-}: Props & { token: AccessToken }) {
+}: Props & { provider: CliIntegrationProvider; token: AccessToken }) {
   const [busy, setBusy] = React.useState(false)
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState("")

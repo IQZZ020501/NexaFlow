@@ -18,12 +18,13 @@ import { useParams, useRouter } from "next/navigation"
 import {
   BotIcon,
   CopyIcon,
+  CopyPlusIcon,
+  DownloadIcon,
   ExternalLinkIcon,
   FolderInputIcon,
   LoaderCircleIcon,
   PencilIcon,
   PlusIcon,
-  SearchIcon,
   ShieldCheckIcon,
   SparklesIcon,
   Trash2Icon,
@@ -39,13 +40,14 @@ import { DetailLoading } from "@/components/app/detail-loading"
 import { PageLoading } from "@/components/app/page-loading"
 import { feedbackConfirmationLabel } from "@/components/app/run-action-bar"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
-import { FilterDropdown } from "@/components/app/filter-dropdown"
+import {
+  ApplicationImport,
+  downloadApplication,
+} from "@/components/agents/application-transfer"
 import { AgentConfigFields } from "@/components/agents/agent-config-fields"
 import { WorkflowCreateDialog } from "@/components/agents/workflow-create-dialog"
-import {
-  AgentDetailWorkspace,
-  type AgentWorkspaceComposerApi,
-} from "@/components/agents/agent-detail-workspace"
+import { AgentDetailWorkspace } from "@/components/agents/agent-detail-workspace"
+import type { AgentChatComposerApi } from "@/components/agents/agent-chat-composer"
 import { runAttachmentFromFile } from "@/components/agents/agent-attachment-list"
 import { AgentPermissionsDialog } from "@/components/agents/agent-permissions-dialog"
 import {
@@ -53,8 +55,16 @@ import {
   toggleResourceSelection,
 } from "@/components/resource-folders/resource-bulk-move-bar"
 import { ResourceFolderLayout } from "@/components/resource-folders/resource-folder-layout"
-import { ResourceFolderPickerDialog } from "@/components/resource-folders/resource-folder-picker-dialog"
-import { ResourceFolderTree } from "@/components/resource-folders/resource-folder-tree"
+import {
+  ResourceFolderSidebar,
+  ResourceMoveDialog,
+  type ResourceMoveTarget,
+} from "@/components/resource-folders/resource-folder-controls"
+import {
+  ResourceSearchInput,
+  ResourceSortDropdown,
+} from "@/components/resource-folders/resource-list-filters"
+import { sortResources, type ResourceSortKey } from "@/lib/resource-sort"
 import { useResourceFolders } from "@/components/resource-folders/use-resource-folders"
 import { Badge } from "@/components/ui/badge"
 import { IconButton } from "@/components/ui/icon-button"
@@ -75,7 +85,6 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu"
-import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { Spec } from "@/components/ui/spec"
 import { copyText } from "@/lib/clipboard"
@@ -97,8 +106,10 @@ import {
   cancelAgentRun,
   answerAgentQuestion,
   sendAgentSessionInput,
+  cloneApplication,
   createAgent,
   deleteAgent,
+  exportApplication,
   grantAgentPermission,
   getAgent,
   listAllAgents,
@@ -202,22 +213,6 @@ type ToolCatalogState = {
   tools: ToolSummary[]
   workflowTools: ToolDetail[]
   error: string | null
-}
-
-type AgentSortKey = "updated_at" | "created_at" | "name"
-
-function sortAgents(agents: Agent[], sortKey: AgentSortKey, locale: string) {
-  const collator = new Intl.Collator(locale, {
-    numeric: true,
-    sensitivity: "base",
-  })
-  return [...agents].sort((left, right) => {
-    if (sortKey === "name") return collator.compare(left.name, right.name)
-    return (
-      Date.parse(right[sortKey]) - Date.parse(left[sortKey]) ||
-      collator.compare(left.name, right.name)
-    )
-  })
 }
 
 const EMPTY_TOOL_CATALOG: ToolCatalogState = {
@@ -330,6 +325,7 @@ export function AgentsPage({
   const { isInSelectedFolder } = resourceFolders
   const [confirmAction, confirmDialog] = useConfirmDialog()
   const [agents, setAgents] = React.useState<Agent[]>([])
+  const [transferring, setTransferring] = React.useState(false)
   const [models, setModels] = React.useState<RegisteredModel[]>([])
   const [knowledgeBases, setKnowledgeBases] = React.useState<KnowledgeBase[]>(
     []
@@ -346,7 +342,7 @@ export function AgentsPage({
   const [resolvingCallId, setResolvingCallId] = React.useState<string | null>(
     null
   )
-  const composerApiRef = React.useRef<AgentWorkspaceComposerApi | null>(null)
+  const composerApiRef = React.useRef<AgentChatComposerApi | null>(null)
   const [approvalMode, setApprovalMode] =
     React.useState<AgentApprovalMode>("always_ask")
   const [agentFiles, setAgentFiles] = React.useState<File[]>([])
@@ -381,20 +377,22 @@ export function AgentsPage({
   const [isPublishing, setIsPublishing] = React.useState(false)
   const [deleteAgentTarget, setDeleteAgentTarget] =
     React.useState<Agent | null>(null)
-  const [moveAgentTarget, setMoveAgentTarget] = React.useState<Agent | null>(
-    null
-  )
+  const [moveTarget, setMoveTarget] = React.useState<ResourceMoveTarget>(null)
   const [selectedAgentIds, setSelectedAgentIds] = React.useState<string[]>([])
   const [isBatchManaging, setIsBatchManaging] = React.useState(false)
-  const [isBatchMoveOpen, setIsBatchMoveOpen] = React.useState(false)
   const [isDeletingAgent, setIsDeletingAgent] = React.useState(false)
   const [isStreaming, setIsAsking] = React.useState(false)
   const resumedRun = runs.find(
     (run) =>
-      run.questions?.length &&
-      ["queued", "running", "awaiting_input", "awaiting_approval"].includes(
-        run.status
-      )
+      (run.questions?.length ||
+        run.events.some((event) => event.tool_name === "spawn_agent")) &&
+      [
+        "queued",
+        "running",
+        "awaiting_input",
+        "awaiting_approval",
+        "awaiting_child",
+      ].includes(run.status)
   )
   const isAsking = isStreaming || !!resumedRun
   const [regeneratingRunId, setRegeneratingRunId] = React.useState<
@@ -405,7 +403,7 @@ export function AgentsPage({
   >(null)
   const [agentSearch, setAgentSearch] = React.useState("")
   const [agentSortKey, setAgentSortKey] =
-    React.useState<AgentSortKey>("updated_at")
+    React.useState<ResourceSortKey>("updated_at")
   const [agentsHasMore, setAgentsHasMore] = React.useState(true)
   const [listedAgentsCount, setListedAgentsCount] = React.useState(0)
   const [isAgentsLoadingMore, setIsAgentsLoadingMore] = React.useState(false)
@@ -470,7 +468,12 @@ export function AgentsPage({
           )
         })
       : inFolder
-    return sortAgents(matched, agentSortKey, languageLocales[language])
+    return sortResources(
+      matched,
+      agentSortKey,
+      languageLocales[language],
+      (agent) => agent.name
+    )
   }, [agentSearch, agentSortKey, agents, language, models, isInSelectedFolder])
   const movableAgentIds = filteredAgents
     .filter((agent) => agent.can_edit)
@@ -480,6 +483,40 @@ export function AgentsPage({
     (error: unknown) => notify("error", getErrorMessage(error, t)),
     [notify, t]
   )
+
+  const openTransferredApp = useEventCallback((created: Agent, copied = false) => {
+    if (selectedAgentId || created.workspace_id !== selectedWorkspaceId) return
+    setAgents((items) => [created, ...items])
+    notify("success", t(copied ? "应用已复制" : "应用已导入"))
+    router.push(appViewPath(created.id, created.app_type, "settings"))
+  })
+
+  async function transferApplication(agent: Agent, action: "clone" | "export") {
+    if (!token || !selectedWorkspaceId || transferring || !agent.can_edit) return
+    setTransferring(true)
+    try {
+      if (action === "clone") {
+        const suffix = ` ${t("副本")}`
+        const name = Array.from(agent.name).slice(0, 120 - suffix.length).join("") + suffix
+        openTransferredApp(
+          await cloneApplication(token, selectedWorkspaceId, agent.id, name),
+          true
+        )
+      } else {
+        const file = await exportApplication(token, selectedWorkspaceId, agent.id)
+        if (file.type !== "application/octet-stream" || !file.size) {
+          notify("error", t("未收到有效的应用文件。"))
+          return
+        }
+        downloadApplication(agent.name, file)
+        notify("success", t("导出的 .nf 文件未加密，请仅与可信人员分享。"))
+      }
+    } catch (error) {
+      reportError(error)
+    } finally {
+      setTransferring(false)
+    }
+  }
 
   async function copyPublicLink(agentId: string) {
     try {
@@ -739,7 +776,14 @@ export function AgentsPage({
     } finally {
       if (requestId === workspaceDataRequestRef.current) setIsLoading(false)
     }
-  }, [hasToken, reportError, router, selectedAgentId, selectedWorkspaceId])
+  }, [
+    hasToken,
+    reportError,
+    router,
+    selectedAgentId,
+    selectedWorkspaceId,
+    setAgents,
+  ])
 
   const loadMoreAgents = React.useCallback(async () => {
     if (!token || !selectedWorkspaceId) {
@@ -778,6 +822,7 @@ export function AgentsPage({
     listedAgentsCount,
     reportError,
     selectedWorkspaceId,
+    setAgents,
     token,
   ])
 
@@ -796,7 +841,7 @@ export function AgentsPage({
   )
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void loadWorkspaceData()
     return () => {
       workspaceDataRequestRef.current += 1
@@ -817,7 +862,7 @@ export function AgentsPage({
   React.useEffect(() => {
     if (!workflowCanvasMode || selectedAppType !== "workflow" || !agentsHasMore) {
       workflowAgentsRequestRef.current += 1
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+      // oxlint-disable-next-line react/set-state-in-effect
       setWorkflowAgents([])
       return
     }
@@ -836,19 +881,19 @@ export function AgentsPage({
 
   React.useEffect(() => {
     activeConversationIdRef.current = initialConversationId
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     setRegeneratingRunId(null)
     setFeedbackPendingRunId(null)
   }, [initialConversationId, selectedAgentId])
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     setActiveView(initialView)
   }, [initialView, selectedAgentId])
 
   React.useEffect(() => {
     if (!selectedAgent || form.id === selectedAgent.id) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     setForm(formFromAgent(selectedAgent))
   }, [form.id, selectedAgent])
 
@@ -982,6 +1027,7 @@ export function AgentsPage({
               "running",
               "awaiting_approval",
               "awaiting_input",
+              "awaiting_child",
             ].includes(run.status)
           ) {
             continue
@@ -1569,25 +1615,10 @@ export function AgentsPage({
       model_id: selectedAgent.model_id,
       model_name:
         models.find((m) => m.id === selectedAgent.model_id)?.name ?? "",
-      status: "running",
+      status: "queued",
+      waiting: { reason: "worker" },
       plan: [],
-      events: [
-        {
-          type: "thought",
-          turn: 1,
-          tool_name: "",
-          status: "running",
-          summary: "agent.analyzing",
-          call_id: "",
-          tool_label: "",
-          tool_kind: "unknown",
-          server_name: "",
-          input: {},
-          output: null,
-          duration_ms: 0,
-          reasoning: "",
-        },
-      ],
+      events: [],
       result: "",
       model_usage: {},
       last_error: null,
@@ -2138,63 +2169,45 @@ export function AgentsPage({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-        <Button
-          type="button"
-          onClick={openCreateDialog}
-          disabled={activeModels.length === 0}
-        >
-          <PlusIcon data-icon="inline-start" />
-          {t("新建应用")}
-        </Button>
+          {selectedWorkspaceId && (
+            <ApplicationImport
+              key={selectedWorkspaceId}
+              workspaceId={selectedWorkspaceId}
+              models={models}
+              onCreated={openTransferredApp}
+            />
+          )}
+          <Button
+            type="button"
+            onClick={openCreateDialog}
+            disabled={activeModels.length === 0}
+          >
+            <PlusIcon data-icon="inline-start" />
+            {t("新建应用")}
+          </Button>
         </div>
       </div>
       {isAgentListBusy && agents.length > 0 ? <TopLoadingBar /> : null}
 
       <ResourceFolderLayout
         sidebar={
-          <ResourceFolderTree
-            folders={resourceFolders.folders}
-            selectedFolderId={resourceFolders.selectedFolderId}
-            canManageAllFolders={me?.user.is_global_admin ?? false}
-            currentUserId={me?.user.id ?? null}
-            isLoading={resourceFolders.isLoading}
-            onSelect={resourceFolders.setSelectedFolderId}
-            onCreate={resourceFolders.create}
-            onRename={resourceFolders.rename}
-            onDelete={resourceFolders.remove}
-            onFolderDeleted={(folderId, parentId) =>
-              setAgents((current) =>
-                current.map((agent) =>
-                  agent.folder_id === folderId
-                    ? { ...agent, folder_id: parentId }
-                    : agent
-                )
-              )
-            }
+          <ResourceFolderSidebar
+            state={resourceFolders}
+            user={me.user}
+            setResources={setAgents}
           />
         }
       >
-        <div className="flex flex-col gap-3 rounded-lg border bg-background p-3 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+        <div className="sticky top-14 z-10 flex flex-col gap-3 rounded-lg border bg-background p-3 shadow-sm sm:flex-row sm:items-center sm:justify-between lg:top-0">
           <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
-            <div className="relative min-w-0 sm:w-[320px]">
-              <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                value={agentSearch}
-                onChange={(event) => setAgentSearch(event.target.value)}
-                placeholder={t("搜索{label}...", { label: t("应用") })}
-                className="pl-9"
-              />
-            </div>
-            <FilterDropdown
-              ariaLabel={t("排序")}
+            <ResourceSearchInput
+              value={agentSearch}
+              onChange={setAgentSearch}
+              placeholder={t("搜索{label}...", { label: t("应用") })}
+            />
+            <ResourceSortDropdown
               value={agentSortKey}
-              options={[
-                { value: "updated_at", label: t("最近更新") },
-                { value: "created_at", label: t("创建时间") },
-                { value: "name", label: t("名称") },
-              ]}
-              className="h-9 sm:w-32"
-              onChange={(value) => setAgentSortKey(value as AgentSortKey)}
+              onChange={setAgentSortKey}
             />
           </div>
           <ResourceBulkMoveBar
@@ -2203,7 +2216,7 @@ export function AgentsPage({
             isManaging={isBatchManaging}
             onSelectedIdsChange={setSelectedAgentIds}
             onManagingChange={setIsBatchManaging}
-            onMove={() => setIsBatchMoveOpen(true)}
+            onMove={() => setMoveTarget("batch")}
           />
         </div>
 
@@ -2377,7 +2390,21 @@ export function AgentsPage({
                                 {agent.can_edit ? (
                                   <>
                                     <DropdownMenuItem
-                                      onSelect={() => setMoveAgentTarget(agent)}
+                                      disabled={transferring}
+                                      onSelect={() => void transferApplication(agent, "clone")}
+                                    >
+                                      <CopyPlusIcon />
+                                      {t("复制应用")}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
+                                      disabled={transferring}
+                                      onSelect={() => void transferApplication(agent, "export")}
+                                    >
+                                      <DownloadIcon />
+                                      {t("导出应用")}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
+                                      onSelect={() => setMoveTarget(agent)}
                                     >
                                       <FolderInputIcon />
                                       {t("移动到文件夹")}
@@ -2457,46 +2484,21 @@ export function AgentsPage({
         </div>
       </ResourceFolderLayout>
 
-      <ResourceFolderPickerDialog
-        open={isBatchMoveOpen}
-        folders={resourceFolders.folders}
-        currentFolderId={resourceFolders.selectedFolderId}
-        onOpenChange={setIsBatchMoveOpen}
-        onMove={async (folderId) => {
-          const resourceIds = selectedAgentIds.filter((id) =>
-            movableAgentIds.includes(id)
+      <ResourceMoveDialog
+        state={resourceFolders}
+        setResources={setAgents}
+        target={moveTarget}
+        selectedIds={selectedAgentIds}
+        movableIds={movableAgentIds}
+        onClose={() => setMoveTarget(null)}
+        onMoved={(movedId) =>
+          setSelectedAgentIds((current) =>
+            current.filter((id) => id !== movedId)
           )
-          await resourceFolders.moveMany(resourceIds, folderId)
-          setAgents((current) =>
-            current.map((agent) =>
-              resourceIds.includes(agent.id)
-                ? { ...agent, folder_id: folderId }
-                : agent
-            )
-          )
+        }
+        onBatchMoved={() => {
           setSelectedAgentIds([])
           setIsBatchManaging(false)
-        }}
-      />
-
-      <ResourceFolderPickerDialog
-        open={moveAgentTarget !== null}
-        folders={resourceFolders.folders}
-        currentFolderId={moveAgentTarget?.folder_id ?? null}
-        onOpenChange={(open) => !open && setMoveAgentTarget(null)}
-        onMove={async (folderId) => {
-          if (!moveAgentTarget) return
-          await resourceFolders.move(moveAgentTarget.id, folderId)
-          setAgents((current) =>
-            current.map((agent) =>
-              agent.id === moveAgentTarget.id
-                ? { ...agent, folder_id: folderId }
-                : agent
-            )
-          )
-          setSelectedAgentIds((current) =>
-            current.filter((id) => id !== moveAgentTarget.id)
-          )
         }}
       />
 

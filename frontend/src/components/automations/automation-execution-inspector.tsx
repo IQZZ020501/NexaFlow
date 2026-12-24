@@ -42,9 +42,9 @@ import { WorkflowRuntimeForm } from "@/components/workflows/workflow-runtime-for
 import type { TFunction } from "@/i18n"
 import {
   artifactContentUrl,
+  artifactPreviewFormat,
   MAX_PREVIEW_BYTES,
   type PreviewArtifact,
-  type PreviewFormat,
 } from "@/lib/agent-artifacts"
 import type { AgentRunEvent, AgentToolCall } from "@/lib/api/agents"
 import type {
@@ -61,25 +61,11 @@ import { workflowNodeLabel } from "@/lib/workflows/graph"
 
 type InspectorSubTab = "output" | "process"
 
-const PREVIEWABLE_FORMATS = new Set<PreviewFormat>([
-  "html",
-  "pdf",
-  "docx",
-  "xlsx",
-  "pptx",
-])
-
 function toPreviewArtifact(
   artifact: AutomationArtifactLink
 ): PreviewArtifact | null {
-  const rawFormat = artifact.format.toLowerCase()
-  const normalized = rawFormat === "htm" ? "html" : rawFormat
-  if (
-    !PREVIEWABLE_FORMATS.has(normalized as PreviewFormat) ||
-    artifact.size_bytes > MAX_PREVIEW_BYTES
-  ) {
-    return null
-  }
+  const format = artifactPreviewFormat(artifact.format)
+  if (!format || artifact.size_bytes > MAX_PREVIEW_BYTES) return null
   const downloadUrl =
     artifactContentUrl({ artifact_id: artifact.artifact_id }) ??
     artifact.download_url
@@ -88,7 +74,7 @@ function toPreviewArtifact(
     ...(artifact.relative_path ? { relativePath: artifact.relative_path } : {}),
     filename: artifact.filename,
     downloadUrl,
-    format: normalized as PreviewFormat,
+    format,
   }
 }
 
@@ -126,9 +112,11 @@ function formatToolOutput(output: unknown) {
 
 function ExecutionInput({
   detail,
+  personal,
   t,
 }: {
   detail: AutomationExecutionDetail
+  personal: boolean
   t: TFunction
 }) {
   const { frozen_input: input, frozen_config: config } = detail
@@ -146,7 +134,9 @@ function ExecutionInput({
       <summary className="flex w-fit max-w-full cursor-pointer list-none flex-wrap items-center gap-1.5 rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
         <ChevronRightIcon className="size-3.5 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
         <span>{t("本次执行输入")}</span>
-        {typeof version === "number" ? (
+        {personal ? (
+          <span>{t("个人快照")}</span>
+        ) : typeof version === "number" ? (
           <span>{t("已发布版本 v{version}", { version })}</span>
         ) : null}
       </summary>
@@ -274,6 +264,7 @@ function ToolCallRowItem({
 
 export function AutomationExecutionInspector({
   automationId,
+  personal,
   detail,
   loading,
   locale,
@@ -288,6 +279,7 @@ export function AutomationExecutionInspector({
   t,
 }: {
   automationId: string
+  personal: boolean
   detail: AutomationExecutionDetail | null
   loading: boolean
   locale: string
@@ -318,10 +310,10 @@ export function AutomationExecutionInspector({
 
   const updateSource = preview.updateSource
   React.useEffect(() => {
-    const urls = previewableEntries
-      .map((entry) => entry.preview?.downloadUrl)
-      .filter((url): url is string => Boolean(url))
-    updateSource(ownerId, urls)
+    const files = previewableEntries
+      .map((entry) => entry.preview)
+      .filter((file) => file !== null)
+    updateSource(ownerId, files)
   }, [ownerId, previewableEntries, updateSource])
   React.useEffect(() => () => updateSource(ownerId), [ownerId, updateSource])
 
@@ -389,7 +381,9 @@ export function AutomationExecutionInspector({
   return (
     <AgentArtifactPreviewContext.Provider value={preview}>
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <div
+          className={`${preview.selection ? preview.companionClassName : "flex"} min-h-0 min-w-0 flex-1 flex-col overflow-hidden`}
+        >
           <div className="shrink-0 border-b bg-card">
             <div className="flex flex-wrap items-center justify-between gap-2 px-6 pt-3.5 pb-2.5">
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -574,7 +568,7 @@ export function AutomationExecutionInspector({
               </section>
             ) : null}
 
-            <ExecutionInput detail={detail} t={t} />
+            <ExecutionInput detail={detail} personal={personal} t={t} />
 
             {subTab === "output" ? (
               <AutomationOutputView

@@ -4,7 +4,7 @@
  * (components/agents/agents-page.tsx + lib/api/agents.ts through page flows).
  */
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
-import { fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { cleanup } from "@testing-library/react"
 
 import {
@@ -558,7 +558,9 @@ async function renderDetail(
       ? { initialConversationId: opts.initialConversationId }
       : {}),
   }
-  const rendered = renderPage(<AgentsPage {...viewProps} />)
+  const rendered = await act(async () =>
+    renderPage(<AgentsPage {...viewProps} />)
+  )
   await waitFor(() => expect(screen.getByText(agent.name)).toBeTruthy())
   return rendered
 }
@@ -593,6 +595,23 @@ describe("AgentsPage list view", () => {
     const card = cardOf("Research Assistant")
     expect(within(card).getByText("10")).toBeTruthy()
     expect(within(card).queryByText("102")).toBeNull()
+  })
+
+  test("keeps application filters and bulk actions together above scrolling cards", async () => {
+    routes = baseRoutes([makeAgent()])
+    renderPage(<AgentsPage />)
+    await screen.findByText("Research Assistant")
+
+    const toolbar = screen
+      .getByPlaceholderText("搜索应用...")
+      .closest(".sticky")
+    const sort = screen.getByRole("button", { name: "排序" })
+    const manage = screen.getByRole("button", { name: "批量管理" })
+    expect(toolbar?.classList.contains("top-14")).toBe(true)
+    expect(toolbar?.classList.contains("lg:top-0")).toBe(true)
+    expect(toolbar?.contains(sort)).toBe(true)
+    expect(toolbar?.contains(manage)).toBe(true)
+    expect(toolbar?.contains(cardOf("Research Assistant"))).toBe(false)
   })
 
   test("sorts applications and shows their update time", async () => {
@@ -630,6 +649,300 @@ describe("AgentsPage list view", () => {
     fireEvent.pointerDown(sortTrigger)
     fireEvent.click(await screen.findByRole("menuitem", { name: "名称" }))
     expect(visibleCardNames()).toEqual(["Alpha", "Bravo", "Charlie"])
+  })
+
+  test("duplicates editable workflows and opens the new canvas", async () => {
+    let name = ""
+    routes = [
+      ...baseRoutes([makeWorkflow()]),
+      {
+        method: "POST",
+        pathname: `/api/v1/workspaces/${WS}/agents/agent-2/clone`,
+        respond: (init) => {
+          name = JSON.parse(String(init?.body)).name
+          return jsonResponse(makeWorkflow({ id: "clone", name, published: false }))
+        },
+      },
+    ]
+    renderPage(<AgentsPage />)
+    await screen.findByText("Weekly Digest")
+    fireEvent.pointerDown(within(cardOf("Weekly Digest")).getByTitle("更多"))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "复制应用" }))
+    await waitFor(() => expect(navState.pushCalls).toEqual(["/workflow/clone"]))
+    expect(name).toBe("Weekly Digest 副本")
+  })
+
+  test("downloads only binary .nf files and uses a safe application name", async () => {
+    const original = HTMLAnchorElement.prototype.click
+    const downloads: string[] = []
+    HTMLAnchorElement.prototype.click = function () {
+      downloads.push(this.download)
+    }
+    try {
+      const name = "Review/summary"
+      let valid = false
+      routes = [
+        ...baseRoutes([makeAgent({ name })]),
+        {
+          method: "GET",
+          pathname: `/api/v1/workspaces/${WS}/agents/agent-1/export`,
+          respond: () =>
+            valid
+              ? new Response(new Uint8Array([0, 255, 8]), {
+                  headers: { "Content-Type": "application/octet-stream" },
+                })
+              : jsonResponse({ application: { name } }),
+        },
+      ]
+      renderPage(<AgentsPage />)
+      await screen.findByText(name)
+      const trigger = within(cardOf(name)).getByTitle("更多")
+      fireEvent.pointerDown(trigger)
+      fireEvent.click(await screen.findByRole("menuitem", { name: "导出应用" }))
+      await waitFor(() =>
+        expect(notifyCalls.at(-1)?.message).toBe("未收到有效的应用文件。")
+      )
+      expect(downloads).toEqual([])
+      valid = true
+      fireEvent.pointerDown(trigger)
+      fireEvent.click(await screen.findByRole("menuitem", { name: "导出应用" }))
+      await waitFor(() => expect(downloads).toEqual(["Review-summary.nf"]))
+      expect(notifyCalls.at(-1)?.message).toBe("导出的 .nf 文件未加密，请仅与可信人员分享。")
+    } finally {
+      HTMLAnchorElement.prototype.click = original
+    }
+  })
+
+  test("validates .nf files and localizes preview errors without creating a draft", async () => {
+    const previews: string[] = []
+    routes = [
+      ...baseRoutes(),
+      {
+        method: "POST",
+        pathname: `/api/v1/workspaces/${WS}/agents/import/preview`,
+        respond: (init) => {
+          const body = init?.body
+          if (!(body instanceof FormData)) throw new Error("Expected FormData")
+          const file = body.get("file")
+          if (!(file instanceof File)) throw new Error("Expected a file")
+          previews.push(file.name)
+          if (file.name === "legacy.nf") {
+            return jsonResponse({
+              detail: "This encrypted file must be re-exported from the original deployment.",
+            }, 422)
+          }
+          return file.name === "invalid.nf"
+            ? jsonResponse({ detail: "Invalid or damaged NexaFlow application file." }, 422)
+            : jsonResponse({ detail: "Application file exceeds 8 MiB." }, 413)
+        },
+      },
+    ]
+    renderPage(<AgentsPage />)
+    await screen.findByText("Research Assistant")
+    const input = screen.getByLabelText("选择导入文件")
+    expect(input.getAttribute("accept")).toBe(".nf")
+    function select(file: File) {
+      fireEvent.change(input, { target: { files: [file] } })
+    }
+    select(new File(["{}"], "app.json"))
+    expect(notifyCalls.at(-1)?.message).toBe("请选择 .nf 格式的应用文件。")
+    select(new File([new Uint8Array(8 * 1024 * 1024 + 1)], "too-large.nf"))
+    expect(notifyCalls.at(-1)?.message).toBe("应用文件不能超过 8 MiB。")
+    expect(previews).toEqual([])
+    select(new File(["invalid"], "invalid.nf"))
+    await waitFor(() =>
+      expect(notifyCalls.at(-1)?.message).toBe("应用文件无效或已损坏。")
+    )
+    select(new File(["legacy"], "legacy.nf"))
+    await waitFor(() =>
+      expect(notifyCalls.at(-1)?.message).toBe("请在原部署环境中导入此旧版加密文件，再重新导出。")
+    )
+    select(new File(["invalid"], "server-rejected.nf"))
+    await waitFor(() =>
+      expect(notifyCalls.at(-1)?.message).toBe("应用文件不能超过 8 MiB。")
+    )
+    expect(previews).toEqual(["invalid.nf", "legacy.nf", "server-rejected.nf"])
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(navState.pushCalls).toEqual([])
+  })
+
+  test("previews app metadata and posts the original file with model choices", async () => {
+    const uploads: FormData[] = []
+    routes = [
+      ...baseRoutes(),
+      {
+        method: "POST",
+        pathname: `/api/v1/workspaces/${WS}/agents/import/preview`,
+        respond: (init) => {
+          uploads.push(init?.body as FormData)
+          return jsonResponse({
+            name: "Demo",
+            app_type: "workflow",
+            model_id: "old",
+            image_model_id: "missing",
+          })
+        },
+      },
+      {
+        method: "POST",
+        pathname: `/api/v1/workspaces/${WS}/agents/import`,
+        respond: (init) => {
+          uploads.push(init?.body as FormData)
+          return jsonResponse(makeWorkflow({ id: "imported", published: false }))
+        },
+      },
+    ]
+    renderPage(<AgentsPage />)
+    await screen.findByText("Research Assistant")
+    const input = screen.getByLabelText("选择导入文件")
+    fireEvent.click(screen.getByRole("button", { name: "导入应用" }))
+    const file = new File([new Uint8Array([255, 0, 124])], "draft.NF")
+    fireEvent.change(input, { target: { files: [file] } })
+    const start = await screen.findByRole("button", { name: "开始导入" })
+    expect([...uploads[0].keys()]).toEqual(["file"])
+    expect(screen.getByText(/校验文件完整性和目标工作空间的资源权限/)).toBeTruthy()
+    expect(start.hasAttribute("disabled")).toBe(true)
+    fireEvent.change(screen.getByLabelText("工作流名称"), { target: { value: "New" } })
+    expect(screen.getByLabelText("选择生图模型").textContent).toContain("未指定")
+    fireEvent.pointerDown(screen.getByRole("button", { name: "选择模型" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "DeepSeek Chat · 工作空间共享" }))
+    fireEvent.click(start)
+    await waitFor(() => expect(navState.pushCalls).toEqual(["/workflow/imported"]))
+    expect(uploads).toHaveLength(2)
+    for (const upload of uploads) {
+      const uploaded = upload.get("file") as File
+      expect(uploaded.name).toBe(file.name)
+      expect(await uploaded.arrayBuffer()).toEqual(await file.arrayBuffer())
+    }
+    expect([...uploads[1].keys()]).toEqual(["file", "name", "model_id", "image_model_id"])
+    expect(uploads[1].get("name")).toBe("New")
+    expect(uploads[1].get("model_id")).toBe("model-1")
+    expect(uploads[1].get("image_model_id")).toBe("")
+  })
+
+  test("maps missing import resources explicitly and preserves pinned versions", async () => {
+    const resources = [
+      { kind: "knowledge_base", id: "old-base", label: "产品文档", version_id: null },
+      { kind: "tool", id: "old-tool", label: "Lookup", version_id: "source-tool-v1" },
+      { kind: "skill", id: "skill-1", label: "Summarize", version_id: "pinned-v1" },
+      { kind: "agent", id: "old-agent", label: "Research", version_id: "source-agent-v1" },
+      { kind: "llm", id: "old-llm", label: "Writer", version_id: null },
+      { kind: "reranker", id: "rerank-1", label: null, version_id: null },
+    ]
+    const uploads: FormData[] = []
+    routes = [
+      ...baseRoutes(
+        [makeAgent({ published: true, current_published_version_id: "agent-v3" })],
+        [
+          makeTool(),
+          makeTool({ id: "forbidden", display_name: "Forbidden", can_use: false }),
+          makeTool({ id: "foreign", workspace_id: "other", display_name: "Foreign" }),
+        ],
+        [
+          model("model-1", "Main", "main"),
+          model("model-2", "Writer", "writer"),
+          model("rerank-1", "Rerank", "ranking", "active", "RERANKER"),
+        ]
+      ),
+      {
+        method: "GET",
+        pathname: `/api/v1/workspaces/${WS}/agent-skills`,
+        respond: () => jsonResponse([{
+          id: "skill-1",
+          workspace_id: WS,
+          name: "Summarize",
+          current_published_version_id: "current-v2",
+          can_use: true,
+          status: "active",
+        }]),
+      },
+      {
+        method: "POST",
+        pathname: `/api/v1/workspaces/${WS}/agents/import/preview`,
+        respond: () => jsonResponse({
+          name: "Demo", app_type: "workflow", model_id: "model-1", image_model_id: null, resources,
+        }),
+      },
+      {
+        method: "POST",
+        pathname: `/api/v1/workspaces/${WS}/agents/import`,
+        respond: (init) => {
+          uploads.push(init?.body as FormData)
+          return uploads.length === 1
+            ? jsonResponse({ detail: "Invalid application resource mapping." }, 422)
+            : jsonResponse(makeWorkflow({ id: "mapped", published: false }))
+        },
+      },
+    ]
+    renderPage(<AgentsPage />)
+    await screen.findByText("Research Assistant")
+    fireEvent.change(screen.getByLabelText("选择导入文件"), {
+      target: { files: [new File(["draft"], "draft.nf")] },
+    })
+    const submit = await screen.findByRole("button", { name: "开始导入" })
+    expect(screen.getByText(/导入前请核对目标资源和版本/)).toBeTruthy()
+    expect(submit.hasAttribute("disabled")).toBe(true)
+    const field = (name: RegExp) => screen.getByRole("button", { name })
+    expect(field(/技能 · Summarize/).textContent).toContain("保留原版本")
+    expect(field(/重排模型 · rerank-1/).textContent).toContain("Rerank")
+    expect(field(/知识库 · 产品文档/).textContent).toBe("请选择目标资源")
+    async function pick(label: RegExp, target: RegExp) {
+      fireEvent.pointerDown(field(label))
+      const choice = await screen.findByRole("menuitem", { name: target })
+      expect(screen.queryByRole("menuitem", { name: /Forbidden|Foreign/ })).toBeNull()
+      fireEvent.click(choice)
+    }
+    await pick(/知识库 · 产品文档/, /产品文档/)
+    await pick(/工具 · Lookup/, /Mine · Lookup · 当前版本/)
+    await pick(/Agent · Research/, /Research Assistant · 当前版本/)
+    expect(submit.hasAttribute("disabled")).toBe(true)
+    await pick(/大语言模型 · Writer/, /Writer · 工作空间共享/)
+    fireEvent.click(submit)
+    await waitFor(() =>
+      expect(notifyCalls.at(-1)?.message).toBe("资源匹配无效，请重新选择目标资源。")
+    )
+    const mappings = (index: number) => JSON.parse(String(uploads[index].get("resource_mappings")))
+    function change(index: number, target: string, version: string | null) {
+      const source = resources[index]
+      return {
+        kind: source.kind,
+        source_id: source.id,
+        source_version_id: source.version_id,
+        target_id: target,
+        target_version_id: version,
+      }
+    }
+    expect(mappings(0)).toEqual([
+      change(0, "knowledge-1", null),
+      change(1, "tool-1", "version-1"),
+      change(3, "agent-1", "agent-v3"),
+      change(4, "model-2", null),
+    ])
+    await pick(/技能 · Summarize/, /Summarize · 当前版本/)
+    fireEvent.click(submit)
+    await waitFor(() => expect(navState.pushCalls).toEqual(["/workflow/mapped"]))
+    expect(mappings(1)).toContainEqual(change(2, "skill-1", "current-v2"))
+  })
+
+  test("blocks imports with no available replacement", async () => {
+    routes = [
+      ...baseRoutes(),
+      {
+        method: "POST",
+        pathname: `/api/v1/workspaces/${WS}/agents/import/preview`,
+        respond: () => jsonResponse({
+          name: "Demo", app_type: "agent", model_id: "model-1", image_model_id: null,
+          resources: [{ kind: "tool", id: "missing", label: null, version_id: "v1" }],
+        }),
+      },
+    ]
+    renderPage(<AgentsPage />)
+    await screen.findByText("Research Assistant")
+    fireEvent.change(screen.getByLabelText("选择导入文件"), {
+      target: { files: [new File(["draft"], "draft.nf")] },
+    })
+    await screen.findByText("当前工作空间没有可用的目标资源")
+    expect(screen.getByRole("button", { name: "开始导入" }).hasAttribute("disabled")).toBe(true)
   })
 
   test("offers public links from published application cards", async () => {
@@ -2358,7 +2671,9 @@ describe("AgentsPage detail view", () => {
       },
     ]
     navState.params.id = "agent-2"
-    renderPage(<AgentsPage />)
+    await act(async () => {
+      renderPage(<AgentsPage />)
+    })
     await expectWorkflowStub()
 
     fireEvent.click(screen.getByText("stub-save").closest("button")!)

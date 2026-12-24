@@ -4,6 +4,11 @@ import { createRequire } from "node:module"
 
 GlobalRegistrator.register()
 
+// Shiki reads its decompressed WASM with Response.bytes(), missing in happy-dom.
+Response.prototype.bytes ??= async function () {
+  return new Uint8Array(await this.arrayBuffer())
+}
+
 // Must load Testing Library AFTER the happy-dom globals exist, otherwise its
 // `screen` binds to an undefined document.
 const { configure } = createRequire(import.meta.url)(

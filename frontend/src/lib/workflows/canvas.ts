@@ -1,9 +1,4 @@
-import {
-  applyEdgeChanges,
-  applyNodeChanges,
-  type EdgeChange,
-  type NodeChange,
-} from "@xyflow/react"
+import { EdgeChangeset, NodeChangeset } from "@xyflow/react"
 
 import type { WorkflowEdge, WorkflowGraph, WorkflowNode } from "@/lib/api/workflows"
 
@@ -68,13 +63,14 @@ export function workflowNodeRects(nodes: WorkflowNode[]): CanvasRect[] {
  */
 export function applyWorkflowNodeChanges(
   nodes: WorkflowNode[],
-  changes: NodeChange[],
+  changes: NodeChangeset<WorkflowNode>,
   readOnly: boolean
 ) {
-  const allowed = readOnly
-    ? changes.filter((change) => ["dimensions", "select"].includes(change.type))
-    : changes
-  return applyNodeChanges(allowed, nodes) as WorkflowNode[]
+  if (!readOnly) return changes.applyTo(nodes)
+  return new NodeChangeset<WorkflowNode>([
+    ...changes.getByType("dimensions"),
+    ...changes.getByType("select"),
+  ]).applyTo(nodes)
 }
 
 /**
@@ -85,13 +81,13 @@ export function applyWorkflowNodeChanges(
  */
 export function applyWorkflowEdgeChanges(
   edges: WorkflowEdge[],
-  changes: EdgeChange[],
+  changes: EdgeChangeset<WorkflowEdge>,
   readOnly: boolean
 ) {
-  const allowed = readOnly
-    ? changes.filter((change) => change.type === "select")
-    : changes
-  return applyEdgeChanges(allowed, edges) as WorkflowEdge[]
+  if (!readOnly) return changes.applyTo(edges)
+  return new EdgeChangeset<WorkflowEdge>(changes.getByType("select")).applyTo(
+    edges
+  )
 }
 
 /**

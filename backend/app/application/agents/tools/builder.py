@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.application.knowledge.retrieval.service import (
     precompute_query_vectors,
+    record_retrieval_usage,
     retrieve_knowledge_base,
 )
 from app.domain.agents.approval import run_agent_approval_mode
@@ -246,7 +247,10 @@ def knowledge_sources_from_events(
     for event in events:
         if (
             event.get("type") != "tool"
-            or event.get("tool_kind") != "knowledge"
+            or (
+                event.get("tool_kind") != "knowledge"
+                and event.get("summary") != "agent.subagents_collected"
+            )
             or event.get("status") != "succeeded"
         ):
             continue
@@ -311,7 +315,10 @@ def normalize_agent_source_links(
     for event in events:
         if (
             event.get("type") != "tool"
-            or event.get("tool_kind") != "knowledge"
+            or (
+                event.get("tool_kind") != "knowledge"
+                and event.get("summary") != "agent.subagents_collected"
+            )
             or event.get("status") != "succeeded"
         ):
             continue
@@ -676,6 +683,12 @@ def build_knowledge_search_tool(
                     )
                 )
 
+            await record_retrieval_usage(
+                tool_db,
+                list(zip(available_knowledge_bases, results, strict=True)),
+                request_payload.query,
+                retrieval_user_id,
+            )
             for knowledge_base, result in zip(
                 available_knowledge_bases, results, strict=True
             ):
@@ -812,9 +825,19 @@ def build_unified_agent_tool(
             is_error=True,
         )
 
+    description = snapshot.description
+    if snapshot.kind == "mcp":
+        operation = snapshot.execution_spec.get("tool_name")
+        if operation == "tavily_search":
+            description = "Prefer this for ordinary web searches and fact checks. " + description
+        elif operation == "tavily_research":
+            description = (
+                "Use only for explicit deep research requests. For ordinary lookups "
+                "prefer tavily_search when available. " + description
+            )
     return create_agent_tool(
         name=snapshot.function_name,
-        description=snapshot.description,
+        description=description,
         parameters=snapshot.input_schema,
         execute=require_durable_runtime,
         display_name=snapshot.display_name,

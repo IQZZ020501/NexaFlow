@@ -413,19 +413,26 @@ def test_workflow_skill_script_mcp_approval_and_resume():
             assert declined_run.json()["outputs"]["result"] == "declined"
             assert len(requests) == 1 and remote_call.await_count == 1
 
-            # Machine consumers cannot bypass interactive approval.
+            # Neither OpenAI endpoint can bypass a user-only approval.
             credential = client.post(
                 f"/api/v1/workspaces/{workspace_id}/agents/{workflow_id}/api-credentials",
                 headers=headers,
                 json={"name": "Capability API"},
             )
             assert credential.status_code == 201, credential.text
-            api_run = client.post(
-                f"/api/v1/workflow-api/{workflow_id}/runs",
-                headers=auth_headers(credential.json()["token"]),
-                json={"question": "API approval"},
-            )
-            assert api_run.status_code == 409, api_run.text
+            for path, payload in (
+                ("/v1/responses", {"input": "API approval", "background": True}),
+                (
+                    "/v1/chat/completions",
+                    {"messages": [{"role": "user", "content": "API approval"}]},
+                ),
+            ):
+                api_run = client.post(
+                    path,
+                    headers=auth_headers(credential.json()["token"]),
+                    json={"model": workflow_id, **payload},
+                )
+                assert api_run.status_code == 409, api_run.text
 
             # Revocation after queuing must stop both scripts and MCP before execution.
             queued = client.post(

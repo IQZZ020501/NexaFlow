@@ -21,6 +21,9 @@ export const WORKFLOW_NODE_TYPES: WorkflowNodeType[] = [
   "form-node",
   "document-extract-node",
   "condition",
+  "http",
+  "iteration",
+  "iteration-end",
   "variable",
   "mcp",
   "tool",
@@ -38,6 +41,9 @@ export const WORKFLOW_BASIC_NODE_TYPES: WorkflowNodeType[] = [
   "form-node",
   "document-extract-node",
   "condition",
+  "http",
+  "iteration",
+  "iteration-end",
   "variable",
 ]
 
@@ -53,6 +59,9 @@ const WORKFLOW_NODE_LABELS: Record<WorkflowNodeType, TranslationKey> = {
   condition: "条件分支",
   "reply-node": "指定回复",
   template: "模板转换",
+  http: "HTTP 请求",
+  iteration: "循环开始",
+  "iteration-end": "循环结束",
   variable: "变量赋值",
   tool: "工具",
   agent: "Agent",
@@ -62,6 +71,20 @@ const WORKFLOW_NODE_LABELS: Record<WorkflowNodeType, TranslationKey> = {
 const WORKFLOW_ERROR_LABELS: Partial<Record<string, TranslationKey>> = {
   "Workflow reranker content must contain non-empty text.":
     "重排内容必须包含非空文本。",
+  "Workflow HTTP domain is not allowed.": "HTTP 域名未获授权。",
+  "Workflow HTTP request failed.": "HTTP 请求失败。",
+  "Workflow HTTP response is invalid.": "HTTP 响应无效。",
+  "Workflow HTTP response exceeds 128 KiB.": "HTTP 响应超过 128 KiB。",
+  "Workflow HTTP write outcome is unknown.":
+    "HTTP 写入结果不确定，请先核对远端状态。",
+  "Workflow HTTP request exceeds its limit.": "HTTP 请求超出大小限制。",
+  "Workflow HTTP query parameters must be scalar.":
+    "查询参数仅支持文本、数值或布尔值。",
+  "Workflow knowledge search failed.": "工作流知识检索失败。",
+  "Workflow iteration requires an array of at most 32 items.":
+    "循环输入必须是最多 32 项的数组。",
+  "Workflow iteration stop condition must be boolean.":
+    "提前结束条件必须是布尔值。",
   "Workflow model request failed.": "工作流模型请求失败。",
   "Workflow model request timed out.": "工作流模型请求超时。",
   "Workflow node execution failed.": "工作流节点执行失败。",
@@ -299,6 +322,12 @@ export function defaultNodeConfig(
       }
     case "template":
       return { template: questionReference }
+    case "http":
+      return { method: "GET", url: "", params: {}, timeout_seconds: 10 }
+    case "iteration":
+      return { mode: "each", items: null, count: 3 }
+    case "iteration-end":
+      return { value: null }
     case "variable":
       return { value: questionReference }
     case "tool":
@@ -530,15 +559,23 @@ export function upstreamWorkflowNodes(
   }
   const visited = new Set<string>()
   const result: WorkflowNode[] = []
-  const stack = [...(incoming.get(nodeId) ?? [])]
+  // After a loop, expose its aggregate and upstream inputs only.
+  const stack = (incoming.get(nodeId) ?? []).map((id) => ({
+    id,
+    hidden: false,
+  }))
   while (stack.length) {
-    const id = stack.pop()
+    const { id, hidden } = stack.pop()!
     if (!id || visited.has(id)) continue
     visited.add(id)
     const node = byId.get(id)
     if (!node) continue
-    result.push(node)
-    stack.push(...(incoming.get(id) ?? []))
+    if (!hidden) result.push(node)
+    const inside =
+      node.data.type === "iteration-end" ||
+      (hidden && node.data.type !== "iteration")
+    for (const parent of incoming.get(id) ?? [])
+      stack.push({ id: parent, hidden: inside })
   }
   return result
 }

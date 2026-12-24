@@ -207,6 +207,7 @@ def main():
             "tencent_meeting",
             "github",
             "notion",
+            "mailbox",
         ]
         assert {entry["status"] for entry in catalog.json()} == {"disconnected"}
         assert catalog.json()[0]["configured"] is True
@@ -218,7 +219,7 @@ def main():
         )
         try:
             assert all(
-                not item["configured"]
+                item["configured"] == (item["provider"] == "mailbox")
                 for item in client.get(root, headers=owner).json()
             )
             assert (

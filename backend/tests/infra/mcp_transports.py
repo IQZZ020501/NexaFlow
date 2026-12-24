@@ -172,6 +172,12 @@ async def assert_run_session_reuse() -> None:
                 assert await echo("three") == "three"
                 assert len(opened) == 1
 
+                # A later research call needs a transport with its own timeout.
+                longer = replace(runtime_settings, mcp_request_timeout_seconds=180)
+                assert await echo("research", longer) == "research"
+                assert await echo("again", longer) == "again"
+                assert len(opened) == 2
+
                 try:
                     await call_mcp_tool(
                         connection,
@@ -184,14 +190,14 @@ async def assert_run_session_reuse() -> None:
                 else:
                     raise AssertionError("A timed-out MCP call was accepted")
                 assert await echo("four") == "four"
-                assert len(opened) == 2
+                assert len(opened) == 3
             finally:
                 execution_scope.reset(scope)
 
             other = execution_scope.set(ExecutionScope("tenant-a", "call-2", "run-other"))
             try:
                 assert await echo("other") == "other"
-                assert len(opened) == 3
+                assert len(opened) == 4
             finally:
                 execution_scope.reset(other)
 

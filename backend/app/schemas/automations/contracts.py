@@ -175,6 +175,7 @@ class AutomationResponse(BaseModel):
     publication_version_id: str | None
     workflow_version_id: str | None
     target_version_number: int
+    is_personal_mailbox: bool = Field(default=False, exclude_if=lambda value: not value)
     approval_mode: AgentApprovalMode
     trigger_type: AutomationTriggerType
     trigger_config: dict[str, Any]

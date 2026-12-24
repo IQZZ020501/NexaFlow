@@ -34,11 +34,20 @@ api/v1/knowledge（routes/lifecycle/retrieval/evaluation 路由）
 
 - 附件上传 `POST /knowledge-bases/{kb_id}/attachments` 只接受 DOCX、MD、MARKDOWN、PDF、TXT、PPTX、XLSX、XLS、HTML、CSV、JSON、XML、ZIP，并先在服务端按扩展名拒绝其他格式，再将原文件持久化到对象存储（adapter 见 `backend/app/infra/storage/object_storage.py`）并返回 attachment。
 - 文档创建 `POST /documents` 接收 `attachment_ids`、`staged` 和显式 `import_mode`（`document`/`qa`）；事务内消费附件并生成 staged 文档。解析/向量化一律走 Celery 任务（`POST /parse`、`POST /index`）。
-- 文档页「向量化」菜单可选择当前知识库的全部文档、未成功文档或勾选文档。全库入口 `POST /documents/index` 接收 `scope=all|unsuccessful`；`all` 包含已向量化文档，`unsuccessful` 仅选择已分段但尚未成功的文档。两者均跳过未分段、上传草稿、已删除和已有进行中任务的文档，与当前分页、搜索无关。服务端在知识库锁内复核编辑权限，一次事务创建文档索引任务并将对应文档改为 `index_queued`、清除旧错误，再返回 `queued_count` 并后台派发；队列故障时保留排队记录供 Beat 恢复。
+- 文档页「向量化」菜单可选择当前知识库的全部文档、未成功文档或勾选文档。全库入口 `POST /documents/index` 接收 `scope=all|unsuccessful|failed`；`all` 包含已向量化文档，`unsuccessful` 仅选择已分段但尚未成功的文档。单独重试向量化失败项用 `failed`。全库操作均跳过未分段、上传草稿、已删除和已有进行中任务的文档，与当前分页、搜索无关。服务端在知识库锁内复核编辑权限，一次事务创建文档索引任务并将对应文档改为 `index_queued`、清除旧错误，再返回 `queued_count` 并后台派发；队列故障时保留排队记录供 Beat 恢复。
 - 普通文档解析在前后端统一默认使用智能分段：`hierarchical`、1200 字符、150 字符重叠、按空行分隔，并依次执行 `trim_lines` 与 `remove_empty_lines`；高级模式仍可显式提交 `flat` 和自定义参数。省略解析请求体与提交空对象的语义一致。
 - QA 模式接受 CSV 或 XLSX，表头支持 `question/问题`、`answer/答案` 和可选 `source/来源`。文本和 QA CSV 支持 UTF-8、带 BOM 或可识别字节序的 UTF-16，以及兼容 GBK 的 GB18030。每行生成一个 `kind=qa` Child，答案作为返回正文，`question + answer` 作为检索文本。最多 5000 行，问题和答案分别限制为 2000 和 20000 字符。
 - 图片资产：DOCX 解析时抽取内嵌图片落对象存储（`KnowledgeAsset`/`KnowledgeChunkAsset` 记录），chunk 正文保留原子占位符并用 `images[]` 结构化返回；前端经鉴权接口拉取 blob 渲染，不暴露对象路径。图片不参与向量化。
 - 附件生命周期：available → consumed（创建文档）→ deleted（删除文档/知识库时对象一并清理）。
+
+### 整理、版本和检索
+
+- 文档目录是库内标签。上传目录时保留相对路径，同名检测按目录处理。新上传的附件记录 SHA-256，支持在浏览器中检查重复内容。替换文件或更新网页时，新版索引成功后才会停用旧版。
+- 文档列表通过 `POST /organize` 创建或移除空目录、移动文档、切换版本、移入回收站和恢复。回收站保留文件、分段和向量。永久删除使用 `DELETE /documents/{id}?trash_only=true`，由现有清理任务回收外部存储。迁移至同工作空间的其他知识库要求双方可编辑。模型匹配时复制已有向量，模型不匹配时提示确认，迁移后手动向量化。
+- PDF 自定义导入和重新分段支持显式提交 `recognize_scans=true`。解析任务仅将没有文本层的非空白页发送给请求人有权使用的默认 VISION 模型。快速导入默认关闭。
+- `PATCH /documents/{id}/chunks` 携带文档更新时间，支持编辑、添加、拆分、合并、删除和启停检索分段。已索引文档只重新向量化变动的分段。原文件和规范化全文独立保存，重新解析会覆盖分段编辑。
+- `POST /sync-web` 手动读取单个公开 HTTPS 最终地址，限定 UTF-8 HTML、Markdown 或纯文本，最多 2 MiB。请求限定公网地址、固定 DNS 解析结果，拒绝重定向、认证信息、查询参数和片段。相同地址在同一目录中按内容摘要判断是否更新。
+- `GET /usage` 展示近 30 天成功检索的次数、命中率、平均延迟和首位命中文档。检索测试和批量评测单独计算。仅本人可见自己在控制台或知识库查询接口的未命中问题，最多保留前 512 个字符。公开应用调用只记录统计字段。下次写入时清理该库超出时间窗口的记录。关联应用按当前用户可见的应用绑定和工作流草稿节点计算。
 
 ### 持久表示
 
@@ -67,13 +76,13 @@ ORM 模型集中在 `backend/app/domain/knowledge/models.py`，Alembic `env.py` 
 
 ### 领域层 `backend/app/domain/knowledge/`
 
-- `models.py` — 知识库/附件/文档/图片资产（`knowledge_assets`）/资源/Parent 分块/分块/分块资产（`knowledge_chunk_assets`）/任务/评测用例、评测期望与结果/存储清理共 12 张 ORM 表
+- `models.py` — 知识库/附件/文档/图片资产（`knowledge_assets`）/资源/Parent 分块/分块/分块资产（`knowledge_chunk_assets`）/任务/评测用例、评测期望与结果/检索使用记录/存储清理共 14 张 ORM 表
 - `service.py` — 领域门面：重导出 bases（知识库 CRUD + 模型解析）、documents（文档/附件）、permissions 等按关切拆分的子服务
 - `entities` 对应实体在 `backend/app/entities/knowledge/models.py`（dataclass + 文档/任务/分块状态常量）
 - `bases/service.py` — 知识库 CRUD、注册模型解析与默认模型、模型连通性测试、owner 转移、删除返回持久清理 id
 - `bases/permissions.py` — view/edit 资源授权、归档只读校验、授权读写与审计
 - `documents/service.py` — 文档与附件服务：上传落盘（对象存储）、附件消费建文档、清理文件名、响应组装
-- `documents/parsing.py` — 解析管线：mammoth/MarkItDown/pypdf 抽取（PDF 只读文本层，不做 OCR）、归档与内嵌图片资产约束、规范化全文工件、平铺与层级分块（`SEGMENTATION_VERSION`）
+- `documents/parsing.py` — 解析管线：mammoth/MarkItDown/pypdf 抽取（PDF 默认读取文本层，可按需调用视觉模型识别扫描页）、归档与内嵌图片资产约束、规范化全文工件、平铺与层级分块（`SEGMENTATION_VERSION`）
 - `documents/qa_import.py` — 有界 CSV/XLSX QA 行解析与校验（openpyxl；`MAX_QA_ROWS`/问题与答案长度上限）
 - `documents/lifecycle.py` — 文档删除/停用生命周期：状态更新与级联清理编排
 - `retrieval.py` — 纯检索算法：RRF 融合、Parent 上下文与 evidence 窗口裁剪、重排结果应用（由 `application/knowledge/retrieval/service.py` 调用）
@@ -128,6 +137,7 @@ ORM 模型集中在 `backend/app/domain/knowledge/models.py`，Alembic `env.py` 
 
 - `tests.knowledge.knowledge`（`knowledge.py`）— 知识库端到端：CRUD/普通与 QA 导入/平铺与层级分块/混合检索/评测重试与恢复/任务租约/租户约束/权限/审计
 - `tests.knowledge.unit`（`unit.py`）— 领域单元测试（编排/runner/指标等纯逻辑）
+- `tests.knowledge.postgres`（`postgres.py`）— 通过 Agent 的 `search_knowledge` 验证默认混合检索、关键词检索、向量检索、来源引用和停用分段过滤。仅在 `NEXAFLOW_TEST_DATABASE_URL` 指向已迁移、未初始化业务数据的隔离 PostgreSQL 测试库时运行，使用实际的 `pg_search`、模拟嵌入服务和内存 Qdrant。
 - `tests.knowledge.graph_removal`（`graph_removal.py`）— 移除图接口、参数和 ORM 表，升级清理专属文件/索引且保留普通文档
 - `tests.knowledge.knowledge_domain_coverage`（`knowledge_domain_coverage.py`）— 领域规则/状态机覆盖
 - `tests.knowledge.knowledge_api_coverage`（`knowledge_api_coverage.py`）— API 路由/契约/权限覆盖

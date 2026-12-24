@@ -700,7 +700,271 @@ def test_published_agent_integration() -> None:
                 assert "Published demo" in str(model.requests[-1])
 
 
+def test_personal_mailbox_schedule() -> None:
+    """An ordinary member can schedule private work, never delegate inbox access."""
+    from tests.agents.agents import StreamingProvider
+    from tests.agents.interactive import _call, _current, _drive
+    from tests.support import create_active_user
+    from tests.tools.integrations import saved_snapshot
+
+    from app.ports.llm import ModelCompletion
+
+    with (
+        test_client() as client,
+        patch("app.application.agents.runs.service.enqueue_prepared_agent_run"),
+        patch("app.application.automations.service.enqueue_prepared_agent_run"),
+        patch("app.adapters.llm.network.public_addresses", return_value=("8.8.8.8",)),
+        patch("app.ports.integrations.verify_mailbox"),
+        patch(
+            "app.ports.integrations.call_mailbox", return_value={"text": "Private"}
+        ) as mail,
+    ):
+        token, workspace_id = activate_admin(client)
+        admin = auth_headers(token)
+        owner_id, owner_token = create_active_user(client, token, "mail-owner")
+        owner = auth_headers(owner_token)
+        base = f"/api/v1/workspaces/{workspace_id}"
+        client.post(
+            f"{base}/members",
+            headers=admin,
+            json={"user_id": owner_id, "role": "member"},
+        ).raise_for_status()
+        mailbox = f"{base}/integrations/mailbox"
+        account = {
+            "email": "member@example.org",
+            "password": "fixture-only",
+            "imap_host": "imap.example.org",
+            "smtp_host": "smtp.example.org",
+        }
+        connection = client.post(f"{mailbox}/connect", headers=owner, json=account)
+        connection.raise_for_status()
+        read, write = [
+            asyncio.run(
+                saved_snapshot(
+                    workspace_id, owner_id, connection.json()["source_id"], key
+                )
+            )
+            for key in ("list_emails", "mark_as_read")
+        ]
+        agents = f"{base}/agents"
+        created = client.post(
+            agents,
+            headers=owner,
+            json={
+                "name": "Inbox",
+                "instructions": "Summarize mail",
+                "model_id": _seed_model(client, owner_token, workspace_id),
+                "tools": [
+                    {"tool_id": tool.tool_id, "version_id": tool.version_id}
+                    for tool in (read, write)
+                ],
+            },
+        )
+        created.raise_for_status()
+        agent_id = created.json()["id"]
+        url = f"{agents}/{agent_id}"
+        assert created.json()["is_personal_mailbox"]
+        assert client.get(agents, headers=owner).json()[0]["is_personal_mailbox"]
+        assert client.get(url, headers=owner).json()["is_personal_mailbox"]
+        assert (
+            client.patch(url, headers=owner, json={"published": True}).status_code
+            == 403
+        )
+        schedules = f"{base}/automations"
+        payload = {
+            "name": "Daily inbox",
+            "target_app_id": agent_id,
+            "approval_mode": "full_access",
+            "trigger_type": "daily",
+            "trigger_config": {"hour": 9, "minute": 0},
+            "input_config": {"mode": "text", "text": "Summarize private mail"},
+        }
+        assert client.post(schedules, headers=admin, json=payload).status_code == 403
+        webhook = {**payload, "trigger_type": "webhook", "trigger_config": {}}
+        assert client.post(schedules, headers=owner, json=webhook).status_code == 422
+        schedule = client.post(schedules, headers=owner, json=payload)
+        schedule.raise_for_status()
+        assert schedule.json()["is_personal_mailbox"]
+        assert schedule.json()["target_version_number"] == 1
+        assert client.get(schedules, headers=owner).json()["items"][0][
+            "is_personal_mailbox"
+        ]
+        identity = schedule.json()["id"]
+        detail = f"{schedules}/{identity}"
+        assert client.get(detail, headers=owner).json()["is_personal_mailbox"]
+        assert client.get(detail, headers=admin).status_code == 404
+        assert client.get(f"{url}/versions", headers=owner).json()["items"] == []
+        assert client.get(url, headers=owner).json()["published"] is False
+        assert (
+            client.get(
+                f"/api/v1/public/agents/{agent_id}/profile", headers=owner
+            ).status_code
+            == 404
+        )
+        for change in (
+            {"trigger_type": "webhook", "trigger_config": {}},
+            {"publication_version_id": schedule.json()["publication_version_id"]},
+        ):
+            assert client.patch(detail, headers=owner, json=change).status_code == 422
+        client.post(f"{detail}/pause", headers=owner).raise_for_status()
+        client.post(f"{detail}/resume", headers=owner).raise_for_status()
+        client.patch(
+            url, headers=owner, json={"instructions": "New draft"}
+        ).raise_for_status()
+        asyncio.run(
+            _set_automation_next_run_at(identity, utc_now() - timedelta(minutes=1))
+        )
+        asyncio.run(process_due_automations(settings()))
+        (execution,) = client.get(f"{detail}/executions", headers=owner).json()["items"]
+        run_id = execution["run_id"]
+        run = asyncio.run(_current(run_id))
+        assert (
+            run.execution_user_id
+            == run.consumer_id
+            == run.requested_by_user_id
+            == owner_id
+        )
+        assert run.instructions == "Summarize mail"
+        model = StreamingProvider(
+            [
+                _call(
+                    "activate_tools",
+                    {"names": [read.function_name, write.function_name]},
+                ),
+                _call(read.function_name, {}),
+                _call(write.function_name, {"message_id": "1:2"}),
+                ModelCompletion("Private mail summary", (), "stop"),
+            ],
+            [[], [], [], []],
+        )
+        assert _drive(run_id, model) == "awaiting_approval"
+        mail.assert_awaited_once()
+        assert mail.await_args.args[0]["email"] == "member@example.org"
+        assert mail.await_args.args[1] == "list_emails"
+        path = f"{detail}/executions/{execution['id']}"
+        pending = client.get(path, headers=owner).json()["tool_calls"][-1]
+        assert pending["approval_required"] and pending["status"] == "awaiting_approval"
+        approval = f"{path}/tool-calls/{pending['call_id']}/approval"
+        assert (
+            client.post(approval, headers=admin, json={"approve": True}).status_code
+            == 404
+        )
+        client.post(approval, headers=owner, json={"approve": True}).raise_for_status()
+        assert _drive(run_id, model) == "finished"
+        assert mail.await_count == 2 and mail.await_args.args[1] == "mark_as_read"
+        assert "Private mail summary" in client.get(path, headers=owner).text
+        logs = client.get(f"{url}/logs", headers=admin)
+        logs.raise_for_status()
+        assert logs.json()["items"][0]["result"] == ""
+        assert logs.json()["items"][0]["question"] == ""
+        # Chat approval covers the exact draft, and a stale approval cannot
+        # silently schedule replacement instructions or create an orphan version.
+        for stale in (True, False):
+            chat = client.post(
+                f"{url}/runs",
+                headers=owner,
+                json={"goal": "Schedule my inbox", "approval_mode": "full_access"},
+            )
+            chat.raise_for_status()
+            chat_id = chat.json()["id"]
+            model = StreamingProvider(
+                [
+                    _call(
+                        "create_automation",
+                        {
+                            "name": "Chat summary",
+                            "prompt": "What arrived today?",
+                            "trigger_type": "daily",
+                            "hour": 10,
+                            "minute": 0,
+                        },
+                    ),
+                    ModelCompletion("Done", (), "stop"),
+                ],
+                [[], []],
+            )
+            assert _drive(chat_id, model) == "awaiting_approval"
+            calls = f"{url}/runs/{chat_id}/tool-calls"
+            (preview,) = client.get(calls, headers=owner).json()
+            assert preview["arguments"]["is_personal_mailbox"]
+            if stale:
+                client.patch(
+                    url, headers=owner, json={"instructions": "Review again"}
+                ).raise_for_status()
+            client.post(
+                f"{calls}/{preview['turn']}:{preview['call_id']}/approve",
+                headers=owner,
+            ).raise_for_status()
+            assert _drive(chat_id, model) == "finished"
+            items = client.get(schedules, headers=owner).json()["items"]
+            assert len(items) == (1 if stale else 2)
+            if not stale:
+                assert max(item["target_version_number"] for item in items) == 2
+
+        # A normal edit never authorizes a newer mailbox binding.
+        client.post(
+            f"{mailbox}/connect",
+            headers=owner,
+            json={**account, "email": "new@example.org"},
+        ).raise_for_status()
+        rename = client.patch(url, headers=owner, json={"name": "Inbox v2"})
+        rename.raise_for_status()
+        assert {t["version_id"] for t in rename.json()["tools"]} == {
+            read.version_id,
+            write.version_id,
+        }
+        assert not rename.json().get("is_personal_mailbox")
+        assert client.post(
+            f"{url}/runs", headers=owner, json={"goal": "Read mail"}
+        ).is_error
+        assert (
+            client.post(f"{detail}/execute", headers=owner).json()["dispatch_status"]
+            == "rejected"
+        )
+        fresh = asyncio.run(
+            saved_snapshot(
+                workspace_id, owner_id, connection.json()["source_id"], "list_emails"
+            )
+        )
+        rebind = client.patch(
+            url,
+            headers=owner,
+            json={
+                "tools": [{"tool_id": fresh.tool_id, "version_id": fresh.version_id}]
+            },
+        )
+        assert rebind.json()["is_personal_mailbox"]
+
+        # Even a future public version must not expose private schedule snapshots.
+        client.patch(
+            f"{base}/members/{owner_id}", headers=admin, json={"role": "admin"}
+        ).raise_for_status()
+        shared_model = _seed_model(client, token, workspace_id)
+        publication = {"published": True, "model_id": shared_model}
+        denied = client.patch(url, headers=owner, json=publication)
+        assert denied.status_code == 409 and "private" in denied.text
+        client.patch(
+            url, headers=owner, json={**publication, "tools": []}
+        ).raise_for_status()
+        (public,) = client.get(f"{url}/versions", headers=owner).json()["items"]
+        private_id = schedule.json()["publication_version_id"]
+        assert public["id"] != private_id
+        replay = client.post(
+            schedules,
+            headers=owner,
+            json={**payload, "publication_version_id": private_id},
+        )
+        assert replay.status_code == 404
+        client.delete(mailbox, headers=owner).raise_for_status()
+        assert (
+            client.post(f"{detail}/execute", headers=owner).json()["dispatch_status"]
+            == "rejected"
+        )
+        assert mail.await_count == 2
+
+
 if __name__ == "__main__":
+    test_personal_mailbox_schedule()
     test_published_agent_integration()
     test_frozen_config_and_recovery()
     print("AUTOMATIONS_RELIABILITY_OK")

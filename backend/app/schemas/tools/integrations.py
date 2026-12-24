@@ -1,10 +1,23 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
 
 from app.schemas.time import AppDateTime
 
-IntegrationProvider = Literal["dida", "feishu", "tencent_meeting", "github", "notion"]
+CliIntegrationProvider = Literal[
+    "dida", "feishu", "tencent_meeting", "github", "notion"
+]
+IntegrationProvider = CliIntegrationProvider | Literal["mailbox"]
+
+
+class MailboxConnectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    email: str = Field(min_length=3, max_length=254)
+    password: SecretStr = Field(min_length=1, max_length=512)
+    imap_host: str = Field(min_length=1, max_length=253)
+    smtp_host: str = Field(min_length=1, max_length=253)
+    smtp_port: Literal[465, 587] = 465
 
 
 class IntegrationAuthorizeResponse(BaseModel):
@@ -29,6 +42,9 @@ class IntegrationResponse(BaseModel):
     provider: IntegrationProvider
     status: Literal["disconnected", "connected", "reauthorization_required"]
     configured: bool
+    mailbox_email: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     expires_at: AppDateTime | None
     source_id: str | None
     authorization: IntegrationAuthorizeResponse | None = None

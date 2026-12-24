@@ -11,11 +11,9 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
-  useStoreApi,
+  useReactFlowStoreApi,
   type AriaLabelConfig,
   type Connection,
-  type EdgeChange,
-  type NodeChange,
   type OnSelectionChangeParams,
 } from "@xyflow/react"
 import { Redo2Icon, Undo2Icon } from "lucide-react"
@@ -55,7 +53,10 @@ import {
 } from "@/lib/workflows/canvas"
 
 import { useMediaQuery } from "@/lib/use-media-query"
-import { workflowBranchHandles } from "@/lib/workflows/validation"
+import {
+  failureOptions,
+  workflowBranchHandles,
+} from "@/lib/workflows/validation"
 import {
   applySource,
   connectWorkflowNodes,
@@ -148,7 +149,10 @@ export type WorkflowNodeAddHandler = (
 function CanvasInner(props: WorkflowCanvasProps) {
   const { screenToFlowPosition, setViewport: setFlowViewport } = useReactFlow()
   const { notify } = useSession()
-  const flowStore = useStoreApi<WorkflowNode, WorkflowEdge>()
+  const { nodesStore, optionsStore } = useReactFlowStoreApi<
+    WorkflowNode,
+    WorkflowEdge
+  >()
   const { onAddNodeReady, t } = props
   const [initialGraph] = React.useState(() =>
     props.readOnly ? props.graph : ensureConditionElseIfBranches(props.graph)
@@ -354,11 +358,11 @@ function CanvasInner(props: WorkflowCanvasProps) {
 
       // React Flow applies controlled nodes in a passive effect. Mirror the
       // update now so ReactDOM cannot restore IME input from stale node data.
-      const flowState = flowStore.getState()
-      flowState.setNodes(flowState.nodes.map(updateMatchingNode))
+      const flowState = optionsStore.getState()
+      flowState.setNodes(nodesStore.getState().nodes.map(updateMatchingNode))
       setNodes((current) => current.map(updateMatchingNode))
     },
-    [flowStore]
+    [nodesStore, optionsStore]
   )
 
   const copyNode = React.useCallback(
@@ -454,7 +458,6 @@ function CanvasInner(props: WorkflowCanvasProps) {
     () =>
       nodes.map((node) => ({
         ...node,
-        type: "workflow",
         deletable: !["start", "end"].includes(node.data.type),
         data: {
           ...node.data,
@@ -476,6 +479,17 @@ function CanvasInner(props: WorkflowCanvasProps) {
                   (edge) =>
                     edge.source !== node.id ||
                     nextHandles.has(String(edge.sourceHandle ?? ""))
+                )
+              )
+            }
+            if (
+              failureOptions(node.data).branch &&
+              !failureOptions(nextData).branch
+            ) {
+              setEdges((current) =>
+                current.filter(
+                  (edge) =>
+                    edge.source !== node.id || edge.sourceHandle !== "error"
                 )
               )
             }
@@ -587,7 +601,7 @@ function CanvasInner(props: WorkflowCanvasProps) {
           ref={flowPaneRef}
           className="relative h-[56vh] min-h-[440px] max-sm:flex-1 lg:h-full"
         >
-          <ReactFlow
+          <ReactFlow<WorkflowNode, WorkflowEdge>
             nodes={renderedNodes}
             edges={renderedEdges}
             nodeTypes={nodeTypes}
@@ -603,18 +617,19 @@ function CanvasInner(props: WorkflowCanvasProps) {
             nodesDraggable={!props.readOnly}
             nodesConnectable={!props.readOnly}
             elementsSelectable
-            onNodesChange={(changes: NodeChange[]) =>
+            onNodesChange={(changes) =>
               setNodes((current) =>
                 applyWorkflowNodeChanges(current, changes, props.readOnly)
               )
             }
-            onEdgesChange={(changes: EdgeChange[]) => {
-              const removedIds = new Set(
+            onEdgesChange={(changes) => {
+              if (
+                !props.readOnly &&
+                selectedEdgeId &&
                 changes
-                  .filter((change) => change.type === "remove")
-                  .map((change) => change.id)
-              )
-              if (selectedEdgeId && removedIds.has(selectedEdgeId)) {
+                  .getByType("remove")
+                  .some(({ id }) => id === selectedEdgeId)
+              ) {
                 setSelectedEdgeId(null)
               }
               setEdges((current) =>

@@ -29,6 +29,42 @@ export type McpOAuthStatus = {
   configuration: Omit<McpOAuthConfiguration, "client_secret">
 }
 
+export type McpAgentCallUpdate = {
+  version_id: string
+  policy_revision: number
+  timeout_seconds: number | null
+  subagent_read: boolean
+}
+
+export type McpAgentCall = McpAgentCallUpdate & {
+  name: string
+  default_timeout_seconds: number
+  can_delegate: boolean
+}
+
+export function getMcpAgentCalls(
+  token: AccessToken,
+  workspaceId: string,
+  serverId: string
+) {
+  return request<McpAgentCall[]>(
+    mcpPath(workspaceId, `/${serverId}/agent-calls`),
+    { token }
+  )
+}
+
+export function configureMcpAgentCall(
+  token: AccessToken,
+  workspaceId: string,
+  serverId: string,
+  payload: McpAgentCallUpdate
+) {
+  return request<McpAgentCall>(
+    mcpPath(workspaceId, `/${serverId}/agent-calls`),
+    { token, method: "PUT", body: JSON.stringify(payload) }
+  )
+}
+
 export type McpTaskContract = {
   status_tool: string
   result_tool: string

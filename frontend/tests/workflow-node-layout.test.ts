@@ -13,6 +13,13 @@ const source = readFileSync(
   join(import.meta.dir, "../src/components/workflows/workflow-node.tsx"),
   "utf8"
 )
+const numberField = readFileSync(
+  join(
+    import.meta.dir,
+    "../src/components/workflows/workflow-number-field.tsx"
+  ),
+  "utf8"
+)
 const graphSource = readFileSync(
   join(import.meta.dir, "../src/lib/workflows/graph.ts"),
   "utf8"
@@ -66,14 +73,15 @@ test("reply node is pinned and exposes both reply modes", () => {
 
 test("variable picker shows translated names without changing references", () => {
   const variablePicker = source.slice(
-    source.indexOf("function VariablePicker"),
+    source.indexOf("function VariableMenuGroup"),
     source.indexOf("function TextEditor")
   )
 
-  expect(variablePicker.match(/\{t\(field\.label\)\}/g)).toHaveLength(2)
-  expect(variablePicker).toContain("`{{global.${field.value}}}`")
-  expect(variablePicker).toContain("`{{${startNodeId}.${field.value}}}`")
-  expect(variablePicker).toContain("[startNodeId, field.value]")
+  expect(variablePicker).toContain("WORKFLOW_START_FIELDS.map(translateField)")
+  expect(variablePicker).toContain("WORKFLOW_START_GLOBALS.map(translateField)")
+  expect(variablePicker).toContain("label: t(field.label)")
+  expect(variablePicker).toContain("`{{${sourceId}.${value}}}`")
+  expect(variablePicker).toContain("[sourceId, value]")
   expect(variablePicker).toContain(
     "outputFieldLabel(source.data.type, field, t)"
   )
@@ -88,7 +96,7 @@ test("variable picker shows translated names without changing references", () =>
 test("visual editing translates the selection back to the stored expression", () => {
   const textEditor = source.slice(
     source.indexOf("function TextEditor"),
-    source.indexOf("function NumberStepper")
+    source.indexOf("function OutputValue")
   )
 
   expect(textEditor).toContain("value={view.text}")
@@ -528,11 +536,13 @@ test("knowledge node presents graph settings and seven documented outputs", () =
   )
   expect(source).toContain("reference={`{{${nodeId}.${field}}}`}")
   expect(source).toContain("<OutputFieldRow")
-  expect(source.match(/<NumberStepper/g)?.length).toBe(4)
-  expect(source).toContain("grid h-8 w-20 grid-cols-[minmax(0,1fr)_1.25rem]")
-  expect(source).toContain("px-1 text-center text-xs")
-  expect(source).toContain('aria-label={t("增加数值")}')
-  expect(source).toContain('aria-label={t("减少数值")}')
+  expect(source.match(/variant="(?:knowledge|reranker)"/g)).toHaveLength(4)
+  expect(numberField).toContain(
+    "grid h-8 w-20 grid-cols-[minmax(0,1fr)_1.25rem]"
+  )
+  expect(numberField).toContain("px-1 text-center text-xs")
+  expect(numberField).toContain('aria-label={t("增加数值")}')
+  expect(numberField).toContain('aria-label={t("减少数值")}')
   expect(source).toContain("max={1}")
   expect(source).toContain("grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3")
   expect(source).toContain(

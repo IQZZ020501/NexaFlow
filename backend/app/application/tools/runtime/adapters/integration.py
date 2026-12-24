@@ -1,5 +1,6 @@
 import asyncio
 
+from app.application.tools.runtime.adapters.mailbox import invoke_mailbox
 from app.domain.tools.integrations.feishu_catalog import FEISHU_CATALOG_REVISION
 from app.domain.tools.integrations.service import (
     credentials,
@@ -8,6 +9,7 @@ from app.domain.tools.integrations.service import (
     require_reauthorization,
 )
 from app.domain.tools.results import prepare_mcp_result
+from app.domain.tools.runtime import is_mailbox_tool
 from app.entities.defaults import utc_now
 from app.infra.db.repositories.tools.integrations import connection_by_id
 from app.infra.db.session import get_session_factory
@@ -31,11 +33,15 @@ class IntegrationToolAdapter:
         dispatched = False
         grant = None
         try:
-            if not self.settings.execution_enabled:
+            mailbox = is_mailbox_tool(snapshot)
+            if not mailbox and not self.settings.execution_enabled:
                 raise IntegrationProviderError(CLI_REQUIRED)
-            if spec.get("cli_version") != CLI_VERSIONS.get(spec["provider"]) or (
-                spec["provider"] == "feishu"
-                and spec.get("catalog_revision") != FEISHU_CATALOG_REVISION
+            if not mailbox and (
+                spec.get("cli_version") != CLI_VERSIONS.get(spec["provider"])
+                or (
+                    spec["provider"] == "feishu"
+                    and spec.get("catalog_revision") != FEISHU_CATALOG_REVISION
+                )
             ):
                 raise IntegrationProviderError(
                     "Integration tool definition changed. Update tools and select this integration again."
@@ -89,6 +95,15 @@ class IntegrationToolAdapter:
                                 "Integration authorization changed. Please install again."
                             )
 
+                    if mailbox:
+                        return await invoke_mailbox(
+                            self.settings,
+                            snapshot,
+                            arguments,
+                            context,
+                            credential,
+                            check_connection,
+                        )
                     return await call_integration(
                         spec["provider"],
                         spec["operation"],
@@ -127,7 +142,10 @@ class IntegrationToolAdapter:
                         ) from exc
                     payload = await call(refreshed)
             data, full_result = prepare_mcp_result(
-                {"structuredContent": payload}, context.idempotency_key
+                payload
+                if mailbox and spec["operation"] == "download_attachment"
+                else {"structuredContent": payload},
+                context.idempotency_key,
             )
             return ToolRuntimeResult(
                 ok=True,

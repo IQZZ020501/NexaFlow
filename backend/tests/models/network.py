@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+import httpx2
 
 from app.adapters.llm.network import (
     PUBLIC_ENDPOINT_CREDENTIAL,
@@ -283,22 +284,24 @@ class ModelNetworkTests(unittest.TestCase):
                         "stream",
                     )
                     self.assertEqual(connect.call_args.args[0], "93.184.216.34")
-            async with public_async_client() as client:
-                self.assertFalse(client.follow_redirects)
-                self.assertIsInstance(
-                    client._transport.create()._pool._network_backend, PublicAsyncBackend
-                )
-                with self.assertRaises(ModelProviderError):
-                    await client.get("http://127.0.0.1:9")
+            for http in (httpx, httpx2):
+                async with public_async_client(http=http) as client:
+                    self.assertFalse(client.follow_redirects)
+                    self.assertIsInstance(
+                        client._transport.create()._pool._network_backend, PublicAsyncBackend
+                    )
+                    with self.assertRaises(ModelProviderError):
+                        await client.get("http://127.0.0.1:9")
 
         asyncio.run(run())
-        with public_client() as client:
-            self.assertFalse(client.follow_redirects)
-            self.assertIsInstance(
-                client._transport.create()._pool._network_backend, PublicSyncBackend
-            )
-            with self.assertRaises(ModelProviderError):
-                client.get("http://127.0.0.1:9")
+        for http in (httpx, httpx2):
+            with public_client(http=http) as client:
+                self.assertFalse(client.follow_redirects)
+                self.assertIsInstance(
+                    client._transport.create()._pool._network_backend, PublicSyncBackend
+                )
+                with self.assertRaises(ModelProviderError):
+                    client.get("http://127.0.0.1:9")
 
     def test_borrowed_http_transport_reuses_pool_until_lifecycle_shutdown(self):
         from app.infra.http_clients import (
@@ -329,6 +332,18 @@ class ModelNetworkTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_httpx2_probes_enforce_the_response_budget(self):
+        def respond(request):
+            self.assertEqual(request.headers["accept-encoding"], "identity")
+            return httpx2.Response(200, stream=httpx2.ByteStream(b"too large"))
+
+        with httpx2.Client(
+            transport=httpx2.MockTransport(respond),
+            event_hooks=ResponseBudget(4, 5).hooks(),
+        ) as client:
+            with self.assertRaisesRegex(ModelProviderError, "exceeds the size limit"):
+                client.get("https://models.example.com")
+
     def test_every_supported_sdk_uses_hardened_transports(self):
         credentials = {
             "api_base": "https://models.example.com",
@@ -356,6 +371,12 @@ class ModelNetworkTests(unittest.TestCase):
         self.assertIsInstance(
             anthropic._client._client._transport.create()._pool._network_backend,
             PublicSyncBackend,
+        )
+        self.assertIsInstance(anthropic._client._client, httpx2.Client)
+        self.assertIsInstance(anthropic._async_client._client, httpx2.AsyncClient)
+        self.assertIsInstance(
+            anthropic._async_client._client._transport.create()._pool._network_backend,
+            PublicAsyncBackend,
         )
         anthropic._client.close()
         asyncio.run(anthropic._async_client.close())

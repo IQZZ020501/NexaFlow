@@ -10,6 +10,8 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api.v1.api import api_router
+from app.api.v1.chat_completions import router as chat_completions_router
+from app.api.v1.responses import router as responses_router
 from app.infra.bootstrap.seed import seed_bootstrap_admin
 from app.infra.config.settings import Settings
 from app.infra.db.session import configure_database, get_session_factory
@@ -124,7 +126,7 @@ class ApiSecurityHeadersMiddleware:
                 # API responses are authenticated and tenant-scoped: they must
                 # never be stored by browsers or shared caches, while streaming
                 # endpoints opting into `Cache-Control: no-cache` stay intact.
-                if path.startswith("/api/") and "cache-control" not in headers:
+                if path.startswith(("/api/", "/v1/")) and "cache-control" not in headers:
                     headers["Cache-Control"] = "no-store"
                 headers.setdefault("X-Content-Type-Options", "nosniff")
                 headers.setdefault("Referrer-Policy", "no-referrer")
@@ -189,6 +191,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"status": "ok"}
 
     app.include_router(api_router)
+    app.include_router(responses_router)
+    app.include_router(chat_completions_router)
     return app
 
 

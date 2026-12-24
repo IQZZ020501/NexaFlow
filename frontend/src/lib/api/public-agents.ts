@@ -1,6 +1,11 @@
 import type { RunWaiting, RunWaitingEvent } from "@/lib/api/agents"
+import type { InterestDecision, InterestSuggestion } from "@/lib/api/memories"
 import { agentUploadForm } from "@/lib/agent-upload"
 import { requestRun } from "@/lib/api/run-request"
+import {
+  listConversations,
+  type ConversationFilter,
+} from "@/lib/api/public-conversations"
 import {
   fetchApi,
   listQuery,
@@ -187,6 +192,38 @@ function publicAgentPath(agentId: string, suffix = "") {
   return `/api/v1/public/agents/${agentId}${suffix}`
 }
 
+function interestSuggestionsPath(agentId: string, runId: string) {
+  return publicAgentPath(
+    encodeURIComponent(agentId),
+    `/runs/${encodeURIComponent(runId)}/interest-suggestions`
+  )
+}
+
+export function getPublicInterestSuggestions(
+  agentId: string,
+  token: AccessToken,
+  runId: string,
+  signal: AbortSignal
+) {
+  return request<{ items: InterestSuggestion[]; processing: boolean }>(
+    interestSuggestionsPath(agentId, runId),
+    { token, signal }
+  )
+}
+
+export function decidePublicInterest(
+  agentId: string,
+  token: AccessToken,
+  runId: string,
+  id: string,
+  decision: { status: InterestDecision; expected_updated_at: string }
+) {
+  return request<void>(
+    `${interestSuggestionsPath(agentId, runId)}/${encodeURIComponent(id)}`,
+    { method: "PUT", token, body: JSON.stringify(decision) }
+  )
+}
+
 /**
  * Retrieves the public profile for an agent.
  *
@@ -209,11 +246,13 @@ export function getPublicAgentProfile(agentId: string, token: AccessToken) {
  */
 export function listPublicAgentConversations(
   agentId: string,
-  token: AccessToken
+  token: AccessToken,
+  filter?: ConversationFilter
 ) {
-  return request<{ items: PublicAgentConversation[] }>(
+  return listConversations<PublicAgentConversation>(
     publicAgentPath(agentId, "/conversations"),
-    { token }
+    token,
+    filter
   )
 }
 

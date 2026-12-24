@@ -26,7 +26,7 @@ class ProbeSafetyTests(unittest.IsolatedAsyncioTestCase):
     ):
         report = {
             "mode": "kata",
-            "sdk_version": "0.1.16",
+            "sdk_version": "1.3.1",
             "runtime_verified": "kata-runtime",
             "checks": {
                 name: {"status": "passed"} for name in probe_module.REQUIRED_CHECKS
@@ -46,7 +46,7 @@ class ProbeSafetyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unverified_runtime_stops_before_staging_or_executing(self):
         instance = probe()
-        instance.server_version = AsyncMock(return_value={"version": "0.2.3"})
+        instance.server_version = AsyncMock(return_value={"version": "1.3.1"})
         instance.create = AsyncMock(return_value=SimpleNamespace(id="ours"))
         instance.runtime_check = AsyncMock(side_effect=RuntimeError("not Kata"))
         instance.platform._require_enforcement = AsyncMock()

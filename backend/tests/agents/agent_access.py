@@ -1399,39 +1399,35 @@ async def assert_direct_access_units(
 async def assert_documentation_404_direct(agent_id: str) -> None:
     import app.api.v1.agents.access as endpoints_module
 
-    async def fake_auth(*_args, **_kwargs):
-        return (
-            SimpleNamespace(agent=SimpleNamespace(id=agent_id), publication=None),
-            SimpleNamespace(),
-        )
+    async def no_publication(*_args, **_kwargs):
+        return SimpleNamespace(agent=SimpleNamespace(id=agent_id), publication=None)
 
-    original = endpoints_module.authenticate_agent_api_credential
-    endpoints_module.authenticate_agent_api_credential = fake_auth
+    original = endpoints_module.get_workspace_published_agent_context
+    endpoints_module.get_workspace_published_agent_context = no_publication
     try:
         async with get_session_factory()() as db:
+            user = await user_repository.get_active_user_by_username(db, "admin")
+            assert user is not None
             await _expect_http(
                 404,
-                endpoints_module.get_api_agent_documentation(
-                    agent_id, db, SimpleNamespace(scheme="bearer", credentials="x")
+                endpoints_module.get_authenticated_agent_documentation(
+                    agent_id, db, user
                 ),
             )
     finally:
-        endpoints_module.authenticate_agent_api_credential = original
+        endpoints_module.get_workspace_published_agent_context = original
 
 
 async def assert_direct_endpoint_calls(
     workspace_id: str,
     agent_id: str,
-    active_token: str,
     public_run_id: str,
-    api_run_id: str,
 ) -> None:
     """Drive the endpoint functions directly from the main thread so the
     coverage tracer records every line (the TestClient worker thread drops
     trace events for a subset of lines)."""
     import io
 
-    from fastapi.security import HTTPAuthorizationCredentials
     from starlette.datastructures import UploadFile
 
     import app.api.v1.agents.access as endpoints_module
@@ -1441,9 +1437,6 @@ async def assert_direct_endpoint_calls(
     async with get_session_factory()() as db:
         user = await user_repository.get_active_user_by_username(db, "admin")
         assert user is not None
-        credentials = HTTPAuthorizationCredentials(
-            scheme="Bearer", credentials=active_token
-        )
 
         # 87: conversations list.
         conversations = await endpoints_module.public_agent_conversations(
@@ -1587,12 +1580,6 @@ async def assert_direct_endpoint_calls(
         )
         assert rejected.id == reject_run.id
 
-        # 290: API documentation response.
-        docs = await endpoints_module.get_api_agent_documentation(
-            agent_id, db, credentials
-        )
-        assert docs.agent_id == agent_id
-        assert docs.agent_name == "Access Coverage Agent"
         authenticated_docs = (
             await endpoints_module.get_authenticated_agent_documentation(
                 agent_id, db, user
@@ -1600,19 +1587,6 @@ async def assert_direct_endpoint_calls(
         )
         assert authenticated_docs.agent_id == agent_id
         assert authenticated_docs.agent_name == "Access Coverage Agent"
-
-        # 333-336: API run lookup.
-        api_run = await endpoints_module.get_api_agent_run(
-            agent_id, api_run_id, db, credentials
-        )
-        assert api_run.id == api_run_id
-
-        # 352-354: API run stream.
-        api_stream = await endpoints_module.stream_api_agent_run(
-            agent_id, api_run_id, settings, db, credentials
-        )
-        api_chunks = [chunk async for chunk in api_stream.body_iterator]
-        assert any(b'"type": "complete"' in chunk for chunk in api_chunks)
 
 
 # ---------------------------------------------------------------------------
@@ -1798,7 +1772,6 @@ def assert_http_external_access() -> None:
             agent_id = created.json()["id"]
             management_base = agents_url(workspace_id, f"/{agent_id}")
             public_base = f"/api/v1/public/agents/{agent_id}"
-            api_base = f"/api/v1/agent-api/{agent_id}"
 
             # ---- publish + profile ----
             assert client.get(f"{public_base}/profile").status_code == 401
@@ -1825,7 +1798,11 @@ def assert_http_external_access() -> None:
                 headers=auth_headers(admin_token),
             )
             assert authenticated_docs.status_code == 200, authenticated_docs.text
-            assert authenticated_docs.json()["agent_name"] == "Access Coverage Agent"
+            assert authenticated_docs.json() == {
+                "agent_id": agent_id,
+                "agent_name": "Access Coverage Agent",
+                "base_path": "/v1",
+            }
             # Unknown agent → 404 (449).
             missing_profile = client.get(
                 "/api/v1/public/agents/does-not-exist/profile",
@@ -1906,22 +1883,21 @@ def assert_http_external_access() -> None:
                 item["id"] == credential_a_id for item in listed.json()["items"]
             )
 
-            # ---- api authentication / documentation ----
-            assert client.get(f"{api_base}/documentation").status_code == 401
-            # Token without nxf_ prefix → 401 (705-706).
+            # Model discovery is scoped to the application key.
+            assert client.get("/v1/models").status_code == 401
+            assert (
+                client.get("/v1/models", headers=auth_headers("bad-token")).status_code
+                == 401
+            )
+            models = client.get("/v1/models", headers=auth_headers(token_a))
+            assert models.status_code == 200, models.text
+            assert [item["id"] for item in models.json()["data"]] == [agent_id]
             assert (
                 client.get(
-                    f"{api_base}/documentation",
-                    headers={"Authorization": "Bearer bad-token"},
+                    f"{public_base}/documentation", headers=auth_headers(token_a)
                 ).status_code
                 == 401
             )
-            docs = client.get(
-                f"{api_base}/documentation",
-                headers={"Authorization": f"Bearer {token_a}"},
-            )
-            assert docs.status_code == 200, docs.text
-            assert docs.json()["agent_name"] == "Access Coverage Agent"
 
             # ---- public uploads (103) ----
             uploaded = client.post(
@@ -2076,35 +2052,40 @@ def assert_http_external_access() -> None:
             )
             assert foreign_docs.status_code == 404, foreign_docs.text
 
-            # ---- API runs: create / get / stream ----
-            api_run = client.post(
-                f"{api_base}/runs",
-                headers={"Authorization": f"Bearer {token_a}"},
-                json={"goal": "API question", "approval_mode": "full_access"},
+            # Application credentials cannot override the published approval policy.
+            request = {"model": agent_id, "input": "API question"}
+            invalid = client.post(
+                "/v1/responses",
+                headers=auth_headers(token_a),
+                json={**request, "approval_mode": "full_access"},
             )
-            assert api_run.status_code == 201, api_run.text
+            assert invalid.status_code == 400, invalid.text
+            api_run = client.post(
+                "/v1/responses", headers=auth_headers(token_a), json=request
+            )
+            assert api_run.status_code == 200, api_run.text
+            assert api_run.json()["status"] == "completed"
             api_run_id = api_run.json()["id"]
-            assert api_run.json()["approval_mode"] == "ask_risky"
-
             api_get = client.get(
-                f"{api_base}/runs/{api_run_id}",
-                headers={"Authorization": f"Bearer {token_a}"},
+                f"/v1/responses/{api_run_id}", headers=auth_headers(token_a)
             )
             assert api_get.status_code == 200, api_get.text
-            assert api_get.json()["id"] == api_run_id
+            assert api_get.json() == api_run.json()
 
-            api_stream = client.get(
-                f"{api_base}/runs/{api_run_id}/stream",
-                headers={"Authorization": f"Bearer {token_a}"},
+            api_stream = client.post(
+                "/v1/responses",
+                headers=auth_headers(token_a),
+                json={**request, "stream": True},
             )
             assert api_stream.status_code == 200, api_stream.text
-            assert api_stream.headers["content-type"].startswith(
-                "application/x-ndjson"
-            )
+            assert api_stream.headers["content-type"].startswith("text/event-stream")
             api_events = [
-                json.loads(line) for line in api_stream.text.splitlines()
+                json.loads(line.removeprefix("data: "))
+                for line in api_stream.text.splitlines()
+                if line.startswith("data: ")
             ]
-            assert any(event["type"] == "complete" for event in api_events)
+            assert api_events[-1]["type"] == "response.completed"
+            assert api_events[-1]["response"]["model"] == agent_id
 
             # second key for cross-key tests
             key_b = client.post(
@@ -2116,15 +2097,15 @@ def assert_http_external_access() -> None:
             token_b = key_b.json()["token"]
             credential_b_id = key_b.json()["credential"]["id"]
             api_run_b = client.post(
-                f"{api_base}/runs",
+                "/v1/responses",
                 headers={"Authorization": f"Bearer {token_b}"},
-                json={"goal": "API question B"},
+                json={"model": agent_id, "input": "API question B"},
             )
-            assert api_run_b.status_code == 201, api_run_b.text
+            assert api_run_b.status_code == 200, api_run_b.text
             api_run_b_id = api_run_b.json()["id"]
             # Cross-key read → 404 (816-822).
             cross_key_read = client.get(
-                f"{api_base}/runs/{api_run_b_id}",
+                f"/v1/responses/{api_run_b_id}",
                 headers={"Authorization": f"Bearer {token_a}"},
             )
             assert cross_key_read.status_code == 404, cross_key_read.text
@@ -2138,12 +2119,12 @@ def assert_http_external_access() -> None:
             rotated_token = rotated.json()["token"]
             assert rotated_token != token_a
             old_token_read = client.get(
-                f"{api_base}/runs/{api_run_id}",
+                f"/v1/responses/{api_run_id}",
                 headers={"Authorization": f"Bearer {token_a}"},
             )
             assert old_token_read.status_code == 401, old_token_read.text
             rotated_read = client.get(
-                f"{api_base}/runs/{api_run_id}",
+                f"/v1/responses/{api_run_id}",
                 headers={"Authorization": f"Bearer {rotated_token}"},
             )
             assert rotated_read.status_code == 200, rotated_read.text
@@ -2174,11 +2155,8 @@ def assert_http_external_access() -> None:
             )
             assert revoke_missing.status_code == 404, revoke_missing.text
             # Revoked credential is rejected by auth.
-            revoked_docs = client.get(
-                f"{api_base}/documentation",
-                headers={"Authorization": f"Bearer {token_b}"},
-            )
-            assert revoked_docs.status_code == 401, revoked_docs.text
+            revoked_models = client.get("/v1/models", headers=auth_headers(token_b))
+            assert revoked_models.status_code == 401, revoked_models.text
             # Rotating a revoked credential → 409 (658-659).
             rotate_revoked = client.post(
                 f"{management_base}/api-credentials/{credential_b_id}/rotate",
@@ -2289,13 +2267,13 @@ def assert_http_external_access() -> None:
             )
             assert public_while_unpublished.status_code == 404
             api_while_unpublished = client.post(
-                f"{api_base}/runs",
+                "/v1/responses",
                 headers={"Authorization": f"Bearer {rotated_token}"},
-                json={"goal": "Unavailable"},
+                json={"model": agent_id, "input": "Unavailable"},
             )
             assert api_while_unpublished.status_code == 404
             api_history_while_unpublished = client.get(
-                f"{api_base}/runs/{api_run_id}",
+                f"/v1/responses/{api_run_id}",
                 headers={"Authorization": f"Bearer {rotated_token}"},
             )
             assert api_history_while_unpublished.status_code == 404
@@ -2317,9 +2295,9 @@ def assert_http_external_access() -> None:
 
             agent_access.enforce_external_agent_rate_limit = exceed_rate_limit
             limited = client.post(
-                f"{api_base}/runs",
+                "/v1/responses",
                 headers={"Authorization": f"Bearer {rotated_token}"},
-                json={"goal": "Limited"},
+                json={"model": agent_id, "input": "Limited"},
             )
             assert limited.status_code == 429, limited.text
             assert limited.headers["retry-after"] == "42"
@@ -2329,9 +2307,9 @@ def assert_http_external_access() -> None:
 
             agent_access.enforce_external_agent_rate_limit = unavailable_rate_limit
             unavailable_run = client.post(
-                f"{api_base}/runs",
+                "/v1/responses",
                 headers={"Authorization": f"Bearer {rotated_token}"},
-                json={"goal": "Unavailable"},
+                json={"model": agent_id, "input": "Unavailable"},
             )
             assert unavailable_run.status_code == 503, unavailable_run.text
             agent_access.enforce_external_agent_rate_limit = allow_rate_limit
@@ -2344,13 +2322,7 @@ def assert_http_external_access() -> None:
             )
             asyncio.run(assert_documentation_404_direct(agent_id))
             asyncio.run(
-                assert_direct_endpoint_calls(
-                    workspace_id,
-                    agent_id,
-                    rotated_token,
-                    public_run_id,
-                    api_run_id,
-                )
+                assert_direct_endpoint_calls(workspace_id, agent_id, public_run_id)
             )
     finally:
         agent_access.enforce_external_agent_rate_limit = original_rate_limit

@@ -17,6 +17,7 @@ from app.application.knowledge.documents.pagination import (
     get_knowledge_document_page,
     get_knowledge_task_page,
 )
+from app.application.knowledge.documents.web import sync_web_page
 from app.application.knowledge.evaluation.runner import (
     get_evaluation_summary,
     get_latest_evaluation_summary,
@@ -26,12 +27,18 @@ from app.application.knowledge.retrieval.service import (
     query_knowledge_base,
     retrieve_knowledge_base,
 )
+from app.domain.knowledge.documents.chunk_edit import edit_chunks
 from app.domain.knowledge.documents.lifecycle import (
     delete_knowledge_document as delete_knowledge_document_record,
 )
 from app.domain.knowledge.documents.lifecycle import (
     set_knowledge_document_active as set_knowledge_document_active_record,
 )
+from app.domain.knowledge.documents.move import (
+    move_knowledge_document as move_document_record,
+)
+from app.domain.knowledge.documents.organization import organize_documents
+from app.domain.knowledge.documents.service import prepare_knowledge_documents
 from app.domain.knowledge.evaluation import (
     create_evaluation_case,
     delete_evaluation_case,
@@ -75,11 +82,14 @@ from app.domain.knowledge.tasks.orchestration import (
     get_knowledge_document,
     list_knowledge_document_chunks,
     list_knowledge_tasks,
+    parse_task_options,
+    queue_knowledge_task,
     retry_knowledge_task,
     stop_knowledge_task,
 )
 from app.entities.identity.user import User
 from app.entities.knowledge import (
+    TASK_PARSE,
     KnowledgeAsset,
     KnowledgeBase,
     KnowledgeDocument,
@@ -88,7 +98,12 @@ from app.infra.config.settings import Settings
 from app.infra.db.repositories.knowledge import repository as knowledge_base_repository
 from app.infra.observability.errors import log_error
 from app.infra.observability.logger import get_logger
-from app.schemas.knowledge import KnowledgeAttachmentResponse, KnowledgeDocumentResponse
+from app.schemas.knowledge import (
+    KnowledgeAttachmentResponse,
+    KnowledgeDocumentCreateRequest,
+    KnowledgeDocumentMoveRequest,
+    KnowledgeDocumentResponse,
+)
 
 logger = get_logger(__name__)
 
@@ -99,6 +114,25 @@ from app.domain.knowledge.tasks.runner import (
 )
 from app.infra.db.session import get_session_factory
 from app.infra.observability.errors import classify_error
+
+
+async def quick_import_knowledge_documents(
+    db: AsyncSession,
+    knowledge_base: KnowledgeBase,
+    payload: KnowledgeDocumentCreateRequest,
+    actor: User,
+) -> tuple[list[KnowledgeDocumentResponse], list[str]]:
+    if payload.staged:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Quick import cannot be staged.")
+    documents = await prepare_knowledge_documents(db, knowledge_base, payload, actor)
+    task_ids = []
+    for document in documents:
+        task = await queue_knowledge_task(
+            db, knowledge_base, document, TASK_PARSE, actor, parse_task_options()
+        )
+        task_ids.append(task.id)
+    await db.commit()
+    return [document_to_response(document) for document in documents], task_ids
 
 
 async def upload_knowledge_attachment(
@@ -166,18 +200,37 @@ async def dispatch_knowledge_tasks(task_ids: list[str], settings: Settings) -> N
             return
 
 
+async def move_knowledge_document(
+    db: AsyncSession,
+    workspace_id: str,
+    source_id: str,
+    document_id: str,
+    payload: KnowledgeDocumentMoveRequest,
+    actor: User,
+    settings: Settings,
+) -> KnowledgeDocumentResponse:
+    document, cleanup_id = await move_document_record(
+        db, workspace_id, source_id, document_id, payload, actor, settings
+    )
+    if cleanup_id:
+        await enqueue_knowledge_storage_cleanup(cleanup_id, settings, document=True)
+    return document
+
+
 async def delete_knowledge_document(
     db: AsyncSession,
     knowledge_base: KnowledgeBase,
     document: KnowledgeDocument,
     actor: User,
     settings: Settings,
+    *, trash_only: bool = False,
 ) -> None:
     cleanup_id = await delete_knowledge_document_record(
         db,
         knowledge_base,
         document,
         actor,
+        trash_only=trash_only,
     )
     if cleanup_id:
         await enqueue_knowledge_storage_cleanup(cleanup_id, settings, document=True)
@@ -288,14 +341,19 @@ async def get_knowledge_document_markdown_file(
 
 
 __all__ = [
+    "sync_web_page",
     "create_evaluation_case",
     "create_knowledge_base",
     "create_knowledge_documents_from_attachments",
+    "quick_import_knowledge_documents",
     "delete_evaluation_case",
     "delete_evaluation_run",
     "delete_knowledge_attachment",
     "delete_knowledge_base_permanently",
     "delete_knowledge_document",
+    "move_knowledge_document",
+    "edit_chunks",
+    "organize_documents",
     "delete_knowledge_task",
     "delete_knowledge_tasks",
     "dispatch_knowledge_task",

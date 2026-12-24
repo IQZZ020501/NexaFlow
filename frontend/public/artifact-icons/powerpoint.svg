@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <defs>
+    <linearGradient id="disc" x1=".7" y1=".3" x2=".1" y2=".88">
+      <stop stop-color="#9d1d04"/>
+      <stop offset=".6" stop-color="#d02b15"/>
+      <stop offset="1" stop-color="#e83d5a"/>
+    </linearGradient>
+    <linearGradient id="slice" x1=".87" y1=".12" x2=".25" y2=".78">
+      <stop stop-color="#ff9115"/>
+      <stop offset=".2" stop-color="#fba962"/>
+      <stop offset=".54" stop-color="#fe9359"/>
+      <stop offset="1" stop-color="#fc7cac"/>
+    </linearGradient>
+    <linearGradient id="badge" x2="0" y2="1">
+      <stop stop-color="#d85944"/>
+      <stop offset=".86" stop-color="#ad131e"/>
+    </linearGradient>
+  </defs>
+  <circle cx="12" cy="12" r="10" fill="url(#disc)"/>
+  <path fill="url(#slice)" d="M7.5 3.07A10 10 0 0 1 20.93 16.5C21.55 14.3 20 12 18 12h-4.5a1.5 1.5 0 0 1-1.5-1.5V6c0-2-2.3-3.55-4.5-2.93Z"/>
+  <rect x="1" y="11" width="9" height="9" rx="1.75" fill="url(#badge)"/>
+  <path fill="white" fill-rule="evenodd" d="M3.75 13h2c2.6 0 2.6 3.4 0 3.4H4.9V18H3.75Zm1.15.95v1.5h.78c1.15 0 1.15-1.5 0-1.5Z"/>
+</svg>

@@ -1,6 +1,7 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import ValidationError, WrapValidator
 
 from app.api.deps import (
     AppSettingsDep,
@@ -10,11 +11,13 @@ from app.api.deps import (
 )
 from app.application.tools import integrations
 from app.schemas.tools.integrations import (
+    CliIntegrationProvider,
     IntegrationAuthorizeResponse,
     IntegrationCallbackRequest,
     IntegrationCancelRequest,
     IntegrationProvider,
     IntegrationResponse,
+    MailboxConnectRequest,
 )
 
 router = APIRouter(
@@ -32,9 +35,29 @@ async def list_integrations(
     )
 
 
+def _validate_mailbox(value, handler):
+    # Missing fields in default validation errors can echo the complete request.
+    try:
+        return handler(value)
+    except ValidationError:
+        raise HTTPException(422, "Invalid mailbox settings.") from None
+
+
+@router.post("/mailbox/connect", response_model=IntegrationResponse)
+async def connect_mailbox(
+    payload: Annotated[MailboxConnectRequest, WrapValidator(_validate_mailbox)],
+    context: Context,
+    db: DbSessionDep,
+    settings: AppSettingsDep,
+):
+    return await integrations.connect_mailbox(
+        db, context.workspace.id, context.user, payload, settings
+    )
+
+
 @router.post("/{provider}/authorize", response_model=IntegrationAuthorizeResponse)
 async def authorize_integration(
-    provider: IntegrationProvider,
+    provider: CliIntegrationProvider,
     context: Context,
     db: DbSessionDep,
     settings: AppSettingsDep,
@@ -61,7 +84,7 @@ async def reauthorize_feishu(
 
 @router.post("/{provider}/callback", response_model=IntegrationResponse)
 async def complete_integration(
-    provider: IntegrationProvider,
+    provider: CliIntegrationProvider,
     payload: IntegrationCallbackRequest,
     context: Context,
     db: DbSessionDep,
@@ -74,12 +97,14 @@ async def complete_integration(
 
 @router.post("/{provider}/cancel", status_code=204)
 async def cancel_integration(
-    provider: IntegrationProvider,
+    provider: CliIntegrationProvider,
     payload: IntegrationCancelRequest,
     context: Context,
     db: DbSessionDep,
 ):
-    await integrations.cancel(db, context.workspace.id, context.user, provider, payload.state)
+    await integrations.cancel(
+        db, context.workspace.id, context.user, provider, payload.state
+    )
 
 
 @router.delete("/{provider}", response_model=IntegrationResponse)

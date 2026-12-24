@@ -1,4 +1,4 @@
-"""Generate a private OpenSandbox 0.2.3 config on a dedicated execution host.
+"""Generate a private OpenSandbox 1.3.1 config on a dedicated execution host.
 
 This deliberately does not load NexaFlow's .env, start Docker, or deploy services.
 The operator supplies only the execution control-plane API key via the environment.
@@ -8,12 +8,16 @@ import argparse
 import json
 import os
 import sys
+import tomllib
 from pathlib import Path
 
 
 def server_config(state_dir: Path, api_key: str, *, development: bool) -> str:
     if not api_key.strip():
         raise ValueError("OPENSANDBOX_API_KEY is required.")
+    images = tomllib.loads(
+        (Path(__file__).resolve().parents[1] / "vendor-images.toml").read_text(encoding="utf-8")
+    )
     quoted = json.dumps
     # Keep local Docker publishes outside the usual OS ephemeral port ranges.
     development_ports = (
@@ -24,7 +28,7 @@ def server_config(state_dir: Path, api_key: str, *, development: bool) -> str:
         if development
         else '\n[secure_runtime]\ntype = "kata"\ndocker_runtime = "kata-runtime"\n'
     )
-    return f"""# Generated for opensandbox-server==0.2.3; keep this file private.
+    return f"""# Generated for opensandbox-server==1.3.1; keep this file private.
 [server]
 host = "127.0.0.1"
 port = 8088
@@ -33,7 +37,7 @@ max_sandbox_timeout_seconds = 1860
 
 [runtime]
 type = "docker"
-execd_image = "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd@sha256:6cf7dba2f21f0b536e100563d841ac58a9f31c2b0a081b7ac76796a24d6f47e2"
+execd_image = {quoted(images["execd"])}
 
 [store]
 type = "sqlite"
@@ -57,7 +61,7 @@ sandbox_binds = []
 mode = "direct"
 
 [egress]
-image = "opensandbox/egress:v1.1.7"
+image = {quoted(images["egress"])}
 mode = "dns+nft"
 disable_ipv6 = true
 readiness_timeout = 30

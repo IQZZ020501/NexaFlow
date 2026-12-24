@@ -827,6 +827,7 @@ def main() -> None:
                     "provider": "model_custom_provider",
                     "provider_type": "openai_compatible",
                     "model_name": "custom-chat",
+                    "image_inputs": True,
                 },
             )
             assert custom_model.status_code == 201, custom_model.text
@@ -835,6 +836,7 @@ def main() -> None:
                 is stream_usage_supported
             )
             custom_model_id = custom_model.json()["id"]
+            assert custom_model.json()["image_inputs"] is True
             asyncio.run(
                 assert_registered_model_runtime_call(
                     custom_model_id,
@@ -845,6 +847,20 @@ def main() -> None:
             assert ModelTestHandler.calls[-1]["body"].get("stream_options") == (
                 {"include_usage": True} if stream_usage_supported else None
             )
+            assert "image_inputs" not in ModelTestHandler.calls[-1]["body"]
+            for changes, expected in (
+                ({"image_inputs": False}, False),
+                ({"status": "active"}, False),
+                ({"image_inputs": None}, None),
+            ):
+                updated = client.patch(
+                    models_url(workspace_id, f"/{custom_model_id}"),
+                    headers=auth_headers(admin_token),
+                    json=changes,
+                )
+                assert updated.status_code == 200, updated.text
+                assert updated.json()["image_inputs"] is expected
+                assert updated.json()["meta"]["source"] == "test"
             deleted_custom_model = client.delete(
                 models_url(workspace_id, f"/{custom_model_id}"),
                 headers=auth_headers(admin_token),

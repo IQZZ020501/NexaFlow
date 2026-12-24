@@ -27,6 +27,7 @@ class SessionKey:
     credential: str
     network_policy: str
     workspace_id: str | None
+    timeout_seconds: float = 30.0
 
 
 class _Session:

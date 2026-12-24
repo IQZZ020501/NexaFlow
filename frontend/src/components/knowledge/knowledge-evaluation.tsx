@@ -11,6 +11,8 @@ import {
   Trash2Icon,
 } from "lucide-react"
 import { Popover as PopoverPrimitive } from "radix-ui"
+import { FilterDropdown } from "@/components/app/filter-dropdown"
+import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -47,6 +49,7 @@ import { KnowledgeHitTest } from "@/components/knowledge/knowledge-hit-test"
 import { PHONE_LIST_QUERY, useMediaQuery } from "@/lib/use-media-query"
 
 type KnowledgeEvaluationProps = {
+  initialQuery?: string
   token: AccessToken
   workspaceId: string
   knowledgeBaseId: string
@@ -80,6 +83,7 @@ function metric(value: number) {
 export function KnowledgeEvaluation({
   token,
   workspaceId,
+  initialQuery,
   knowledgeBaseId,
   documents,
   canEdit,
@@ -97,6 +101,9 @@ export function KnowledgeEvaluation({
     () => new Map(documents.map((document) => [document.id, document.filename])),
     [documents],
   )
+  const [batch, setBatch] = React.useState(false)
+  const [comparison, setComparison] = React.useState<KnowledgeEvaluationSummary | null>(null)
+  const [importText, setImportText] = React.useState("")
   const [cases, setCases] = React.useState<KnowledgeEvaluationCase[]>([])
   const [runs, setRuns] = React.useState<KnowledgeTask[]>([])
   const [selectedCaseIds, setSelectedCaseIds] = React.useState<string[]>([])
@@ -168,7 +175,7 @@ export function KnowledgeEvaluation({
   }, [knowledgeBaseId, reportError, token, workspaceId])
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void load()
   }, [load])
 
@@ -225,6 +232,38 @@ export function KnowledgeEvaluation({
     return created
   }
 
+  async function importCases() {
+    const rows = importText.trim().split(/\r?\n/).filter((row) => row.trim())
+    const pending = []
+    for (const row of rows) {
+      const [question, ...names] = row.split("\t").map((part) => part.trim())
+      const ids = names.filter(Boolean).map((name) => {
+        const matches = activeDocuments.filter((doc) =>
+          doc.id === name || [doc.folder, doc.filename].filter(Boolean).join("/") === name
+        )
+        return matches.length === 1 ? matches[0].id : ""
+      })
+      if (!question || !ids.length || ids.includes("")) {
+        onMessage("error", t("请检查第 {line} 行的问题和文档路径", { line: pending.length + 1 }))
+        return
+      }
+      pending.push({ question, expected_document_ids: [...new Set(ids)] })
+    }
+    setIsSaving(true)
+    try {
+      for (const item of pending) {
+        await addCase(item)
+        rows.shift()
+        setImportText(rows.join("\n"))
+      }
+      onMessage("success", t("评测用例已保存"))
+    } catch (error) {
+      reportError(error)
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
   async function handleSaveTest() {
     if (!testedQuery.trim() || !expectedDocumentIds.length) return
     setIsSaving(true)
@@ -234,6 +273,7 @@ export function KnowledgeEvaluation({
         expected_document_ids: expectedDocumentIds,
       })
       setExpectedDocumentIds([])
+      setBatch(true)
       onMessage("success", t("评测用例已保存"))
     } catch (error) {
       reportError(error)
@@ -339,7 +379,13 @@ export function KnowledgeEvaluation({
           </Button>
         </div>
 
+        <div className="mt-3 flex gap-1 border-b pb-2">
+          <Button size="sm" variant={batch ? "ghost" : "secondary"} aria-pressed={!batch} onClick={() => setBatch(false)}>{t("检索测试")}</Button>
+          <Button size="sm" variant={batch ? "secondary" : "ghost"} aria-pressed={batch} onClick={() => setBatch(true)}>{t("批量评测")}</Button>
+        </div>
+        <div hidden={batch}>
         <KnowledgeHitTest
+          initialQuery={initialQuery}
           token={token}
           workspaceId={workspaceId}
           knowledgeBaseId={knowledgeBaseId}
@@ -387,6 +433,16 @@ export function KnowledgeEvaluation({
           </section>
         ) : null}
 
+        </div>
+        <div hidden={!batch}>
+        {canEdit ? (
+          <details className="mt-4 rounded-lg border p-4">
+            <summary className="cursor-pointer text-sm font-medium">{t("批量添加用例")}</summary>
+            <p className="my-2 text-sm text-muted-foreground">{t("从表格粘贴，第一列填写问题，后续列填写期望文档路径或 ID，每行一个用例。")}</p>
+            <textarea aria-label={t("批量添加用例")} value={importText} disabled={isSaving} onChange={(event) => setImportText(event.target.value)} className="min-h-28 w-full rounded-md border p-2 text-sm" />
+            <Button disabled={isSaving || !importText.trim()} onClick={() => void importCases()}>{t("导入用例")}</Button>
+          </details>
+        ) : null}
         <section className="mt-4 rounded-lg border">
           <div className="border-b p-4">
             <h2 className="text-sm font-semibold">{t("评测用例")}</h2>
@@ -438,33 +494,44 @@ export function KnowledgeEvaluation({
           )}
         </section>
 
-        {canEdit ? (
+        {canEdit && batch ? (
           <section className="mt-4 rounded-lg border p-4">
             <h2 className="text-sm font-semibold">{t("运行评测")}</h2>
             <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
               <Button
                 type="button"
-                disabled={isSaving || !selectedCaseIds.length || Boolean(activeTask && ["queued", "running"].includes(activeTask.status))}
+                disabled={isSaving || !Number.isInteger(limit) || limit < 1 || limit > 20 || !(similarity >= 0 && similarity <= 1) || !selectedCaseIds.length || Boolean(activeTask && ["queued", "running"].includes(activeTask.status))}
                 onClick={() => void handleRun()}
               >
                 <PlayIcon data-icon="inline-start" />
                 {t("开始评测（{value} 条）", { value: selectedCaseIds.length })}
               </Button>
-              <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                <span>
-                  {t("{label}：{value}", {
-                    label: t("检索模式"),
-                    value: t(
-                      searchMode === "embedding"
-                        ? "向量检索"
-                        : searchMode === "keywords"
-                          ? "关键词检索"
-                          : "混合检索",
-                    ),
-                  })}
-                </span>
-                <span>{t("{label}：{value}", { label: t("返回数量"), value: limit })}</span>
-                <span>{t("{label}：{value}", { label: t("相似度"), value: similarity })}</span>
+              <div className="flex flex-wrap items-end gap-3 text-sm">
+                <div className="grid gap-1">
+                  {t("检索模式")}
+                  <FilterDropdown ariaLabel={t("批量评测检索模式")} value={searchMode}
+                    options={[
+                      { value: "blend", label: t("混合检索") },
+                      { value: "embedding", label: t("向量检索") },
+                      { value: "keywords", label: t("关键词检索") },
+                    ]}
+                    onChange={(value) => {
+                      setSearchMode(value as KnowledgeSearchMode)
+                      if (value === "keywords") setSimilarity(0.6)
+                    }}
+                  />
+                </div>
+                <label className="grid gap-1">
+                  {t("返回数量")}
+                  <Input type="number" className="w-24" min={1} max={20} value={limit || ""}
+                    onChange={(event) => setLimit(Number(event.target.value))} />
+                </label>
+                <label className="grid gap-1">
+                  {t("相似度")}
+                  <Input type="number" className="w-24" min={0} max={1} step="0.01" value={Number.isNaN(similarity) ? "" : similarity}
+                    disabled={searchMode === "keywords"}
+                    onChange={(event) => setSimilarity(event.target.valueAsNumber)} />
+                </label>
               </div>
             </div>
             {activeTask ? (
@@ -571,6 +638,18 @@ export function KnowledgeEvaluation({
             </div>
             {summary ? (
               <div>
+                <div className="flex flex-wrap items-center gap-3 px-4 pt-3 text-sm">
+                  <Button variant="outline" size="sm" onClick={() => setComparison(comparison ? null : summary)}>
+                    {comparison ? t("清除对比") : t("设为对比基准")}
+                  </Button>
+                  {comparison && comparison.task.id !== summary.task.id ? (
+                    <span>{t("基准 → 当前（命中率 / 召回率 / P95 毫秒）")}
+                      {" "}{metric(comparison.mean_hit_at_k)} → {metric(summary.mean_hit_at_k)}
+                      {" / "}{metric(comparison.mean_recall_at_k)} → {metric(summary.mean_recall_at_k)}
+                      {" / "}{metric(comparison.p95_latency_ms)} → {metric(summary.p95_latency_ms)}
+                    </span>
+                  ) : null}
+                </div>
                 <dl className="grid grid-cols-2 gap-3 p-4 text-sm sm:grid-cols-4">
                   {[
                     ["Hit@K 命中率" as TranslationKey, metric(summary.mean_hit_at_k)],
@@ -669,6 +748,7 @@ export function KnowledgeEvaluation({
               </div>
             )}
           </section>
+        </div>
         </div>
       </div>
       <Dialog

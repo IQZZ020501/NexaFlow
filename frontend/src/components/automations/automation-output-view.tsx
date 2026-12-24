@@ -12,6 +12,7 @@ import {
 import type { Components } from "react-markdown"
 
 import type { useAgentArtifactPreview } from "@/components/agents/artifacts/agent-artifact-preview-context"
+import { ArtifactIcon } from "@/components/agents/artifacts/artifact-icon"
 import { AgentAnswer } from "@/components/agents/agent-source-references"
 import {
   getDocumentFileIcon,
@@ -633,6 +634,8 @@ export function AutomationOutputView({
               const busyDownload =
                 downloadingArtifactId === artifact.artifact_id
               const FileIcon = getDocumentFileIcon(artifact.filename)
+              const showArtifactIcon =
+                pItem && !["docx", "xlsx", "pptx", "pdf"].includes(pItem.format)
               const isPreviewSelected =
                 pItem !== null &&
                 preview.selection?.artifact.downloadUrl === pItem.downloadUrl
@@ -643,12 +646,19 @@ export function AutomationOutputView({
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-3">
                     <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-background/80">
-                      <FileIcon
-                        className={cn(
-                          "text-xl",
-                          getDocumentFileIconColor(artifact.filename)
-                        )}
-                      />
+                      {showArtifactIcon ? (
+                        <ArtifactIcon
+                          format={pItem.format}
+                          className="size-6"
+                        />
+                      ) : (
+                        <FileIcon
+                          className={cn(
+                            "text-xl",
+                            getDocumentFileIconColor(artifact.filename)
+                          )}
+                        />
+                      )}
                     </div>
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <p className="truncate font-medium text-foreground">

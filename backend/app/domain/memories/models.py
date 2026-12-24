@@ -3,6 +3,7 @@
 from datetime import datetime
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -43,9 +44,20 @@ class MemoryPreferences(Base):
 class UserMemory(Base):
     __tablename__ = "user_memories"
     __table_args__ = (
-        UniqueConstraint("profile_id", "project_id", "key", name="uq_user_memory_key"),
+        UniqueConstraint(
+            "profile_id",
+            "project_id",
+            "agent_id",
+            "access_source",
+            "key",
+            name="uq_user_memory_key",
+        ),
         CheckConstraint(
-            "category IN ('preference', 'background', 'goal', 'project')",
+            "(category IN ('preference', 'background', 'goal', 'project') "
+            "AND agent_id = '' AND access_source = '') OR "
+            "(category IN ('progress', 'experience', 'episode') "
+            "AND agent_id <> '' AND access_source IN ('console', 'public') "
+            "AND (category <> 'progress' OR project_id <> ''))",
             name="ck_user_memory_category",
         ),
         CheckConstraint(
@@ -59,6 +71,13 @@ class UserMemory(Base):
         ForeignKey("user_memory_preferences.id", ondelete="CASCADE"), index=True
     )
     project_id: Mapped[str] = mapped_column(String(36), default="")
+    agent_id: Mapped[str] = mapped_column(String(36), default="", server_default="")
+    access_source: Mapped[str] = mapped_column(
+        String(16), default="", server_default=""
+    )
+    recall_terms: Mapped[str] = mapped_column(
+        String(240), default="", server_default=""
+    )
     category: Mapped[str] = mapped_column(String(20))
     key: Mapped[str] = mapped_column(String(80))
     content: Mapped[str] = mapped_column(String(600))
@@ -74,6 +93,32 @@ class UserMemory(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now
     )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+
+class UserInterest(Base):
+    __tablename__ = "user_interests"
+    __table_args__ = (
+        UniqueConstraint("profile_id", "topic_key", name="uq_user_interest_topic"),
+        CheckConstraint(
+            "status IN ('observed', 'pending', 'confirmed', 'dismissed')",
+            name="ck_user_interest_status",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    profile_id: Mapped[str] = mapped_column(
+        ForeignKey("user_memory_preferences.id", ondelete="CASCADE")
+    )
+    topic_key: Mapped[str] = mapped_column(String(240))
+    topic: Mapped[str] = mapped_column(String(80))
+    keywords: Mapped[list[str]] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(16))
+    conversations: Mapped[dict[str, float]] = mapped_column(JSON, default=dict)
+    source_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    source_quote: Mapped[str] = mapped_column(String(240), default="")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now
     )

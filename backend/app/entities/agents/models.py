@@ -20,6 +20,7 @@ class Agent:
     status: str = "active"
     published: bool = False
     published_snapshot: dict[str, Any] | None = None
+    embed_settings: dict[str, Any] | None = None
     current_published_version_id: str | None = None
     published_by_user_id: str | None = None
     published_at: datetime | None = None

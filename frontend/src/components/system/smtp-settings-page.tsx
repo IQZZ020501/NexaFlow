@@ -135,7 +135,7 @@ export function SmtpSettingsPage({
   }, [isGlobalAdmin, notify, onSnapshot, requestRef, t, token])
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void load()
   }, [load])
 

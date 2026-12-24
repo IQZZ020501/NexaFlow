@@ -13,6 +13,7 @@ from app.application.tools.runtime.ownership import invoke_owned
 from app.domain.agents.approval import can_use_allowed_network
 from app.domain.tools.access.permissions import evaluate_tool_authorization
 from app.domain.tools.catalog.visibility import INTERACTIVE_SANDBOX_TOOLS
+from app.domain.tools.mcp.agent_calls import agent_call_options
 from app.domain.tools.runtime import (
     TOOL_APPROVAL_AUTO,
     TOOL_APPROVAL_DISABLED,
@@ -28,6 +29,7 @@ from app.domain.tools.runtime import (
     TOOL_SAFE_EXTERNAL_EFFECTS,
     TOOL_UNCERTAIN_EFFECTS,
     effective_tool_access_sources,
+    is_mailbox_tool,
     normalize_tool_arguments,
     tool_access_source_allowed,
     tool_arguments_hash,
@@ -143,6 +145,8 @@ async def queue_tool_invocation(
             if builtin == "network_bash"
             else True
         )
+    if is_mailbox_tool(snapshot) and snapshot.effect == "external_write":
+        payload["approval_required"] = True
     if builtin == "skill_dependency_install" and context.origin == "agent":
         payload["approval_required"] = True
     if snapshot.execution_spec.get("builtin") == "image_generation":
@@ -300,6 +304,14 @@ async def execute_tool_invocation(
         live_error, mcp_server = await _validate_live_state(db, invocation, snapshot)
         if live_error is not None:
             return await _fail_pending(db, invocation, live_error)
+        if is_mailbox_tool(snapshot) and snapshot.effect == "external_write" and (
+            context.approval_required is not True
+            or invocation.approved_by_user_id != context.execution_user_id
+            or not invocation.approved_at
+        ):
+            return await _fail_pending(
+                db, invocation, _failure("approval_required", "Tool invocation requires approval.")
+            )
         try:
             validate_tool_arguments(snapshot, invocation.arguments)
         except ValueError as exc:
@@ -707,12 +719,19 @@ async def _validate_live_state(
     if snapshot.kind == "integration":
         from app.infra.db.repositories.tools import integrations
 
+        if is_mailbox_tool(snapshot) and (
+            invocation.origin != "agent"
+            or invocation.access_source not in {"console", "automation"}
+            or invocation.execution_user_id != snapshot.bound_by_user_id
+        ):
+            return _failure("tool_access_source_denied", "Mailbox access requires the account owner."), None
         connection = await integrations.connection_by_id(db, snapshot.execution_spec.get("connection_id"))
         if (
             connection is None
             or connection.workspace_id != invocation.workspace_id
             or connection.user_id != invocation.execution_user_id
             or connection.source_id != source.id
+            or connection.provider != snapshot.execution_spec.get("provider")
             or connection.generation != snapshot.execution_spec.get("generation")
             or connection.status != "connected"
         ):
@@ -730,6 +749,11 @@ async def _validate_live_state(
             or server.transport not in {"streamable_http", "sse"}
         ):
             return _failure("tool_unavailable", "Tool is unavailable."), None
+        resources = invocation.policy_snapshot.get("resource_snapshot", {})
+        if resources.get("subagent_read") and not agent_call_options(
+            server, snapshot
+        ).get("subagent_read"):
+            return _failure("tool_access_revoked", "Tool access was revoked."), None
     return None, server
 
 
@@ -754,6 +778,7 @@ async def preflight_tool_snapshot(
     workspace_id: str,
     execution_user_id: str,
     access_source: str,
+    mcp_calls: dict[str, dict] | None = None,
 ) -> ToolRuntimeResult | None:
     invocation = ToolInvocation(
         workspace_id=workspace_id,
@@ -763,7 +788,11 @@ async def preflight_tool_snapshot(
         tool_id=snapshot.tool_id,
         tool_version_id=snapshot.version_id,
     )
-    failure, _server = await _validate_live_state(db, invocation, snapshot)
+    failure, server = await _validate_live_state(db, invocation, snapshot)
+    if failure is None and server is not None and mcp_calls is not None:
+        options = agent_call_options(server, snapshot)
+        if options:
+            mcp_calls[snapshot.version_id] = options
     return failure
 
 

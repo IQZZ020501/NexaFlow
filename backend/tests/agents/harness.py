@@ -900,7 +900,7 @@ def assert_session_input_api_isolation():
         patch(
             "app.application.agents.access.service.enqueue_prepared_agent_run",
             new=AsyncMock(),
-        ),
+        ) as dispatch,
         patch(
             "app.application.agents.access.service.enforce_external_agent_rate_limit",
             new=AsyncMock(),
@@ -950,11 +950,28 @@ def assert_session_input_api_isolation():
         ]
         assert all(key.status_code == 201 for key in keys)
         api_owner, api_other = [auth_headers(key.json()["token"]) for key in keys]
+
+        async def check_implicit_shell(run_id):
+            async with get_session_factory()() as db:
+                run = await agent_repository.get_agent_run_by_id(db, run_id)
+                assert run is not None
+                assert [item["function_name"] for item in run.tool_snapshots] == [
+                    "bash"
+                ]
+                if run.access_source == "api":
+                    assert "interactive_tools" not in run.application_snapshot
+                else:
+                    assert run.application_snapshot["interactive_tools"]["ask_user"]
+
         origins = [
             (management, owner, other),
             (f"/api/v1/public/agents/{agent_id}", owner, other),
-            (f"/api/v1/agent-api/{agent_id}", api_owner, api_other),
         ]
+        payload = {
+            "input_id": "input1",
+            "mode": "follow_up",
+            "content": "Use Chinese",
+        }
         for base, headers, stranger in origins:
             created = client.post(
                 f"{base}/runs", headers=headers, json={"goal": "Start"}
@@ -962,23 +979,8 @@ def assert_session_input_api_isolation():
             assert created.status_code == 201, created.text
             run_id = created.json()["id"]
 
-            async def check_implicit_shell():
-                async with get_session_factory()() as db:
-                    run = await agent_repository.get_agent_run_by_id(db, run_id)
-                    assert run is not None
-                    assert [item["function_name"] for item in run.tool_snapshots] == ["bash"]
-                    if run.access_source == "api":
-                        assert "interactive_tools" not in run.application_snapshot
-                    else:
-                        assert run.application_snapshot["interactive_tools"]["ask_user"]
-
-            asyncio.run(check_implicit_shell())
+            asyncio.run(check_implicit_shell(run_id))
             url = f"{base}/runs/{run_id}/inputs"
-            payload = {
-                "input_id": "input1",
-                "mode": "follow_up",
-                "content": "Use Chinese",
-            }
             denied = client.post(url, headers=stranger, json=payload)
             assert denied.status_code == 404, denied.text
             assert client.post(url, json=payload).status_code == 401
@@ -1005,7 +1007,7 @@ def assert_session_input_api_isolation():
             current = client.get(f"{base}/runs/{run_id}", headers=headers)
             assert current.status_code == 200, current.text
             assert current.json()["session_inputs"] == [accepted.json()]
-            # A public/API principal cannot inject input through the console route.
+            # A public principal cannot inject input through the console route.
             if base != management:
                 denied_console = client.post(
                     f"{management}/runs/{run_id}/inputs", headers=owner, json=payload
@@ -1039,13 +1041,12 @@ def assert_session_input_api_isolation():
                 finished.json()["session_inputs"][0]["previous_answer"] == "Completed."
             )
             assert finished.json()["session_inputs"][0]["previous_answer_turn"] == 1
-            assert len(AgentModelHandler.calls) == (2 if base == origins[-1][0] else 3)
-            if base != origins[-1][0]:
-                suggestion_call = AgentModelHandler.calls[-1]
-                source = json.loads(suggestion_call["messages"][-1]["content"])
-                assert source == {"question": "Then summarize", "answer": "Completed."}
-                assert not suggestion_call.get("tools")
-                assert len(finished.json()["suggested_questions"]) == 3
+            assert len(AgentModelHandler.calls) == 3
+            suggestion_call = AgentModelHandler.calls[-1]
+            source = json.loads(suggestion_call["messages"][-1]["content"])
+            assert source == {"question": "Then summarize", "answer": "Completed."}
+            assert not suggestion_call.get("tools")
+            assert len(finished.json()["suggested_questions"]) == 3
             assert "Use Chinese" not in str(AgentModelHandler.calls[0])
             assert "Then summarize" not in str(AgentModelHandler.calls[0])
             assert "Use Chinese" in str(AgentModelHandler.calls[1])
@@ -1061,6 +1062,46 @@ def assert_session_input_api_isolation():
                 applied_retry.status_code == 202
                 and applied_retry.json()["status"] == "applied"
             )
+
+        # Machine callers can continue a finished response, never append to an
+        # active Run through a console/member route or the retired input route.
+        request = {"model": agent_id, "input": "Start", "background": True}
+        queued = client.post("/v1/responses", headers=api_owner, json=request)
+        assert queued.status_code == 200 and queued.json()["status"] == "queued"
+        assert dispatch.await_args is not None
+        api_run_id = dispatch.await_args.args[0]
+        asyncio.run(check_implicit_shell(api_run_id))
+        for base, headers in (
+            (management, owner),
+            (f"/api/v1/public/agents/{agent_id}", owner),
+            (f"/api/v1/agent-api/{agent_id}", api_owner),
+        ):
+            denied = client.post(
+                f"{base}/runs/{api_run_id}/inputs", headers=headers, json=payload
+            )
+            assert denied.status_code == 404, denied.text
+        followup = {
+            **request,
+            "previous_response_id": queued.json()["id"],
+            "input": "Then summarize",
+        }
+        for headers, expected in ((api_other, 404), (api_owner, 409)):
+            denied = client.post("/v1/responses", headers=headers, json=followup)
+            assert denied.status_code == expected, denied.text
+        AgentModelHandler.calls = []
+        assert (
+            asyncio.run(
+                run_durable_agent_run(
+                    api_run_id, test_settings(), worker_task_id=f"harness-{api_run_id}"
+                )
+            )
+            == "finished"
+        )
+        result = client.get(f"/v1/responses/{queued.json()['id']}", headers=api_owner)
+        assert result.status_code == 200 and result.json()["status"] == "completed"
+        assert "suggested_questions" not in result.json()
+        assert len(AgentModelHandler.calls) == 1
+        assert "Then summarize" not in str(AgentModelHandler.calls[0])
 
 
 async def assert_compaction_checkpoint_resume_and_result_readback():
@@ -1237,6 +1278,9 @@ def main():
     from tests.agents.mcp_approval import assert_mcp_conversation_approval
 
     assert_mcp_conversation_approval()
+    from tests.agents.mcp_calls import assert_mcp_calls
+
+    assert_mcp_calls()
     from tests.agents.result_recovery import (
         assert_retained_mcp_results,
         assert_tool_result_migration,
@@ -1261,6 +1305,9 @@ def main():
     from tests.agents.interactive import assert_interactive_tools
 
     assert_interactive_tools()
+    from tests.agents.subagents import assert_subagents
+
+    assert_subagents()
     print("AGENT_HARNESS_OK")
 
 

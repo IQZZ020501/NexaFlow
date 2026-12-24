@@ -14,6 +14,7 @@ import { AutomationIcon } from "@/components/automations/automation-icon"
 
 import {
   AutomationStatusBadge,
+  automationVersionLabel,
   ExecutionRunStatusBadge,
   manualExecutionDisabledReason,
   triggerTypeLabelKey,
@@ -276,7 +277,7 @@ function AutomationsWorkspace() {
             <h2 className="text-base font-medium">{t("暂无自动化")}</h2>
             <p className="mt-1 max-w-md text-sm text-muted-foreground">
               {t(
-                "为已发布的应用创建定时或 Webhook 自动化任务后，任务会在后台自动执行。"
+                "为已发布的应用创建定时或 Webhook 任务，也可以为自己的邮箱 Agent 设置定时任务。"
               )}
             </p>
             <Button
@@ -314,7 +315,7 @@ function AutomationsWorkspace() {
                         </CardTitle>
                         <CardDescription className="line-clamp-2">
                           {item.description ||
-                            `${item.target_app_name} · v${item.target_version_number}`}
+                            `${item.target_app_name} · ${automationVersionLabel(item, t)}`}
                         </CardDescription>
                       </div>
                       <AutomationStatusBadge status={item.status} t={t} />
@@ -324,7 +325,8 @@ function AutomationsWorkspace() {
                         {item.target_app_type === "workflow"
                           ? "Workflow"
                           : "Agent"}
-                        : {item.target_app_name} v{item.target_version_number}
+                        : {item.target_app_name}{" "}
+                        {automationVersionLabel(item, t)}
                       </Badge>
                       <Badge variant="secondary">
                         {t(triggerTypeLabelKey(item.trigger_type))}

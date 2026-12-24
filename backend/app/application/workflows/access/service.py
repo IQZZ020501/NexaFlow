@@ -9,6 +9,7 @@ from app.application.publications.service import (
     PublishedApplicationContext,
     get_published_workflow_context,
     get_workspace_published_workflow_context,
+    is_embed_consumer,
 )
 from app.application.uploads.service import (
     published_interaction_config,
@@ -24,6 +25,7 @@ from app.application.workflows.runs.service import (
     workflow_pending_form,
     workflow_run_response,
 )
+from app.domain.agents.approval import is_responses_run
 from app.domain.agents.models import agent_run_display_status
 from app.domain.agents.runtime import safe_event_value
 from app.domain.applications.admission import waiting_state
@@ -233,7 +235,7 @@ async def get_workflow_api_documentation(
         workflow_name=(
             context.publication.name if context.publication else context.agent.name
         ),
-        base_path=f"/api/v1/workflow-api/{context.agent.id}",
+        base_path="/v1",
         interaction_config=published_interaction_config(context),
     )
 
@@ -244,6 +246,8 @@ async def _external_run(
     run_id: str,
     source: ExternalAccessSource,
     consumer_id: str,
+    *,
+    responses: bool = False,
 ) -> tuple[AgentRun, Any]:
     await get_published_workflow_context(db, workflow_id)
     run = await agent_repository.get_agent_run_by_id(db, run_id)
@@ -252,6 +256,7 @@ async def _external_run(
         or run.agent_id != workflow_id
         or run.access_source != source
         or run.consumer_id != consumer_id
+        or is_responses_run(run) != responses
     ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow run not found.")
     detail = await workflow_repository.get_run_detail(db, run_id)
@@ -268,9 +273,12 @@ async def create_external_workflow_run(
     payload: ExternalWorkflowRunCreateRequest,
     actor: User,
     settings: Settings,
+    *,
+    responses: dict | None = None,
 ) -> ExternalWorkflowRunResponse:
     await _rate_limit(settings, context.agent.id, source, consumer_id)
-    if source == "api" and payload.file_ids:
+    embedded = is_embed_consumer(source, consumer_id)
+    if source == "api" and payload.file_ids and not embedded:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             "API workflow runs cannot use public upload ids.",
@@ -284,15 +292,16 @@ async def create_external_workflow_run(
         await resolve_public_workflow_files(
             db,
             context,
-            consumer_id,
+            context.publisher.id if embedded else consumer_id,
             payload.file_ids,
             settings,
+            embed_consumer_id=consumer_id if embedded else None,
             extract_text=any(
                 node.data.type == "document-extract-node"
                 for node in WorkflowGraph.model_validate(version.graph).nodes
             ),
         )
-        if source == "public"
+        if source == "public" or embedded
         else []
     )
     run = await create_workflow_run(
@@ -311,6 +320,7 @@ async def create_external_workflow_run(
         consumer_id=consumer_id,
         conversation_id=payload.conversation_id,
         files=files,
+        responses=responses,
     )
     return ExternalWorkflowRunResponse(
         id=run.id,
@@ -319,6 +329,7 @@ async def create_external_workflow_run(
         outputs=run.outputs,
         status=run.status,
         waiting=run.waiting,
+        pending_form=run.pending_form,
         error=_external_error(run.status),
         progress=[],
         created_at=run.created_at,
@@ -334,6 +345,8 @@ async def get_external_workflow_run(
     run_id: str,
     source: ExternalAccessSource,
     consumer_id: str,
+    *,
+    responses: bool = False,
 ) -> ExternalWorkflowRunResponse:
     """
     Retrieve the current state and progress of an externally accessible workflow run.
@@ -347,7 +360,12 @@ async def get_external_workflow_run(
     Returns:
     	ExternalWorkflowRunResponse: The run status, outputs, pending forms, feedback, and node progress.
     """
-    run, detail = await _external_run(db, workflow_id, run_id, source, consumer_id)
+    run, detail = await _external_run(
+        db, workflow_id, run_id, source, consumer_id, responses=responses
+    )
+    if responses:
+        # Responses exposes only the final output or a dedicated interaction.
+        return _external_run_response(run, detail)
     executions = await workflow_repository.list_node_executions(db, run.id)
     response = _external_run_response(
         run,
@@ -449,6 +467,8 @@ async def submit_external_workflow_form(
     consumer_id: str,
     payload: WorkflowFormSubmitRequest,
     settings: Settings,
+    *,
+    responses: bool = False,
 ) -> ExternalWorkflowRunResponse:
     """
     Resume an external workflow run with submitted form data.
@@ -459,7 +479,9 @@ async def submit_external_workflow_form(
     Returns:
         ExternalWorkflowRunResponse: The resumed workflow run.
     """
-    run, detail = await _external_run(db, workflow_id, run_id, source, consumer_id)
+    run, detail = await _external_run(
+        db, workflow_id, run_id, source, consumer_id, responses=responses
+    )
     resumed = await resume_workflow_form(db, run, detail, payload, settings)
     return _external_run_from_payload(resumed.model_dump(mode="json"))
 
@@ -545,10 +567,11 @@ async def list_public_workflow_conversations(
     db: AsyncSession,
     workflow_id: str,
     consumer_id: str,
+    conversation_ids: list[str] | None = None,
 ) -> PublicWorkflowConversationListResponse:
     await get_published_workflow_context(db, workflow_id)
     rows = await agent_repository.list_consumer_conversations(
-        db, workflow_id, "public", consumer_id
+        db, workflow_id, "public", consumer_id, conversation_ids
     )
     details = {
         item.run_id: item

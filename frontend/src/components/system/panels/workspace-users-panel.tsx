@@ -27,6 +27,7 @@ import {
   formatDateTime,
 } from "@/lib/display"
 import { PHONE_LIST_QUERY, useMediaQuery } from "@/lib/use-media-query"
+import { MobileCardField } from "./mobile-card-field"
 
 type WorkspaceUsersPanelProps = {
   selectedWorkspace: Workspace | null
@@ -245,26 +246,26 @@ export function WorkspaceUsersPanel({
                           </div>
                         </div>
                         <dl className="mt-2 grid gap-1 text-sm">
-                          <WorkspaceMemberCardField
+                          <MobileCardField
                             label={t("账号")}
                             value={member.user.username}
                           />
-                          <WorkspaceMemberCardField
+                          <MobileCardField
                             breakAll
                             label={t("邮箱")}
                             value={member.user.email}
                           />
-                          <WorkspaceMemberCardField
+                          <MobileCardField
                             label={t("所属团队")}
                             value={formatMemberTeams(member)}
                           />
-                          <WorkspaceMemberCardField
+                          <MobileCardField
                             label={t("状态")}
                             value={
                               member.user.is_active ? t("已启用") : t("已停用")
                             }
                           />
-                          <WorkspaceMemberCardField
+                          <MobileCardField
                             label={t("创建时间")}
                             value={formatDateTime(
                               member.user.created_at,
@@ -431,35 +432,6 @@ export function WorkspaceUsersPanel({
           )}
         </CardContent>
       </Card>
-    </div>
-  )
-}
-
-/**
- * Renders one `label: value` line of a phone workspace-member card.
- *
- * @param label - Localized field label.
- * @param value - Field value; truncated unless `breakAll` is set.
- * @param breakAll - Wraps long unbroken values such as email addresses.
- */
-function WorkspaceMemberCardField({
-  label,
-  value,
-  breakAll = false,
-}: {
-  label: string
-  value: string
-  breakAll?: boolean
-}) {
-  return (
-    <div className="flex min-w-0 items-start gap-1.5">
-      <dt className="shrink-0 text-muted-foreground">{label}</dt>
-      <dd
-        className={cn("min-w-0 flex-1", breakAll ? "break-all" : "truncate")}
-        title={value}
-      >
-        {value}
-      </dd>
     </div>
   )
 }

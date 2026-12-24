@@ -14,6 +14,7 @@ from app.application.tools.runtime.service import (
 )
 from app.domain.agents.approval import (
     agent_tool_requires_approval,
+    is_responses_run,
     run_agent_approval_mode,
 )
 from app.domain.agents.runtime import AgentToolResult
@@ -135,8 +136,11 @@ class WorkflowToolRuntime:
             access_source=self.run.access_source,
             deadline_at=deadline_at,
             idempotency_key=idempotency_key,
-            approval_required=(agent_tool_requires_approval(run_agent_approval_mode(self.run), snapshot)
-                if self.run.access_source == "automation" else None),
+            approval_required=(
+                agent_tool_requires_approval(run_agent_approval_mode(self.run), snapshot)
+                if self.run.access_source == "automation" or is_responses_run(self.run)
+                else None
+            ),
             resource_snapshot={
                 "skill_version_ids": [item.version_id for item in config.skills]
                 if config

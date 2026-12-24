@@ -12,6 +12,7 @@ from app.domain.agents.runtime import (
     AgentToolResult,
     create_agent_tool,
 )
+from app.domain.agents.subagents import SUBAGENT_VERSION
 from app.domain.knowledge.service import get_default_knowledge_model
 from app.domain.models.runtime import build_model_runtime_snapshot
 from app.domain.tools.integrations.guides import integration_manifest
@@ -28,7 +29,7 @@ from app.schemas.agents.contracts import (
 async def interactive_tools_snapshot(
     db, workspace_id, user_id, *, shell, restricted_operations=None, published_chat=False
 ):
-    snapshot: dict[str, object] = {"ask_user": True}
+    snapshot: dict[str, object] = {"ask_user": True, "subagents": SUBAGENT_VERSION}
     if user_id or published_chat:
         snapshot["automations"] = AUTOMATION_TOOLS_VERSION
     if shell:

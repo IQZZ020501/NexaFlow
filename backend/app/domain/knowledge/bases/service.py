@@ -22,6 +22,7 @@ from app.entities.models import RegisteredModel
 from app.infra.config.settings import Settings
 from app.infra.db.repositories.identity import users as user_repository
 from app.infra.db.repositories.knowledge import repository as knowledge_base_repository
+from app.infra.db.repositories.knowledge.bases import remember_legacy_embedding_model
 from app.infra.db.repositories.models import registry as model_repository
 from app.infra.db.repositories.workspaces import (
     resource_permissions as permission_repository,
@@ -313,7 +314,12 @@ async def update_knowledge_base(
             "EMBEDDING",
             user_id=actor.id,
         )
-        knowledge_base.embedding_model_id = embedding_model.id if embedding_model else None
+        next_model_id = embedding_model.id if embedding_model else None
+        if next_model_id != knowledge_base.embedding_model_id:
+            if await knowledge_base_repository.get_open_knowledge_base_task(db, knowledge_base):
+                raise HTTPException(409, "Knowledge task is already running.")
+            await remember_legacy_embedding_model(db, knowledge_base)
+            knowledge_base.embedding_model_id = next_model_id
     if "reranker_model_id" in details:
         reranker_model = await get_knowledge_model(
             db,

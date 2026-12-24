@@ -57,6 +57,7 @@ export type RegisteredModel = {
   has_api_key: boolean
   api_key_hint: string | null
   meta: Record<string, unknown>
+  image_inputs?: boolean | null
   request_params?: Record<string, unknown>
   rate_limits?: { rpm: number | null; tpm: number | null }
   created_by_user_id: string
@@ -73,6 +74,7 @@ export type RegisteredModelPayload = {
   model_name: string
   credential: Record<string, unknown>
   meta?: Record<string, unknown>
+  image_inputs?: boolean | null
   request_params?: Record<string, unknown>
   rate_limits?: { rpm?: number | null; tpm?: number | null } | null
   status?: string

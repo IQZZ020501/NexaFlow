@@ -84,9 +84,20 @@ class KnowledgeAttachmentResponse(BaseModel):
 KnowledgeImportMode = Literal["document", "qa"]
 
 
+class DocumentOrganizationRequest(BaseModel):
+    action: Literal["create_folder", "remove_folder", "move", "trash", "restore", "rollback"]
+    folder: str = Field(default="", max_length=512)
+    document_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=36)]] = Field(
+        default_factory=list, max_length=200,
+    )
+
+
 class KnowledgeDocumentCreateRequest(BaseModel):
+    folders: dict[str, str] = Field(default_factory=dict, max_length=30)
     attachment_ids: list[str] = Field(min_length=1, max_length=30)
     staged: bool = True
+    quick_import: bool = False
+    replacements: dict[str, str] = Field(default_factory=dict, max_length=30)
     import_mode: KnowledgeImportMode = "document"
 
 
@@ -108,11 +119,17 @@ class KnowledgeDocumentResponse(BaseModel):
     updated_at: AppDateTime
 
 
+class KnowledgeDocumentMoveRequest(BaseModel):
+    target_knowledge_base_id: str = Field(min_length=1, max_length=36)
+    allow_vector_reset: bool = False
+
+
 class KnowledgeDocumentStatusUpdateRequest(BaseModel):
     is_active: bool
 
 
 class KnowledgeDocumentParseRequest(BaseModel):
+    recognize_scans: bool = Field(default=False, strict=True)
     strategy: Literal["flat", "hierarchical"] = "hierarchical"
     chunk_size: int = Field(default=1200, ge=100, le=8000)
     chunk_overlap: int = Field(default=150, ge=0, le=2000)
@@ -124,7 +141,7 @@ class KnowledgeDocumentParseRequest(BaseModel):
     auto_index: bool = True
 
 
-KnowledgeDocumentIndexScope = Literal["all", "unsuccessful"]
+KnowledgeDocumentIndexScope = Literal["all", "unsuccessful", "failed"]
 
 
 class KnowledgeDocumentIndexBatchRequest(BaseModel):
@@ -144,7 +161,18 @@ class KnowledgeAssetResponse(BaseModel):
     alt_text: str
 
 
+class KnowledgeChunkEditRequest(BaseModel):
+    action: Literal["update", "add", "split", "merge", "delete", "enable", "disable"]
+    chunk_id: str = Field(min_length=1, max_length=36)
+    next_id: str | None = Field(default=None, max_length=36)
+    updated_at: AppDateTime
+    content: str = Field(default="", max_length=16000)
+    question: str = Field(default="", max_length=2000)
+    second: str = Field(default="", max_length=16000)
+
+
 class KnowledgeDocumentChunkResponse(BaseModel):
+    disabled: bool = False
     id: str
     workspace_id: str
     knowledge_base_id: str
@@ -202,19 +230,31 @@ class KnowledgeTaskResponse(BaseModel):
 
 
 KnowledgeDocumentSort = Literal["filename", "created_at", "updated_at", "size_bytes", "chunk_count"]
-KnowledgeDocumentStatusFilter = Literal["indexed", "indexing", "pending", "failed"]
+KnowledgeDocumentStatusFilter = Literal[
+    "indexed", "indexing", "pending", "failed", "ready", "inactive",
+    "stale", "uploaded", "processing", "parsed", "parse_failed", "index_failed",
+]
 
 
 class KnowledgeDocumentSummaryResponse(BaseModel):
+    stale: int = 0
+    uploaded: int = 0
+    ready: int = 0
+    inactive: int = 0
+    parsed: int = 0
+    parse_failed: int = 0
+    index_failed: int = 0
     total: int = 0
     indexed: int = 0
     indexing: int = 0
+    queued: int = 0
     pending: int = 0
     failed: int = 0
     processing: int = 0
 
 
 class KnowledgeDocumentPageResponse(BaseModel):
+    folders: list[str] = Field(default_factory=list)
     items: list[KnowledgeDocumentResponse]
     total: int
     summary: KnowledgeDocumentSummaryResponse
@@ -223,6 +263,8 @@ class KnowledgeDocumentPageResponse(BaseModel):
 
 
 class KnowledgeDocumentOptionResponse(BaseModel):
+    folder: str = ""
+    content_hash: str | None = None
     id: str
     filename: str
     is_active: bool
@@ -358,3 +400,40 @@ class KnowledgeEvaluationSummaryResponse(BaseModel):
     p50_latency_ms: float
     p95_latency_ms: float
     results: list[KnowledgeEvaluationResultResponse]
+
+
+class KnowledgeUsageDocument(BaseModel):
+    id: str
+    filename: str
+    count: int
+
+
+class KnowledgeUsageMiss(BaseModel):
+    question: str
+    count: int
+
+
+class KnowledgeLinkedApp(BaseModel):
+    id: str
+    name: str
+    app_type: Literal["agent", "workflow"]
+
+
+class KnowledgeUsageResponse(BaseModel):
+    applications: list[KnowledgeLinkedApp]
+    queries: int
+    hits: int
+    average_ms: float
+    indexed_tokens: int
+    documents: list[KnowledgeUsageDocument]
+    misses: list[KnowledgeUsageMiss]
+
+
+class KnowledgeWebSyncRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+    folder: str = Field(default="", max_length=512)
+
+
+class KnowledgeWebSyncResponse(BaseModel):
+    document_id: str
+    changed: bool

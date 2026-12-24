@@ -168,6 +168,7 @@ type AttachmentRequest = {
 
 /** Mutable fake backend for the knowledge upload endpoints. */
 class KnowledgeApi {
+  createBodies: unknown[] = []
   documents: KnowledgeDocument[] = []
   chunksByDocument = new Map<string, KnowledgeDocumentChunk[]>()
   taskStatusByDocument = new Map<string, string>()
@@ -272,6 +273,10 @@ class KnowledgeApi {
       }
     }
 
+    if (url.endsWith("/documents/options")) {
+      return jsonResponse(this.documents.filter((document) => !document.meta.staged))
+    }
+
     const documentMatch = url.match(/\/documents(?:\/([^/?]+))?/)
     if (documentMatch) {
       const documentId = documentMatch[1]
@@ -354,6 +359,7 @@ class KnowledgeApi {
           attachment_ids: string[]
           staged: boolean
         }
+        this.createBodies.push(body)
         const attachmentIds =
           this.createLimit === null
             ? body.attachment_ids
@@ -520,12 +526,62 @@ describe("knowledge upload flow: files step", () => {
     const { callbacks } = renderFlow({ step: "files" })
     expect(screen.getByText("等待选择文件")).toBeTruthy()
     expect(screen.getByText("支持格式：", { exact: false })).toBeTruthy()
-    const nextButton = screen.getByRole("button", { name: "下一步" })
+    const nextButton = screen.getByRole("button", { name: "快速导入" })
     expect((nextButton as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(screen.getByRole("button", { name: "取消" }))
     await waitFor(() =>
       expect(callbacks.onCancel.mock.calls.length).toBeGreaterThan(0),
     )
+  })
+
+  test("quick import retries only failed uploads and submits each success once", async () => {
+    const api = new KnowledgeApi()
+    withFetch(api.handler)
+    const { container, callbacks } = renderFlow({ step: "files" })
+    fireEvent.change(container.querySelector("input")!, {
+      target: { files: [new File(["a"], "a.txt"), new File(["b"], "b.txt")] },
+    })
+    const quick = screen.getByRole("button", { name: "快速导入" })
+    fireEvent.click(quick)
+    await waitFor(() => expect(api.attachmentPosts).toBe(2))
+    await act(async () => {
+      api.resolveAttachmentGate(0)
+      api.failAttachmentGate(1, "failed")
+    })
+    await waitFor(() => expect(api.createBodies.length).toBe(1))
+    expect(api.createBodies[0]).toMatchObject({
+      attachment_ids: ["att-1"], staged: false, quick_import: true,
+    })
+    expect(screen.queryAllByText("a.txt")).toHaveLength(0)
+    expect(callbacks.onDone.mock.calls.length).toBe(0)
+    fireEvent.click(quick)
+    await waitFor(() => expect(api.attachmentPosts).toBe(3))
+    expect(api.attachmentRequests[2].file.name).toBe("b.txt")
+    await act(async () => api.resolveAttachmentGate(2))
+    await waitFor(() => expect(callbacks.onDone.mock.calls.length).toBe(1))
+    expect(callbacks.onRouteSegment.mock.calls.length).toBe(0)
+  })
+
+  test("skips duplicate names by default and replaces only explicitly selected versions", async () => {
+    const api = new KnowledgeApi()
+    api.addDocuments(makeDocument({ meta: {}, status: "indexed" }))
+    withFetch(api.handler)
+    const { container } = renderFlow({ step: "files" })
+    fireEvent.change(container.querySelector("input")!, {
+      target: { files: [new File(["a"], "guide.md"), new File(["b"], "guide.md")] },
+    })
+    const quick = screen.getByRole("button", { name: "快速导入" }) as HTMLButtonElement
+    fireEvent.click(quick)
+    const replace = await screen.findByRole("checkbox", { name: "替换同名文档" })
+    expect(quick.disabled).toBe(true)
+    expect(api.attachmentPosts).toBe(0)
+    fireEvent.click(replace)
+    fireEvent.click(quick)
+    await waitFor(() => expect(api.attachmentPosts).toBe(1))
+    await act(async () => api.resolveAttachmentGate(0))
+    await waitFor(() => expect(api.createBodies[0]).toMatchObject({
+      replacements: { "att-1": "doc-1" },
+    }))
   })
 
   test("appends files from the file input and removes them from the queue", () => {
@@ -630,7 +686,8 @@ describe("knowledge upload flow: files step", () => {
     )
   })
 
-  test("next routes to the segment step with smart parse settings", () => {
+  test("custom import routes to the segment step with smart parse settings", async () => {
+    withFetch(new KnowledgeApi().handler)
     const { container, callbacks } = renderFlow({ step: "files" })
     const fileInput = container.querySelectorAll('input[type="file"]')[0]
     fireEvent.change(fileInput, {
@@ -639,7 +696,9 @@ describe("knowledge upload flow: files step", () => {
       },
     })
 
-    fireEvent.click(screen.getByRole("button", { name: "下一步" }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "自定义导入" }))
+    })
     expect(callbacks.onRouteSegment.mock.calls.length).toBe(1)
     const state = callbacks.onRouteSegment.mock.calls[0][0] as KnowledgeUploadRouteState
     expect(state.documentIds).toEqual([])
@@ -647,7 +706,8 @@ describe("knowledge upload flow: files step", () => {
     expect(state.parseSettings).toEqual(SMART_SETTINGS)
   })
 
-  test("uses the explicit Q&A mode and only accepts CSV or XLSX", () => {
+  test("uses the explicit Q&A mode and only accepts CSV or XLSX", async () => {
+    withFetch(new KnowledgeApi().handler)
     const { container, callbacks } = renderFlow({ step: "files" })
     const fileInput = container.querySelectorAll('input[type="file"]')[0]
     fireEvent.change(fileInput, {
@@ -676,7 +736,9 @@ describe("knowledge upload flow: files step", () => {
     })
     expect(screen.queryByText("guide.md")).toBeNull()
     expect(screen.getByText("faq.csv")).toBeTruthy()
-    fireEvent.click(screen.getByRole("button", { name: "下一步" }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "自定义导入" }))
+    })
 
     const state = callbacks.onRouteSegment.mock.calls[0][0] as KnowledgeUploadRouteState
     expect(state.importMode).toBe("qa")
@@ -713,7 +775,9 @@ describe("knowledge upload flow: segment step route restore", () => {
         files: [new File(["# Guide"], "guide.md", { type: "text/markdown" })],
       },
     })
-    fireEvent.click(screen.getByRole("button", { name: "下一步" }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "自定义导入" }))
+    })
     const nextState = callbacks.onRouteSegment.mock.calls[0][0] as KnowledgeUploadRouteState
 
     rerender(flowElement({ step: "segment", routeState: nextState }, callbacks))
@@ -765,6 +829,47 @@ describe("knowledge upload flow: segment step route restore", () => {
     expect(callbacks.onBackToFiles.mock.calls.length).toBe(0)
   })
 
+  test("only uses vision for PDFs after an explicit custom preview", async () => {
+    const api = new KnowledgeApi()
+    withFetch(api.handler)
+    const restoreTimer = patchPollTimer()
+    try {
+      const { rerender, container, callbacks } = renderFlow({ step: "files" })
+      fireEvent.change(container.querySelector('input[type="file"]')!, {
+        target: { files: [new File(["pdf"], "scan.PDF"), new File(["md"], "guide.md")] },
+      })
+      expect(screen.getByText("扫描版 PDF 请选择自定义导入，并开启扫描页识别。")).toBeTruthy()
+      fireEvent.click(screen.getByRole("button", { name: "自定义导入" }))
+      await waitFor(() => expect(callbacks.onRouteSegment.mock.calls.length).toBe(1))
+      const upload = callbacks.onRouteSegment.mock.calls[0][0] as KnowledgeUploadRouteState
+      rerender(flowElement({ step: "segment", routeState: upload }, callbacks))
+      await waitFor(() => expect(api.attachmentPosts).toBe(2))
+      await act(async () => {
+        api.resolveAttachmentGate(0)
+        api.resolveAttachmentGate(1)
+      })
+      await waitFor(() => expect(callbacks.onRouteSegment.mock.calls.length).toBe(2))
+      const preview = callbacks.onRouteSegment.mock.calls[1][0] as KnowledgeUploadRouteState
+      rerender(flowElement({ step: "segment", routeState: preview }, callbacks))
+      const toggle = await screen.findByRole("switch", { name: "识别 PDF 扫描页" })
+      await waitFor(() => expect((toggle as HTMLButtonElement).disabled).toBe(false))
+      expect(toggle.getAttribute("aria-checked")).toBe("false")
+      fireEvent.click(toggle)
+      expect(api.parseRequests).toHaveLength(0)
+      api.setChunks("doc-1", parsedChunks("doc-1", ["scan"]))
+      api.setChunks("doc-2", parsedChunks("doc-2", ["text"]))
+      fireEvent.click(screen.getByRole("button", { name: "生成分段预览" }))
+      await screen.findByText("2 个文档、2 个片段可入库")
+      expect(api.parseRequests).toHaveLength(2)
+      expect(api.parseRequests[0].body).toMatchObject({ recognize_scans: true, auto_index: false })
+      expect(api.parseRequests[1].body).not.toHaveProperty("recognize_scans")
+      fireEvent.click(toggle)
+      expect((screen.getByRole("button", { name: "开始导入" }) as HTMLButtonElement).disabled).toBe(true)
+    } finally {
+      restoreTimer()
+    }
+  })
+
   test("uploads prepared files, shows progress, then routes into preview", async () => {
     const api = new KnowledgeApi()
     withFetch(api.handler)
@@ -779,7 +884,9 @@ describe("knowledge upload flow: segment step route restore", () => {
         ],
       },
     })
-    fireEvent.click(screen.getByRole("button", { name: "下一步" }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "自定义导入" }))
+    })
     const nextState = callbacks.onRouteSegment.mock.calls[0][0] as KnowledgeUploadRouteState
     expect(nextState.documentIds).toEqual([])
 
@@ -813,7 +920,9 @@ describe("knowledge upload flow: segment step route restore", () => {
         files: [new File(["# Guide"], "guide.md", { type: "text/markdown" })],
       },
     })
-    fireEvent.click(screen.getByRole("button", { name: "下一步" }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "自定义导入" }))
+    })
     const nextState = callbacks.onRouteSegment.mock.calls[0][0] as KnowledgeUploadRouteState
 
     rerender(flowElement({ step: "segment", routeState: nextState }, callbacks))
@@ -841,7 +950,9 @@ describe("knowledge upload flow: segment step route restore", () => {
         ],
       },
     })
-    fireEvent.click(screen.getByRole("button", { name: "下一步" }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "自定义导入" }))
+    })
     const nextState = callbacks.onRouteSegment.mock.calls[0][0] as KnowledgeUploadRouteState
 
     const originalPost = api.handler
@@ -883,7 +994,9 @@ describe("knowledge upload flow: segment step route restore", () => {
         ],
       },
     })
-    fireEvent.click(screen.getByRole("button", { name: "下一步" }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "自定义导入" }))
+    })
     const nextState = callbacks.onRouteSegment.mock.calls[0][0] as KnowledgeUploadRouteState
 
     rerender(flowElement({ step: "segment", routeState: nextState }, callbacks))
@@ -901,6 +1014,16 @@ describe("knowledge upload flow: segment step route restore", () => {
     expect(notifyMessages(callbacks.onNotify.mock.calls)).toContain(
       "已上传 1 个文件，1 个上传失败\nnotes.txt：请求失败",
     )
+
+    api.documents[0].status = "parsed"
+    api.setChunks("doc-1", parsedChunks("doc-1", ["guide chunk"]))
+    rerender(flowElement({ step: "segment", routeState: restoreState }, callbacks))
+    await screen.findByText("guide chunk")
+    fireEvent.click(screen.getByRole("button", { name: "开始导入" }))
+    await waitFor(() => expect(callbacks.onBackToFiles.mock.calls.length).toBe(1))
+    rerender(flowElement({ step: "files" }, callbacks))
+    expect(screen.getByText("notes.txt")).toBeTruthy()
+    expect(screen.queryAllByText("guide.md")).toHaveLength(0)
   })
 
   test("restores a fully parsed route without regenerating previews", async () => {
@@ -1073,7 +1196,9 @@ describe("knowledge upload flow: segment step route restore", () => {
         files: [new File(["# Guide"], "guide.md", { type: "text/markdown" })],
       },
     })
-    fireEvent.click(screen.getByRole("button", { name: "下一步" }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "自定义导入" }))
+    })
     const firstState = callbacks.onRouteSegment.mock
       .calls[0][0] as KnowledgeUploadRouteState
 
@@ -1091,7 +1216,9 @@ describe("knowledge upload flow: segment step route restore", () => {
 
     // Back on the files step the queue is preserved, so retry directly.
     rerender(flowElement({ step: "files", routeState: firstState }, callbacks))
-    fireEvent.click(screen.getByRole("button", { name: "下一步" }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "自定义导入" }))
+    })
     const secondState = callbacks.onRouteSegment.mock
       .calls[1][0] as KnowledgeUploadRouteState
     expect(secondState.documentIds).toEqual([])
@@ -1301,6 +1428,7 @@ describe("knowledge upload flow: preview generation", () => {
       )
       expect(screen.getByText("one.pdf")).toBeTruthy()
       expect(screen.getByText("two.pdf")).toBeTruthy()
+      expect(api.parseRequests[0].body).not.toHaveProperty("recognize_scans")
     } finally {
       restoreTimer()
     }
@@ -1373,14 +1501,13 @@ describe("knowledge upload flow: preview generation", () => {
         routeState: { documentIds: ["doc-1"], parseSettings: SMART_SETTINGS },
       })
       await waitFor(() => screen.getByText("guide chunk one"))
-      expect(screen.getByText("规则").parentElement?.textContent).toContain("智能")
+      expect(screen.queryAllByText("入库状态")).toHaveLength(0)
 
       fireEvent.click(screen.getByRole("button", { name: /高级分段/ }))
       const chunkSizeInput = screen.getByLabelText("片段字符") as HTMLInputElement
       const overlapInput = screen.getByLabelText("重叠字符") as HTMLInputElement
       expect(chunkSizeInput.value).toBe("1200")
       expect(overlapInput.value).toBe("150")
-      expect(screen.getByText("规则").parentElement?.textContent).toContain("高级")
 
       fireEvent.change(chunkSizeInput, { target: { value: "100" } })
       expect(screen.getByText("重叠字符必须小于片段字符")).toBeTruthy()
@@ -1552,6 +1679,33 @@ describe("knowledge upload flow: import and document management", () => {
     )
   })
 
+  test("restored mixed previews import ready items and retry only failed parses", async () => {
+    const api = new KnowledgeApi()
+    api.addDocuments(...parsedDocuments(1), makeDocument({
+      id: "doc-2", filename: "bad.txt", status: "parse_failed", last_error: "failed",
+    }))
+    api.setChunks("doc-1", parsedChunks("doc-1", ["first"]))
+    api.setChunks("doc-2", parsedChunks("doc-2", ["second"]))
+    withFetch(api.handler)
+    const restoreTimer = patchPollTimer()
+    try {
+      const { callbacks } = renderFlow({
+        step: "segment",
+        routeState: { documentIds: ["doc-1", "doc-2"], parseSettings: SMART_SETTINGS },
+      })
+      await screen.findByText("first")
+      fireEvent.click(screen.getByRole("button", { name: "开始导入" }))
+      await waitFor(() => expect(api.indexRequests).toEqual(["doc-1"]))
+      expect(callbacks.onRouteSegment.mock.calls[0][0].documentIds).toEqual(["doc-2"])
+      fireEvent.click(screen.getByRole("button", { name: "重试分段失败项" }))
+      await screen.findByText("second")
+      expect(api.parseRequests.map(({ documentId }) => documentId)).toEqual(["doc-2"])
+      expect(callbacks.onDone.mock.calls.length).toBe(0)
+    } finally {
+      restoreTimer()
+    }
+  })
+
   test("reports partial index submission failures", async () => {
     const api = new KnowledgeApi()
     api.addDocuments(...parsedDocuments(2))
@@ -1575,7 +1729,9 @@ describe("knowledge upload flow: import and document management", () => {
     )
 
     fireEvent.click(screen.getByRole("button", { name: "开始导入" }))
-    await waitFor(() => expect(callbacks.onDone.mock.calls.length).toBe(1))
+    await waitFor(() => expect(callbacks.onRouteSegment.mock.calls.length).toBe(1))
+    expect(callbacks.onDone.mock.calls.length).toBe(0)
+    expect(callbacks.onRouteSegment.mock.calls[0][0].documentIds).toEqual(["doc-2"])
     expect(notifyMessages(callbacks.onNotify.mock.calls)).toContain(
       "已提交 1 个向量化任务，1 个提交失败",
     )
@@ -1805,7 +1961,9 @@ describe("knowledge upload flow: import and document management", () => {
         ],
       },
     })
-    fireEvent.click(screen.getByRole("button", { name: "下一步" }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "自定义导入" }))
+    })
     const nextState = callbacks.onRouteSegment.mock.calls[0][0] as KnowledgeUploadRouteState
 
     rerender(flowElement({ step: "segment", routeState: nextState }, callbacks))

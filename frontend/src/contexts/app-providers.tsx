@@ -1,5 +1,6 @@
 "use client"
 
+import { usePathname } from "next/navigation"
 import type { ReactNode } from "react"
 
 import { PageMetadata } from "@/components/app/page-metadata"
@@ -16,6 +17,11 @@ import { ThemeProvider } from "@/contexts/theme-provider"
  * @param children - The content rendered within the application providers
  */
 export function AppProviders({ children }: { children: ReactNode }) {
+  // A third-party frame must not restore a console session or read its workspace.
+  const pathname = usePathname()
+  if (pathname?.startsWith("/embed/")) {
+    return <LanguageProvider>{children}</LanguageProvider>
+  }
   return (
     <LanguageProvider>
       <PageMetadata />

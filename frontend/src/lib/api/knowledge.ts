@@ -80,7 +80,25 @@ export type KnowledgeAsset = {
   alt_text: string
 }
 
+export type ChunkAction = "update" | "delete" | "add" | "split" | "merge" | "enable" | "disable"
+
+export function editKnowledgeChunks(token: AccessToken, document: KnowledgeDocument, payload: {
+  action: ChunkAction
+  chunk_id: string
+  next_id?: string
+  updated_at: string
+  content: string
+  second: string
+  question: string
+}) {
+  return request<void>(
+    `/api/v1/workspaces/${document.workspace_id}/knowledge-bases/${document.knowledge_base_id}/documents/${document.id}/chunks`,
+    { method: "PATCH", token, body: JSON.stringify(payload) }
+  )
+}
+
 export type KnowledgeDocumentChunk = {
+  disabled?: boolean
   id: string
   workspace_id: string
   knowledge_base_id: string
@@ -126,9 +144,17 @@ export type KnowledgeTask = {
 }
 
 export type KnowledgeDocumentSummary = {
+  stale?: number
+  uploaded?: number
+  ready?: number
+  inactive?: number
+  parsed?: number
+  parse_failed?: number
+  index_failed?: number
   total: number
   indexed: number
   indexing: number
+  queued?: number
   pending: number
   failed: number
   processing: number
@@ -136,9 +162,10 @@ export type KnowledgeDocumentSummary = {
 
 export type KnowledgeDocumentOption = Pick<
   KnowledgeDocument, "id" | "filename" | "is_active"
->
+> & { folder?: string; content_hash?: string | null }
 
 export type KnowledgeDocumentPage = {
+  folders?: string[]
   items: KnowledgeDocument[]
   total: number
   summary: KnowledgeDocumentSummary
@@ -157,6 +184,7 @@ export type KnowledgeDocumentSort =
 
 export type KnowledgeDocumentStatusFilter =
   "indexed" | "indexing" | "pending" | "failed"
+  | "stale" | "uploaded" | "ready" | "inactive" | "processing" | "parsed" | "parse_failed" | "index_failed"
 
 
 export type KnowledgeTaskBulkDeleteResult = {
@@ -284,7 +312,31 @@ export type KnowledgeBasePermissionForm = {
 }
 
 export type KnowledgeBaseDetailTab =
-  "documents" | "tasks" | "evaluation" | "settings"
+  "documents" | "tasks" | "evaluation" | "usage" | "settings"
+
+export type KnowledgeUsage = {
+  queries: number
+  hits: number
+  average_ms: number
+  indexed_tokens: number
+  documents: { id: string; filename: string; count: number }[]
+  misses: { question: string; count: number }[]
+  applications: { id: string; name: string; app_type: "agent" | "workflow" }[]
+}
+
+export function getKnowledgeUsage(token: AccessToken, base: KnowledgeBase) {
+  return request<KnowledgeUsage>(
+    `/api/v1/workspaces/${base.workspace_id}/knowledge-bases/${base.id}/usage`,
+    { token }
+  )
+}
+
+export function syncKnowledgeWebPage(token: AccessToken, base: KnowledgeBase, url: string, folder: string) {
+  return request<{ document_id: string; changed: boolean }>(
+    `/api/v1/workspaces/${base.workspace_id}/knowledge-bases/${base.id}/sync-web`,
+    { method: "POST", token, body: JSON.stringify({ url, folder }) }
+  )
+}
 
 export type KnowledgeModelTestResult = {
   embedding_model_id: string
@@ -434,6 +486,20 @@ export function listKnowledgeDocuments(
   )
 }
 
+export function organizeDocuments(
+  token: AccessToken,
+  workspaceId: string,
+  knowledgeBaseId: string,
+  action: "create_folder" | "remove_folder" | "move" | "trash" | "restore" | "rollback",
+  documentIds: string[] = [],
+  folder = ""
+) {
+  return request<void>(
+    `/api/v1/workspaces/${workspaceId}/knowledge-bases/${knowledgeBaseId}/organize`,
+    { method: "POST", token, body: JSON.stringify({ action, document_ids: documentIds, folder }) }
+  )
+}
+
 export function getKnowledgeDocumentPage(
   token: AccessToken,
   workspaceId: string,
@@ -442,6 +508,9 @@ export function getKnowledgeDocumentPage(
     limit: number
     offset: number
     search?: string
+    folder?: string
+    trash?: boolean
+    versionGroup?: string
     status?: KnowledgeDocumentStatusFilter
     sortBy?: KnowledgeDocumentSort
     sortDirection?: "asc" | "desc"
@@ -453,6 +522,9 @@ export function getKnowledgeDocumentPage(
     offset: String(options.offset),
   })
   if (options.search) params.set("search", options.search)
+  if (options.folder !== undefined) params.set("folder", options.folder)
+  if (options.trash) params.set("trash", "true")
+  if (options.versionGroup) params.set("version_group", options.versionGroup)
   if (options.status) params.set("status", options.status)
   if (options.sortBy) params.set("sort_by", options.sortBy)
   if (options.sortDirection) params.set("sort_direction", options.sortDirection)
@@ -555,7 +627,8 @@ export function createKnowledgeDocuments(
   knowledgeBaseId: string,
   attachmentIds: string[],
   staged = true,
-  importMode?: "document" | "qa"
+  importMode?: "document" | "qa",
+  options?: { quick_import: boolean; replacements: Record<string, string>; folders?: Record<string, string> }
 ) {
   return request<KnowledgeDocument[]>(
     `/api/v1/workspaces/${workspaceId}/knowledge-bases/${knowledgeBaseId}/documents`,
@@ -563,6 +636,7 @@ export function createKnowledgeDocuments(
       method: "POST",
       token,
       body: JSON.stringify({
+        ...options,
         attachment_ids: attachmentIds,
         staged,
         ...(importMode ? { import_mode: importMode } : {}),
@@ -592,6 +666,7 @@ export function parseKnowledgeDocument(
     split_separator?: string
     cleaning_rules: string[]
     auto_index: boolean
+    recognize_scans?: boolean
   }
 ) {
   return request<KnowledgeTask>(
@@ -604,7 +679,28 @@ export function parseKnowledgeDocument(
   )
 }
 
-export type KnowledgeDocumentIndexScope = "all" | "unsuccessful"
+export function moveKnowledgeDocument(
+  token: AccessToken,
+  workspaceId: string,
+  knowledgeBaseId: string,
+  documentId: string,
+  targetId: string,
+  allowVectorReset: boolean
+) {
+  return request<KnowledgeDocument>(
+    `/api/v1/workspaces/${workspaceId}/knowledge-bases/${knowledgeBaseId}/documents/${documentId}/move`,
+    {
+      method: "POST",
+      token,
+      body: JSON.stringify({
+        target_knowledge_base_id: targetId,
+        allow_vector_reset: allowVectorReset,
+      }),
+    }
+  )
+}
+
+export type KnowledgeDocumentIndexScope = "all" | "unsuccessful" | "failed"
 
 /** Queues all eligible documents in the knowledge base for the chosen scope. */
 export function indexKnowledgeDocuments(
@@ -650,10 +746,11 @@ export function deleteKnowledgeDocument(
   token: AccessToken,
   workspaceId: string,
   knowledgeBaseId: string,
-  documentId: string
+  documentId: string,
+  trashOnly = false
 ) {
   return request<void>(
-    `/api/v1/workspaces/${workspaceId}/knowledge-bases/${knowledgeBaseId}/documents/${documentId}`,
+    `/api/v1/workspaces/${workspaceId}/knowledge-bases/${knowledgeBaseId}/documents/${documentId}${trashOnly ? "?trash_only=true" : ""}`,
     {
       method: "DELETE",
       token,

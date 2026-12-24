@@ -6,9 +6,21 @@ These value operations do not load either execution engine.
 import hashlib
 import json
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
+from app.entities.agent_skills import AgentSkillSnapshot
+from app.entities.tools import ToolSnapshot
 from app.schemas.workflows.contracts import WorkflowGraph
+
+
+@dataclass(frozen=True)
+class PreparedWorkflowDraft:
+    """Validated graph and actor-authorized bindings for atomic creation."""
+
+    graph: WorkflowGraph
+    tools: list[ToolSnapshot]
+    skills: list[AgentSkillSnapshot]
 
 
 def default_workflow_graph() -> WorkflowGraph:

@@ -196,7 +196,10 @@ def _project_process_events(stored_events: list[dict[str, Any]]) -> list[dict[st
         else:
             index_by_key[key] = len(projected)
             projected.append(event)
-    return [event for event in projected if event.get("status") != "running"]
+    return [
+        event for event in projected
+        if event.get("status") != "running" or event.get("summary") == "agent.subagent"
+    ]
 
 
 def _with_answer_ready_timestamp(
@@ -251,6 +254,17 @@ def _populate_session_inputs_for_entity(
     )
 
 
+def _snapshot_event(
+    event: dict[str, Any], sequence: int, created_at: datetime
+) -> dict[str, Any]:
+    # A follow-up reopens the same subtask row. Use the stream's ordering
+    # key so a reconnect can distinguish it from a stale start event.
+    step = event.get("event")
+    if isinstance(step, dict) and step.get("summary") == "agent.subagent":
+        return {**event, "event": {**step, "sequence": sequence}}
+    return _with_answer_ready_timestamp(event, created_at)
+
+
 async def _run_event_projections(
     db: AsyncSession,
     run_ids: list[str],
@@ -258,14 +272,19 @@ async def _run_event_projections(
     if not run_ids:
         return {}
     rows = await db.execute(
-        select(AgentRunEvent.run_id, AgentRunEvent.event, AgentRunEvent.created_at)
+        select(
+            AgentRunEvent.run_id,
+            AgentRunEvent.id,
+            AgentRunEvent.event,
+            AgentRunEvent.created_at,
+        )
         .where(AgentRunEvent.run_id.in_(run_ids))
         .order_by(AgentRunEvent.id)
     )
     stored: dict[str, list[dict[str, Any]]] = {run_id: [] for run_id in run_ids}
-    for run_id, event, created_at in rows.all():
+    for run_id, sequence, event, created_at in rows.all():
         stored.setdefault(run_id, []).append(
-            _with_answer_ready_timestamp(event, created_at)
+            _snapshot_event(event, sequence, created_at)
         )
     return {
         run_id: _project_process_events(events)
@@ -313,7 +332,7 @@ async def _attach_events_and_session_inputs(
             stored_inputs[run_id].append((sequence, event))
         elif event_type == "process":
             stored_process[run_id].append(
-                _with_answer_ready_timestamp(event, created_at)
+                _snapshot_event(event, sequence, created_at)
             )
     for run_id, entity in by_id.items():
         entity.events = _project_process_events(stored_process[run_id])

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { EdgeChangeset, NodeChangeset } from "@xyflow/react"
 
 import {
   WORKFLOW_BASIC_NODE_TYPES,
@@ -334,10 +335,18 @@ describe("workflow graph", () => {
     const edges = [{ id: "edge-1", source: "start", target: "end" }]
 
     expect(
-      applyWorkflowNodeChanges(nodes, [{ id: "start", type: "remove" }], true)
+      applyWorkflowNodeChanges(
+        nodes,
+        new NodeChangeset([{ id: "start", type: "remove" }]),
+        true
+      )
     ).toEqual(nodes)
     expect(
-      applyWorkflowEdgeChanges(edges, [{ id: "edge-1", type: "remove" }], true)
+      applyWorkflowEdgeChanges(
+        edges,
+        new EdgeChangeset([{ id: "edge-1", type: "remove" }]),
+        true
+      )
     ).toEqual(edges)
     expect(
       persistedWorkflowViewport(

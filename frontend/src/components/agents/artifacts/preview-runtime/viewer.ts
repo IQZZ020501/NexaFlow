@@ -4,6 +4,7 @@ import {
   type PreviewPosition,
   type Viewer,
 } from "../preview-protocol"
+import { openArchive } from "./archive"
 
 const channel = document.getElementById("viewer")!.dataset.channel!
 const container = document.getElementById("preview")!
@@ -49,8 +50,36 @@ window.addEventListener(
           command.bytes.byteLength > 5 * 1024 * 1024
         )
           throw new Error("Invalid file")
-        if (command.format !== "pdf") validateOfficeArchive(command.bytes)
+        if (["docx", "xlsx", "pptx"].includes(command.format))
+          validateOfficeArchive(command.bytes)
         switch (command.format) {
+          case "csv":
+          case "tsv":
+            viewer = (await import("./delimited")).openDelimited(
+              container,
+              command.bytes,
+              command.format
+            )
+            break
+          case "zip":
+            viewer = openArchive(container, command.bytes)
+            break
+          case "png":
+          case "jpg":
+          case "gif":
+          case "webp":
+          case "svg":
+          case "mmd":
+            viewer = await (
+              await import("./image")
+            ).openImage(container, command.bytes, command.format)
+            break
+          case "md":
+            viewer = (await import("./markdown")).openMarkdown(
+              container,
+              command.bytes
+            )
+            break
           case "pdf":
             viewer = await (
               await import("./pdf")
@@ -72,7 +101,9 @@ window.addEventListener(
             ).openPresentation(container, command.bytes)
             break
           default:
-            throw new Error("Unsupported file")
+            viewer = await (
+              await import("./text")
+            ).openText(container, command.bytes, command.format)
         }
         await render()
       } catch {

@@ -9,7 +9,6 @@ import {
   PlusIcon,
   PowerIcon,
   RefreshCwIcon,
-  SearchIcon,
   ShieldCheckIcon,
   SparklesIcon,
   Trash2Icon,
@@ -18,7 +17,6 @@ import {
 } from "lucide-react"
 
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
-import { FilterDropdown } from "@/components/app/filter-dropdown"
 import { PageLoading } from "@/components/app/page-loading"
 import { MarkdownContent } from "@/components/knowledge/markdown-content"
 import {
@@ -26,13 +24,22 @@ import {
   toggleResourceSelection,
 } from "@/components/resource-folders/resource-bulk-move-bar"
 import { ResourceFolderLayout } from "@/components/resource-folders/resource-folder-layout"
-import { ResourceFolderPickerDialog } from "@/components/resource-folders/resource-folder-picker-dialog"
-import { ResourceFolderTree } from "@/components/resource-folders/resource-folder-tree"
+import {
+  ResourceFolderSidebar,
+  ResourceMoveDialog,
+  type ResourceMoveTarget,
+} from "@/components/resource-folders/resource-folder-controls"
+import {
+  ResourceSearchInput,
+  ResourceSortDropdown,
+} from "@/components/resource-folders/resource-list-filters"
+import { sortResources, type ResourceSortKey } from "@/lib/resource-sort"
 import { useResourceFolders } from "@/components/resource-folders/use-resource-folders"
 import { BuiltinToolIcon } from "@/components/tools/builtin-tool-icon"
 import { ToolsCatalogTabs } from "@/components/tools/catalog-tabs"
 import { McpSourceDialog } from "@/components/tools/mcp-source-dialog"
 import { McpOAuthDialog } from "@/components/tools/mcp-oauth"
+import { McpAgentCallsDialog } from "@/components/tools/mcp-agent-calls"
 import { McpLongTasksDialog } from "@/components/tools/mcp-long-tasks"
 import { SkillDialog } from "@/components/tools/skill-dialog"
 import {
@@ -70,7 +77,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { Input } from "@/components/ui/input"
 import { IconButton } from "@/components/ui/icon-button"
 import { Spec } from "@/components/ui/spec"
 import { useLanguage } from "@/contexts/language-provider"
@@ -102,32 +108,6 @@ import {
 import { groupTools } from "@/lib/tool-groups"
 import { isRegularTool } from "@/lib/tool-visibility"
 import { cn } from "@/lib/utils"
-
-
-type ToolSortKey = "updated_at" | "created_at" | "name"
-
-function sortToolResources<
-  T extends { created_at?: string; updated_at?: string },
->(
-  resources: T[],
-  sortKey: ToolSortKey,
-  locale: string,
-  getName: (resource: T) => string
-) {
-  const collator = new Intl.Collator(locale, {
-    numeric: true,
-    sensitivity: "base",
-  })
-  return [...resources].sort((left, right) => {
-    if (sortKey === "name") {
-      return collator.compare(getName(left), getName(right))
-    }
-    return (
-      Date.parse(right[sortKey] ?? "") - Date.parse(left[sortKey] ?? "") ||
-      collator.compare(getName(left), getName(right))
-    )
-  })
-}
 
 /**
  * Selects the icon associated with a tool kind.
@@ -227,7 +207,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
   const [sources, setSources] = React.useState<ToolSourceDetail[]>([])
   const [search, setSearch] = React.useState("")
   const [toolSortKey, setToolSortKey] =
-    React.useState<ToolSortKey>("updated_at")
+    React.useState<ResourceSortKey>("updated_at")
   const [isLoading, setIsLoading] = React.useState(
     Boolean(token && selectedWorkspaceId)
   )
@@ -237,6 +217,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
   const [oauthSource, setOAuthSource] = React.useState<ToolSourceDetail | null>(
     null
   )
+  const [callServerId, setCallServerId] = React.useState<string | null>(null)
   const [taskSource, setTaskSource] = React.useState<ToolSourceDetail | null>(
     null
   )
@@ -248,11 +229,9 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
   >()
   const [permissionTool, setPermissionTool] =
     React.useState<ToolSummary | null>(null)
-  const [moveToolTarget, setMoveToolTarget] =
-    React.useState<ToolSummary | null>(null)
+  const [moveTarget, setMoveTarget] = React.useState<ResourceMoveTarget>(null)
   const [selectedToolIds, setSelectedToolIds] = React.useState<string[]>([])
   const [isBatchManaging, setIsBatchManaging] = React.useState(false)
-  const [isBatchMoveOpen, setIsBatchMoveOpen] = React.useState(false)
   const [detailTarget, setDetailTarget] = React.useState<ToolSummary | null>(
     null
   )
@@ -305,7 +284,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
 
   React.useEffect(() => {
     // Load the workspace catalog when its controlled context changes.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     void load()
     return () => {
       requestRef.current += 1
@@ -325,13 +304,15 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
   const catalogTools = tools.filter(
     (tool) =>
       (tool.kind === "mcp" ||
-        (tool.kind === "builtin" && tool.function_name !== "skill_creator")) &&
+        (tool.kind === "builtin" &&
+          tool.function_name !== "skill_creator" &&
+          tool.function_name !== "web_search")) &&
       isRegularTool(tool.function_name) &&
       (!initialKind || tool.kind === activeKind)
   )
   const catalogSources = initialKind && activeKind !== "mcp" ? [] : sources
   const query = search.trim().toLowerCase()
-  const filteredTools = sortToolResources(
+  const filteredTools = sortResources(
     catalogTools.filter(
       (tool) =>
         resourceFolders.isInSelectedFolder(tool.folder_id) &&
@@ -345,7 +326,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
     displayToolName
   )
   const isSkillsTab = Boolean(initialKind) && activeKind === "builtin"
-  const filteredSkills = sortToolResources<ToolSummary | AgentSkill>(
+  const filteredSkills = sortResources<ToolSummary | AgentSkill>(
     [
       ...catalogTools.filter(
         (tool) =>
@@ -385,7 +366,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
       sourceGroups.push({ source, tools: [] })
     }
   }
-  const mcpGroups = sortToolResources(
+  const mcpGroups = sortResources(
     sourceGroups
       .filter(
         ({ source, tools: sourceTools }) =>
@@ -578,7 +559,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
           name: displayToolName(tool),
         })}
       >
-        <DropdownMenuItem onSelect={() => setMoveToolTarget(tool)}>
+        <DropdownMenuItem onSelect={() => setMoveTarget(tool)}>
           <FolderInputIcon />
           {t("移动到文件夹")}
         </DropdownMenuItem>
@@ -718,25 +699,10 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
 
       <ResourceFolderLayout
         sidebar={
-          <ResourceFolderTree
-            folders={resourceFolders.folders}
-            selectedFolderId={resourceFolders.selectedFolderId}
-            canManageAllFolders={me?.user.is_global_admin ?? false}
-            currentUserId={me?.user.id ?? null}
-            isLoading={resourceFolders.isLoading}
-            onSelect={resourceFolders.setSelectedFolderId}
-            onCreate={resourceFolders.create}
-            onRename={resourceFolders.rename}
-            onDelete={resourceFolders.remove}
-            onFolderDeleted={(folderId, parentId) =>
-              setTools((current) =>
-                current.map((tool) =>
-                  tool.folder_id === folderId
-                    ? { ...tool, folder_id: parentId }
-                    : tool
-                )
-              )
-            }
+          <ResourceFolderSidebar
+            state={resourceFolders}
+            user={me.user}
+            setResources={setTools}
           />
         }
       >
@@ -745,26 +711,15 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
           className="flex flex-col gap-3 rounded-lg border bg-background p-3 shadow-sm sm:flex-row sm:items-center sm:justify-between"
         >
           <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
-            <div className="relative min-w-0 sm:w-[320px]">
-              <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                role="searchbox"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder={t("搜索名称、描述或来源")}
-                className="pl-9"
-              />
-            </div>
-            <FilterDropdown
-              ariaLabel={t("排序")}
+            <ResourceSearchInput
+              role="searchbox"
+              value={search}
+              onChange={setSearch}
+              placeholder={t("搜索名称、描述或来源")}
+            />
+            <ResourceSortDropdown
               value={toolSortKey}
-              options={[
-                { value: "updated_at", label: t("最近更新") },
-                { value: "created_at", label: t("创建时间") },
-                { value: "name", label: t("名称") },
-              ]}
-              className="h-9 sm:w-32"
-              onChange={(value) => setToolSortKey(value as ToolSortKey)}
+              onChange={setToolSortKey}
             />
           </div>
           {movableToolIds.length || initialKind ? (
@@ -775,7 +730,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
                 isManaging={isBatchManaging}
                 onSelectedIdsChange={setSelectedToolIds}
                 onManagingChange={setIsBatchManaging}
-                onMove={() => setIsBatchMoveOpen(true)}
+                onMove={() => setMoveTarget("batch")}
               />
               {initialKind ? (
                 <ToolsCatalogTabs
@@ -867,6 +822,11 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
                                   onSelect={() => setOAuthSource(detail)}
                                 >
                                   {t("OAuth 连接")}
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  onSelect={() => setCallServerId(detail.mcp_server_id ?? null)}
+                                >
+                                  {t("Agent 调用设置")}
                                 </DropdownMenuItem>
                                 <DropdownMenuItem
                                   onSelect={() => setTaskSource(detail)}
@@ -1201,46 +1161,21 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
         )}
       </ResourceFolderLayout>
 
-      <ResourceFolderPickerDialog
-        open={isBatchMoveOpen}
-        folders={resourceFolders.folders}
-        currentFolderId={resourceFolders.selectedFolderId}
-        onOpenChange={setIsBatchMoveOpen}
-        onMove={async (folderId) => {
-          const resourceIds = selectedToolIds.filter((id) =>
-            movableToolIds.includes(id)
+      <ResourceMoveDialog
+        state={resourceFolders}
+        setResources={setTools}
+        target={moveTarget}
+        selectedIds={selectedToolIds}
+        movableIds={movableToolIds}
+        onClose={() => setMoveTarget(null)}
+        onMoved={(movedId) =>
+          setSelectedToolIds((current) =>
+            current.filter((id) => id !== movedId)
           )
-          await resourceFolders.moveMany(resourceIds, folderId)
-          setTools((current) =>
-            current.map((tool) =>
-              resourceIds.includes(tool.id)
-                ? { ...tool, folder_id: folderId }
-                : tool
-            )
-          )
+        }
+        onBatchMoved={() => {
           setSelectedToolIds([])
           setIsBatchManaging(false)
-        }}
-      />
-
-      <ResourceFolderPickerDialog
-        open={moveToolTarget !== null}
-        folders={resourceFolders.folders}
-        currentFolderId={moveToolTarget?.folder_id ?? null}
-        onOpenChange={(open) => !open && setMoveToolTarget(null)}
-        onMove={async (folderId) => {
-          if (!moveToolTarget) return
-          await resourceFolders.move(moveToolTarget.id, folderId)
-          setTools((current) =>
-            current.map((tool) =>
-              tool.id === moveToolTarget.id
-                ? { ...tool, folder_id: folderId }
-                : tool
-            )
-          )
-          setSelectedToolIds((current) =>
-            current.filter((id) => id !== moveToolTarget.id)
-          )
         }}
       />
 
@@ -1266,6 +1201,16 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
           serverId={oauthSource.mcp_server_id}
           onClose={() => setOAuthSource(null)}
           onChanged={() => void load()}
+          onMessage={message}
+        />
+      ) : null}
+      {callServerId ? (
+        <McpAgentCallsDialog
+          key={`${workspaceId}:${callServerId}`}
+          token={accessToken}
+          workspaceId={workspaceId}
+          serverId={callServerId}
+          onClose={() => setCallServerId(null)}
           onMessage={message}
         />
       ) : null}

@@ -1,18 +1,53 @@
 """Append-only session input queue, serialized with Run finalization."""
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.agents.models import (
     AGENT_RUN_ACTIVE_STATUSES,
+    AGENT_RUN_SUCCEEDED_STATUS,
+    AGENT_RUN_UNIFIED_QUEUED_STATUS,
     AgentRunEvent,
     AgentRunState,
 )
 from app.entities.defaults import utc_now
+from app.entities.runs import AgentRun as AgentRunEntity
 from app.entities.runs import AgentRunEvent as AgentRunEventEntity
 from app.infra.db.mapping import to_entity
 
 MAX_SESSION_INPUTS = 32
+
+
+async def queue_subagent_followup(db: AsyncSession, child: AgentRunEntity) -> None:
+    """Re-admit the locked child without resetting its checkpoint or deadline."""
+    updated = await db.scalar(
+        update(AgentRunState)
+        .where(
+            AgentRunState.run_id == child.id,
+            AgentRunState.workspace_id == child.workspace_id,
+            AgentRunState.status == AGENT_RUN_SUCCEEDED_STATUS,
+            AgentRunState.worker_generation == "unified",
+        )
+        .values(
+            status=AGENT_RUN_UNIFIED_QUEUED_STATUS,
+            state_version=AgentRunState.state_version + 1,
+            # Discount only the successful claim, preserving previous retries.
+            attempts=max(0, child.attempts - 1),
+            queued_at=child.queued_at,
+            queue_deadline_at=child.queue_deadline_at,
+            next_attempt_at=child.next_attempt_at,
+            wait_reason=child.wait_reason,
+            redispatched_at=None,
+            finished_at=None,
+            result="",
+            updated_at=utc_now(),
+        )
+        .returning(AgentRunState.run_id)
+    )
+    if updated is None:
+        raise RuntimeError("Subagent is no longer available for follow-up.")
+    child.status = AGENT_RUN_UNIFIED_QUEUED_STATUS
+    child.result = ""
 
 
 async def list_session_inputs(

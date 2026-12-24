@@ -638,7 +638,9 @@ describe("SessionProvider", () => {
     const calls = restoreHandler()
     renderSession()
     await waitFor(() => expect(screen.getByTestId("ws").textContent).toBe("ws-1"))
-    expect(calls.filter((c) => c === "teams").length).toBe(1)
+    await waitFor(() =>
+      expect(calls.filter((c) => c === "teams").length).toBe(1)
+    )
 
     fireEvent.click(screen.getByText("select-ws2"))
     await waitFor(() => expect(screen.getByTestId("ws").textContent).toBe("ws-2"))

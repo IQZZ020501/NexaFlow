@@ -39,6 +39,7 @@ from app.application.knowledge.documents.service import (
     list_knowledge_documents_with_counts,
     list_knowledge_tasks,
     list_resource_permissions,
+    quick_import_knowledge_documents,
     require_can_manage_permissions,
     require_knowledge_base_permission,
     retry_knowledge_task,
@@ -258,6 +259,8 @@ async def delete_workspace_knowledge_attachment(
 async def create_workspace_knowledge_base_documents(
     knowledge_base_id: str,
     payload: KnowledgeDocumentCreateRequest,
+    background_tasks: BackgroundTasks,
+    settings: Annotated[Settings, Depends(get_settings)],
     context: Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> list[KnowledgeDocumentResponse]:
@@ -268,6 +271,12 @@ async def create_workspace_knowledge_base_documents(
         context.user,
         {"edit"},
     )
+    if payload.quick_import:
+        documents, task_ids = await quick_import_knowledge_documents(
+            db, knowledge_base, payload, context.user
+        )
+        background_tasks.add_task(dispatch_knowledge_tasks, task_ids, settings)
+        return documents
     return await create_knowledge_documents_from_attachments(
         db,
         knowledge_base,

@@ -5,6 +5,11 @@ plus run orchestration and tool construction split into
 ``app.application.agents.runs.service`` and ``app.application.agents.tools.builder``.
 """
 
+from app.application.agents.access.embed import (
+    get_agent_embed_settings,
+    get_embed_policy,
+    update_agent_embed_settings,
+)
 from app.application.agents.access.service import (
     authenticate_agent_api_credential,
     cancel_external_agent_run,
@@ -17,6 +22,7 @@ from app.application.agents.access.service import (
     get_public_agent_profile,
     get_published_agent_context,
     get_workspace_published_agent_context,
+    hash_agent_access_token,
     list_agent_api_credentials,
     list_agent_conversation_users,
     list_agent_logs,
@@ -31,6 +37,11 @@ from app.application.agents.access.service import (
     stream_external_agent_run,
 )
 from app.application.agents.prompts import generate_agent_instructions
+from app.application.agents.runs.response_approvals import (
+    ResponseApproval,
+    list_response_approvals,
+    resolve_response_approval,
+)
 from app.application.agents.runs.service import (
     cancel_agent_run,
     create_agent_run,
@@ -113,8 +124,10 @@ async def list_agent_publication_versions(
 __all__ = [
     "ACTIVE_STATUS",
     "KnowledgeSearchInput",
+    "ResponseApproval",
     "accessible_agent_knowledge_bases",
     "authenticate_agent_api_credential",
+    "hash_agent_access_token",
     "build_knowledge_search_tool",
     "build_mcp_agent_tool",
     "can_edit_agent",
@@ -131,11 +144,13 @@ __all__ = [
     "external_run_to_response",
     "generate_agent_instructions",
     "get_agent",
+    "get_agent_embed_settings",
     "get_agent_model",
     "get_agent_monitoring",
     "get_agent_response",
     "get_agent_run_entity",
     "get_agent_run_response",
+    "get_embed_policy",
     "get_external_agent_run",
     "get_public_agent_profile",
     "get_published_agent_context",
@@ -151,6 +166,7 @@ __all__ = [
     "list_external_agent_run_tool_calls",
     "list_external_agent_runs",
     "list_public_agent_conversations",
+    "list_response_approvals",
     "mcp_function_name",
     "prepare_agent_run",
     "regenerate_agent_run",
@@ -158,6 +174,7 @@ __all__ = [
     "require_agent_edit",
     "resolve_agent_tool_approval",
     "resolve_external_agent_tool_approval",
+    "resolve_response_approval",
     "resolve_workspace_agent_files",
     "revoke_agent_api_credential",
     "revoke_agent_permission",
@@ -169,6 +186,7 @@ __all__ = [
     "stream_agent_run",
     "stream_external_agent_run",
     "update_agent",
+    "update_agent_embed_settings",
     "upload_public_agent_files",
     "upload_workspace_agent_files",
     "upsert_agent_permission",

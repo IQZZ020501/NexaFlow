@@ -6,12 +6,14 @@ import json
 import secrets
 from datetime import UTC, timedelta
 
+from cryptography.fernet import InvalidToken
 from fastapi import HTTPException
 
 from app.domain.tools.catalog.service import canonical_definition_hash
 from app.domain.tools.integrations import cli_login
 from app.domain.tools.integrations.catalog import OPERATIONS, PROVIDERS
 from app.domain.tools.integrations.feishu_catalog import FEISHU_CATALOG_REVISION
+from app.domain.tools.integrations.mailbox_catalog import MAILBOX_REVISION
 from app.domain.tools.integrations.redirects import browser_redirect_uri
 from app.entities.defaults import new_id, utc_now
 from app.entities.tools import Tool, ToolPolicy, ToolSource, ToolVersion
@@ -52,6 +54,18 @@ def unseal(value, settings):
     )
 
 
+def _mailbox_grant(connection, settings):
+    try:
+        grant = unseal(connection.secrets_ciphertext, settings)
+    except (InvalidToken, ValueError):
+        grant = None
+    if not isinstance(grant, dict) or not grant.get("email"):
+        raise provider_api.IntegrationProviderError(
+            "Mailbox authentication failed.", unauthorized=True
+        )
+    return grant
+
+
 def _application_matches(provider, connection):
     # Zero means this authorization is independent of a configured application.
     # Retired manually configured Feishu/Dida grants must authorize again.
@@ -60,7 +74,7 @@ def _application_matches(provider, connection):
     return connection.application_revision == 0
 
 
-async def status(db, workspace_id, user_id, provider):
+async def status(db, workspace_id, user_id, provider, *, settings=None):
     provider_definition(provider)
     connection = await repository.connection(db, workspace_id, user_id, provider)
     state = connection.status if connection else "disconnected"
@@ -75,8 +89,15 @@ async def status(db, workspace_id, user_id, provider):
         )
     ):
         state = "reauthorization_required"
+    account = {}
+    if provider == "mailbox" and settings and connection and state != "disconnected":
+        try:
+            account["mailbox_email"] = _mailbox_grant(connection, settings)["email"]
+        except provider_api.IntegrationProviderError:
+            state = "reauthorization_required"
     return {
         "provider": provider,
+        **account,
         "status": state,
         "configured": True,
         "expires_at": connection.access_expires_at if connection else None,
@@ -366,7 +387,11 @@ def operation_spec(connection, name):
         "connection_id": connection.id,
         "provider": connection.provider,
         "operation": name,
-        "cli_version": provider_api.CLI_VERSIONS[connection.provider],
+        **(
+            {"mailbox_revision": MAILBOX_REVISION}
+            if connection.provider == "mailbox"
+            else {"cli_version": provider_api.CLI_VERSIONS[connection.provider]}
+        ),
         "generation": connection.generation,
     }
     if connection.provider == "feishu":
@@ -438,7 +463,9 @@ async def install_tools(db, connection):
         policy.revision = revision
         policy.approval = "each_call" if operation["write"] else "auto"
         policy.effect = "external_write" if operation["write"] else "external_read"
-        policy.allowed_access_sources = ["console"]
+        policy.allowed_access_sources = (
+            ["console", "automation"] if connection.provider == "mailbox" else ["console"]
+        )
         policy.workflow_callable = False
         policy.parallel_safe = (
             not operation["write"] and connection.provider != "tencent_meeting"
@@ -464,7 +491,7 @@ async def install_tools(db, connection):
     await repository.save_connection(db, connection)
 
 
-async def sync_tools(db, workspace_id, actor, provider):
+async def sync_tools(db, workspace_id, actor, provider, *, settings=None):
     provider_definition(provider)
     connection = await repository.connection(
         db, workspace_id, actor.id, provider, lock=True
@@ -476,7 +503,7 @@ async def sync_tools(db, workspace_id, actor, provider):
         )
     await install_tools(db, connection)
     await db.commit()
-    return await status(db, workspace_id, actor.id, provider)
+    return await status(db, workspace_id, actor.id, provider, settings=settings)
 
 
 async def complete(db, workspace_id, actor, provider, payload, settings):
@@ -700,6 +727,10 @@ async def credentials(
         raise provider_api.IntegrationProviderError(
             "Integration application changed. Please install again."
         )
+    if connection.provider == "mailbox":
+        values = _mailbox_grant(connection, settings)
+        await db.commit()
+        return values
     values = unseal(connection.secrets_ciphertext, settings)
     if connection.provider == "tencent_meeting":
         if not values.get("profile"):

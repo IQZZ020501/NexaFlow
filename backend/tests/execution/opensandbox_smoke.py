@@ -279,7 +279,8 @@ ln -s chart.png link.png
     # Lose the guest between commands, then rebuild while importing a saved
     # artifact. Temporary files disappear; a durable environment event remains
     # even though the subsequent bash response has workspace_reset=False.
-    assert await lifecycle.destroy_sandbox(platform, platform._sessions[record.id].sandbox)
+    # Simulate a remote loss without closing the worker's local SDK handle.
+    await platform._delete_sandbox(record.sandbox_id)
     restored = await platform.execute(
         {"execution_session": "agent_run", "restore_files": {"result.txt": encoded("artifact")}},
         timeout_seconds=15, max_output_bytes=4096,

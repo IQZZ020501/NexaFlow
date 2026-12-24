@@ -19,22 +19,22 @@ MAX_DOWNLOAD = 55 * 1024 * 1024  # Vendor archives may contain several platforms
 MAX_UNPACKED = 128 * 1024 * 1024
 MAX_FILES = 4096
 _VERSIONS = {
-    "feishu": "1.0.100",
-    "tencent_meeting": "1.1.4",
+    "feishu": "1.0.101",
+    "tencent_meeting": "1.1.5",
     "dida": "0.1.16",
-    "github": "2.106.1",
+    "github": "2.108.0",
     "notion": "0.23.38",
 }
 _NTN_SHA256 = "85a337d9640f9dcef20e21ada90f6651764238ccdb69619c9b1e893ce205bc4f"
 _GH_SHA256 = {
-    "amd64": "1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d",
-    "arm64": "b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024",
+    "amd64": "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e",
+    "arm64": "46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02",
 }
 _LARK_SHA256 = {
-    "amd64": "cd7363f731c9e5dd2becd909837922cffea8aad229d581a84eb13c6aa0ce6808",
-    "arm64": "166e95ffaec34f82123f50316480250329884c09e71a6f92313047e2c5c3fa5d",
+    "amd64": "39bdfb5e290bd81061117b66d994f2cdf160a23139ee7bb2e01301c4e3253334",
+    "arm64": "0d464632c2ab595c454de36f42f0d85d7e2f26dbc5254cd863effaabc0fcba8a",
 }
-_TMEET_SHA512 = "VyZkRpLy884NWrEumqqkQnO/6Nk5yHT6iHmyPzRwh0zMLMUhQQ24o5CXkV2QATRgTsVqptA3LCK7mx6SpbsPxQ=="
+_TMEET_SHA512 = "JNjePhAxcJOvkXCd2PJk5jI/jGfevVlcH0mC1cXiMXSABKqiU2VeCbZr6P38K2zJd074vWigkPh6canHEV+9KQ=="
 _DIDA_ENTRY = "node_modules/@suibiji/dida-cli/dist/index.js"
 _REDIRECT_HOST = "release-assets.githubusercontent.com"
 
@@ -262,9 +262,10 @@ def _install(provider, app, entry):
         )
         return
     if provider == "feishu":
+        version = _VERSIONS[provider]
         arch = _arch()
         _download(
-            f"https://github.com/larksuite/cli/releases/download/v1.0.100/lark-cli-1.0.100-linux-{arch}.tar.gz",
+            f"https://github.com/larksuite/cli/releases/download/v{version}/lark-cli-{version}-linux-{arch}.tar.gz",
             bytes.fromhex(_LARK_SHA256[arch]),
             source,
         )
@@ -282,7 +283,7 @@ def _install(provider, app, entry):
         )
     else:
         _download(
-            "https://registry.npmjs.org/@tencentcloud/tmeet/-/tmeet-1.1.4.tgz",
+            f"https://registry.npmjs.org/@tencentcloud/tmeet/-/tmeet-{_VERSIONS[provider]}.tgz",
             base64.b64decode(_TMEET_SHA512),
             source,
         )

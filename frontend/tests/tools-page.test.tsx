@@ -771,6 +771,43 @@ describe("ToolsPage", () => {
     expect(screen.queryByText("还没有可用的技能")).toBeNull()
   })
 
+  for (const availability of ["available", "unavailable"] as const) {
+    test(`keeps ${availability} web search out of the Skills tab`, async () => {
+      const searchTool = tool({
+        id: "tool-web-search",
+        kind: "builtin",
+        function_name: "web_search",
+        availability,
+        source: {
+          id: "source-builtin",
+          name: "Builtin",
+          kind: "builtin",
+          transport: null,
+        },
+      })
+      const pdfTool = tool({
+        ...searchTool,
+        id: "tool-pdf",
+        function_name: "pdf_skill",
+        availability: "available",
+      })
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        if (String(input).includes("/tools?"))
+          return jsonResponse([searchTool, pdfTool])
+        return jsonResponse([])
+      }) as typeof fetch
+
+      renderPage(<ToolsPage initialKind="builtin" />)
+      await screen.findByText("生成 PDF")
+      expect(screen.queryByText("联网搜索")).toBeNull()
+      expect(screen.queryByRole("heading", { name: "内置工具" })).toBeNull()
+      fireEvent.change(screen.getByRole("searchbox"), {
+        target: { value: "联网搜索" },
+      })
+      expect(screen.getByText("没有匹配的技能")).toBeTruthy()
+    })
+  }
+
   test("hides image generation, bash and the Skill installer from the Tool catalog", async () => {
     const imageTool = tool({
       id: "tool-image",
@@ -1187,7 +1224,7 @@ describe("ToolsPage", () => {
     expect(
       await screen.findByRole("menuitem", { name: "删除来源" })
     ).toBeTruthy()
-    for (const label of ["刷新工具", "启用", "OAuth 连接", "长任务契约"]) {
+    for (const label of ["刷新工具", "启用", "OAuth 连接", "Agent 调用设置", "长任务契约"]) {
       expect(screen.queryByRole("menuitem", { name: label })).toBeNull()
     }
     fireEvent.keyDown(document, { key: "Escape" })
@@ -1287,6 +1324,75 @@ describe("ToolsPage", () => {
     fireEvent.click(trigger)
     expect(screen.getByRole("menuitem", { name: "启用" })).toBeTruthy()
     expect(screen.queryByRole("menuitem", { name: "管理工具" })).toBeNull()
+  })
+
+  test("saves Agent settings for just the selected MCP version", async () => {
+    const research = {
+      name: "tavily_research",
+      version_id: "research",
+      policy_revision: 8,
+      default_timeout_seconds: 180,
+      timeout_seconds: null,
+      can_delegate: true,
+      subagent_read: false,
+    }
+    const bodies: unknown[] = []
+    const notifications: string[] = []
+    Object.assign(session, {
+      notify: (_kind: string, message: string) => notifications.push(message),
+    })
+    globalThis.fetch = (async (input, init) => {
+      const url = String(input)
+      if (url.includes("/tool-sources?"))
+        return jsonResponse([source({ mcp_server_id: "mcp-1" })])
+      if (url.endsWith("/mcp-servers/mcp-1/agent-calls")) {
+        if (init?.method === "PUT") {
+          bodies.push(JSON.parse(String(init.body)))
+          if (bodies.length === 1)
+            return jsonResponse({ detail: "Tool definition changed." }, 409)
+          return jsonResponse(research)
+        }
+        return jsonResponse([
+          research,
+          { ...research, version_id: "other", name: "other",
+            timeout_seconds: 12, can_delegate: false },
+        ])
+      }
+      return jsonResponse([])
+    }) as typeof fetch
+    renderPage(<ToolsPage />)
+    const trigger = await screen.findByRole("button", { name: "管理来源 Remote tools" })
+    fireEvent.pointerDown(trigger)
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Agent 调用设置" }))
+    const select = await screen.findByLabelText("选择工具")
+    const choose = (value: string) => fireEvent.change(select, { target: { value } })
+    choose("other")
+    expect(screen.getByDisplayValue("12")).toBeTruthy()
+    expect(screen.queryByRole("checkbox")).toBeNull()
+    choose("research")
+    const timeout = screen.getByLabelText("请求超时（秒）") as HTMLInputElement
+    expect([timeout.value, timeout.placeholder, timeout.min, timeout.max]).toEqual(["", "180", "1", "300"])
+    const grant = screen.getByLabelText("我确认此工具只读，允许子任务调用") as HTMLInputElement
+    expect(grant.checked).toBeFalse()
+    fireEvent.change(timeout, { target: { value: "240" } })
+    fireEvent.click(grant)
+    fireEvent.submit(timeout.closest("form")!)
+    await screen.findByText("工具定义已变更，请重新打开设置。")
+    expect(bodies[0]).toEqual({
+      version_id: "research", policy_revision: 8,
+      timeout_seconds: 240, subagent_read: true,
+    })
+    choose("other")
+    const other = screen.getByLabelText("请求超时（秒）")
+    fireEvent.change(other, { target: { value: "" } })
+    fireEvent.submit(other.closest("form")!)
+    await waitFor(() => expect(notifications).toContain("Agent 调用设置已保存"))
+    expect(bodies[1]).toEqual({
+      version_id: "other", policy_revision: 8,
+      timeout_seconds: null, subagent_read: false,
+    })
+    expect(screen.queryByRole("dialog")).toBeNull()
   })
 
   test("refreshes an MCP source from its source menu", async () => {

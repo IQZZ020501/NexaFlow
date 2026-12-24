@@ -247,6 +247,18 @@ async def list_tools(db: AsyncSession, workspace_id: str) -> list[Tool]:
     )
     return [to_entity(Tool, row) for row in rows.all()]
 
+def _catalog_tool(db: AsyncSession, row: ToolOrm) -> Tool:
+    """Project deployment availability without rewriting the shared Tool policy."""
+    tool = to_entity(Tool, row)
+    if (
+        tool.kind == "builtin"
+        and tool.function_name == "web_search"
+        and not db.info.get("web_search_enabled")
+    ):
+        tool.availability = "unavailable"
+    return tool
+
+
 async def list_tool_catalog_rows(
     db: AsyncSession,
     workspace_id: str,
@@ -321,7 +333,7 @@ async def list_tool_catalog_rows(
     rows = await db.execute(statement)
     return [
         (
-            to_entity(Tool, tool),
+            _catalog_tool(db, tool),
             to_entity(ToolSource, source),
             to_entity(ToolVersion, version) if version is not None else None,
             to_entity(ToolPolicy, policy) if policy is not None else None,
@@ -391,7 +403,7 @@ async def get_tool_catalog_detail_row(
         return None
     tool, source, version, policy, permission = row
     return (
-        to_entity(Tool, tool),
+        _catalog_tool(db, tool),
         to_entity(ToolSource, source),
         to_entity(ToolVersion, version) if version is not None else None,
         to_entity(ToolPolicy, policy) if policy is not None else None,
@@ -618,7 +630,7 @@ async def list_application_tool_snapshot_rows(
         (
             application_id,
             to_entity(ApplicationToolBinding, binding),
-            to_entity(Tool, tool) if tool is not None else None,
+            _catalog_tool(db, tool) if tool is not None else None,
             to_entity(ToolSource, source) if source is not None else None,
             to_entity(ToolVersion, version) if version is not None else None,
             to_entity(ToolPolicy, policy) if policy is not None else None,

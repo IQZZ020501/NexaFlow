@@ -41,6 +41,7 @@ import {
   getUserRoleLabel,
 } from "@/components/system/system-utils"
 import { PHONE_LIST_QUERY, useMediaQuery } from "@/lib/use-media-query"
+import { MobileCardField } from "./mobile-card-field"
 
 type GlobalUsersPanelProps = {
   me: MeResponse
@@ -220,21 +221,24 @@ export function GlobalUsersPanel({
                         </span>
                       </div>
                       <dl className="mt-2 grid gap-1 text-sm">
-                        <UserCardField label={t("账号")} value={user.username} />
-                        <UserCardField
+                        <MobileCardField
+                          label={t("账号")}
+                          value={user.username}
+                        />
+                        <MobileCardField
                           breakAll
                           label={t("邮箱")}
                           value={user.email}
                         />
-                        <UserCardField
+                        <MobileCardField
                           label={t("所属工作空间")}
                           value={formatUserWorkspaces(user, t)}
                         />
-                        <UserCardField
+                        <MobileCardField
                           label={t("所属团队")}
                           value={formatUserTeams(user, t)}
                         />
-                        <UserCardField
+                        <MobileCardField
                           label={t("创建时间")}
                           value={formatDateTime(user.created_at, locale)}
                         />
@@ -410,35 +414,6 @@ export function GlobalUsersPanel({
           )}
         </CardContent>
       </Card>
-    </div>
-  )
-}
-
-/**
- * Renders one `label: value` line of a phone user card.
- *
- * @param label - Localized field label.
- * @param value - Field value; truncated unless `breakAll` is set.
- * @param breakAll - Wraps long unbroken values such as email addresses.
- */
-function UserCardField({
-  label,
-  value,
-  breakAll = false,
-}: {
-  label: string
-  value: string
-  breakAll?: boolean
-}) {
-  return (
-    <div className="flex min-w-0 items-start gap-1.5">
-      <dt className="shrink-0 text-muted-foreground">{label}</dt>
-      <dd
-        className={cn("min-w-0 flex-1", breakAll ? "break-all" : "truncate")}
-        title={value}
-      >
-        {value}
-      </dd>
     </div>
   )
 }

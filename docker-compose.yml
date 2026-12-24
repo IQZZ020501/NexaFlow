@@ -17,17 +17,17 @@ x-settings:
   # With an HTTPS reverse proxy, also set public-app-url to the HTTPS origin.
   environment: &environment development
 
-# Published multi-architecture images: tags identify versions, digests pin content.
+# Use explicit version tags for all published images.
 # Download a release's Compose asset to update the application images together.
 x-images:
-  app: &application-image registry.cn-shanghai.aliyuncs.com/ai-studios/nexaflow-app:v0.1.0-beta.1@sha256:7395b76419d66ca1eb7ae3533fdd884635f2543bcaf692a7b7f3633d5c06ea54
-  postgres: &postgres-image registry.cn-shanghai.aliyuncs.com/ai-studios/nexaflow-postgres:v0.1.0-beta.1@sha256:48f4d59d5e27aa9743f96dcc6f5063590d614b09a15f7f9b42d90ee80d5a5f4b
-  sandbox: &sandbox-image registry.cn-shanghai.aliyuncs.com/ai-studios/nexaflow-sandbox:v0.1.0-beta.1@sha256:3c789a8ad0a513821df5635a64f926eeca127d747e24550c3be7b8d5437ddb80
-  server: &server-image sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/server@sha256:ae8dfbb277f40a39ff01ef35e5e1c10675acfe0fa9db15259b8f323e5efab778
-  execd: &execd-image sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd@sha256:6cf7dba2f21f0b536e100563d841ac58a9f31c2b0a081b7ac76796a24d6f47e2
-  egress: &egress-image sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress@sha256:db7345d567b0970f384b8e3fa7a93a71b7f43d4b16bb2009de34096e9a87b3b5
-  redis: &redis-image redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
-  qdrant: &qdrant-image qdrant/qdrant:v1.19.0@sha256:057ee3a8da769fe7310dd3537b4dc7583bf87a95ce8ac43c0af5a46bc580d1fc
+  app: &application-image registry.cn-shanghai.aliyuncs.com/ai-studios/nexaflow-app:v0.1.0-beta.1
+  postgres: &postgres-image registry.cn-shanghai.aliyuncs.com/ai-studios/nexaflow-postgres:v0.1.0-beta.1
+  sandbox: &sandbox-image registry.cn-shanghai.aliyuncs.com/ai-studios/nexaflow-sandbox:v0.1.0-beta.1
+  server: &server-image sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/server:v0.2.3
+  execd: &execd-image sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd:v1.1.0
+  egress: &egress-image sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress:v1.1.7
+  redis: &redis-image redis:7.4.12-alpine
+  qdrant: &qdrant-image qdrant/qdrant:v1.19.0
 
 x-app-image: &app-image
   image: *application-image
@@ -68,6 +68,7 @@ x-backend-environment: &backend-environment
   QDRANT_URL: http://qdrant:6333
   OPENSANDBOX_URL: http://opensandbox:8088
   OPENSANDBOX_API_KEY: *sandbox-api-key
+  # Production requires an immutable execution reference. See docs/DEPLOYMENT.md.
   OPENSANDBOX_IMAGE: *sandbox-image
   OPENSANDBOX_ALLOW_INSECURE_HTTP: "1"
   OPENSANDBOX_MAX_SANDBOXES: "4"
@@ -345,7 +346,7 @@ configs:
 
       [runtime]
       type = "docker"
-      execd_image = "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd@sha256:6cf7dba2f21f0b536e100563d841ac58a9f31c2b0a081b7ac76796a24d6f47e2"
+      execd_image = "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd:v1.1.0"
 
       [store]
       type = "sqlite"
@@ -367,7 +368,7 @@ configs:
       mode = "direct"
 
       [egress]
-      image = "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress@sha256:db7345d567b0970f384b8e3fa7a93a71b7f43d4b16bb2009de34096e9a87b3b5"
+      image = "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress:v1.1.7"
       mode = "dns+nft"
       disable_ipv6 = true
       readiness_timeout = 30

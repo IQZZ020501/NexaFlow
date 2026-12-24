@@ -10,7 +10,28 @@ function tFor(language: Language): TFunction {
 }
 
 describe("API error localization", () => {
+  test("explains mailbox policy failures without exposing other forbidden resources", () => {
+    const t = tFor("zh-Hans")
+    expect(
+      getErrorMessage(new ApiError(403, "Mailbox server is not allowed."), t)
+    ).toBe("不允许连接该邮箱服务器，请检查主机名或联系管理员。")
+    expect(
+      getErrorMessage(
+        new ApiError(403, "Mailbox access requires the account owner."),
+        t
+      )
+    ).toBe("仅限邮箱绑定者本人使用。")
+    expect(getErrorMessage(new ApiError(403, "private"), t)).toBe(
+      "资源不存在或无权访问"
+    )
+  })
+
   test.each([
+    [
+      "Reply recipient does not match the message.",
+      "收件人与原邮件的回复地址不一致。",
+      "收件者與原郵件的回覆地址不符。",
+    ],
     [
       "Feishu user permission is missing. Ask the integration owner to reauthorize Feishu under Tools > Integrations. (code 99991676)",
       "飞书用户授权不足，请联系集成所有者在「工具 → 集成」中重新授权飞书。（错误码 99991676）",
@@ -498,6 +519,18 @@ describe("API error localization", () => {
       "此调用可能已执行，无法通过批准操作重试。请核对结果后选择“不重试并继续”。",
       "此呼叫可能已執行，無法透過批准操作重試。請核對結果後選擇「不重試並繼續」。",
       "This call may already have executed and cannot be retried through approval. Check the result, then select “Continue without retrying”.",
+    ],
+    [
+      "MCP tool tavily_research timed out. Tool outcome is uncertain. Check the external service before retrying.",
+      "工具 tavily_research 调用超时，可能已在外部服务执行。请先核对结果再重试。",
+      "工具 tavily_research 呼叫逾時，可能已在外部服務執行。請先核對結果再重試。",
+      "The call to tavily_research timed out and may have run. Check the external service before retrying.",
+    ],
+    [
+      "MCP tool lookup timed out.",
+      "工具 lookup 调用超时。",
+      "工具 lookup 呼叫逾時。",
+      "The call to lookup timed out.",
     ],
     [
       "Tool invocation deadline expired.",

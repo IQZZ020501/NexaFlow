@@ -79,7 +79,9 @@ describe("document detail page", () => {
       }
       return jsonResponse([])
     })
-    renderPage(<DocumentDetailPage />)
+    await act(async () => {
+      renderPage(<DocumentDetailPage />)
+    })
     await screen.findByText("正在处理中，请稍后刷新")
     const poll = () => fireEvent(document, new Event("visibilitychange"))
     poll()
@@ -138,8 +140,13 @@ describe("document detail page", () => {
     expect(screen.queryByText(error)).toBeNull()
   })
 
-  test("renders the canonical document content as Markdown", async () => {
-    withFetch((url) => {
+  test("renders canonical Markdown and saves a chunk split at the cursor", async () => {
+    let saved: Record<string, unknown> | undefined
+    withFetch((url, init) => {
+      if (url.endsWith("/chunks") && init?.method === "PATCH") {
+        saved = JSON.parse(String(init.body))
+        return new Response(null, { status: 204 })
+      }
       if (url.endsWith("/knowledge-bases/kb-1")) {
         return jsonResponse({
           id: "kb-1",
@@ -226,5 +233,15 @@ describe("document detail page", () => {
     ).toBeTruthy()
     expect(screen.getByText("bold").tagName).toBe("STRONG")
     expect(screen.queryByText("raw chunk fallback")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "检索分段" }))
+    fireEvent.click(screen.getByRole("button", { name: "拆分" }))
+    const first = screen.getByLabelText("内容") as HTMLTextAreaElement
+    first.setSelectionRange(10, 10)
+    fireEvent.click(screen.getByRole("button", { name: "在光标处拆分" }))
+    expect(first.value).toBe("raw chunk ")
+    expect((screen.getByLabelText("第二段") as HTMLTextAreaElement).value).toBe("fallback")
+    fireEvent.click(screen.getByRole("button", { name: "保存" }))
+    await screen.findByText("raw chunk fallback")
+    expect(saved).toMatchObject({ action: "split", chunk_id: "chunk-1", content: "raw chunk ", second: "fallback", updated_at: timestamp })
   })
 })

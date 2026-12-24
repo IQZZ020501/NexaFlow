@@ -91,7 +91,7 @@ export function ToolPermissionsDialog({
 
   React.useEffect(() => {
     // Fetch grants when the controlled dialog becomes visible.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect
     if (open && tool) void load()
     return () => {
       requestRef.current += 1

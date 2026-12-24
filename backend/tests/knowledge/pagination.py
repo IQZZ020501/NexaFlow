@@ -34,6 +34,7 @@ async def seed(workspace_id, kb_id, other_kb_id, actor_id):
                     filename=f"law-{index:03}.md",
                     content_type="text/markdown",
                     size_bytes=index + 1,
+                    is_active=index != 1,
                     storage_path=f"original/{index}",
                     status=status,
                     created_by_user_id=actor_id,
@@ -128,7 +129,15 @@ def main():
         assert first["summary"] == {
             "total": 125,
             "indexed": 100,
+            "stale": 0,
+            "uploaded": 0,
+            "ready": 99,
+            "inactive": 1,
+            "parsed": 0,
+            "parse_failed": 5,
+            "index_failed": 0,
             "indexing": 10,
+            "queued": 10,
             "pending": 10,
             "failed": 5,
             "processing": 20,
@@ -151,6 +160,9 @@ def main():
         assert found["items"][0]["id"] == "doc-0"
         for status_filter, expected_total, expected_prefix in (
             ("indexed", 100, "indexed"),
+            ("ready", 99, "indexed"),
+            ("inactive", 1, "indexed"),
+            ("parse_failed", 5, "parse_failed"),
             ("indexing", 10, "index_queued"),
             ("pending", 10, "parse_queued"),
             ("failed", 5, "parse_failed"),
@@ -198,6 +210,8 @@ def main():
             "id",
             "filename",
             "is_active",
+            "folder",
+            "content_hash",
         }
 
         detail = client.get(f"{url}/documents/doc-0", headers=headers)

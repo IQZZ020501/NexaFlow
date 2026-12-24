@@ -1,10 +1,9 @@
-import type { AccessToken } from "@/lib/api-client"
+import { ApiError, type AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import {
   AlertCircleIcon,
   ArrowLeftIcon,
   CheckCircle2Icon,
-  DatabaseIcon,
   FileSpreadsheetIcon,
   FileTextIcon,
   FilesIcon,
@@ -17,6 +16,7 @@ import {
   XIcon,
 } from "lucide-react"
 import { useLanguage } from "@/contexts/language-provider"
+import { agentUploadPath, droppedAgentFiles } from "@/lib/agent-upload"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -33,6 +33,8 @@ import {
   createKnowledgeDocuments,
   deleteKnowledgeAttachment,
   deleteKnowledgeDocument,
+  getKnowledgeDocument,
+  getKnowledgeDocumentOptions,
   indexKnowledgeDocument,
   listKnowledgeDocumentChunks,
   listKnowledgeDocuments,
@@ -43,6 +45,7 @@ import {
 import { ChunkPreviewList } from "@/components/knowledge/chunk-preview-list"
 import { useKnowledgeUploadState } from "@/components/knowledge/knowledge-upload-state"
 import { appendKnowledgeUploadFiles } from "./knowledge-upload-files"
+import { isPdfFile, PdfScanOption } from "./pdf-scan-option"
 import type {
   KnowledgeBase,
   KnowledgeDocument,
@@ -89,6 +92,13 @@ const UNPARSED_STATUS = "uploaded"
 const PARSING_STATUSES: Record<string, true> = {
   parse_queued: true,
   parsing: true,
+}
+
+function shouldResumePreview(documents: UploadedDocument[], newPdfUpload: boolean) {
+  if (documents.some((document) => document.status in PARSING_STATUSES)) return true
+  const pending = documents.filter((document) => document.status === UNPARSED_STATUS)
+  // Give new PDF uploads a chance to opt in before the first preview.
+  return pending.length > 0 && !(newPdfUpload && pending.some((item) => isPdfFile(item.filename)))
 }
 const UNINDEXED_STATUSES: Record<string, true> = {
   uploaded: true,
@@ -159,8 +169,13 @@ export function KnowledgeUploadFlow({
   onNotify: (kind: AppNotification["kind"], message: string) => void
 }) {
   const { t } = useLanguage()
-  const { files, setFiles, prepareUpload, startUpload } =
-    useKnowledgeUploadState()
+  const {
+    files, setFiles, prepareUpload, startUpload,
+    retryFiles, setRetryFiles, filesMode, setFilesMode,
+  } = useKnowledgeUploadState()
+  const [allowDuplicates, setAllowDuplicates] = React.useState(false)
+  const [duplicates, setDuplicates] = React.useState(new Map<string, string>())
+  const [replaceNames, setReplaceNames] = React.useState(new Set<string>())
   const cleaningRuleOptions = [
     { value: "trim_lines", label: t("去除行首尾空白") },
     { value: "remove_empty_lines", label: t("删除空行") },
@@ -178,9 +193,11 @@ export function KnowledgeUploadFlow({
   const [selectedDocumentId, setSelectedDocumentId] = React.useState<
     string | null
   >(null)
-  const [importMode, setImportMode] = React.useState<KnowledgeImportMode>(
-    routeState?.importMode ?? "document",
-  )
+  const importMode = step === "segment" ? routeState?.importMode ?? filesMode : filesMode
+  const newPdfUpload = importMode === "document" && files.some((file) => isPdfFile(file.name))
+  const hasPdf = importMode === "document" && uploadedDocuments.some((doc) => isPdfFile(doc.filename))
+  const [recognizeScans, setRecognizeScans] = React.useState(false)
+  const [previewUsedVision, setPreviewUsedVision] = React.useState(false)
   const [segmentMode, setSegmentMode] = React.useState<SegmentMode>(
     routeState?.parseSettings.segmentMode ?? "smart",
   )
@@ -216,7 +233,7 @@ export function KnowledgeUploadFlow({
   }, [])
 
   const totalChunks = uploadedDocuments.reduce(
-    (count, document) => count + document.chunks.length,
+    (count, document) => count + (document.status === "parsed" ? document.chunks.length : 0),
     0,
   )
   const selectedDocument =
@@ -238,7 +255,7 @@ export function KnowledgeUploadFlow({
       document.status in PARSING_STATUSES,
   )
   const hasFailedParsing = uploadedDocuments.some((document) =>
-    document.status.endsWith("_failed"),
+    document.status === "parse_failed",
   )
   const isPreviewRunning = isUploading || isParsing || hasPendingParsing
   const isNavigationLocked =
@@ -246,6 +263,9 @@ export function KnowledgeUploadFlow({
     isPreviewRunning ||
     isIndexing ||
     deletingDocumentId !== null
+  const canUpload = !isNavigationLocked && files.some((file) =>
+    !duplicates.has(agentUploadPath(file).trim()) || replaceNames.has(agentUploadPath(file).trim()),
+  )
   const isSegmentInvalid =
     importMode === "document" &&
     segmentMode === "advanced" &&
@@ -271,7 +291,14 @@ export function KnowledgeUploadFlow({
       )
       const loadedDocuments = await Promise.all(
         documentIds.map(async (documentId) => {
-          const document = documentsById.get(documentId)
+          let document = documentsById.get(documentId)
+          if (!document && documents.length >= 100) {
+            try {
+              document = await getKnowledgeDocument(token, workspaceId, knowledgeBase.id, documentId)
+            } catch (error) {
+              if (!(error instanceof ApiError && error.status === 404)) throw error
+            }
+          }
           if (!document) {
             return null
           }
@@ -316,11 +343,13 @@ export function KnowledgeUploadFlow({
   )
 
   function chooseFiles(nextFiles: File[]) {
-    if (!nextFiles.length) {
+    if (isNavigationLocked || !nextFiles.length) {
       return
     }
 
+    setAllowDuplicates(false)
     const selectionErrors: string[] = []
+    const names = new Set(files.map((file) => agentUploadPath(file).trim()))
     const supportedFiles = nextFiles.filter((file) => {
       const reason =
         file.size === 0
@@ -330,6 +359,12 @@ export function KnowledgeUploadFlow({
               )
             ? t("不支持的文件格式")
             : null
+      const name = agentUploadPath(file).trim()
+      if (!reason && names.has(name)) {
+        selectionErrors.push(t("队列中已有同名文件，已跳过 {name}", { name }))
+        return false
+      }
+      if (!reason) names.add(name)
       if (reason)
         selectionErrors.push(t("{name}：{reason}", { name: file.name, reason }))
       return !reason
@@ -348,11 +383,20 @@ export function KnowledgeUploadFlow({
   }
 
   function removeFile(indexToRemove: number) {
+    const name = agentUploadPath(files[indexToRemove]).trim()
+    const remaining = new Map(duplicates)
+    remaining.delete(name)
+    setDuplicates(remaining)
+    const replacements = new Set(replaceNames)
+    replacements.delete(name)
+    setReplaceNames(replacements)
     setFiles((current) => current.filter((_, index) => index !== indexToRemove))
   }
 
   function changeImportMode(nextMode: KnowledgeImportMode) {
-    setImportMode(nextMode)
+    setFilesMode(nextMode)
+    setDuplicates(new Map())
+    setReplaceNames(new Set())
     setFiles([])
     setFileSelectionErrors([])
     if (fileInputRef.current) {
@@ -380,20 +424,19 @@ export function KnowledgeUploadFlow({
 
   const currentParseOptionsSignature = JSON.stringify(currentParseSettings())
   const hasStalePreview =
-    previewOptionsSignature !== currentParseOptionsSignature
+    previewOptionsSignature !== currentParseOptionsSignature ||
+    (hasPdf && previewUsedVision !== recognizeScans)
+  const readyDocuments = uploadedDocuments.filter(
+    (document) => document.status === "parsed" && document.chunks.length > 0,
+  )
   const canStartIndex =
-    uploadedDocuments.length > 0 &&
-    !hasUnpreviewedDocuments &&
-    !hasFailedParsing &&
-    !hasStalePreview &&
-    uploadedDocuments.every(
-      (document) => document.status === "parsed" && document.chunks.length > 0,
-    )
+    readyDocuments.length > 0 && !hasUnpreviewedDocuments && !hasStalePreview
 
   const generatePreviewForDocuments = React.useCallback(async (
     documents: UploadedDocument[],
     parseSettings: KnowledgeUploadParseSettings,
     resumeExisting = false,
+    useVision = false,
   ) => {
     if (
       !documents.length ||
@@ -447,7 +490,9 @@ export function KnowledgeUploadFlow({
             workspaceId,
             knowledgeBase.id,
             document.id,
-            parsePayload,
+            useVision && isPdfFile(document.filename)
+              ? { ...parsePayload, recognize_scans: true }
+              : parsePayload,
           ),
         ),
       )
@@ -529,7 +574,7 @@ export function KnowledgeUploadFlow({
               last_error: null,
               chunks: [],
             }
-          } else if (task?.status === "failed") {
+          } else if (task?.status === "failed" || task?.status === "cancelled") {
             nextDocuments[documentIndex] = {
               ...documents[documentIndex],
               status: "parse_failed",
@@ -546,7 +591,7 @@ export function KnowledgeUploadFlow({
       // Load chunks for every parsed document.
       await Promise.all(
         nextDocuments.map(async (document, index) => {
-          if (document.status !== "parsed") {
+          if (document.status !== "parsed" || document.chunks.length) {
             return
           }
           try {
@@ -582,6 +627,7 @@ export function KnowledgeUploadFlow({
       if (!isMountedRef.current) return
       applyPreviewDocuments(nextDocuments)
       setPreviewOptionsSignature(parseOptionsSignature)
+      setPreviewUsedVision(useVision)
 
       const failedDocuments = nextDocuments.filter(
         (document) => document.status === "parse_failed",
@@ -652,17 +698,11 @@ export function KnowledgeUploadFlow({
       if (
         nextDocuments.every(
           (document) =>
-            document.status === "parsed" && document.chunks.length > 0,
+            document.status === "parsed" || document.status === "parse_failed",
         )
       ) {
         setPreviewOptionsSignature(JSON.stringify(routeState.parseSettings))
-      } else if (
-        nextDocuments.some(
-          (document) =>
-            document.status === UNPARSED_STATUS ||
-            document.status in PARSING_STATUSES,
-        )
-      ) {
+      } else if (shouldResumePreview(nextDocuments, newPdfUpload)) {
         await generatePreviewForDocuments(
           nextDocuments,
           routeState.parseSettings,
@@ -678,6 +718,7 @@ export function KnowledgeUploadFlow({
     applyPreviewDocuments,
     generatePreviewForDocuments,
     loadPreviewDocuments,
+    newPdfUpload,
     reportError,
     routeState,
     uploadedDocuments,
@@ -701,7 +742,7 @@ export function KnowledgeUploadFlow({
         return
       }
 
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+      // oxlint-disable-next-line react/set-state-in-effect
       setIsUploading(true)
       void upload
         .then((documents) => {
@@ -718,7 +759,7 @@ export function KnowledgeUploadFlow({
             chunks: [],
           }))
           if (!isMountedRef.current) return
-      applyPreviewDocuments(nextDocuments)
+          applyPreviewDocuments(nextDocuments)
           setPreviewOptionsSignature(null)
           setIsUploading(false)
           onRouteSegment({
@@ -758,23 +799,17 @@ export function KnowledgeUploadFlow({
         }
 
         if (!isMountedRef.current) return
-      applyPreviewDocuments(nextDocuments)
+        applyPreviewDocuments(nextDocuments)
         if (
           nextDocuments.every(
             (document) =>
-              document.status === "parsed" && document.chunks.length > 0,
+              document.status === "parsed" || document.status === "parse_failed",
           )
         ) {
           setPreviewOptionsSignature(routeSignature)
           return
         }
-        if (
-          nextDocuments.some(
-            (document) =>
-              document.status === UNPARSED_STATUS ||
-              document.status in PARSING_STATUSES,
-          )
-        ) {
+        if (shouldResumePreview(nextDocuments, newPdfUpload)) {
           await generatePreviewForDocuments(
             nextDocuments,
             routeState.parseSettings,
@@ -797,6 +832,7 @@ export function KnowledgeUploadFlow({
     generatePreviewForDocuments,
     importMode,
     loadPreviewDocuments,
+    newPdfUpload,
     onBackToFiles,
     onRouteSegment,
     reportError,
@@ -890,44 +926,111 @@ export function KnowledgeUploadFlow({
     onBackToFiles()
   }
 
-  function handleNext() {
-    if (!files.length) {
-      return
+  async function handleImport(quick: boolean) {
+    if (!files.length || isNavigationLocked) return
+    setIsUploading(true)
+    try {
+      const options = await getKnowledgeDocumentOptions(token, workspaceId, knowledgeBase.id)
+      if (!isMountedRef.current) return
+      const targetFolder = new URLSearchParams(window.location.search).get("folder") ?? ""
+      const matches = new Map<string, string>()
+      const names = new Set(files.map((file) => agentUploadPath(file).trim()))
+      for (const document of options) {
+        if (!document.is_active) continue
+        const fullPath = [document.folder, document.filename].filter(Boolean).join("/")
+        if (targetFolder && !fullPath.startsWith(targetFolder + "/")) continue
+        const path = targetFolder ? fullPath.slice(targetFolder.length + 1) : fullPath
+        if (names.has(path)) {
+          // Multiple active versions need manual disambiguation in the document list.
+          matches.set(path, matches.has(path) ? "" : document.id)
+        }
+      }
+      const hashes = new Map(options.flatMap((doc) =>
+        doc.is_active && doc.content_hash ? [[doc.content_hash, doc.filename] as const] : []
+      ))
+      if ((hashes.size || files.length > 1) && globalThis.crypto?.subtle) {
+        const duplicateContent: string[] = []
+        for (const file of files) {
+          const path = agentUploadPath(file).trim()
+          if (matches.has(path) || file.size > 100 * 1024 * 1024) continue
+          const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer())
+          const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
+          const existing = hashes.get(hash)
+          if (existing) duplicateContent.push(t("“{name}”与“{existing}”内容相同", { name: path, existing }))
+          else hashes.set(hash, path)
+        }
+        if (duplicateContent.length && !allowDuplicates) {
+          setFileSelectionErrors(duplicateContent)
+          setAllowDuplicates(true)
+          return
+        }
+      }
+      if (
+        matches.size !== duplicates.size ||
+        [...matches].some(([name, id]) => duplicates.get(name) !== id)
+      ) {
+        setDuplicates(matches)
+        setReplaceNames(new Set())
+        if (matches.size) {
+          onNotify("error", t("发现同名文档，请确认跳过或替换。"))
+          return
+        }
+      }
+      const pendingFiles = files.filter((file) =>
+        !matches.has(agentUploadPath(file).trim()) || replaceNames.has(agentUploadPath(file).trim()),
+      )
+      if (!pendingFiles.length) return
+      if (!quick) {
+        prepareUpload(() => uploadPendingFiles(pendingFiles, matches, false, targetFolder))
+        onRouteSegment({
+          documentIds: [],
+          parseSettings: currentParseSettings(),
+          importMode,
+        })
+        return
+      }
+      const documents = await uploadPendingFiles(pendingFiles, matches, true, targetFolder)
+      if (!documents.length || !isMountedRef.current) return
+      if (documents.length === pendingFiles.length) {
+        onNotify("success", t("已提交 {value} 个文档，解析后将自动向量化", { value: documents.length }))
+        await onDone()
+      }
+    } catch (error) {
+      reportError(error)
+    } finally {
+      setIsUploading(false)
     }
-
-    prepareUpload(uploadPendingFiles)
-    onRouteSegment({
-      documentIds: [],
-      parseSettings: currentParseSettings(),
-      importMode,
-    })
   }
 
-  async function uploadPendingFiles() {
-    if (!files.length) {
-      return []
-    }
-
+  async function uploadPendingFiles(
+    pendingFiles: File[],
+    matches: Map<string, string>,
+    quick: boolean,
+    targetFolder: string,
+  ) {
     const uploadResults = await Promise.allSettled(
-      files.map((file) =>
+      pendingFiles.map((file) =>
         uploadKnowledgeAttachment(token, workspaceId, knowledgeBase.id, file),
       ),
     )
-    const attachments = uploadResults.flatMap((result) =>
-      result.status === "fulfilled" ? [result.value] : [],
+    const attachments = uploadResults.flatMap((result, index) =>
+      result.status === "fulfilled"
+        ? [{ ...result.value, path: agentUploadPath(pendingFiles[index]).trim() }]
+        : [],
     )
     const failedCount = uploadResults.length - attachments.length
     const failures = uploadResults.flatMap((result, index) =>
       result.status === "rejected"
         ? [
             t("{name}：{reason}", {
-              name: files[index].name,
+              name: pendingFiles[index].name,
               reason: getErrorMessage(result.reason, t),
             }),
           ]
         : []
     )
     if (!attachments.length) {
+      if (quick) setFileSelectionErrors(failures)
       onNotify("error", failures.join("\n"))
       return []
     }
@@ -938,8 +1041,20 @@ export function KnowledgeUploadFlow({
         workspaceId,
         knowledgeBase.id,
         attachments.map((attachment) => attachment.id),
-        true,
+        !quick,
         importMode,
+        {
+          quick_import: quick,
+          ...(targetFolder || attachments.some((item) => item.path.includes("/")) ? {
+            folders: Object.fromEntries(attachments.map((item) => [
+              item.id, [targetFolder, ...item.path.split("/").slice(0, -1)].filter(Boolean).join("/"),
+            ])),
+          } : {}),
+          replacements: Object.fromEntries(attachments.flatMap((attachment) => {
+            const targetId = matches.get(attachment.path)
+            return targetId ? [[attachment.id, targetId]] : []
+          })),
+        },
       )
       const consumedAttachmentIds = new Set(
         documents
@@ -959,6 +1074,18 @@ export function KnowledgeUploadFlow({
           ),
       )
 
+      const retry = pendingFiles.filter((_, index) => {
+        const result = uploadResults[index]
+        return result.status === "rejected" || !consumedAttachmentIds.has(result.value.id)
+      })
+      if (quick && retry.length) {
+        setFiles(retry)
+        setFileSelectionErrors(failures)
+        setDuplicates(new Map())
+        setReplaceNames(new Set())
+      } else if (!quick) {
+        setRetryFiles(retry)
+      }
       if (failedCount) {
         onNotify(
           "error",
@@ -985,13 +1112,21 @@ export function KnowledgeUploadFlow({
     }
   }
 
-  async function handleGeneratePreview() {
+  async function handleGeneratePreview(retryFailed = false) {
     if (!uploadedDocuments.length || isSegmentInvalid) {
       return
     }
 
     const parseSettings = currentParseSettings()
-    await generatePreviewForDocuments(uploadedDocuments, parseSettings)
+    const documents = retryFailed
+      ? uploadedDocuments.map((document) =>
+          document.status === "parse_failed"
+            ? { ...document, status: UNPARSED_STATUS }
+            : document,
+        )
+      : uploadedDocuments
+    // Recognition is authorized only by a manual preview, never by a shared URL.
+    await generatePreviewForDocuments(documents, parseSettings, retryFailed, hasPdf && recognizeScans)
     onRouteSegment({
       documentIds: uploadedDocuments.map((document) => document.id),
       parseSettings,
@@ -1000,14 +1135,14 @@ export function KnowledgeUploadFlow({
   }
 
   async function handleStartImport() {
-    if (!canStartIndex) {
+    if (!canStartIndex || isNavigationLocked) {
       return
     }
 
     setIsIndexing(true)
     try {
       const results = await Promise.allSettled(
-        uploadedDocuments.map((document) =>
+        readyDocuments.map((document) =>
           indexKnowledgeDocument(
             token,
             workspaceId,
@@ -1040,7 +1175,30 @@ export function KnowledgeUploadFlow({
             })
           : t("已提交 {value} 个向量化任务", { value: succeededCount }),
       )
-      await onDone()
+      const submitted = new Set(
+        readyDocuments.filter((_, index) => results[index].status === "fulfilled")
+          .map((document) => document.id),
+      )
+      setFiles((current) => current.filter((file) =>
+        !readyDocuments.some((document) =>
+          submitted.has(document.id) && document.filename === file.name.trim()
+        )
+      ))
+      const remaining = uploadedDocuments.filter((document) => !submitted.has(document.id))
+      if (remaining.length) {
+        applyPreviewDocuments(remaining)
+        onRouteSegment({
+          documentIds: remaining.map((document) => document.id),
+          parseSettings: currentParseSettings(),
+          importMode,
+        })
+      } else if (retryFiles.length) {
+        setFiles(retryFiles)
+        setRetryFiles([])
+        onBackToFiles()
+      } else {
+        await onDone()
+      }
     } catch (error) {
       reportError(error)
     } finally {
@@ -1098,14 +1256,17 @@ export function KnowledgeUploadFlow({
                     description={
                       importMode === "qa"
                         ? t("每行问答生成一个检索片段；仅支持 CSV 和 XLSX。")
-                        : t("先确认分段效果，点击开始导入后才会写入知识库。")
+                        : t("快速导入会自动分段并向量化。需要调整分段规则时，选择自定义导入。")
                     }
                   />
                   <div className="flex shrink-0 items-center gap-2 text-sm font-medium">
-                    <span>{t("导入类型")}</span>
+                    <span className="shrink-0 whitespace-nowrap">
+                      {t("导入类型")}
+                    </span>
                     <FilterDropdown
                       ariaLabel={t("导入类型")}
-                      className="h-9 min-w-28 px-3"
+                      disabled={isNavigationLocked}
+                      className="h-9 min-w-28 px-3 sm:w-auto"
                       value={importMode}
                       options={[
                         { value: "document", label: t("普通文档") },
@@ -1120,7 +1281,7 @@ export function KnowledgeUploadFlow({
 
                 <div
                   className={cn(
-                    "m-5 flex min-h-[360px] flex-col items-center justify-center rounded-lg border border-dashed px-6 py-10 text-center transition-colors",
+                    "m-5 flex min-h-56 flex-col items-center justify-center rounded-lg border border-dashed px-6 py-10 text-center transition-colors",
                     isDragActive
                       ? "border-primary bg-primary/5"
                       : "border-border bg-muted/20 hover:bg-muted/30"
@@ -1133,7 +1294,11 @@ export function KnowledgeUploadFlow({
                   onDrop={(event) => {
                     event.preventDefault()
                     setIsDragActive(false)
-                    chooseFiles(Array.from(event.dataTransfer.files))
+                    if (event.dataTransfer.items?.length) {
+                      void droppedAgentFiles(event.dataTransfer).then(chooseFiles).catch(reportError)
+                    } else {
+                      chooseFiles(Array.from(event.dataTransfer.files))
+                    }
                   }}
                 >
                   <input
@@ -1197,6 +1362,7 @@ export function KnowledgeUploadFlow({
                     <Button
                       type="button"
                       className="w-full sm:w-auto"
+                      disabled={isNavigationLocked}
                       onClick={() => fileInputRef.current?.click()}
                     >
                       <FilesIcon data-icon="inline-start" />
@@ -1207,6 +1373,7 @@ export function KnowledgeUploadFlow({
                         type="button"
                         variant="outline"
                         className="w-full sm:w-auto"
+                        disabled={isNavigationLocked}
                         onClick={() => folderInputRef.current?.click()}
                       >
                         <FolderOpenIcon data-icon="inline-start" />
@@ -1217,21 +1384,38 @@ export function KnowledgeUploadFlow({
                 </div>
               </section>
 
-              <FileList files={files} onRemove={removeFile} />
+              <FileList
+                files={files}
+                disabled={isNavigationLocked}
+                duplicates={duplicates}
+                replaceNames={replaceNames}
+                onReplace={(name, checked) => {
+                  const next = new Set(replaceNames)
+                  if (checked) next.add(name)
+                  else next.delete(name)
+                  setReplaceNames(next)
+                }}
+                onRemove={removeFile}
+              />
             </div>
           </div>
 
           <div className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-10 mt-auto sm:bottom-4">
             <div className="mx-auto w-full max-w-[90rem] px-4 sm:px-6 lg:px-8">
               <div className="flex flex-col gap-3 rounded-lg border bg-background/95 px-4 py-3 shadow-sm backdrop-blur sm:flex-row sm:items-center sm:justify-between">
-                <p className="text-sm text-muted-foreground">
-                  {files.length
-                    ? t("已选择 {count} 个文件，合计 {size}", {
-                        count: files.length,
-                        size: formatBytes(selectedFileBytes),
-                      })
-                    : t("等待选择文件")}
-                </p>
+                <div className="text-sm text-muted-foreground">
+                  <p>
+                    {files.length
+                      ? t("已选择 {count} 个文件，合计 {size}", {
+                          count: files.length,
+                          size: formatBytes(selectedFileBytes),
+                        })
+                      : t("等待选择文件")}
+                  </p>
+                  {newPdfUpload ? (
+                    <p className="mt-1 text-xs">{t("扫描版 PDF 请选择自定义导入，并开启扫描页识别。")}</p>
+                  ) : null}
+                </div>
                 <div className="flex flex-wrap justify-end gap-2">
                   <Button
                     type="button"
@@ -1243,11 +1427,23 @@ export function KnowledgeUploadFlow({
                   </Button>
                   <Button
                     type="button"
-                    disabled={!files.length}
-                    onClick={handleNext}
+                    variant="outline"
+                    disabled={!canUpload}
+                    onClick={() => void handleImport(false)}
                   >
-                    <UploadIcon data-icon="inline-start" />
-                    {t("下一步")}
+                    {allowDuplicates ? t("仍然自定义导入") : t("自定义导入")}
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={!canUpload}
+                    onClick={() => void handleImport(true)}
+                  >
+                    {isUploading ? (
+                      <LoaderCircleIcon className="animate-spin" data-icon="inline-start" />
+                    ) : (
+                      <UploadIcon data-icon="inline-start" />
+                    )}
+                    {allowDuplicates ? t("仍然快速导入") : t("快速导入")}
                   </Button>
                 </div>
               </div>
@@ -1375,13 +1571,23 @@ export function KnowledgeUploadFlow({
                   </FieldGroup>
                 ) : null}
 
+                {hasPdf ? (
+                  <div className="mt-4 border-t pt-3">
+                    <PdfScanOption
+                      checked={recognizeScans}
+                      disabled={isNavigationLocked}
+                      onChange={setRecognizeScans}
+                    />
+                  </div>
+                ) : null}
+
                 <Button
                   type="button"
                   className="mt-5 w-full"
                   variant="outline"
                   disabled={
                     !uploadedDocuments.length ||
-                    isPreviewRunning ||
+                    isNavigationLocked ||
                     isSegmentInvalid
                   }
                   onClick={() => void handleGeneratePreview()}
@@ -1402,34 +1608,6 @@ export function KnowledgeUploadFlow({
                 </Button>
               </section>
 
-              <section className="rounded-lg border bg-background p-4 shadow-sm">
-                <SectionTitle
-                  icon={DatabaseIcon}
-                  title={t("入库状态")}
-                  description={t("预览无误后提交向量化任务。")}
-                />
-                <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3">
-                  <MetricItem
-                    label={t("文档")}
-                    value={`${uploadedDocuments.length}`}
-                  />
-                  <MetricItem label={t("片段")} value={`${totalChunks}`} />
-                  <MetricItem
-                    label={t("规则")}
-                    value={
-                      importMode === "qa"
-                        ? t("问答表")
-                        : segmentMode === "smart"
-                          ? t("智能")
-                          : t("高级")
-                    }
-                  />
-                  <MetricItem
-                    label={t("状态")}
-                    value={canStartIndex ? t("可入库") : t("待预览")}
-                  />
-                </dl>
-              </section>
             </aside>
 
             <div className="min-w-0 overflow-hidden rounded-lg border bg-background shadow-sm lg:flex lg:min-h-0 lg:flex-col">
@@ -1449,7 +1627,7 @@ export function KnowledgeUploadFlow({
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={isRefreshing}
+                  disabled={isNavigationLocked}
                   onClick={() => void refreshPreview()}
                 >
                   {isRefreshing ? (
@@ -1481,7 +1659,11 @@ export function KnowledgeUploadFlow({
                         className="flex h-full min-w-0 items-center gap-2 rounded-l-md py-0 pr-1 pl-3 outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                         onClick={() => setSelectedDocumentId(document.id)}
                       >
-                        <FileTextIcon className="size-4 shrink-0" />
+                        {document.status === "parse_failed" ? (
+                          <AlertCircleIcon className="size-4 shrink-0 text-destructive" aria-label={t("分段失败")} />
+                        ) : (
+                          <FileTextIcon className="size-4 shrink-0" />
+                        )}
                         <span className="truncate">{document.filename}</span>
                       </button>
                       {document.meta.staged === true &&
@@ -1531,7 +1713,7 @@ export function KnowledgeUploadFlow({
                 <p className="text-sm text-muted-foreground">
                   {canStartIndex
                     ? t("{documents} 个文档、{chunks} 个片段可入库", {
-                        documents: uploadedDocuments.length,
+                        documents: readyDocuments.length,
                         chunks: totalChunks,
                       })
                     : hasStalePreview && totalChunks
@@ -1555,9 +1737,19 @@ export function KnowledgeUploadFlow({
                   >
                     {t("上一步")}
                   </Button>
+                  {hasFailedParsing && !hasStalePreview ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={isNavigationLocked}
+                      onClick={() => void handleGeneratePreview(true)}
+                    >
+                      {t("重试分段失败项")}
+                    </Button>
+                  ) : null}
                   <Button
                     type="button"
-                    disabled={!canStartIndex || isIndexing}
+                    disabled={!canStartIndex || isNavigationLocked}
                     onClick={() => void handleStartImport()}
                   >
                     {isIndexing ? (
@@ -1594,7 +1786,7 @@ function SectionTitle({
 }: {
   icon: LucideIcon
   title: string
-  description: string
+  description?: string
 }) {
   return (
     <div className="flex min-w-0 items-start gap-3">
@@ -1605,27 +1797,12 @@ function SectionTitle({
         <h2 className="truncate text-base font-semibold text-foreground">
           {title}
         </h2>
-        <p className="mt-1 text-sm leading-5 text-muted-foreground">
-          {description}
-        </p>
+        {description ? (
+          <p className="mt-1 text-sm leading-5 text-muted-foreground">
+            {description}
+          </p>
+        ) : null}
       </div>
-    </div>
-  )
-}
-
-/**
- * Renders a labeled metric value.
- *
- * @param label - The metric label
- * @param value - The metric value
- */
-function MetricItem({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="min-w-0 border-t pt-3">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="mt-1 truncate text-sm font-semibold text-foreground">
-        {value}
-      </dd>
     </div>
   )
 }
@@ -1690,9 +1867,17 @@ function SegmentModeOption({
  */
 function FileList({
   files,
+  disabled,
+  duplicates,
+  replaceNames,
+  onReplace,
   onRemove,
 }: {
   files: File[]
+  disabled: boolean
+  duplicates: Map<string, string>
+  replaceNames: Set<string>
+  onReplace: (name: string, checked: boolean) => void
   onRemove: (index: number) => void
 }) {
   const { t } = useLanguage()
@@ -1706,7 +1891,9 @@ function FileList({
         <SectionTitle
           icon={FilesIcon}
           title={t("待上传队列")}
-          description={t("确认这些文件后继续进入分段预览。")}
+          description={duplicates.size
+            ? t("同名文档默认跳过。选择替换后，新版向量化成功才会停用旧版。")
+            : undefined}
         />
         <Badge variant="outline">
           {t("{value} 个", { value: files.length })}
@@ -1722,9 +1909,29 @@ function FileList({
               <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted">
                 <FileTextIcon className="size-4 text-muted-foreground" />
               </span>
-              <span className="min-w-0 truncate font-medium text-foreground">
-                {file.name}
-              </span>
+              <div className="min-w-0">
+                <p className="truncate font-medium text-foreground" title={agentUploadPath(file)}>
+                  {agentUploadPath(file)}
+                </p>
+                {duplicates.has(agentUploadPath(file).trim()) ? (
+                  duplicates.get(agentUploadPath(file).trim()) ? (
+                    <label className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        className="size-4 accent-primary"
+                        checked={replaceNames.has(agentUploadPath(file).trim())}
+                        disabled={disabled}
+                        onChange={(event) => onReplace(agentUploadPath(file).trim(), event.target.checked)}
+                      />
+                      {t("替换同名文档")}
+                    </label>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      {t("存在多个同名文档，已跳过")}
+                    </p>
+                  )
+                ) : null}
+              </div>
             </div>
             <Badge
               variant="outline"
@@ -1739,6 +1946,7 @@ function FileList({
               className="max-sm:col-start-2 max-sm:row-span-2 max-sm:self-center"
               aria-label={t("移除 {value}", { value: file.name })}
               title={t("移除 {value}", { value: file.name })}
+              disabled={disabled}
               onClick={() => onRemove(index)}
             >
               <XIcon />

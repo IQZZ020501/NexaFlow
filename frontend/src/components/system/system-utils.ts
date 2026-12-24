@@ -91,6 +91,35 @@ export function getUserRoleClass(user: User) {
   return "border-border bg-muted text-muted-foreground"
 }
 
+export type AuditDetailEntry = {
+  key: string
+  label: string
+  value: string
+}
+
+/**
+ * Extracts populated audit detail fields with localized labels and values.
+ *
+ * @param details - The audit detail fields and their values
+ * @param t - The localization function used for labels and delimiters
+ * @returns Populated detail entries in insertion order
+ */
+export function getAuditDetailEntries(
+  details: Record<string, unknown>,
+  t: TFunction
+): AuditDetailEntry[] {
+  return Object.entries(details)
+    .filter(([, value]) => value !== null && value !== undefined && value !== "")
+    .map(([key, value]) => {
+      const labelKey = AUDIT_DETAIL_LABEL_KEYS[key]
+      return {
+        key,
+        label: labelKey ? t(labelKey) : t("其他字段"),
+        value: formatAuditDetailValue(key, value, t),
+      }
+    })
+}
+
 /**
  * Formats audit detail fields into a localized, delimiter-separated string.
  *
@@ -102,19 +131,13 @@ export function formatAuditDetails(
   details: Record<string, unknown>,
   t: TFunction
 ) {
-  const entries = Object.entries(details).filter(
-    ([, value]) => value !== null && value !== undefined && value !== ""
-  )
+  const entries = getAuditDetailEntries(details, t)
   if (!entries.length) {
     return "-"
   }
 
   return entries
-    .map(([key, value]) => {
-      const labelKey = AUDIT_DETAIL_LABEL_KEYS[key]
-      const label = labelKey ? t(labelKey) : t("其他字段")
-      return `${label}: ${formatAuditDetailValue(key, value, t)}`
-    })
+    .map((entry) => `${entry.label}: ${entry.value}`)
     .join(t("详情分隔符"))
 }
 

@@ -48,17 +48,20 @@ describe("public agent API", () => {
       requestedUrl = String(input)
       authorization = new Headers(init?.headers).get("Authorization") ?? ""
       return Response.json({
-        agent_id: "agent-1",
-        agent_name: "Support",
-        base_path: "/api/v1/agent-api/agent-1",
+        id: "agent-1",
+        name: "Support",
+        application_type: "agent",
       })
     }) as unknown as typeof fetch
 
-    await getAgentApiDocumentation("agent-1", "nxf_agent_key")
+    const result = await getAgentApiDocumentation("agent-1", "nxf_agent_key")
 
-    expect(requestedUrl).toContain(
-      "/api/v1/agent-api/agent-1/documentation"
-    )
+    expect(requestedUrl).toBe("/v1/models/agent-1")
+    expect(result).toEqual({
+      agent_id: "agent-1",
+      agent_name: "Support",
+      base_path: "/v1",
+    })
     expect(authorization).toBe("Bearer nxf_agent_key")
   })
 

@@ -57,6 +57,8 @@ flowchart TD
 | audit / analytics | 审计、系统日志和使用分析；各模块门面及 `audit/system_logs.py` |
 | email | SMTP 配置及可恢复邮件投递；`email/{smtp,delivery}.py` |
 | publications | 共用的发布上下文、发布者有效性和工作空间成员校验；`publications/service.py` |
+| embeds | 网站嵌入、访客与登录会话、受限的应用运行入口；`embeds/service.py` |
+| chat_completions | OpenAI Responses 与 Chat Completions 共用发布应用鉴权和执行。响应续跑在 RunState 锁下用事件关联各轮响应，入口为 `chat_completions/__init__.py` |
 | uploads | 共用的临时上传、解析和访问控制；`uploads/service.py` |
 | runs | 共享 Run 取消、反馈和租约心跳；`runs/{lifecycle,feedback,leases}.py` |
 
