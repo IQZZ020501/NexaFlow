@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.schemas.agents.contracts import AgentCreateRequest, AgentMcpToolRef, AppType
 from app.schemas.workflows.contracts import WorkflowGraph
 
-ResourceKind = Literal["knowledge_base", "tool", "skill", "agent", "llm", "reranker"]
+ResourceKind = Literal["knowledge_base", "tool", "skill", "agent", "llm", "reranker", "stt", "stt_realtime"]
 ResourceId = Annotated[str, Field(min_length=1, max_length=36)]
 
 
@@ -45,6 +45,14 @@ class ApplicationDraft(AgentCreateRequest):
     mcp_tools: list[AgentMcpToolRef] = Field(
         default_factory=list, max_length=0, exclude=True
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def ignore_retired_uploads(cls, value: object) -> object:
+        # Import older .nf drafts without loading the bundled Agent files.
+        if isinstance(value, dict) and "reference_uploads" in value:
+            return {key: item for key, item in value.items() if key != "reference_uploads"}
+        return value
 
 
 class ApplicationDocument(BaseModel):

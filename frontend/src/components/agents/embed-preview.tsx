@@ -69,7 +69,7 @@ export function EmbedPreview({
         </div>
         <div className="min-h-0 flex-1 overflow-hidden p-3">
           <p className="line-clamp-3 w-fit max-w-[90%] rounded-2xl rounded-tl-md bg-current/5 px-3 py-2 text-xs leading-5 [overflow-wrap:anywhere]">
-            {interaction.prologue ||
+            {(agent.app_type === "workflow" && interaction.prologue) ||
               agent.description ||
               t("你好！有什么可以帮你？")}
           </p>

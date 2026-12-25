@@ -88,6 +88,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Spec } from "@/components/ui/spec"
 import { copyText } from "@/lib/clipboard"
+import { promptVariablesError } from "@/lib/agent-prompt-variables"
 import {
   mergeAgentSessionInputReceipt,
 } from "@/lib/agent-session-handoff"
@@ -154,6 +155,8 @@ import {
   type ToolRef,
   type ToolSummary,
 } from "@/lib/api/tools"
+import { selectToolGroup } from "@/lib/tool-groups"
+import { isToolUsable } from "@/lib/tool-visibility"
 import { listWorkspaceMembers, type WorkspaceMember } from "@/lib/api/system"
 import { CARD_BATCH_SIZE, useFilteredCardScroll } from "@/lib/use-infinite-scroll"
 import { ApiError } from "@/lib/api-client"
@@ -192,6 +195,13 @@ export type AgentFormState = {
   skills?: AgentSkillRef[]
   status: Agent["status"]
 }
+
+const DEFAULT_AGENT_TOOL_NAMES = new Set([
+  "documents_skill",
+  "spreadsheets_skill",
+  "pdf_skill",
+  "pptx_skill",
+])
 
 const EMPTY_FORM: AgentFormState = {
   id: null,
@@ -241,6 +251,16 @@ function formFromAgent(agent: Agent): AgentFormState {
   }
 }
 
+// A cleared optional field and its absent server default are equivalent.
+function interactionKey(config: AgentInteractionConfig) {
+  return JSON.stringify(config, (key, value) => {
+    if (key === "stt_type" && value === "NONE") return undefined
+    if (key === "behavior_rules" && value === "") return undefined
+    if (Array.isArray(value) && value.length === 0) return undefined
+    return value
+  })
+}
+
 function sameValues(left: string[], right: string[]) {
   return (
     left.length === right.length && left.every((value) => right.includes(value))
@@ -278,8 +298,8 @@ export function isAgentFormDirty(form: AgentFormState, agent: Agent) {
   return (
     form.name.trim() !== agent.name ||
     form.description.trim() !== agent.description ||
-    JSON.stringify(form.interactionConfig) !==
-      JSON.stringify(agent.interaction_config) ||
+    interactionKey(form.interactionConfig) !==
+      interactionKey(agent.interaction_config) ||
     form.modelId !== agent.model_id ||
     form.imageModelId !== (agent.image_model_id ?? "") ||
     form.instructions.trim() !== agent.instructions ||
@@ -1177,7 +1197,9 @@ export function AgentsPage({
       appType,
       name: appType === "workflow" ? templateName("blank") : current.name,
       interactionConfig: normalizeInteractionConfigForAppType(
-        current.interactionConfig,
+        appType === "agent"
+          ? { ...current.interactionConfig, tts_type: "NONE" }
+          : current.interactionConfig,
         appType
       ),
     }))
@@ -1216,6 +1238,19 @@ export function AgentsPage({
         form.interactionConfig,
         form.appType
       )
+      if (
+        interactionConfig.quick_tasks?.some(
+          (task) => !task.title || !task.prompt
+        )
+      ) {
+        notify("error", t("请填写引导问题，或移除空的问题。"))
+        return
+      }
+      const variableError = promptVariablesError(interactionConfig.variables, t)
+      if (variableError) {
+        notify("error", variableError.message)
+        return
+      }
       if (creatingWorkflow && workflowTemplate === "document") {
         interactionConfig.file_upload = true
         interactionConfig.file_upload_setting.file_upload_type = ["document"]
@@ -1239,16 +1274,10 @@ export function AgentsPage({
         status: form.status,
       }
       if (form.id) {
-        const toolPayload =
-          form.appType === "workflow" ? { tools: [] } : { tools: form.tools }
-        const skillPayload =
-          form.appType === "workflow"
-            ? { skills: [] }
-            : { skills: form.skills ?? [] }
         const updated = await updateAgent(token, selectedWorkspaceId, form.id, {
           ...payload,
-          ...toolPayload,
-          ...skillPayload,
+          tools: form.appType === "workflow" ? [] : form.tools,
+          skills: form.appType === "workflow" ? [] : (form.skills ?? []),
         })
         setAgents((current) =>
           current.map((agent) => (agent.id === updated.id ? updated : agent))
@@ -1262,9 +1291,21 @@ export function AgentsPage({
         const graph = creatingWorkflow
           ? createWorkflowTemplate(workflowTemplate, t, templateBase)
           : null
+        const defaultTools = creatingWorkflow
+          ? []
+          : (await listAllTools(token, selectedWorkspaceId)).filter(
+              (tool) =>
+                tool.workspace_id === selectedWorkspaceId &&
+                tool.kind === "builtin" &&
+                DEFAULT_AGENT_TOOL_NAMES.has(tool.function_name) &&
+                tool.can_view &&
+                isToolUsable(tool)
+            )
         const created = await createAgent(token, selectedWorkspaceId, {
           ...payload,
-          tools: form.appType === "workflow" ? [] : form.tools,
+          tools: creatingWorkflow
+            ? []
+            : selectToolGroup(form.tools, defaultTools, true),
           skills: form.appType === "workflow" ? [] : (form.skills ?? []),
         })
         try {

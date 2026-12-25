@@ -19,10 +19,17 @@ export type AppType = "agent" | "workflow"
 export type AgentPublicationScope = "private" | "workspace"
 
 export type AgentInteractionConfig = {
+  quick_tasks?: { title: string; prompt: string }[]
+  temperature?: number
+  reasoning_effort?: "low" | "medium" | "high"
+  max_tokens?: number
+  subagent_model_id?: string
+  variables?: { name: string; value: string }[]
+  behavior_rules?: string
   prologue: string
   tts_type: "NONE" | "BROWSER"
-  /** Optional for profiles created before browser speech input was added. */
-  stt_type?: "NONE" | "BROWSER"
+  stt_type?: "NONE" | "BROWSER" | "REALTIME" | "RECORDING"
+  stt_model_id?: string
   file_upload: boolean
   file_upload_setting: {
     file_upload_type: Array<"document" | "image" | "audio">
@@ -452,7 +459,7 @@ export function createAgent(
 }
 
 export type ApplicationResource = {
-  kind: "knowledge_base" | "tool" | "skill" | "agent" | "llm" | "reranker"
+  kind: "knowledge_base" | "tool" | "skill" | "agent" | "llm" | "reranker" | "stt" | "stt_realtime"
   id: string
   version_id: string | null
   label: string | null
@@ -550,14 +557,15 @@ export function generateAgentInstructions(
   workspaceId: string,
   agentId: string,
   modelId: string,
-  content: string
+  content: string,
+  purpose?: "quick_tasks"
 ) {
   return request<{ instructions: string }>(
     agentsPath(workspaceId, `/${agentId}/generate-instructions`),
     {
       method: "POST",
       token,
-      body: JSON.stringify({ model_id: modelId, content }),
+      body: JSON.stringify({ model_id: modelId, content, purpose }),
     }
   )
 }

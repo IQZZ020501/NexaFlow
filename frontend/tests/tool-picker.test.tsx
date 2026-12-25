@@ -153,6 +153,31 @@ describe("ToolPicker", () => {
     ])
   })
 
+  test.each(["active", "disabled"])(
+    "hides the %s built-in skill creator and its old binding, preserving same-name MCP tools",
+    async (status) => {
+      const creator = {
+        ...tools[2]!,
+        id: "creator",
+        function_name: "skill_creator",
+        status,
+      }
+      response = async () =>
+        jsonResponse([creator, { ...tools[0]!, function_name: "skill_creator" }])
+      renderPage(picker([{ tool_id: creator.id, version_id: "old" }]))
+      await screen.findByRole("checkbox", { name: "Finance" })
+      expect(screen.queryByText("技能创建")).toBeNull()
+      expect(screen.queryByText("已选但不可用")).toBeNull()
+      expect(screen.getByText("已选择 0 个工具")).toBeTruthy()
+      expect(
+        screen.getByRole("button", { name: "内置工具" }).textContent
+      ).toContain("0")
+      expect(
+        screen.getByRole("button", { name: "全部工具" }).textContent
+      ).toContain("1")
+    }
+  )
+
   test("groups regular tools and excludes image generation, bash and the implicit installer", async () => {
     const imageTool: ToolSummary = {
       ...tools[2]!,

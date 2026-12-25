@@ -120,9 +120,9 @@ export function listModelProviderBaseModels(
  * @param provider - The provider whose credential fields to retrieve
  * @returns The provider's credential form field definitions
  */
-export function getModelProviderForm(token: AccessToken, provider: string) {
+export function getModelProviderForm(token: AccessToken, provider: string, modelType?: string) {
   return request<ModelCredentialField[]>(
-    `/api/v1/model-providers/credential-form?provider=${encodeURIComponent(provider)}`,
+    `/api/v1/model-providers/credential-form?provider=${encodeURIComponent(provider)}${modelType ? "&model_type=" + encodeURIComponent(modelType) : ""}`,
     { token }
   )
 }

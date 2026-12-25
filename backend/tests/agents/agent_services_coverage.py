@@ -2113,6 +2113,17 @@ def exercise_http(client, admin_token: str, workspace_id: str, model_base_url: s
         in ModelHandler.calls[-1]["messages"][-1]["content"]
     )
 
+    quick_tasks = client.post(
+        agents_url(workspace_id, f"/{agent_id}/generate-instructions"),
+        headers=auth_headers(admin_token),
+        json={"model_id": model_id, "purpose": "quick_tasks", "content": "Prepare reports"},
+    )
+    assert quick_tasks.status_code == 200, quick_tasks.text
+    guidance = ModelHandler.calls[-1]["messages"][0]["content"]
+    assert "four distinct, useful conversation starters" in guidance
+    assert "4 to 8 Chinese characters or 2 to 4 English words" in guidance
+    assert "complete, editable user request" in guidance
+
     blank_generation = client.post(
         agents_url(workspace_id, f"/{agent_id}/generate-instructions"),
         headers=auth_headers(admin_token),

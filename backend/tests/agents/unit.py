@@ -105,7 +105,11 @@ def test_agent_publication_snapshot_is_canonical_and_tool_versioned() -> None:
         build_agent_resource_snapshot,
         publication_from_snapshots,
     )
-    from app.domain.agents.service import agent_publication_from_version
+    from app.domain.agents.service import (
+        _agent_has_unpublished_changes,
+        agent_publication_from_version,
+        skill_creator_tool_id,
+    )
     from app.entities.agents import AgentPublicationVersion
     from app.entities.runs import AgentRun
     from app.entities.tools import ToolSnapshot
@@ -199,6 +203,25 @@ def test_agent_publication_snapshot_is_canonical_and_tool_versioned() -> None:
     assert run.agent_publication_version_id == version.id
     assert run.configuration_source == "published"
     assert agent_publication_from_version(version).name == agent.name
+
+    creator = replace(
+        first,
+        kind="builtin",
+        tool_id=skill_creator_tool_id(agent.workspace_id),
+        function_name="skill_creator",
+    )
+    old_resources = build_agent_resource_snapshot([], [first, creator])
+    old_version = replace(
+        version,
+        resource_snapshot=old_resources,
+        configuration_hash=agent_publication_hash(configuration, old_resources),
+    )
+    published = replace(agent, published=True)
+    assert not _agent_has_unpublished_changes(published, [], old_version, [first, creator])
+    assert not _agent_has_unpublished_changes(published, [], old_version, [first])
+    assert _agent_has_unpublished_changes(published, [], old_version, [])
+    assert len(old_version.resource_snapshot["tools"]) == 2
+
     version.configuration_hash = "0" * 64
     try:
         agent_publication_from_version(version)
@@ -234,6 +257,35 @@ def test_browser_speech_input_config_is_optional_and_round_trips() -> None:
         pass
     else:
         raise AssertionError("An unsupported speech input mode was accepted.")
+
+
+def test_speech_provider_modes_match_model_names_and_token_plan() -> None:
+    from app.adapters.llm.providers.speech import supports_speech_model
+    from app.adapters.llm.speech_recording import _request
+
+    assert supports_speech_model(
+        "aliyun_bai_lian_model_provider", "qwen-audio-3.0-asr-flash", "STT"
+    )
+    assert not supports_speech_model(
+        "aliyun_bai_lian_model_provider", "qwen-audio-3.0-asr-flash", "STT_REALTIME"
+    )
+    assert supports_speech_model(
+        "aliyun_bai_lian_model_provider",
+        "qwen3-asr-flash-realtime",
+        "STT_REALTIME",
+    )
+    url, options = _request(
+        "aliyun_bai_lian_model_provider",
+        "qwen-audio-3.0-asr-flash",
+        {
+            "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            "api_key": "test-key",
+        },
+        b"\0\0",
+    )
+    assert url.endswith("/api/v1/services/aigc/multimodal-generation/generation")
+    assert options["json"]["model"] == "qwen-audio-3.0-asr-flash"
+    assert options["json"]["parameters"] == {"format": "wav"}
 
 
 def test_agent_runtime_snapshots_are_versioned_and_fail_closed() -> None:
@@ -5289,6 +5341,7 @@ def main() -> None:
     test_tool_ref_requires_stable_ids()
     test_agent_publication_snapshot_is_canonical_and_tool_versioned()
     test_browser_speech_input_config_is_optional_and_round_trips()
+    test_speech_provider_modes_match_model_names_and_token_plan()
     test_agent_runtime_snapshots_are_versioned_and_fail_closed()
     test_agent_tool_binding_requires_current_available_policy()
     test_console_tool_access_also_allows_public_chat_but_not_api()

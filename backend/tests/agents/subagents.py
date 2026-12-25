@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 import tests.support  # noqa: F401
 from langchain_core.messages import HumanMessage, ToolMessage
 from tests.agents.agents import (
+    AgentModelHandler,
     StreamingProvider,
     agent_model_server,
     agents_url,
@@ -24,6 +25,7 @@ from app.application.agents.runs.executor import run_durable_agent_run
 from app.application.agents.runs.snapshots import AgentRuntimePolicy
 from app.application.agents.tools.builder import knowledge_source_ref
 from app.application.agents.tools.subagents import run_subagent_tool, subagent_tools
+from app.domain.agents.model_settings import configured_agent_model
 from app.domain.agents.models import AgentRunState
 from app.domain.agents.runtime import AgentToolBusy
 from app.domain.agents.runtime.capabilities import CapabilityRegistry
@@ -33,6 +35,7 @@ from app.domain.tools.catalog.web_search import build_web_search_tool
 from app.domain.tools.runtime import build_tool_snapshot, tool_snapshot_payload
 from app.entities.agents import AgentToolCall
 from app.entities.defaults import utc_now
+from app.entities.models import RegisteredModel
 from app.entities.tools import ToolSource
 from app.infra.config.admission import admission_limits
 from app.infra.db.repositories.agents import repository
@@ -94,6 +97,141 @@ def _start(client, base, owner):
     )
     assert response.status_code == 201, response.text
     return response.json()["id"]
+
+
+def _model_overrides():
+    params = {"extra_body": {"max_tokens": 400, "temperature": 0.8, "keep": 1}}
+    model = RegisteredModel(
+        workspace_id="workspace",
+        name="Model",
+        provider="model_openai_provider",
+        model_type="LLM",
+        model_name="o3",
+        created_by_user_id="owner",
+        meta={"request_params": params},
+    )
+    assert configured_agent_model(model, {}) is model
+    config = {"max_tokens": 999, "temperature": 0, "reasoning_effort": "low"}
+    snapshot = {"configuration": {"interaction_config": config}}
+    runtime = configured_agent_model(model, snapshot)
+    assert runtime.meta["request_params"] == {
+        "max_completion_tokens": 400,
+        "temperature": 0,
+        "extra_body": {"keep": 1},
+        "reasoning_effort": "low",
+    }
+    assert params["extra_body"]["temperature"] == 0.8
+    assert config["max_tokens"] == 999
+    params["reasoning"] = {"effort": "medium", "summary": "auto"}
+    runtime = configured_agent_model(model, snapshot)
+    assert runtime.meta["request_params"]["reasoning"] == {
+        "effort": "low",
+        "summary": "auto",
+    }
+    assert "reasoning_effort" not in runtime.meta["request_params"]
+
+
+def _delegated_model(client, workspace, owner, model_url, main_id):
+    models = f"/api/v1/workspaces/{workspace}/models"
+
+    def create_model(name, visibility):
+        response = client.post(
+            models,
+            headers=owner,
+            json={
+                **model_payload(model_url, name),
+                "model_name": "deepseek-v4-flash",
+                "visibility": visibility,
+                "request_params": {"max_tokens": 512, "temperature": 0.7},
+            },
+        )
+        response.raise_for_status()
+        return response.json()["id"]
+
+    child_id = create_model("Reviewer", "workspace")
+    personal_id = create_model("Personal", "personal")
+    payload = {"name": "Delegated model", "model_id": main_id}
+    for bad in (
+        {"subagent_model_id": "absent"},
+        {"max_tokens": 0},
+        {"temperature": 2},
+        {"reasoning_effort": "medium"},  # DeepSeek has a different protocol.
+    ):
+        rejected = client.post(
+            agents_url(workspace),
+            headers=owner,
+            json={**payload, "interaction_config": bad},
+        )
+        assert rejected.status_code == 422, rejected.text
+    response = client.post(
+        agents_url(workspace),
+        headers=owner,
+        json={**payload, "interaction_config": {"subagent_model_id": personal_id}},
+    )
+    response.raise_for_status()
+    base = agents_url(workspace, "/" + response.json()["id"])
+    share = {"published": True, "publication_scope": "workspace"}
+    assert client.patch(base, headers=owner, json=share).status_code == 422
+    config = {"subagent_model_id": child_id, "temperature": 0, "max_tokens": 256}
+    client.patch(
+        base, headers=owner, json={"interaction_config": config}
+    ).raise_for_status()
+    client.patch(base, headers=owner, json=share).raise_for_status()
+    public = "/api/v1/public/agents/" + response.json()["id"]
+    identity = _start(client, public, owner)
+    # Later draft changes cannot alter the published or already queued delegation.
+    client.patch(
+        base, headers=owner, json={"interaction_config": {}}
+    ).raise_for_status()
+    assert client.delete(f"{models}/{child_id}", headers=owner).status_code == 409
+    provider = _provider(_spawn(1), _call("wait_agent", {}), _answer("Done"))
+    assert _drive(identity, provider) == "awaiting_child"
+    parent = _read_run(identity)
+    (child,) = asyncio.run(_children(parent))
+    assert child.model_id == child_id and child.model_name == "Reviewer"
+    assert (
+        child.model_runtime_snapshot
+        == parent.application_snapshot["subagent_model"]["snapshot"]
+    )
+    assert child.execution_deadline_at == parent.execution_deadline_at
+    # Use the real SDK against the local fixture, with admission and usage accounting.
+    AgentModelHandler.calls.clear()
+    assert (
+        asyncio.run(run_durable_agent_run(child.id, test_settings(), "child"))
+        == "finished"
+    )
+    assert _read_run(child.id).status == "succeeded"
+    assert AgentModelHandler.calls[0]["model"] == "deepseek-v4-flash"
+    assert AgentModelHandler.calls[0]["max_tokens"] == 512
+    assert AgentModelHandler.calls[0]["temperature"] == 0.7
+    assert asyncio.run(reconcile_workflow_agent_children()) == [identity]
+    assert _drive(identity, provider) == "finished"
+    fresh = _start(client, public, owner)
+    AgentModelHandler.calls.clear()
+    assert (
+        asyncio.run(run_durable_agent_run(fresh, test_settings(), "parent"))
+        == "finished"
+    )
+    assert _read_run(fresh).status == "succeeded"
+    assert AgentModelHandler.calls[0]["temperature"] == 0
+    assert AgentModelHandler.calls[0]["max_tokens"] == 256
+    # A changed registry entry must not be silently picked up by the child.
+    queued = _start(client, public, owner)
+    client.patch(
+        f"{models}/{child_id}",
+        headers=owner,
+        json={"request_params": {"temperature": 0.4}},
+    ).raise_for_status()
+    provider = _provider(_spawn(1), _call("wait_agent", {}), _answer("Unavailable"))
+    assert _drive(queued, provider) == "awaiting_child"
+    (child,) = asyncio.run(_children(_read_run(queued)))
+    blocked = _provider(_answer("Do not call"))
+    assert _drive(child.id, blocked) == "finished"
+    assert _read_run(child.id).status == "failed" and not blocked.requests
+    assert asyncio.run(reconcile_workflow_agent_children()) == [queued]
+    assert _drive(queued, provider) == "finished"
+    client.patch(base, headers=owner, json=share).raise_for_status()
+    assert client.delete(f"{models}/{child_id}", headers=owner).status_code == 204
 
 
 def _join(client, base, owner, enqueue):
@@ -641,6 +779,7 @@ def _cancel_and_expire(client, base, owner):
 
 
 def assert_subagents():
+    _model_overrides()
     with (
         test_client() as client,
         agent_model_server() as model_url,
@@ -667,6 +806,7 @@ def assert_subagents():
             headers=owner,
             json=model_payload(model_url),
         ).json()
+        _delegated_model(client, workspace, owner, model_url, model["id"])
         agent = client.post(
             agents_url(workspace),
             headers=owner,

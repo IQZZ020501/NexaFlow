@@ -306,7 +306,7 @@ export function EmbedConversation({
           <div className="mx-auto grid max-w-3xl grid-cols-1 gap-6">
             {!runs.length && (
               <p className="w-fit max-w-full rounded-2xl rounded-tl-md bg-muted px-3 py-2 [overflow-wrap:anywhere] whitespace-pre-wrap">
-                {config.prologue ||
+                {(app_type === "workflow" && config.prologue) ||
                   profile.description ||
                   t("你好！有什么可以帮你？")}
               </p>

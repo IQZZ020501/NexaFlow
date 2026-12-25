@@ -796,9 +796,56 @@ describe("AgentDetailWorkspace preview", () => {
     )
   })
 
-  test("shows the empty conversation state", () => {
+  test("shows the icon and default greeting above the empty composer", () => {
     renderPage(<Harness activeView="settings" />)
-    expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
+    const composer = screen.getByRole("form", { name: "开始和 Agent 对话" })
+    expect(within(composer).getByLabelText("向 Agent 提问")).toBeTruthy()
+    const welcome = composer.previousElementSibling
+    const icon = welcome?.querySelector(
+      'img[src="/NexaFlow-welcome.svg"][alt=""]'
+    )
+    const greeting = welcome?.querySelector("h2")
+    expect(greeting?.textContent?.endsWith("？")).toBe(true)
+    expect(icon?.nextElementSibling === greeting).toBe(true)
+    expect(
+      screen.queryByText("直接提问，Agent 会按需使用已配置的知识库和工具。")
+    ).toBeNull()
+  })
+
+  test("previews a starter as an editable draft without sending or clearing files", () => {
+    const ask = mock(() => undefined)
+    const task = { title: "Summarize", prompt: "Summarize the minutes." }
+    const configured = makeAgent({
+      interaction_config: {
+        ...agent.interaction_config,
+        stt_type: "REALTIME",
+        stt_model_id: "speech-model",
+        prologue: "Upload a file to get started.",
+        quick_tasks: [task],
+      },
+    })
+    renderPage(
+      <Harness
+        activeView="settings"
+        agent={configured}
+        files={[new File(["minutes"], "meeting.txt")]}
+        onAsk={ask}
+      />
+    )
+    const composer = screen.getByRole("form", { name: "开始和 Agent 对话" })
+    expect(
+      screen.queryByText(configured.interaction_config.prologue)
+    ).toBeNull()
+    expect(composer.previousElementSibling?.querySelector("h2")).toBeTruthy()
+    expect(screen.getByLabelText("开始语音输入")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: task.title }))
+    const input = screen.getByLabelText("向 Agent 提问") as HTMLTextAreaElement
+    expect(input.value).toBe(task.prompt)
+    expect(document.activeElement === input).toBe(true)
+    fireEvent.change(input, { target: { value: "Edited" } })
+    expect(input.value).toBe("Edited")
+    expect(screen.getByText("meeting.txt")).toBeTruthy()
+    expect(ask).not.toHaveBeenCalled()
   })
 
   test("changes the approval mode from the composer", async () => {
@@ -852,6 +899,7 @@ describe("AgentDetailWorkspace preview", () => {
   test("shows the loading state", () => {
     renderPage(<Harness activeView="settings" isRunsLoading />)
     expect(screen.getByText("正在加载")).toBeTruthy()
+    expect(screen.queryByRole("form", { name: "开始和 Agent 对话" })).toBeNull()
   })
 
   test("renders a succeeded run and closes its editor after resubmitting", () => {
@@ -864,6 +912,8 @@ describe("AgentDetailWorkspace preview", () => {
         onRegenerateRun={(runId, goal) => regenerated.push([runId, goal])}
       />
     )
+    expect(screen.queryByRole("form", { name: "开始和 Agent 对话" })).toBeNull()
+    expect(screen.queryByText("开始和 Agent 对话")).toBeNull()
     expect(screen.getByText("Summarize the latest releases")).toBeTruthy()
     expect(screen.getByText("bold")).toBeTruthy()
     expect(screen.getByText("summary")).toBeTruthy()
@@ -2524,7 +2574,7 @@ describe("AgentDetailWorkspace preview", () => {
     renderPage(
       <Harness activeView="settings" pendingQuestion="Loading question" />
     )
-    expect(screen.queryByText("开始和 Agent 对话")).toBeNull()
+    expect(screen.queryByRole("form", { name: "开始和 Agent 对话" })).toBeNull()
   })
 
   test("fires the scroll-follow handler", () => {

@@ -125,7 +125,12 @@ MCP 走已授权 Tool，不向脚本注入业务凭据。
 ## 内置文件工作流与 Skill Creator
 
 `sandbox/skills/{documents,pdf,pptx,spreadsheets,skill-creator}` 存放项目维护的
-指引与辅助脚本。五个可选内置 Tool 均以 `{}` 加载完整指引，随后由 Agent
+指引与辅助脚本。从应用页新建 Agent 时，默认选中当前工作空间可用的
+Word、Excel、PDF 和 PPT 技能。可在设置中取消，后续保存不会重新选中。
+启用沙箱时，新建 Agent Run 会按权限自动加载「技能创建」的工具定义，
+无需手动绑定，也不显示在 Agent 工具选择器或计数中。历史 Run 保留原有快照。
+
+五个内置 Tool 均以 `{}` 加载完整指引，随后由 Agent
 通过已授权的 bash 在 Run 私有沙箱读写文件；不再要求固定 Markdown、
 结构化工作表或 PPT 构图输入。加载本身不执行程序、不生成文件或授予能力。
 

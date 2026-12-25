@@ -57,6 +57,8 @@ from app.application.agents.runs.service import (
     set_agent_run_feedback,
     stream_agent_run,
 )
+from app.application.agents.skill_drafts import generate_conversation_skill
+from app.application.agents.speech import AgentSpeech, prepare_agent_speech
 from app.application.agents.tools.builder import (
     KnowledgeSearchInput,
     build_knowledge_search_tool,
@@ -126,6 +128,8 @@ async def list_agent_publication_versions(
 
 __all__ = [
     "ACTIVE_STATUS",
+    "AgentSpeech",
+    "prepare_agent_speech",
     "KnowledgeSearchInput",
     "ResponseApproval",
     "accessible_agent_knowledge_bases",
@@ -146,6 +150,7 @@ __all__ = [
     "execution_messages",
     "external_run_to_response",
     "generate_agent_instructions",
+    "generate_conversation_skill",
     "get_agent",
     "get_agent_embed_settings",
     "get_agent_model",

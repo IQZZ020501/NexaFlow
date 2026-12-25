@@ -13,11 +13,12 @@ import {
   PlusIcon,
   SearchIcon,
   SlidersHorizontalIcon,
-  LoaderCircleIcon,
-  WandSparklesIcon,
   WrenchIcon,
 } from "lucide-react"
 
+import { AgentPromptEditor } from "./agent-prompt-editor"
+import { AgentGuidanceFields } from "./agent-guidance"
+import { AgentAdvancedSettings } from "./agent-advanced-settings"
 import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 import { ToolPicker } from "@/components/tools/tool-picker"
 import { Badge } from "@/components/ui/badge"
@@ -39,14 +40,13 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { IconButton } from "@/components/ui/icon-button"
 import { useSession } from "@/contexts/session-context"
 import { generateAgentInstructions } from "@/lib/api/agents"
 import type { KnowledgeBase } from "@/lib/api/knowledge"
 import type { ToolSummary } from "@/lib/api/tools"
 import type { AgentSkill, AgentSkillRef } from "@/lib/api/agent-skills"
 import { toolBindingGroups } from "@/lib/tool-groups"
-import { isRegularTool } from "@/lib/tool-visibility"
+import { isRegularAgentTool } from "@/lib/tool-visibility"
 
 import {
   AgentBasicFields,
@@ -122,7 +122,7 @@ export function AgentConfigFields({
     .filter((name): name is string => Boolean(name))
   const regularToolRefs = form.tools.filter((reference) => {
     const tool = tools.find((item) => item.id === reference.tool_id)
-    return !tool || isRegularTool(tool.function_name)
+    return !tool || isRegularAgentTool(tool)
   })
   const selectedToolGroups = toolBindingGroups(regularToolRefs, tools, t)
   const imageTool = tools.find(
@@ -221,6 +221,51 @@ export function AgentConfigFields({
     })
   }
 
+  async function generateQuickTasks() {
+    if (!form.id || !form.modelId) return []
+    try {
+      const result = await generateAgentInstructions(
+        token,
+        workspaceId,
+        form.id,
+        form.modelId,
+        JSON.stringify({
+          name: form.name,
+          description: form.description,
+          tools: selectedToolGroups.map((group) => group.name),
+          skills: selectedSkillNames,
+          instructions: form.instructions,
+        }).slice(0, 8000),
+        "quick_tasks"
+      )
+      const parsed: unknown = JSON.parse(
+        result.instructions.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "")
+      )
+      if (Array.isArray(parsed)) {
+        const tasks = parsed.flatMap((item) =>
+          typeof item?.title === "string" &&
+          item.title.trim() &&
+          item.title.length <= 32 &&
+          typeof item.prompt === "string" &&
+          item.prompt.trim() &&
+          item.prompt.length <= 2000
+            ? [
+                {
+                  title: item.title.trim() as string,
+                  prompt: item.prompt.trim() as string,
+                },
+              ]
+            : []
+        )
+        if (tasks.length) return tasks.slice(0, 4)
+      }
+    } catch {
+      // A malformed model response is handled like a failed generation.
+    }
+    notify("error", t("引导问题生成失败，请稍后重试。"))
+    return []
+  }
+
   async function handleGenerateInstructions() {
     const content = form.instructions.trim()
     if (!form.id || !form.modelId || !content) return
@@ -281,54 +326,17 @@ export function AgentConfigFields({
         </section>
 
         {form.id && form.appType === "agent" ? (
-          <section className="rounded-xl border bg-background p-4 shadow-xs">
-            <div className="mb-3 flex items-center gap-2">
-              <SlidersHorizontalIcon className="size-4 text-muted-foreground" />
-              <FieldLabel htmlFor="agent-instructions">
-                {t("系统提示词")}
-              </FieldLabel>
-            </div>
-            <div className="relative">
-              <textarea
-                id="agent-instructions"
-                value={form.instructions}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    instructions: event.target.value,
-                  }))
-                }
-                className="min-h-44 w-full resize-y rounded-lg border border-input bg-muted/20 px-3 py-3 pr-14 pb-14 text-sm leading-6 shadow-xs transition-[color,box-shadow] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:bg-background focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/20"
-                placeholder={t("描述 Agent 的角色、回答方式和约束。")}
-                maxLength={8000}
-                rows={7}
-                disabled={readOnly || isGeneratingInstructions}
-              />
-              <IconButton
-                label={t(
-                  isGeneratingInstructions
-                    ? "正在生成系统提示词"
-                    : "AI 生成系统提示词"
-                )}
-                className="absolute right-4 bottom-4 border border-border bg-background text-violet-600 shadow-xs hover:bg-violet-50 hover:text-violet-700 dark:hover:bg-violet-950/40"
-                disabled={
-                  readOnly ||
-                  isGeneratingInstructions ||
-                  !form.modelId ||
-                  !form.instructions.trim()
-                }
-                onClick={handleGenerateInstructions}
-              >
-                {isGeneratingInstructions ? (
-                  <LoaderCircleIcon className="size-4 animate-spin" />
-                ) : (
-                  <WandSparklesIcon className="size-4" />
-                )}
-              </IconButton>
-            </div>
-          </section>
+          <AgentPromptEditor
+            key={form.id}
+            {...basicFields}
+            generating={isGeneratingInstructions}
+            onGenerate={handleGenerateInstructions}
+          />
         ) : null}
 
+        {form.id ? (
+          <h3 className="text-sm font-semibold">{t("能力配置")}</h3>
+        ) : null}
         {form.id && form.appType === "agent" ? (
           <section className="rounded-xl border bg-background shadow-xs">
             <div className="flex items-center gap-2 px-4 py-3">
@@ -561,6 +569,22 @@ export function AgentConfigFields({
           </section>
         ) : null}
 
+        {form.id ? (
+          <>
+            <h3 className="text-sm font-semibold">{t("交互配置")}</h3>
+            <AgentGuidanceFields
+              models={models}
+              key={form.id}
+              value={form.interactionConfig}
+              disabled={readOnly}
+              onChange={(interactionConfig) =>
+                setForm((current) => ({ ...current, interactionConfig }))
+              }
+              onGenerate={form.modelId ? generateQuickTasks : undefined}
+            />
+            <AgentAdvancedSettings {...basicFields} />
+          </>
+        ) : null}
         {form.id ? (
           <section className="rounded-xl border bg-background p-4 shadow-xs">
             <AgentStatusField {...basicFields} />

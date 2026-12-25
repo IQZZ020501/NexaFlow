@@ -2,6 +2,8 @@
 
 import * as React from "react"
 
+import { AgentSpeechInput, type SpeechTarget } from "./agent-speech-input"
+import { useSession } from "@/contexts/session-context"
 import type { TFunction } from "@/i18n"
 import type { Agent, AgentApprovalMode } from "@/lib/api/agents"
 
@@ -17,6 +19,7 @@ import { AgentPromptBar, AgentPromptInput } from "./agent-prompt-bar"
 
 export type AgentChatComposerApi = {
   setDraft: (value: string) => void
+  prefillDraft: (value: string) => void
   clearMatchingDraft: (expected: string) => void
 }
 
@@ -39,7 +42,9 @@ type PublicComposerProps = {
 }
 
 type ComposerProps = (DebugComposerProps | PublicComposerProps) & {
+  isEmptyConversation: boolean
   composerApiRef?: React.RefObject<AgentChatComposerApi | null>
+  speech?: SpeechTarget
   files: File[]
   setFiles: React.Dispatch<React.SetStateAction<File[]>>
   answering: boolean
@@ -70,6 +75,9 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
     onCancelAsk,
     t,
   } = props
+  const { notify } = useSession()
+  const formRef = React.useRef<HTMLFormElement>(null)
+  const [captureId, resetCapture] = React.useReducer((id) => id + 1, 0)
   const debug = props.mode === "debug" ? props : undefined
   const [localQuestion, setLocalQuestion] = React.useState("")
   const controlledQuestion = debug?.onControlledQuestionChange
@@ -89,7 +97,16 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
   React.useImperativeHandle(
     composerApiRef,
     () => ({
-      setDraft: (value) => setQuestion(value),
+      setDraft(value) {
+        // Reset even when a new conversation replaces an already empty draft.
+        resetCapture()
+        setQuestion(value)
+      },
+      prefillDraft(value) {
+        resetCapture()
+        setQuestion(value)
+        formRef.current?.querySelector("textarea")?.focus()
+      },
       clearMatchingDraft(expected) {
         setQuestion((current) => (current.trim() === expected ? "" : current))
       },
@@ -107,6 +124,7 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
       event.preventDefault()
       return
     }
+    resetCapture()
     if (props.mode === "public") {
       event.preventDefault()
       props.onSubmitDraft(question)
@@ -137,6 +155,13 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
 
   return (
     <AgentPromptBar
+      ref={formRef}
+      data-welcome={props.isEmptyConversation ? "" : undefined}
+      aria-label={
+        props.isEmptyConversation
+          ? t(debug ? "开始和 Agent 对话" : "开始新对话")
+          : undefined
+      }
       aria-busy={isReadingFiles}
       onSubmit={handleSubmit}
       onDragOver={(event) => {
@@ -198,6 +223,24 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
           />
         </div>
         <div className="bui-prompt-actions">
+          {props.speech && (
+            <div className="flex shrink-0">
+              <AgentSpeechInput
+                target={props.speech}
+                key={[props.speech.agentId, props.speech.conversation, props.speech.mode, captureId].join(":")}
+                value={question}
+                onChange={setQuestion}
+                onError={(message) => notify("error", message)}
+                disabled={
+                  authorizing ||
+                  isSending ||
+                  debugBlocked ||
+                  isRunsLoading ||
+                  (props.mode === "public" && props.projectUnavailable)
+                }
+              />
+            </div>
+          )}
           <AgentApprovalModeMenu
             value={approvalMode}
             onChange={onApprovalModeChange}

@@ -1,6 +1,7 @@
 """Member model connections cannot reach host/private networks or host credentials."""
 
 import asyncio
+import json
 import socket
 import unittest
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import httpx2
+from fastapi import HTTPException
 
 from app.adapters.llm.network import (
     PUBLIC_ENDPOINT_CREDENTIAL,
@@ -25,6 +27,7 @@ from app.adapters.llm.runtime import (
     build_reranker,
     test_model_connection,
 )
+from app.application.models.registry import test_registered_model
 from app.ports.llm import ModelProviderError
 
 
@@ -234,6 +237,16 @@ class ModelNetworkTests(unittest.TestCase):
                 test_model_connection("openai_compatible", {}, "test", "LLM")
         self.assertEqual(closed, [True])
 
+    def test_probe_rejects_empty_stream_and_missing_ranking(self):
+        with patch("app.adapters.llm.runtime.build_chat_model") as chat:
+            chat.return_value.stream.return_value = iter(())
+            with self.assertRaisesRegex(ModelProviderError, "response was invalid"):
+                test_model_connection("openai_compatible", {}, "test", "LLM")
+        with patch("app.adapters.llm.runtime.build_reranker") as reranker:
+            reranker.return_value.rerank.return_value = []
+            with self.assertRaisesRegex(ModelProviderError, "response was invalid"):
+                test_model_connection("openai_compatible", {}, "test", "RERANKER")
+
     def test_reranker_bounds_regular_body_as_well_as_probe(self):
         def chunks():
             yield b'{"results":'
@@ -442,6 +455,119 @@ class ModelNetworkTests(unittest.TestCase):
         self.assertFalse(google_chat.client._api_client.vertexai)
         google_chat.client.close()
         asyncio.run(google_chat.client.aio.aclose())
+
+
+class SpeechConnectionTests(unittest.IsolatedAsyncioTestCase):
+    async def probe(self, kind, provider, name, **credentials):
+        return await test_registered_model(
+            "openai_compatible",
+            {"api_base": "https://speech.example/v1", "api_key": "private-key", **credentials},
+            name, kind, timeout_seconds=3, provider=provider,
+        )
+
+    async def test_recording_checks_response_and_never_returns_credentials(self):
+        async def check(response):
+            client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: response))
+            with patch("app.adapters.llm.speech_recording.public_async_client", return_value=client):
+                return await self.probe(
+                    "STT", "model_openai_provider", "whisper-1",
+                    **{PUBLIC_ENDPOINT_CREDENTIAL: "true"},
+                )
+
+        self.assertEqual(await check(httpx.Response(200, json={"text": ""})), {})
+        for response, expected in (
+            (httpx.Response(401, json={"error": {"message": "Bearer private-key"}}), "401"),
+            (httpx.Response(403), "403"),
+            (httpx.Response(429, json={"error": {"code": "insufficient_quota"}}), "quota"),
+            (httpx.Response(200, json={"code": "ModelNotFound", "text": ""}), "model not found"),
+            (httpx.Response(200, json={"err_no": 3302, "text": ""}), "3302"),
+            (httpx.Response(200, headers={"X-Api-Status-Code": "45000030"}), "45000030"),
+            (httpx.Response(200, json={"error": "bad", "text": "ignored"}), "rejected"),
+            (httpx.Response(200, json={"text": None}), "invalid response"),
+            (httpx.Response(200, content=b"<html>private-key</html>"), "invalid response"),
+            (httpx.Response(200, content=b" " * 262145), "size limit"),
+        ):
+            with self.subTest(expected=expected), self.assertRaises(HTTPException) as caught:
+                await check(response)
+            self.assertEqual(caught.exception.status_code, 400)
+            self.assertIn(expected, caught.exception.detail)
+            self.assertNotIn("private-key", caught.exception.detail)
+
+    async def test_realtime_waits_for_model_and_closes_even_on_rejection(self):
+        from app.adapters.llm.speech_protocols import QWEN, TENCENT, VOLC, XFYUN
+
+        for provider, name, frames, failure in (
+            (QWEN, "qwen3-asr-flash-realtime", [
+                '{"type":"session.created"}', '{"type":"session.updated"}',
+                '{"type":"session.finished"}',
+            ], None),
+            (QWEN, "qwen3-asr-flash-realtime", [
+                '{"type":"error","error":{"code":"invalid_api_key","message":"private-key"}}',
+            ], "invalid credentials"),
+            (TENCENT, "16k_zh", ['{"code":0}', '{"code":4016}'], "4016"),
+            (XFYUN, "zh_cn", ['{"code":10105,"message":"private-key"}'], "10105"),
+            (VOLC, "volc.bigasr.sauc.duration", [
+                bytes([0x11, 0xf0, 0x10, 0]) + (45000030).to_bytes(4, "big") + bytes(4)
+            ], "45000030"),
+            ("model_custom_provider", "asr", [
+                '{"type":"session.updated"}',
+                '{"type":"conversation.item.input_audio_transcription.failed","error":{"code":"model_not_found"}}',
+            ], "model not found"),
+        ):
+            with self.subTest(provider=provider), patch(
+                "app.adapters.llm.speech_stream._DirectConnect"
+            ) as connect:
+                socket = AsyncMock()
+                finished = asyncio.Event()
+                replies = iter(frames)
+
+                async def receive():
+                    reply = next(replies)
+                    if isinstance(reply, str) and "session.finished" in reply:
+                        await finished.wait()
+                    return reply
+
+                async def send(frame):
+                    if isinstance(frame, str) and "session.finish" in frame:
+                        finished.set()
+
+                socket.recv.side_effect = receive
+                socket.send.side_effect = send
+                connect.return_value.__aenter__.return_value = socket
+                probe = self.probe(
+                    "STT_REALTIME", provider, name, app_id="123", api_secret="private-key"
+                )
+                if failure:
+                    with self.assertRaises(HTTPException) as caught:
+                        await probe
+                    self.assertIn(failure, caught.exception.detail)
+                    self.assertNotIn("private-key", caught.exception.detail)
+                else:
+                    self.assertEqual(await probe, {})
+                    self.assertEqual(json.loads(socket.send.await_args.args[0])["type"], "session.finish")
+                connect.assert_called_once()
+                connect.return_value.__aexit__.assert_awaited_once()
+                self.assertEqual(socket.recv.await_count, len(frames))
+
+    async def test_speech_timeouts_and_wrong_mode(self):
+        with patch("app.adapters.llm.speech_stream._DirectConnect") as connect:
+            with self.assertRaises(HTTPException) as mismatch:
+                await self.probe("STT_REALTIME", "aliyun_bai_lian_model_provider", "qwen-audio-3.0-asr-flash")
+            self.assertIn("speech model", mismatch.exception.detail)
+            connect.assert_not_called()
+            connect.return_value.__aenter__.side_effect = TimeoutError()
+            with self.assertRaises(HTTPException) as timeout:
+                await self.probe("STT_REALTIME", "model_custom_provider", "asr")
+            self.assertEqual(timeout.exception.status_code, 504)
+
+        def slow(request):
+            raise httpx.ReadTimeout("private-key")
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(slow))
+        with patch("app.adapters.llm.speech_recording.httpx.AsyncClient", return_value=client):
+            with self.assertRaises(HTTPException) as timeout:
+                await self.probe("STT", "model_openai_provider", "whisper-1")
+            self.assertEqual(timeout.exception.status_code, 504)
 
 
 if __name__ == "__main__":

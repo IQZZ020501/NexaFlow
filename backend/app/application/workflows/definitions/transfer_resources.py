@@ -60,7 +60,7 @@ async def export_resource_labels(
                 agent = await get_agent(db, workspace_id, ref.id)
                 await require_agent_view(db, agent, actor)
                 labels[key] = agent.name
-            elif ref.kind in {"llm", "reranker"}:
+            elif ref.kind in {"llm", "reranker", "stt", "stt_realtime"}:
                 model = await get_registered_model_by_id(db, ref.id)
                 if (
                     model
@@ -151,6 +151,15 @@ def resolve_draft_resources(
     draft = payload["application"]
     bindings(draft)
     knowledge(draft)
+    interaction = draft["interaction_config"]
+    if speech := interaction.get("stt_model_id"):
+        interaction["stt_model_id"] = single(
+            "stt_realtime" if interaction.get("stt_type") == "REALTIME" else "stt", speech
+        )
+    if child := interaction.get("subagent_model_id"):
+        interaction["subagent_model_id"] = (
+            model_id or child if child == draft["model_id"] else single("llm", child)
+        )
     for node in (payload["graph"] or {}).get("nodes", []):
         node_title = node["data"]["title"]
         kind = node["data"]["type"]

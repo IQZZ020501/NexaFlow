@@ -98,11 +98,19 @@ const MODEL_TYPE_LABELS: Record<string, TranslationKey> = {
   EMBEDDING: "向量模型",
   RERANKER: "重排模型",
   IMAGE: "生图模型",
+  STT: "语音转文字 · 录完转写",
+  STT_REALTIME: "语音转文字 · 实时转写",
+}
+
+function isSpeechModel(type: string) {
+  return type === "STT" || type === "STT_REALTIME"
 }
 
 const CREDENTIAL_FIELD_LABELS: Record<string, TranslationKey> = {
   api_base: "API URL",
   api_key: "API Key",
+  app_id: "AppID",
+  api_secret: "API Secret",
   api_version: "API Version",
   azure_endpoint: "API URL",
   region_name: "AWS Region",
@@ -242,6 +250,7 @@ export function LlmPage() {
   const [isCredentialFieldsLoading, setIsCredentialFieldsLoading] =
     React.useState(false)
   const [isSaving, setIsSaving] = React.useState(false)
+  const [saveError, setSaveError] = React.useState<string | null>(null)
   const [isDialogOpen, setIsDialogOpen] = React.useState(false)
   const [isProviderPickerOpen, setIsProviderPickerOpen] = React.useState(false)
   const credentialRequestId = React.useRef(0)
@@ -409,7 +418,8 @@ export function LlmPage() {
   const loadCredentialFields = React.useCallback(
     async (
       provider: string,
-      sourceCredential: Record<string, unknown> = {}
+      sourceCredential: Record<string, unknown> = {},
+      modelType?: string
     ) => {
       const requestId = ++credentialRequestId.current
       if (!provider || !token) {
@@ -419,7 +429,7 @@ export function LlmPage() {
 
       setIsCredentialFieldsLoading(true)
       try {
-        const fields = await getModelProviderForm(token, provider)
+        const fields = await getModelProviderForm(token, provider, modelType && isSpeechModel(modelType) ? modelType : undefined)
         if (requestId !== credentialRequestId.current) {
           return
         }
@@ -555,7 +565,7 @@ export function LlmPage() {
     setIsProviderPickerOpen(false)
     setIsDialogOpen(true)
     void loadBaseModels(nextForm.provider, nextForm.model_type)
-    void loadCredentialFields(nextForm.provider)
+    void loadCredentialFields(nextForm.provider, {}, nextForm.model_type)
   }
 
   function openEditModel(model: RegisteredModel) {
@@ -579,17 +589,22 @@ export function LlmPage() {
     setIsProviderPickerOpen(false)
     setIsDialogOpen(true)
     void loadBaseModels(model.provider, model.model_type)
-    void loadCredentialFields(model.provider, model.credential)
+    void loadCredentialFields(model.provider, model.credential, model.model_type)
   }
 
   function selectProvider(providerCode: string) {
+    if (providerCode === modelForm.provider) return
+    setSaveError(null)
     const provider = providerCatalog.find(
       (item) => item.provider === providerCode
     )
-    const modelType = provider?.model_types[0] ?? "LLM"
+    const modelType =
+      modelForm.id && provider?.model_types.includes(modelForm.model_type)
+        ? modelForm.model_type
+        : provider?.model_types[0] ?? "LLM"
     setModelForm((current) => ({
       ...current,
-      name: "",
+      name: current.id ? current.name : "",
       provider: providerCode,
       provider_type: provider?.provider_type ?? "openai_compatible",
       model_type: modelType,
@@ -604,14 +619,22 @@ export function LlmPage() {
     }))
     setCredentialFields([])
     void loadBaseModels(providerCode, modelType)
-    void loadCredentialFields(providerCode)
+    void loadCredentialFields(providerCode, {}, modelType)
   }
 
   function selectModelType(modelType: string) {
+    if (modelType === modelForm.model_type) return
+    setSaveError(null)
     const providerCode = modelForm.provider
+    const speechChanged = isSpeechModel(modelType) !== isSpeechModel(modelForm.model_type)
+    if (speechChanged) {
+      setCredentialFields([])
+      void loadCredentialFields(providerCode, {}, modelType)
+    }
     setModelForm((current) => ({
       ...current,
-      name: "",
+      ...(speechChanged ? { credential: {}, credential_hints: {} } : {}),
+      name: current.id ? current.name : "",
       model_type: modelType,
       model_name: "",
       image_inputs: null,
@@ -625,9 +648,10 @@ export function LlmPage() {
 
   async function handleModelSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!token || !selectedWorkspaceId) {
+    if (isSaving || !token || !selectedWorkspaceId) {
       return
     }
+    setSaveError(null)
 
     const credential = Object.fromEntries(
       credentialFields.flatMap((field) => {
@@ -716,7 +740,7 @@ export function LlmPage() {
       setBaseModels([])
       setCredentialFields([])
     } catch (error) {
-      reportError(error)
+      setSaveError(reportError(error))
     } finally {
       setIsSaving(false)
     }
@@ -1124,10 +1148,17 @@ export function LlmPage() {
         canCreateShared={canCreateShared}
         open={isDialogOpen}
         isSaving={isSaving}
+        saveError={saveError}
         isBaseModelsLoading={isBaseModelsLoading}
         isCredentialFieldsLoading={isCredentialFieldsLoading}
-        onOpenChange={setIsDialogOpen}
-        onFormChange={setModelForm}
+        onOpenChange={(open) => {
+          setSaveError(null)
+          setIsDialogOpen(open)
+        }}
+        onFormChange={(form) => {
+          setSaveError(null)
+          setModelForm(form)
+        }}
         onProviderChange={selectProvider}
         onModelTypeChange={selectModelType}
         onSubmit={handleModelSubmit}
@@ -1296,6 +1327,7 @@ function ModelDialog({
   credentialFields,
   open,
   isSaving,
+  saveError,
   isBaseModelsLoading,
   isCredentialFieldsLoading,
   onOpenChange,
@@ -1311,6 +1343,7 @@ function ModelDialog({
   credentialFields: ModelCredentialField[]
   open: boolean
   isSaving: boolean
+  saveError: string | null
   isBaseModelsLoading: boolean
   isCredentialFieldsLoading: boolean
   onOpenChange: (open: boolean) => void
@@ -1336,7 +1369,9 @@ function ModelDialog({
         <DialogHeader>
           <DialogTitle>{t(isEditing ? "编辑模型" : "接入模型")}</DialogTitle>
           <DialogDescription>
-            {form.model_type === "IMAGE"
+            {isSpeechModel(form.model_type)
+              ? t("保存前会发送一小段静音测试转写，供应商可能计费。无需使用麦克风。")
+              : form.model_type === "IMAGE"
               ? t(
                   "保存生图模型不会发起付费测试；Agent 首次调用时验证连接。Agent 未指定生图模型时，工作空间需要保持恰好一个启用的生图模型。"
                 )
@@ -1344,7 +1379,7 @@ function ModelDialog({
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={onSubmit}>
-          <FieldGroup>
+          <FieldGroup inert={isSaving}>
             <fieldset
               className="min-w-0 space-y-2"
               disabled={isSaving}
@@ -1574,7 +1609,16 @@ function ModelDialog({
               <FieldDescription>
                 {isBaseModelsLoading
                   ? t("正在加载基础模型...")
-                  : t("可以从列表选择，也可以直接输入未列出的模型名。")}
+                  : isSpeechModel(form.model_type)
+                    ? t(form.provider === "model_azure_provider" ? "填写语音识别模型的部署名称。"
+                      : form.provider === "model_volcanic_engine_provider" ? "填写已开通的语音资源 ID，使用新版语音控制台的 API Key。"
+                      : form.provider === "model_wenxin_provider" ? "填写短语音识别的 dev_pid 和语音服务的 API Key。"
+                      : form.provider === "model_xf_provider" ? "填写语音听写的语言代码和应用凭据。"
+                      : form.provider === "model_tencent_cloud_provider" ? "填写 16 kHz 识别引擎和腾讯云语音识别凭据。"
+                      : form.provider === "aliyun_bai_lian_model_provider" ? "选择通义千问语音识别模型，API URL 请使用对应地域的兼容地址。"
+                      : form.model_type === "STT_REALTIME" ? "需要支持 OpenAI Realtime 转写协议和实时增量输出。"
+                      : "需要支持 OpenAI 兼容的音频转写接口。")
+                    : t("可以从列表选择，也可以直接输入未列出的模型名。")}
               </FieldDescription>
             </Field>
 
@@ -1621,7 +1665,9 @@ function ModelDialog({
                 return (
                   <Field key={field.field}>
                     <FieldLabel htmlFor={`credential-${field.field}`}>
-                      {t(labelKey)}
+                      {t(form.model_type === "STT_REALTIME" && form.provider === "model_tencent_cloud_provider"
+                        ? field.field === "api_key" ? "SecretId" : field.field === "api_secret" ? "SecretKey" : labelKey
+                        : labelKey)}
                     </FieldLabel>
                     <Input
                       id={`credential-${field.field}`}
@@ -1731,7 +1777,11 @@ function ModelDialog({
             ) : null}
           </FieldGroup>
 
-          {form.model_type !== "IMAGE" ? (
+          {saveError ? (
+            <p role="alert" className="pt-4 text-sm text-destructive [overflow-wrap:anywhere]">
+              {saveError}
+            </p>
+          ) : form.model_type !== "IMAGE" ? (
             <FieldDescription
               className="pt-4"
               role={isSaving ? "status" : undefined}
@@ -1753,7 +1803,7 @@ function ModelDialog({
             >
               {t("取消")}
             </Button>
-            <Button type="submit" disabled={isSaving} aria-busy={isSaving}>
+            <Button type="submit" disabled={isSaving || isCredentialFieldsLoading || (isSpeechModel(form.model_type) && !credentialFields.length)} aria-busy={isSaving}>
               {isSaving ? (
                 <LoaderCircleIcon
                   aria-hidden="true"
@@ -1761,7 +1811,7 @@ function ModelDialog({
                 />
               ) : null}
               {isSaving
-                ? t("测试并保存中...")
+                ? t(form.model_type === "IMAGE" ? "保存中" : "测试并保存中...")
                 : isEditing
                   ? t("保存")
                   : t("接入模型")}

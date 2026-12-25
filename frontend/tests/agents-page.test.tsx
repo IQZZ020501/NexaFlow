@@ -164,6 +164,26 @@ function makeTool(overrides: Partial<ToolDetail> = {}): ToolDetail {
   }
 }
 
+function builtinTool(
+  functionName: string,
+  overrides: Partial<ToolSummary> = {}
+): ToolSummary {
+  return makeTool({
+    id: `tool-${functionName}`,
+    kind: "builtin",
+    function_name: functionName,
+    current_version_id: `${functionName}-v2`,
+    source: {
+      id: "builtin",
+      name: "Built-in",
+      kind: "builtin",
+      transport: null,
+    },
+    created_by_user_id: null,
+    ...overrides,
+  })
+}
+
 export function makeAgent(overrides: Partial<Agent> = {}): Agent {
   return {
     id: "agent-1",
@@ -1740,11 +1760,19 @@ describe("AgentsPage create flow", () => {
     }
   })
 
-  test("creates an agent from the type chooser dialog", async () => {
+  test("creates an agent with only the four built-in document skills selected", async () => {
     let createdBody = ""
     let createdMethod = ""
     routes = [
-      ...baseRoutes([]),
+      ...baseRoutes([], [
+        builtinTool("documents_skill"),
+        builtinTool("spreadsheets_skill"),
+        builtinTool("pdf_skill"),
+        builtinTool("pptx_skill"),
+        builtinTool("skill_creator"),
+        builtinTool("generate_image"),
+        makeTool({ function_name: "pdf_skill" }),
+      ]),
       {
         method: "POST",
         pathname: `/api/v1/workspaces/${WS}/agents`,
@@ -1793,11 +1821,51 @@ describe("AgentsPage create flow", () => {
     expect(payload.app_type).toBe("agent")
     expect(payload.model_id).toBe("model-1")
     expect(payload.knowledge_base_ids).toEqual([])
-    expect(payload.tools).toEqual([])
+    expect(payload.tools).toEqual([
+      { tool_id: "tool-documents_skill", version_id: "documents_skill-v2" },
+      { tool_id: "tool-spreadsheets_skill", version_id: "spreadsheets_skill-v2" },
+      { tool_id: "tool-pdf_skill", version_id: "pdf_skill-v2" },
+      { tool_id: "tool-pptx_skill", version_id: "pptx_skill-v2" },
+    ])
+    expect(payload.skills).toEqual([])
     expect(payload.mcp_tools).toBeUndefined()
     expect(notifyCalls.some((call) => call.message === "Agent 已创建")).toBe(
       true
     )
+  })
+
+  test("skips unavailable document skills when creating an agent", async () => {
+    let createdBody = ""
+    routes = [
+      ...baseRoutes([], [
+        builtinTool("documents_skill", { can_use: false }),
+        builtinTool("spreadsheets_skill", { availability: "unavailable" }),
+        builtinTool("pdf_skill", { current_version_id: null }),
+        builtinTool("pptx_skill", { status: "disabled" }),
+      ]),
+      {
+        method: "POST",
+        pathname: `/api/v1/workspaces/${WS}/agents`,
+        exact: true,
+        respond: (init) => {
+          createdBody = String(init?.body)
+          return jsonResponse(makeAgent({ id: "agent-new", tools: [] }), 201)
+        },
+      },
+    ]
+    renderPage(<AgentsPage />)
+    await screen.findByText("还没有应用")
+    fireEvent.click(screen.getAllByRole("button", { name: "新建应用" })[0])
+    fireEvent.click(
+      screen.getByText("智能对话助手，自动规划并使用模型、知识和工具。")
+    )
+    const input = screen.getByLabelText("Agent 名称")
+    fireEvent.change(input, { target: { value: "Assistant" } })
+    fireEvent.submit(input.closest("form")!)
+    await waitFor(() =>
+      expect(navState.pushCalls).toContain("/app/apps/agent-new")
+    )
+    expect(JSON.parse(createdBody).tools).toEqual([])
   })
 
   test("creates a workflow with workflow payload normalization", async () => {
@@ -1805,7 +1873,7 @@ describe("AgentsPage create flow", () => {
     routes = [
       ...baseRoutes(
         [],
-        [],
+        [builtinTool("pdf_skill")],
         [
           model("model-1", "DeepSeek Chat", "deepseek-chat"),
           model("image-1", "Seedream", "seedream-3", "active", "IMAGE"),
@@ -2133,7 +2201,9 @@ describe("AgentsPage detail view", () => {
         new URLSearchParams(window.location.search).get("conversation_id")
       ).not.toBe(firstConversationId)
     )
-    expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
+    expect(
+      screen.getByRole("form", { name: "开始和 Agent 对话" })
+    ).toBeTruthy()
   })
 
   test("starts a fresh conversation without native randomUUID or restoring the latest run", async () => {
@@ -2167,7 +2237,9 @@ describe("AgentsPage detail view", () => {
     expect(
       new URLSearchParams(window.location.search).get("conversation_id")
     ).not.toBe("conversation-1")
-    expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
+    expect(
+      screen.getByRole("form", { name: "开始和 Agent 对话" })
+    ).toBeTruthy()
     expect(screen.queryByText("Here is the summary.")).toBeNull()
     expect(window.location.pathname).toBe("/app/apps/agent-1/settings")
     expect(screen.queryByRole("heading", { name: "应用" })).toBeNull()
@@ -2355,6 +2427,7 @@ describe("AgentsPage detail view", () => {
       expect(screen.getByLabelText("向 Agent 提问")).toBeTruthy()
     )
     const nameInput = screen.getByLabelText("Agent 名称") as HTMLInputElement
+    expect(screen.queryByText("参考文件与交付模板")).toBeNull()
     fireEvent.change(nameInput, { target: { value: "Renamed Assistant" } })
     await waitFor(() => expect(screen.getByText("未保存")).toBeTruthy())
 
@@ -2371,6 +2444,8 @@ describe("AgentsPage detail view", () => {
     const payload = JSON.parse(patchBody)
     expect(payload.name).toBe("Renamed Assistant")
     expect(payload.app_type).toBe("agent")
+    expect(payload).not.toHaveProperty("reference_uploads")
+    expect(payload.interaction_config).not.toHaveProperty("reference_files")
   })
 
   test("pins the first active image model when the Agent selects none", async () => {
@@ -2426,6 +2501,57 @@ describe("AgentsPage detail view", () => {
       )
     )
     expect(JSON.parse(patchBody).image_model_id).toBe("model-image-1")
+  })
+
+  test("omits legacy skill creator bindings from Agent settings", async () => {
+    const creator = builtinTool("skill_creator")
+    const pdf = builtinTool("pdf_skill")
+    await renderDetail({
+      agent: makeAgent({
+        tools: [
+          { tool_id: creator.id, version_id: "old" },
+          { tool_id: pdf.id, version_id: pdf.current_version_id! },
+        ],
+      }),
+      initialView: "settings",
+      tools: [creator, pdf],
+    })
+    fireEvent.click((await screen.findByText("工具")).closest("button")!)
+    await screen.findByText("生成 PDF")
+    expect(screen.getByText("1 个工具")).toBeTruthy()
+    expect(screen.queryByText("技能创建")).toBeNull()
+  })
+
+  test("keeps a default document skill deselected when saving settings", async () => {
+    const pdf = builtinTool("pdf_skill")
+    const agent = makeAgent({
+      tools: [{ tool_id: pdf.id, version_id: pdf.current_version_id! }],
+    })
+    let patchBody = ""
+    await renderDetail({
+      agent,
+      initialView: "settings",
+      tools: [pdf, builtinTool("documents_skill")],
+      extraRoutes: [
+        {
+          method: "PATCH",
+          pathname: `/api/v1/workspaces/${WS}/agents/${agent.id}`,
+          exact: true,
+          respond: (init) => {
+            patchBody = String(init?.body)
+            return jsonResponse({ ...agent, ...JSON.parse(patchBody) })
+          },
+        },
+      ],
+    })
+    fireEvent.click(await screen.findByLabelText("工具"))
+    const checkbox = await screen.findByRole("checkbox", { name: "生成 PDF" })
+    expect((checkbox as HTMLInputElement).checked).toBe(true)
+    fireEvent.click(checkbox)
+    fireEvent.click(screen.getByRole("button", { name: "完成" }))
+    fireEvent.submit(document.getElementById("agent-settings-form")!)
+    await waitFor(() => expect(patchBody).not.toBe(""))
+    expect(JSON.parse(patchBody).tools).toEqual([])
   })
 
   test("saves the separate image-generation switch as an Agent Tool binding", async () => {
@@ -3604,9 +3730,7 @@ describe("AgentsPage run flows", () => {
         },
       ],
     })
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
 
     const textarea = screen.getByLabelText(
       "向 Agent 提问"
@@ -3847,9 +3971,7 @@ describe("AgentsPage run flows", () => {
         },
       ],
     })
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     const textarea = screen.getByLabelText(
       "向 Agent 提问"
     ) as HTMLTextAreaElement
@@ -4043,9 +4165,7 @@ describe("AgentsPage run flows", () => {
         },
       ],
     })
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     fireEvent.change(
       screen.getByLabelText("向 Agent 提问") as HTMLTextAreaElement,
       { target: { value: "Stop me please" } }
@@ -4091,9 +4211,7 @@ describe("AgentsPage run flows", () => {
         },
       ],
     })
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     fireEvent.change(
       screen.getByLabelText("向 Agent 提问") as HTMLTextAreaElement,
       { target: { value: "Stop me please" } }
@@ -4194,9 +4312,7 @@ describe("AgentsPage run flows", () => {
         },
       ],
     })
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
 
     const fileInput = document.querySelector(
       'input[type="file"]'
@@ -4226,7 +4342,7 @@ describe("AgentsPage run flows", () => {
 
   test("appends pasted, dropped, and separately selected preview attachments", async () => {
     await renderDetail({ agent: makeAgent(), initialView: "settings" })
-    await screen.findByText("开始和 Agent 对话")
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
 
     const textarea = screen.getByLabelText("向 Agent 提问")
     const pasted = new File(["png"], "pasted.png", { type: "image/png" })
@@ -4293,9 +4409,7 @@ describe("AgentsPage run flows", () => {
         },
       ],
     })
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
 
     const textarea = screen.getByLabelText(
       "向 Agent 提问"
@@ -4331,9 +4445,7 @@ describe("AgentsPage run flows", () => {
         },
       ],
     })
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
 
     const textarea = screen.getByLabelText(
       "向 Agent 提问"
@@ -4546,9 +4658,7 @@ describe("AgentsPage run flows", () => {
     expect(previousConversationId).toBe("conversation-1")
 
     fireEvent.click(screen.getByLabelText("新建对话"))
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     expect(window.location.pathname).toBe("/app/apps/agent-1/settings")
     expect(
       new URLSearchParams(window.location.search).get("conversation_id")
@@ -4580,9 +4690,7 @@ describe("AgentsPage run flows", () => {
         },
       ],
     })
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     const textarea = screen.getByLabelText(
       "向 Agent 提问"
     ) as HTMLTextAreaElement
@@ -4705,9 +4813,7 @@ describe("AgentsPage run flows", () => {
         },
       ],
     })
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     const textarea = screen.getByLabelText(
       "向 Agent 提问"
     ) as HTMLTextAreaElement
@@ -4765,9 +4871,7 @@ describe("AgentsPage run flows", () => {
         },
       ],
     })
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     const textarea = screen.getByLabelText(
       "向 Agent 提问"
     ) as HTMLTextAreaElement
@@ -4775,9 +4879,7 @@ describe("AgentsPage run flows", () => {
     fireEvent.click(screen.getByLabelText("发送问题"))
     await waitFor(() => expect(screen.getByLabelText("停止生成")).toBeTruthy())
     fireEvent.click(screen.getByLabelText("新建对话"))
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     emitStream!()
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(screen.queryByText("Late answer")).toBeNull()
@@ -4886,9 +4988,7 @@ describe("AgentsPage run flows", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "点赞" }))
     fireEvent.click(screen.getByLabelText("新建对话"))
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     resolveFeedback!(
       jsonResponse(
         makeRun({ result: "Stale feedback run", feedback: "positive" })
@@ -4990,9 +5090,7 @@ describe("AgentsPage run flows", () => {
     )
     fireEvent.click(screen.getByText("批准并执行").closest("button")!)
     fireEvent.click(screen.getByLabelText("新建对话"))
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     resolveApprove!(
       jsonResponse(makeRun({ id: "run-1", status: "queued", result: "" }))
     )
@@ -5063,9 +5161,7 @@ describe("AgentsPage run flows", () => {
     fireEvent.click(screen.getByText("批准并执行").closest("button")!)
     await waitFor(() => expect(callsRequested).toBe(true))
     fireEvent.click(screen.getByLabelText("新建对话"))
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     resolveCalls!(jsonResponse([makeToolCall({ status: "approved" })]))
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(notifyCalls.some((call) => call.message === "工具调用已批准")).toBe(
@@ -5094,9 +5190,7 @@ describe("AgentsPage run flows", () => {
     })
     await waitFor(() => expect(screen.getByText("正在加载")).toBeTruthy())
     fireEvent.click(screen.getByLabelText("新建对话"))
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     resolveRuns!(
       jsonResponse([makeRun({ status: "succeeded", result: "Old answer" })])
     )
@@ -5204,9 +5298,7 @@ describe("AgentsPage run flows", () => {
     })
     await waitFor(() => expect(emitObserved).toBeTruthy())
     fireEvent.click(screen.getByLabelText("新建对话"))
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     emitObserved!()
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(screen.queryByText("正在分析问题")).toBeNull()

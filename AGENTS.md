@@ -497,7 +497,10 @@ not trigger unrelated cleanup.
   needed, while public/API consumers may hold at most two concurrent guests
   across Runs. Resource profiles use provisional sizes pending Kata calibration.
   Built-in `documents`, `pdf`, `pptx`, `spreadsheets` and `skill-creator`
-  guides live under `sandbox/skills`. Their selectable Tools accept only `{}`
+  guides live under `sandbox/skills`. The app creation UI preselects the four
+  available document guides for new Agents. Skill Creator is implicit in new
+  sandbox-enabled Agent Runs when authorized and stays out of the Agent picker
+  and manual bindings. All five Tools accept only `{}`
   and return version-pinned instructions; Agent bash performs file operations
   through the existing execution port and artifact ledger. They are not
   Workflow-callable; Workflows use authorized MCP Tools or Agent nodes for file work.

@@ -26,6 +26,7 @@ from app.application.agents import (
     delete_agent,
     enqueue_prepared_agent_run,
     generate_agent_instructions,
+    generate_conversation_skill,
     get_agent,
     get_agent_embed_settings,
     get_agent_monitoring,
@@ -94,6 +95,7 @@ from app.schemas.agents.contracts import (
     RunFeedbackRequest,
 )
 from app.schemas.agents.embed import EmbedSettings
+from app.schemas.agents.skill_drafts import ConversationSkillDraft
 from app.schemas.agents.transfer import (
     ApplicationCloneRequest,
     ApplicationImportPreview,
@@ -103,6 +105,20 @@ router = APIRouter(
     prefix="/workspaces/{workspace_id}/agents",
     tags=["agents"],
 )
+
+
+@router.post("/{agent_id}/runs/{run_id}/skill-draft")
+async def preview_workspace_conversation_skill(
+    agent_id: str,
+    run_id: str,
+    context: Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> ConversationSkillDraft:
+    run = await get_agent_run_entity(
+        db, context.workspace.id, agent_id, run_id, context.user, context.membership_role
+    )
+    return await generate_conversation_skill(db, run, context.user, settings)
 
 
 @router.post("/{agent_id}/runs/{run_id}/answers", response_model=AgentQuestion)

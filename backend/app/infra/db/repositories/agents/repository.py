@@ -558,6 +558,7 @@ async def list_agent_runs(
     status: str | None = None,
     conversation_id: str | None = None,
     latest_versions_only: bool = False,
+    through: AgentRunEntity | None = None,
 ) -> list[AgentRunEntity]:
     """
     List runs for an agent and consumer, optionally filtered by status or conversation.
@@ -588,6 +589,17 @@ async def list_agent_runs(
         )
     if conversation_id is not None:
         statement = statement.where(AgentRun.conversation_id == conversation_id)
+    if through is not None:
+        statement = statement.where(
+            AgentRun.workspace_id == through.workspace_id,
+            AgentRun.execution_user_id == through.execution_user_id,
+            AgentRun.conversation_id == through.conversation_id,
+            AgentRunSnapshot.model_id == through.model_id,
+            or_(
+                AgentRun.created_at < through.created_at,
+                and_(AgentRun.created_at == through.created_at, AgentRun.id <= through.id),
+            ),
+        )
     if latest_versions_only:
         successor = aliased(AgentRun)
         successor_state = aliased(AgentRunState)

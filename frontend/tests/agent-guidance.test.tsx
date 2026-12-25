@@ -1,0 +1,227 @@
+/* @jsxImportSource react */
+import { afterEach, expect, mock, test } from "bun:test"
+import { useState } from "react"
+import { act } from "@testing-library/react"
+
+import {
+  AgentConversationStarters,
+  AgentConversationWelcome,
+} from "@/components/agents/agent-conversation-starters"
+import { AgentGuidanceFields } from "@/components/agents/agent-guidance"
+import { LanguageProvider } from "@/contexts/language-provider"
+import { defaultInteractionConfig } from "@/lib/interaction-config"
+import {
+  cleanup,
+  fireEvent,
+  makeSession,
+  mockNextImage,
+  mockUseSession,
+  render,
+  renderPage,
+  screen,
+} from "./helpers/dom"
+
+const notify = mock(() => undefined)
+mockNextImage()
+mockUseSession(makeSession({ notify }))
+afterEach(cleanup)
+
+type Task = { title: string; prompt: string }
+
+function Editor({
+  disabled,
+  onGenerate,
+  onSelect,
+}: {
+  onSelect?: (prompt: string) => void
+  disabled?: boolean
+  onGenerate?: () => Promise<Task[]>
+}) {
+  const [value, setValue] = useState(defaultInteractionConfig)
+  return (
+    <>
+      <AgentGuidanceFields
+        value={value}
+        onChange={setValue}
+        onGenerate={onGenerate}
+        disabled={disabled}
+      />
+      <AgentConversationStarters
+        value={value}
+        disabled={false}
+        onSelect={onSelect ?? (() => undefined)}
+      />
+    </>
+  )
+}
+
+function button(name: string | RegExp) {
+  return screen.getByRole("button", { name }) as HTMLButtonElement
+}
+
+test("rotates distinct default greetings every 20–40 seconds until unmount", () => {
+  const schedule = window.setTimeout
+  const cancel = window.clearTimeout
+  const timers = new Map<number, { delay: number; run: () => void }>()
+  let nextId = 0
+  window.setTimeout = ((...args: Parameters<typeof window.setTimeout>) => {
+    const [run, delay = 0] = args
+    if (delay < 1000 || typeof run !== "function") return schedule(...args)
+    timers.set(--nextId, { delay, run: () => run() })
+    return nextId
+  }) as typeof window.setTimeout
+  window.clearTimeout = ((id?: number) => {
+    if (typeof id !== "number" || !timers.delete(id)) cancel(id)
+  }) as typeof window.clearTimeout
+  try {
+    const view = render(<AgentConversationWelcome />, {
+      wrapper: LanguageProvider,
+    })
+    const greeting = () => screen.getByRole("heading", { level: 2 }).textContent
+    for (let i = 0; i < 4; i++) {
+      const before = greeting()
+      expect(before).toBeTruthy()
+      expect(timers.size).toBe(1)
+      const [[id, timer]] = timers
+      expect(timer.delay).toBeGreaterThanOrEqual(20_000)
+      expect(timer.delay).toBeLessThanOrEqual(40_000)
+      timers.delete(id)
+      act(timer.run)
+      expect(greeting()).not.toBe(before)
+    }
+    view.unmount()
+    expect(timers.size).toBe(0)
+  } finally {
+    window.setTimeout = schedule
+    window.clearTimeout = cancel
+  }
+})
+
+test("offers only starter questions in guidance and keeps voice controls independent", () => {
+  renderPage(<Editor />)
+  fireEvent.click(button(/对话引导/))
+  expect(screen.queryByRole("textbox")).toBeNull()
+  fireEvent.click(button("添加问题"))
+  expect(screen.queryByText("快捷任务")).toBeNull()
+  expect(screen.queryByText("开场白")).toBeNull()
+  fireEvent.change(screen.getByLabelText("引导问题"), {
+    target: { value: "Request time off" },
+  })
+  expect(button("Request time off")).toBeTruthy()
+  fireEvent.click(screen.getByText("自定义按钮文字"))
+  fireEvent.change(screen.getByLabelText("按钮文字"), {
+    target: { value: "Vacation" },
+  })
+  expect(button("Vacation")).toBeTruthy()
+  fireEvent.click(button(/语音交互/))
+  expect(button("语音模型").disabled).toBe(true)
+  expect(screen.getByText("请先在模型管理中添加语音转文字模型。")).toBeTruthy()
+  expect(screen.queryByText("文字转语音")).toBeNull()
+  fireEvent.click(button("删除问题"))
+  expect(screen.queryByRole("button", { name: "Vacation" })).toBeNull()
+  expect(screen.queryByRole("textbox")).toBeNull()
+  expect(button(/对话引导/).textContent).toContain("未配置")
+})
+
+test("shortens long labels without losing the prompt and edits only one question at a time", () => {
+  const select = mock((_prompt: string) => undefined)
+  renderPage(<Editor onSelect={select} />)
+  fireEvent.click(button(/对话引导/))
+  const prompt = "A".repeat(30) + "😊 and more"
+  const title = "A".repeat(30) + "😊…"
+  fireEvent.click(button("添加问题"))
+  fireEvent.change(screen.getByLabelText("引导问题"), {
+    target: { value: prompt },
+  })
+  fireEvent.click(button(title))
+  expect(select).toHaveBeenCalledWith(prompt)
+  fireEvent.click(button("添加问题"))
+  fireEvent.change(screen.getByLabelText("引导问题"), {
+    target: { value: "Second" },
+  })
+  expect(screen.queryByDisplayValue(prompt)).toBeNull()
+  fireEvent.click(button("编辑问题「" + title + "」"))
+  expect(screen.getByDisplayValue(prompt)).toBeTruthy()
+  fireEvent.click(button("删除问题"))
+  expect(button("Second")).toBeTruthy()
+  expect(screen.queryByRole("button", { name: title })).toBeNull()
+})
+
+test("appends generated tasks without overwriting edits, duplicates or exceeding the limit", async () => {
+  const result = Promise.withResolvers<Task[]>()
+  renderPage(<Editor onGenerate={() => result.promise} />)
+  fireEvent.click(button(/对话引导/))
+  fireEvent.click(button("AI 生成问题"))
+  expect(button("正在生成问题").disabled).toBe(true)
+  fireEvent.click(button("添加问题"))
+  fireEvent.change(screen.getByLabelText("引导问题"), {
+    target: { value: "A" },
+  })
+  await act(async () => {
+    result.resolve(
+      ["A", "B", "C", "D", "E"].map((title) => ({ title, prompt: "AI" }))
+    )
+  })
+  expect(screen.getByDisplayValue("A")).toBeTruthy()
+  for (const title of ["B", "C", "D"]) expect(button(title)).toBeTruthy()
+  expect(screen.queryByRole("button", { name: "E" })).toBeNull()
+  fireEvent.click(button("编辑问题「B」"))
+  expect(screen.getByDisplayValue("AI")).toBeTruthy()
+  fireEvent.change(screen.getByLabelText("引导问题"), {
+    target: { value: "Updated" },
+  })
+  expect(button("B")).toBeTruthy()
+  expect(screen.getByDisplayValue("Updated")).toBeTruthy()
+  expect(button("添加问题").disabled).toBe(true)
+  expect(button("AI 生成问题").disabled).toBe(true)
+})
+
+test("read-only settings prevent changes and generation", () => {
+  renderPage(<Editor disabled onGenerate={async () => []} />)
+  fireEvent.click(button(/对话引导/))
+  fireEvent.click(button(/语音交互/))
+  expect(button("添加问题").disabled).toBe(true)
+  expect(button("AI 生成问题").disabled).toBe(true)
+  expect(screen.queryByLabelText("欢迎语")).toBeNull()
+  expect(button("语音模型").disabled).toBe(true)
+})
+
+test("selects a speech mode only through an active speech model", async () => {
+  const change = mock(() => undefined)
+  const common = { visibility: "workspace" as const, status: "active" }
+  renderPage(
+    <AgentGuidanceFields
+      value={defaultInteractionConfig()}
+      onChange={change}
+      models={[
+        { ...common, id: "one", name: "One", model_type: "STT" },
+        { ...common, id: "two", name: "Two", model_type: "STT_REALTIME" },
+        {
+          ...common,
+          id: "off",
+          name: "Disabled",
+          model_type: "STT",
+          status: "disabled",
+        },
+        { ...common, id: "chat", name: "Other", model_type: "LLM" },
+      ]}
+    />
+  )
+  fireEvent.click(button(/语音交互/))
+  for (const [label, id, mode] of [
+    ["录完转写 · One", "one", "RECORDING"],
+    ["实时转写 · Two", "two", "REALTIME"],
+  ]) {
+    fireEvent.pointerDown(button("语音模型"))
+    const option = await screen.findByRole("menuitem", { name: label })
+    expect(screen.queryByText(/Disabled|Other/)).toBeNull()
+    fireEvent.click(option)
+    expect(change).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        stt_model_id: id,
+        stt_type: mode,
+        tts_type: "NONE",
+      })
+    )
+  }
+})

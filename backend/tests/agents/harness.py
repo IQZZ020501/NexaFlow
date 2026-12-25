@@ -427,7 +427,9 @@ def assert_implicit_shell_agent_run():
             async with get_session_factory()() as db:
                 run = await agent_repository.get_agent_run_by_id(db, run_id)
                 assert run is not None
-                assert [item["function_name"] for item in run.tool_snapshots] == ["bash"]
+                assert sorted(item["function_name"] for item in run.tool_snapshots) == [
+                    "bash", "skill_creator",
+                ]
                 assert (
                     run.max_runtime_seconds
                     == test_settings().agent_shell_run_timeout_seconds
@@ -487,7 +489,9 @@ def assert_implicit_shell_agent_run():
                 run_durable_agent_run(run_id, test_settings(), "shell-worker")
             )
         assert outcome == "finished"
-        assert "bash" in [tool.name for tool in bind_tools.call_args_list[0].args[0]]
+        assert {"bash", "skill_creator"} <= {
+            tool.name for tool in bind_tools.call_args_list[0].args[0]
+        }
         platform.execute.assert_awaited_once()
 
         async def check_ledger():
@@ -955,8 +959,8 @@ def assert_session_input_api_isolation():
             async with get_session_factory()() as db:
                 run = await agent_repository.get_agent_run_by_id(db, run_id)
                 assert run is not None
-                assert [item["function_name"] for item in run.tool_snapshots] == [
-                    "bash"
+                assert sorted(item["function_name"] for item in run.tool_snapshots) == [
+                    "bash", "skill_creator",
                 ]
                 if run.access_source == "api":
                     assert "interactive_tools" not in run.application_snapshot

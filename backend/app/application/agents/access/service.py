@@ -633,7 +633,14 @@ async def get_public_agent_profile(
         id=context.agent.id,
         name=context.publication.name,
         description=context.publication.description,
-        interaction_config=context.publication.interaction_config,
+        interaction_config={
+            **context.publication.interaction_config,
+            "tts_type": "NONE",
+            "stt_type": (
+                context.publication.interaction_config.get("stt_type", "NONE")
+                if context.publication.interaction_config.get("stt_model_id") else "NONE"
+            ),
+        },
     )
 
 

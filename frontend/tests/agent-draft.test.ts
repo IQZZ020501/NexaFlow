@@ -133,6 +133,39 @@ const form: AgentFormState = {
 }
 
 describe("Agent form state", () => {
+  test("keeps starters and retires legacy browser voice for Agents only", () => {
+    const reset = {
+      ...form.interactionConfig,
+      quick_tasks: [],
+      variables: [],
+      stt_type: "NONE" as const,
+      behavior_rules: "",
+    }
+    expect(isAgentFormDirty({ ...form, interactionConfig: reset }, agent)).toBe(
+      false
+    )
+    const changed = {
+      ...reset,
+      prologue: "Welcome",
+      stt_type: "BROWSER" as const,
+      quick_tasks: [{ title: "Report", prompt: "Create a report" }],
+    }
+    expect(
+      isAgentFormDirty({ ...form, interactionConfig: changed }, agent)
+    ).toBe(true)
+    expect(
+      normalizeInteractionConfigForAppType(changed, "agent")
+    ).toMatchObject({
+      prologue: "",
+      stt_type: "NONE",
+      tts_type: "NONE",
+      quick_tasks: changed.quick_tasks,
+    })
+    expect(
+      normalizeInteractionConfigForAppType(changed, "workflow").prologue
+    ).toBe(changed.prologue)
+  })
+
   test("accepts common source files as Agent attachments", () => {
     const accepted = acceptedUploadExtensions(["document"])
     expect(accepted).toContain(".py")

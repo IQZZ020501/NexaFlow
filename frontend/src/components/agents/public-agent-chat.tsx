@@ -1,5 +1,9 @@
 "use client"
 import { AgentChatTurn } from "./agent-chat-turn"
+import {
+  AgentConversationStarters,
+  AgentConversationWelcome,
+} from "./agent-conversation-starters"
 import { useAgentQuestions, type AnswerQuestion } from "./agent-questions"
 
 import * as React from "react"
@@ -683,6 +687,7 @@ export function cancelPublicAgentStream(streamControllerRef: {
 const EMPTY_TOOL_CALLS: AgentToolCall[] = []
 
 const PublicRunTurn = React.memo(function PublicRunTurn({
+  agentId,
   run,
   toolCalls,
   resolvingCallId,
@@ -707,6 +712,7 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
   onSelectSuggestion,
   t,
 }: {
+  agentId: string
   run: ExternalAgentRun
   toolCalls: AgentToolCall[]
   resolvingCallId: string | null
@@ -747,6 +753,7 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
     projectUnavailable || isSending || isRunsLoading || hasAnyRegenerating
   return (
     <AgentChatTurn
+      agentId={agentId}
       run={run}
       segments={segments}
       inline={{
@@ -2009,6 +2016,9 @@ export function PublicAgentChat({
   const visibleRuns = [...runs].reverse()
   const latestRun = visibleRuns.at(-1)
   const isEmptyConversation = !isRunsLoading && visibleRuns.length === 0
+  const headerDescription = currentProject ? profile.name : profile.description
+  const compactHeader =
+    isEmptyConversation && !currentProjectId && !headerDescription
   const historyProps = {
     profile,
     conversations,
@@ -2051,7 +2061,9 @@ export function PublicAgentChat({
           <section
             className={`${hasArtifactPreview ? artifactPreview.companionClassName : "flex"} min-h-0 min-w-0 flex-1 flex-col`}
           >
-            <header className="flex min-h-16 shrink-0 items-center gap-2 border-b bg-background/95 px-3 pt-[env(safe-area-inset-top)] backdrop-blur sm:gap-3 sm:px-6">
+            <header
+              className={`flex min-h-16 shrink-0 items-center gap-2 border-b bg-background/95 px-3 pt-[env(safe-area-inset-top)] backdrop-blur sm:gap-3 sm:px-6 ${compactHeader ? "lg:sr-only" : ""}`}
+            >
               <Button
                 ref={historyButtonRef}
                 type="button"
@@ -2064,7 +2076,9 @@ export function PublicAgentChat({
               >
                 <MenuIcon />
               </Button>
-              <span className="hidden size-9 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground sm:flex">
+              <span
+                className={`hidden size-9 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground ${isEmptyConversation ? "sm:max-lg:flex" : "sm:flex"}`}
+              >
                 <BotIcon className="size-4" />
               </span>
               <div className="min-w-0 flex-1">
@@ -2072,9 +2086,7 @@ export function PublicAgentChat({
                   {currentProject?.name ?? profile.name}
                 </h1>
                 <p className="truncate text-xs text-muted-foreground">
-                  {currentProject
-                    ? profile.name
-                    : profile.description || t("Agent 对话")}
+                  {headerDescription || t("Agent 对话")}
                 </p>
               </div>
             </header>
@@ -2084,11 +2096,8 @@ export function PublicAgentChat({
             >
               <div
                 ref={scrollRef}
-                className={
-                  isEmptyConversation
-                    ? "mt-auto shrink-0"
-                    : "min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain"
-                }
+                hidden={isEmptyConversation}
+                className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain"
               >
                 <div
                   className={`mx-auto flex min-h-full w-full max-w-5xl flex-col px-3 py-4 2xl:max-w-6xl ${hasArtifactPreview ? "sm:px-4" : "sm:px-8 sm:py-8"}`}
@@ -2098,19 +2107,6 @@ export function PublicAgentChat({
                       <LoaderCircleIcon className="mr-2 size-4 animate-spin" />
                       {t("正在加载")}
                     </div>
-                  ) : visibleRuns.length === 0 ? (
-                    <div className="flex flex-1 flex-col items-center justify-center text-center">
-                      <span className="flex size-14 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
-                        <BotIcon className="size-6" />
-                      </span>
-                      <h2 className="mt-4 text-base font-semibold">
-                        {t("开始新对话")}
-                      </h2>
-                      <p className="mt-2 max-w-md text-sm leading-6 whitespace-pre-wrap text-muted-foreground">
-                        {profile.description ||
-                          t("输入问题，Agent 会为你生成回答。")}
-                      </p>
-                    </div>
                   ) : (
                     <div className="space-y-6 sm:space-y-8">
                       {visibleRuns.map((run, index) => {
@@ -2118,6 +2114,7 @@ export function PublicAgentChat({
                         return (
                           <PublicRunTurn
                             key={run.id}
+                            agentId={agentId}
                             run={run}
                             toolCalls={
                               isTerminalRunStatus(run.status)
@@ -2170,7 +2167,11 @@ export function PublicAgentChat({
               </div>
 
               <div
-                className={`shrink-0 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:p-4 sm:pb-[max(1rem,env(safe-area-inset-bottom))] ${isEmptyConversation ? "mb-auto" : "border-t bg-background"}`}
+                className={
+                  isEmptyConversation
+                    ? "my-auto shrink-0 px-4 pt-8 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-8"
+                    : "shrink-0 border-t bg-background p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:p-4 sm:pb-[max(1rem,env(safe-area-inset-bottom))]"
+                }
               >
                 {projectUnavailable ? (
                   <p
@@ -2192,8 +2193,16 @@ export function PublicAgentChat({
                     {sendError}
                   </p>
                 ) : null}
+                {isEmptyConversation && <AgentConversationWelcome />}
                 <AgentChatComposer
                   mode="public"
+                  isEmptyConversation={isEmptyConversation}
+                  speech={
+                    token && (profile.interaction_config.stt_type === "REALTIME" ||
+                    profile.interaction_config.stt_type === "RECORDING")
+                      ? {token, agentId, mode: profile.interaction_config.stt_type, conversation: activeConversationId ?? ""}
+                      : undefined
+                  }
                   composerApiRef={composerApiRef}
                   files={files}
                   setFiles={setFiles}
@@ -2210,6 +2219,16 @@ export function PublicAgentChat({
                   onCancelAsk={handleCancelAskCallback}
                   t={t}
                 />
+                {isEmptyConversation && (
+                  <AgentConversationStarters
+                    value={profile.interaction_config}
+                    disabled={projectUnavailable || isSending}
+                    onSelect={(prompt) => {
+                      setSendError(null)
+                      composerApiRef.current?.prefillDraft(prompt)
+                    }}
+                  />
+                )}
               </div>
             </div>
           </section>

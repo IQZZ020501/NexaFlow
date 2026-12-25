@@ -69,7 +69,12 @@ export function normalizeInteractionConfigForAppType(
       ...config,
       prologue: "",
       tts_type: "NONE",
-      stt_type: "NONE",
+      stt_type: config.stt_model_id && (config.stt_type === "RECORDING" || config.stt_type === "REALTIME")
+        ? config.stt_type : "NONE",
+      quick_tasks: config.quick_tasks?.map(({ title, prompt }) => ({
+        title: title.trim(),
+        prompt: prompt.trim(),
+      })),
       file_upload: true,
       file_upload_setting: { ...AGENT_FILE_UPLOAD_SETTING },
       user_input_title: "",

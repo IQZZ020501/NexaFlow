@@ -53,12 +53,14 @@ export function speakBrowserText(text: string, language: Language) {
   if (
     !text.trim() ||
     typeof window === "undefined" ||
-    !("speechSynthesis" in window)
+    !window.speechSynthesis ||
+    !window.SpeechSynthesisUtterance
   ) {
     return
   }
   window.speechSynthesis.cancel()
-  const utterance = new SpeechSynthesisUtterance(text)
+  const utterance = new window.SpeechSynthesisUtterance(text)
   utterance.lang = speechLocales[language]
   window.speechSynthesis.speak(utterance)
+  return utterance
 }

@@ -403,6 +403,103 @@ describe("LlmPage", () => {
     expect(screen.getByText("已选择 1 项")).toBeTruthy()
   })
 
+  test("keeps the model type and binding when switching to a compatible provider", async () => {
+    const previousFetch = globalThis.fetch
+    const speech = model({
+      model_type: "STT",
+      model_name: "recording",
+      credential: { api_key: "****1111" },
+    })
+    const writes: unknown[] = []
+    const forms: string[] = []
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(String(input), "https://nexaflow.example")
+      if (url.pathname.endsWith("/models")) return jsonResponse([speech])
+      if (url.pathname.endsWith("/model-providers")) {
+        return jsonResponse([
+          { provider: speech.provider, name: "Custom", model_types: ["LLM", "STT"] },
+          { provider: "model_openai_provider", name: "OpenAI", model_types: ["LLM", "STT"] },
+        ])
+      }
+      if (url.pathname.endsWith("/credential-form")) {
+        forms.push(url.search)
+        return jsonResponse([
+          { field: "api_key", input_type: "PasswordInput", required: true },
+        ])
+      }
+      if (url.pathname.endsWith("/models/model-alpha")) {
+        const payload = JSON.parse(String(init?.body))
+        writes.push({ method: init?.method, ...payload })
+        return jsonResponse(model(payload))
+      }
+      return previousFetch(input, init)
+    }) as typeof fetch
+    renderPage(<LlmPage />)
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
+    const dialog = within(await screen.findByRole("dialog"))
+    await dialog.findByPlaceholderText("留空则保留当前凭据")
+    fireEvent.pointerDown(dialog.getByLabelText("供应商"), { button: 0 })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "OpenAI" }))
+    const key = await dialog.findByLabelText("API Key")
+    expect(forms.at(-1)).toBe("?provider=model_openai_provider&model_type=STT")
+    expect(dialog.queryByPlaceholderText("留空则保留当前凭据")).toBeNull()
+    fireEvent.change(key, { target: { value: "replacement-key" } })
+    fireEvent.change(dialog.getByRole("textbox", { name: "基础模型" }), {
+      target: { value: "whisper-1" },
+    })
+    fireEvent.click(dialog.getByRole("button", { name: "保存" }))
+    await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true))
+    expect(writes).toEqual([
+      expect.objectContaining({
+        method: "PATCH",
+        name: "Alpha",
+        model_type: "STT",
+        model_name: "whisper-1",
+        provider: "model_openai_provider",
+        credential: { api_key: "replacement-key" },
+      }),
+    ])
+  })
+
+  test.each(["STT", "STT_REALTIME"])("shows a failed %s test and lets the user correct the credentials", async (model_type) => {
+    const previousFetch = globalThis.fetch
+    const speech = model({ model_type, model_name: "speech" })
+    const messages: string[] = []
+    Object.assign(session, {
+      notify: (_kind: string, message: string) => messages.push(message),
+    })
+    let finish!: (response: Response) => void
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(String(input), "https://nexaflow.example")
+      if (url.pathname.endsWith("/models")) return jsonResponse([speech])
+      if (url.pathname.endsWith("/credential-form"))
+        return jsonResponse([{ field: "api_key", input_type: "PasswordInput", required: true }])
+      if (init?.method === "PATCH")
+        return new Promise<Response>((resolve) => { finish = resolve })
+      return previousFetch(input, init)
+    }) as typeof fetch
+
+    renderPage(<LlmPage />)
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
+    const dialog = within(await screen.findByRole("dialog"))
+    const key = (await dialog.findByLabelText("API Key")) as HTMLInputElement
+    fireEvent.change(key, { target: { value: "wrong" } })
+    fireEvent.click(dialog.getByRole("button", { name: "保存" }))
+    expect(dialog.getByRole("status").textContent).toContain("正在测试模型连接")
+    finish(jsonResponse({ detail: "Model test failed with provider status 401." }, 400))
+    const alert = await dialog.findByRole("alert")
+    expect(alert.textContent).toContain("401")
+    expect(alert.textContent).toContain("凭据")
+    expect(messages.at(-1)).toBe(alert.textContent)
+    expect(key.value).toBe("wrong")
+    fireEvent.change(key, { target: { value: "corrected" } })
+    expect(dialog.queryByRole("alert")).toBeNull()
+    fireEvent.click(dialog.getByRole("button", { name: "保存" }))
+    finish(jsonResponse(speech))
+    await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true))
+    expect(messages.at(-1)).toBe("模型测试通过，模型已更新")
+  })
+
   test("saves image input overrides and restores automatic detection", async () => {
     const previousFetch = globalThis.fetch
     const saved: (boolean | null)[] = []

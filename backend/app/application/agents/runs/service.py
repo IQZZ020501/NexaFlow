@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.agent_skills.dependencies import package_install_enabled
+from app.application.agents.runs.instructions import resolve_instructions
 from app.application.agents.runs.snapshots import (
     AgentRuntimePolicy,
     build_knowledge_resource_snapshot,
@@ -48,6 +49,7 @@ from app.domain.agents.approval import (
     can_manage_automations,
     normalize_agent_approval_mode,
 )
+from app.domain.agents.model_settings import validate_agent_model_settings
 from app.domain.agents.models import (
     AGENT_RUN_ACTIVE_STATUSES,
     AGENT_RUN_AWAITING_APPROVAL_STATUSES,
@@ -63,8 +65,10 @@ from app.domain.agents.service import (
     accessible_agent_knowledge_bases,
     agent_publication_from_version,
     configurable_agent_tools,
+    default_skill_creator,
     get_agent,
     get_agent_model,
+    skill_creator_tool_id,
 )
 from app.domain.agents.subagents import can_delegate, supports_subagent_messages
 from app.domain.applications.admission import aware, resumed_execution_deadline
@@ -641,6 +645,7 @@ async def validate_regeneration_source(
                 "mcp_approval_version",
                 "mcp_calls",
                 "interactive_tools",
+                "subagent_model",
                 "shell_turn_window",
                 "execution_profile",
                 "sandbox_requirements",
@@ -1595,6 +1600,11 @@ async def prepare_agent_run(
             )
         if existing is None:
             tools_by_id[implicit_tool.tool_id] = implicit_tool
+    creator = None
+    if execution_enabled and skill_creator_tool_id(workspace_id) not in tools_by_id:
+        creator = await default_skill_creator(db, workspace_id, actor, workspace_role)
+        if creator is not None:
+            tools_by_id[creator.tool_id] = creator
     tool_snapshots = list(tools_by_id.values())
     require_mailbox_access(
         tool_snapshots,
@@ -1638,6 +1648,8 @@ async def prepare_agent_run(
             mcp_calls=mcp_calls,
             private_publication=private,
         )
+        if snapshot is creator and failure is not None:
+            continue
         if (
             restricted_operations is not None
             and snapshot.kind == "integration"
@@ -1740,6 +1752,26 @@ async def prepare_agent_run(
         )
         if private:
             execution_snapshot["interactive_tools"].pop("subagents", None)
+    config = configuration_snapshot.get("interaction_config", {})
+    if config.get("subagent_model_id") and execution_snapshot.get(
+        "interactive_tools", {}
+    ).get("subagents"):
+        child = await validate_agent_model_settings(
+            db, model, config, user_id=actor.id if access_source == "console" else None
+        )
+        if child:
+            execution_snapshot["subagent_model"] = {
+                "id": child.id,
+                "name": child.name,
+                "snapshot": build_model_runtime_snapshot(child),
+            }
+    instructions = await resolve_instructions(
+        db,
+        publication.instructions if publication else agent.instructions,
+        config,
+        workspace_id,
+        consumer_id if access_source != "api" and not authorized_by_parent else None,
+    )
     run = AgentRun(
         workspace_id=workspace_id,
         agent_id=agent.id,
@@ -1750,7 +1782,7 @@ async def prepare_agent_run(
         conversation_id=conversation_id,
         goal=goal.strip(),
         attachment_context=attachment_context,
-        instructions=publication.instructions if publication else agent.instructions,
+        instructions=instructions,
         knowledge_base_ids=execution_knowledge_base_ids,
         mcp_tools=selected_mcp_tools,
         snapshot_schema_version=AGENT_PUBLICATION_SCHEMA_VERSION,

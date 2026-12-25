@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from typing import Any
 from urllib.parse import urlparse
 
@@ -26,12 +27,14 @@ from app.ports.llm import (
     test_model_connection,
     validate_member_model_connection,
 )
+from app.ports.speech import SpeechRejected, test_speech_connection
 
 ACTIVE_STATUS = "active"
 DISABLED_STATUS = "disabled"
 STATUSES = {ACTIVE_STATUS, DISABLED_STATUS}
 PROVIDER_TYPES = SUPPORTED_PROVIDER_TYPES
-MODEL_TYPES = {"LLM", "VISION", "EMBEDDING", "RERANKER", "IMAGE"}
+SPEECH_TYPES = {"STT", "STT_REALTIME"}
+MODEL_TYPES = {"LLM", "VISION", "EMBEDDING", "RERANKER", "IMAGE", *SPEECH_TYPES}
 RESERVED_MODEL_REQUEST_PARAMS = {
     "anthropic_api_key",
     "anthropic_api_url",
@@ -275,6 +278,25 @@ def validate_provider_support(entry: dict[str, Any], model_type: str) -> None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Model type is not supported by this provider.")
 
 
+def model_credential_entry(entry: dict[str, Any], model_type: str | None) -> dict[str, Any]:
+    if model_type not in SPEECH_TYPES:
+        return entry
+    validate_provider_support(entry, model_type)
+    provider = entry["provider"]
+    if provider in {"model_xf_provider", "model_tencent_cloud_provider"}:
+        tencent = provider == "model_tencent_cloud_provider"
+        return {**entry, "credential_fields": [
+            {"field": "app_id", "label": "AppID", "input_type": "TextInput"},
+            {"field": "api_key", "label": "SecretId" if tencent else "API Key", "input_type": "PasswordInput"},
+            {"field": "api_secret", "label": "SecretKey" if tencent else "API Secret", "input_type": "PasswordInput"},
+        ]}
+    if provider == "model_volcanic_engine_provider":
+        return {**entry, "default_api_base": "https://openspeech.bytedance.com"}
+    if provider == "model_wenxin_provider":
+        return {**entry, "default_api_base": "https://vop.baidu.com"}
+    return entry
+
+
 def credential_fields(entry: dict[str, Any]) -> list[dict[str, Any]]:
     fields = entry.get("credential_fields")
     if isinstance(fields, list):
@@ -437,6 +459,56 @@ def apply_model_credentials(
         model.api_key_updated_at = utc_now()
 
 
+def _model_test_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, (TimeoutError, ModelProviderTimeoutError)):
+        return HTTPException(
+            status.HTTP_504_GATEWAY_TIMEOUT, "Model connection test timed out."
+        )
+
+    # Never echo a provider body, SDK exception, signed URL or credential. Only
+    # send known diagnostics and bounded numeric codes to the caller.
+    prefix = "Model test request failed"
+    reason = ""
+    if isinstance(exc, (ModelProviderStatusError, SpeechRejected)):
+        if isinstance(exc, ModelProviderStatusError):
+            prefix = f"Model test failed with provider status {exc.status_code}"
+            hint = exc.message
+        else:
+            if re.fullmatch(r"[1-9][0-9]{0,8}", exc.code):
+                return HTTPException(
+                    status.HTTP_400_BAD_REQUEST,
+                    f"Speech provider rejected the request (code {exc.code}).",
+                )
+            hint = f"{exc.code} {exc.message}"
+            reason = "provider rejected the request"
+        hint = re.sub(r"[ _.-]+", "", hint[:4096].lower())
+        if any(term in hint for term in ("insufficientquota", "insufficientbalance", "arrearage", "quotaexceeded", "余额不足")):
+            reason = "insufficient quota"
+        elif any(term in hint for term in ("invalidapikey", "incorrectapikey", "invalidkey", "unauthorized", "authfailure")):
+            reason = "invalid credentials"
+        elif any(term in hint for term in ("modelnotfound", "modeldoesnotexist", "deploymentnotfound", "invalidmodel")):
+            reason = "model not found"
+        elif any(term in hint for term in ("accessdenied", "permissiondenied", "forbidden", "modelaccessdenied")):
+            reason = "access denied"
+        elif "ratelimit" in hint or "throttl" in hint:
+            reason = "rate limit"
+    elif isinstance(exc, ModelProviderError):
+        reason = {
+            "Unsupported speech model.": "unsupported speech model",
+            "Unsupported realtime speech model.": "unsupported speech model",
+            "Invalid realtime ASR configuration.": "invalid speech configuration",
+            "Model request failed.": "connection failed",
+            "Speech service unavailable.": "connection failed",
+            "Model response was invalid.": "invalid response",
+            "Embedding provider returned no query embedding.": "invalid response",
+            "Model response exceeds the size limit.": "response exceeds size limit",
+            "Model probe returned too many events.": "response exceeds size limit",
+            "Model response uses an unsupported content encoding.": "invalid response",
+        }.get(str(exc), "")
+    detail = f"{prefix}: {reason}." if reason else f"{prefix}."
+    return HTTPException(status.HTTP_400_BAD_REQUEST, detail)
+
+
 def run_model_test(
     provider_type: str,
     credentials: dict[str, str],
@@ -446,8 +518,7 @@ def run_model_test(
     *,
     timeout_seconds: float = 60,
 ) -> dict[str, bool]:
-    # Image generation itself is billed; registration validates the shape and
-    # credentials but never spends credits on a paid test request.
+    # Do not automatically incur a paid image generation on registration.
     if model_type == "IMAGE":
         return {}
     try:
@@ -459,19 +530,8 @@ def run_model_test(
             request_params,
             timeout=timeout_seconds,
         )
-    except ModelProviderTimeoutError as exc:
-        raise HTTPException(
-            status.HTTP_504_GATEWAY_TIMEOUT, "Model connection test timed out."
-        ) from exc
-    except ModelProviderStatusError as exc:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            f"Model test failed with provider status {exc.status_code}.",
-        ) from exc
-    except ModelProviderError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Model test request failed.") from exc
     except Exception as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Model test request failed.") from exc
+        raise _model_test_error(exc) from None
 
 
 async def test_registered_model(
@@ -482,9 +542,15 @@ async def test_registered_model(
     request_params: dict[str, Any] | None = None,
     *,
     timeout_seconds: float,
+    provider: str = "",
 ) -> dict[str, bool]:
     try:
         async with asyncio.timeout(timeout_seconds):
+            if model_type in SPEECH_TYPES:
+                await test_speech_connection(
+                    provider, model_name, model_type, credentials, timeout=min(timeout_seconds, 60)
+                )
+                return {}
             return await asyncio.to_thread(
                 run_model_test,
                 provider_type,
@@ -494,8 +560,5 @@ async def test_registered_model(
                 request_params,
                 timeout_seconds=timeout_seconds,
             )
-    except TimeoutError as exc:
-        raise HTTPException(
-            status.HTTP_504_GATEWAY_TIMEOUT,
-            "Model connection test timed out.",
-        ) from exc
+    except (TimeoutError, ModelProviderError) as exc:
+        raise _model_test_error(exc) from None

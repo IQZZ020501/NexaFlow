@@ -22,6 +22,7 @@ from app.application.agents import (
     create_external_agent_run,
     delete_public_agent_conversation,
     external_run_to_response,
+    generate_conversation_skill,
     get_external_agent_run,
     get_public_agent_profile,
     get_workspace_published_agent_context,
@@ -55,9 +56,23 @@ from app.schemas.agents.contracts import (
     PublicAgentRunCreateRequest,
     RunFeedbackRequest,
 )
+from app.schemas.agents.skill_drafts import ConversationSkillDraft
 from app.schemas.memories import InterestDecisionRequest, InterestSuggestionsResponse
 
 public_router = APIRouter(prefix="/public/agents/{agent_id}", tags=["public-agents"])
+
+
+@public_router.post("/runs/{run_id}/skill-draft")
+async def preview_public_conversation_skill(
+    agent_id: str,
+    run_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[User, Depends(require_password_changed)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> ConversationSkillDraft:
+    await get_workspace_published_agent_context(db, agent_id, user)
+    run = await get_external_agent_run(db, agent_id, run_id, "public", user.id)
+    return await generate_conversation_skill(db, run, user, settings)
 
 
 @public_router.get("/runs/{run_id}/interest-suggestions")

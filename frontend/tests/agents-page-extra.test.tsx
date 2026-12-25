@@ -1048,9 +1048,7 @@ describe("AgentsPage run regeneration", () => {
     const article = screen.getByText("Original answer").closest("article")!
     fireEvent.click(within(article).getByRole("button", { name: "重新生成" }))
     fireEvent.click(screen.getByLabelText("新建对话"))
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     resolveRegenerate!(jsonResponse({ detail: "late regenerate boom" }, 500))
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(notifyCalls.some((call) => call.kind === "error")).toBe(false)
@@ -1209,9 +1207,7 @@ describe("AgentsPage run feedback", () => {
     const article = screen.getByText("Original answer").closest("article")!
     fireEvent.click(within(article).getByRole("button", { name: "点赞" }))
     fireEvent.click(screen.getByLabelText("新建对话"))
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     resolveFeedback!(jsonResponse({ detail: "late feedback boom" }, 500))
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(notifyCalls.some((call) => call.kind === "error")).toBe(false)
@@ -1358,9 +1354,7 @@ describe("AgentsPage stream approval tool-call loading", () => {
     })
     await waitFor(() => expect(toolCallsStarted).toBe(true))
     fireEvent.click(screen.getByLabelText("新建对话"))
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     resolveCalls!(jsonResponse({ detail: "late boom" }, 500))
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(notifyCalls.some((call) => call.kind === "error")).toBe(false)

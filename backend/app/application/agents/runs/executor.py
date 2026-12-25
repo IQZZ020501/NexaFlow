@@ -65,6 +65,7 @@ from app.domain.agents.approval import (
     can_manage_automations,
     model_decides_mcp_approval,
 )
+from app.domain.agents.model_settings import configured_agent_model
 from app.domain.agents.models import (
     AGENT_RUN_FAILED_STATUS,
     AGENT_RUN_RUNNING_STATUS,
@@ -312,6 +313,7 @@ async def _load_execution_scope(run_id: str) -> ExecutionScope:
         )
         try:
             require_model_runtime_snapshot(model, run.model_runtime_snapshot)
+            model = configured_agent_model(model, run.application_snapshot)
         except ValueError as exc:
             raise AgentRunnerError(str(exc)) from exc
         knowledge_bases = await accessible_agent_knowledge_bases(

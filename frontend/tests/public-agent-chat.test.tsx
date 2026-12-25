@@ -70,6 +70,7 @@ import {
 import {
   jsonResponse,
   makeSession,
+  mockNextImage,
   mockNextNavigation,
   mockUseSession,
   renderPage,
@@ -336,6 +337,7 @@ function meResponse(overrides: Partial<MeResponse> = {}): MeResponse {
 
 const session = makeSession()
 mockUseSession(session)
+mockNextImage()
 const replaced: string[] = []
 mockNextNavigation({ replace: (href: string) => replaced.push(href) })
 
@@ -1980,6 +1982,109 @@ describe("PublicWorkflowChat", () => {
 })
 
 describe("PublicAgentChat", () => {
+  function expectWelcome(composer: HTMLElement) {
+    const welcome = composer.previousElementSibling
+    const icon = welcome?.querySelector(
+      'img[src="/NexaFlow-welcome.svg"][alt=""]'
+    )
+    const greeting = welcome?.querySelector("h2")
+    expect(greeting?.textContent).toBeTruthy()
+    expect(icon?.nextElementSibling === greeting).toBe(true)
+  }
+
+  test("ignores legacy greetings and fills a starter without submitting", async () => {
+    const requests: string[] = []
+    const task = { title: "Plan", prompt: "Prepare a meeting agenda." }
+    fetchHandler = agentFetchHandler(
+      {
+        profile: {
+          ...PROFILE,
+          interaction_config: {
+            ...PROFILE.interaction_config,
+            prologue: "Welcome to meeting planning.",
+            quick_tasks: [task],
+            stt_type: "RECORDING",
+          },
+        },
+      },
+      requests
+    )
+    renderPage(<PublicAgentChat agentId="agent-1" />)
+    const composer = await screen.findByRole("form", { name: "开始新对话" })
+    expectWelcome(composer)
+    expect(screen.queryByText("Welcome to meeting planning.")).toBeNull()
+    expect(screen.queryByText("开始新对话")).toBeNull()
+    expect(screen.getByLabelText("开始语音输入")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: task.title }))
+    const input = screen.getByLabelText("请输入问题") as HTMLTextAreaElement
+    expect(input.value).toBe(task.prompt)
+    expect(document.activeElement === input).toBe(true)
+    expect(requests.some((url) => url.startsWith("POST "))).toBe(false)
+  })
+
+  test("centers starter pills in one scrollable row and preserves full prompts", async () => {
+    const requests: string[] = []
+    const titles = [
+      "生成月度销售 Excel 报表",
+      "起草项目方案 Word 文档",
+      "制作产品介绍 PPT",
+      "生成一份项目周报 Word",
+    ]
+    const tasks = titles.map((title) => ({
+      title,
+      prompt: title + "，请先询问时间范围。",
+    }))
+    fetchHandler = agentFetchHandler(
+      {
+        profile: {
+          ...PROFILE,
+          description: "",
+          interaction_config: {
+            ...PROFILE.interaction_config,
+            quick_tasks: tasks,
+          },
+        },
+      },
+      requests
+    )
+    renderPage(<PublicAgentChat agentId="agent-1" />)
+    const group = await screen.findByRole("group", { name: "对话引导" })
+    const input = screen.getByLabelText("请输入问题") as HTMLTextAreaElement
+    expect(input.form?.hasAttribute("data-welcome")).toBe(true)
+    expect(input.form?.nextElementSibling === group).toBe(true)
+    expect(group.classList.contains("flex-nowrap")).toBe(true)
+    expect(group.classList.contains("justify-center-safe")).toBe(true)
+    expect(group.classList.contains("overflow-x-auto")).toBe(true)
+    expect(screen.queryByText("输入问题，Agent 会为你生成回答。")).toBeNull()
+    const welcome = input.form?.previousElementSibling
+    expect(welcome?.querySelector("h2")?.textContent?.endsWith("？")).toBe(true)
+    expect(
+      welcome?.querySelector("img")?.classList.contains("@lg:size-20")
+    ).toBe(true)
+    expect(
+      welcome?.querySelector("h2")?.classList.contains("@lg:text-[2rem]")
+    ).toBe(true)
+    expect(within(group).getAllByRole("button")).toHaveLength(4)
+    for (const task of tasks) {
+      const button = within(group).getByRole("button", { name: task.title })
+      expect(button.classList.contains("rounded-full")).toBe(true)
+      expect(button.classList.contains("w-fit")).toBe(true)
+      expect(button.title).toBe(task.title)
+      expect(button.querySelector("img")).toBeNull()
+      expect(button.querySelector('svg[aria-hidden="true"]')).toBeTruthy()
+      fireEvent.click(button)
+      expect(input.value).toBe(task.prompt)
+      expect(document.activeElement === input).toBe(true)
+    }
+    expect(requests.some((url) => url.startsWith("POST "))).toBe(false)
+    fireEvent.click(screen.getByRole("button", { name: "发送问题" }))
+    await waitFor(() => expect(group.isConnected).toBe(false))
+    expect(welcome?.isConnected).toBe(false)
+    expect(screen.queryByText("开始新对话")).toBeNull()
+    expect(input.isConnected).toBe(true)
+    expect(input.form?.hasAttribute("data-welcome")).toBe(false)
+  })
+
   test("shows only the latest answer's private interest and allows dismissal", async () => {
     const history = agentFetchHandler({
       history: { items: [run(), run({ id: "previous" })] },
@@ -2287,7 +2392,7 @@ describe("PublicAgentChat", () => {
       requests
     )
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
     sendMessage("生成 PPT")
     const group = await screen.findByRole("group", { name: question.question })
     const choices = within(group).getAllByRole("radio") as HTMLInputElement[]
@@ -2502,11 +2607,15 @@ describe("PublicAgentChat", () => {
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
 
-    expect(await screen.findByText("开始新对话")).toBeTruthy()
+    const composer = await screen.findByRole("form", { name: "开始新对话" })
+    expectWelcome(composer)
     expect(screen.getByRole("heading", { name: "公开助手" })).toBeTruthy()
-    expect(screen.getAllByText("这是一个公开助手。").length).toBeGreaterThan(0)
+    expect(
+      screen.getByText("这是一个公开助手。").closest("header")
+    ).toBeTruthy()
+    expect(screen.queryByRole("group", { name: "对话引导" })).toBeNull()
     expect(screen.getByText("暂无历史记录")).toBeTruthy()
-    const composer = screen.getByLabelText("请输入问题").closest("form")
+    expect(within(composer).getByLabelText("请输入问题")).toBeTruthy()
     expect(composer?.className).toContain("max-w-3xl")
     expect(composer?.className).toContain("border-input")
     expect(composer?.className).toContain("bg-card")
@@ -2535,7 +2644,9 @@ describe("PublicAgentChat", () => {
     try {
       renderPage(<PublicAgentChat agentId="agent-1" />)
 
-      expect(await screen.findByText("开始新对话")).toBeTruthy()
+      expect(
+        await screen.findByRole("form", { name: "开始新对话" })
+      ).toBeTruthy()
       expect(Boolean(screen.queryByText("正在加载"))).toBe(false)
     } finally {
       configure({ reactStrictMode: false })
@@ -2639,7 +2750,7 @@ describe("PublicAgentChat", () => {
         requests
       )
       renderPage(<PublicAgentChat agentId="agent-1" />)
-      await screen.findByText("开始新对话")
+      await screen.findByRole("form", { name: "开始新对话" })
       sendMessage("将会议周报改到每周五 17 点")
       const label = decision === "approve" ? "批准并执行" : "拒绝"
       fireEvent.click(await screen.findByRole("button", { name: label }))
@@ -3128,7 +3239,7 @@ describe("PublicAgentChat", () => {
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
 
-    expect(await screen.findByText("开始新对话")).toBeTruthy()
+    expect(await screen.findByRole("form", { name: "开始新对话" })).toBeTruthy()
     expect(screen.queryByText("第一个问题")).toBeNull()
     expect(window.location.search).toBe("")
 
@@ -3169,7 +3280,7 @@ describe("PublicAgentChat", () => {
 
     // Start a brand-new conversation.
     fireEvent.click(screen.getByRole("button", { name: "新建对话" }))
-    expect(await screen.findByText("开始新对话")).toBeTruthy()
+    expect(await screen.findByRole("form", { name: "开始新对话" })).toBeTruthy()
     expect(window.location.pathname).toBe("/chat/agent-1")
     expect(window.location.search).toBe("")
   })
@@ -3444,7 +3555,7 @@ describe("PublicAgentChat", () => {
     renderPage(
       <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
     )
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
 
     sendMessage("什么是 NexaFlow？")
 
@@ -3615,7 +3726,7 @@ describe("PublicAgentChat", () => {
     })
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
 
     fireEvent.pointerDown(
       screen.getByRole("button", { name: "执行权限：请求批准" })
@@ -3656,7 +3767,7 @@ describe("PublicAgentChat", () => {
     })
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
 
     sendMessage("会失败的请求")
 
@@ -3689,7 +3800,7 @@ describe("PublicAgentChat", () => {
       ],
     })
     const { container } = renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
     sendMessage("Create slides")
     expect(await screen.findByText("The deck was not saved.")).toBeTruthy()
     expect(
@@ -3734,7 +3845,7 @@ describe("PublicAgentChat", () => {
       ],
     })
     const { container } = renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
     sendMessage("会截断的请求")
     expect(await screen.findByText("模型回答被截断，请重试。")).toBeTruthy()
     expect(screen.getByText("Agent 回答失败")).toBeTruthy()
@@ -3790,7 +3901,7 @@ describe("PublicAgentChat", () => {
         ],
       })
       const { container } = renderPage(<PublicAgentChat agentId="agent-1" />)
-      await screen.findByText("开始新对话")
+      await screen.findByRole("form", { name: "开始新对话" })
       sendMessage("First question")
       expect(await screen.findByText("First answer remains valid")).toBeTruthy()
       expect(screen.getAllByText("回答已生成")).toHaveLength(1)
@@ -3875,7 +3986,7 @@ describe("PublicAgentChat", () => {
     )
 
     const { container } = renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
     sendMessage("慢慢来")
     expect(await screen.findByLabelText("停止生成")).toBeTruthy()
     fireEvent.click(screen.getByLabelText("停止生成"))
@@ -3961,7 +4072,7 @@ describe("PublicAgentChat", () => {
     )
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
     sendMessage("先停一下")
     await screen.findByLabelText("停止生成")
     fireEvent.click(screen.getByLabelText("停止生成"))
@@ -4258,7 +4369,7 @@ describe("PublicAgentChat", () => {
     )
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
 
     sendMessage("需要审批的任务")
 
@@ -4340,7 +4451,7 @@ describe("PublicAgentChat", () => {
     })
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
     sendMessage("生成一张图片")
 
     expect(await screen.findByText("工具调用需要确认")).toBeTruthy()
@@ -4415,7 +4526,7 @@ describe("PublicAgentChat", () => {
       resolveRun: () => jsonResponse(run({ status: "running", result: "" })),
     })
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
     sendMessage("生成一张图片")
     fireEvent.click(await screen.findByRole("button", { name: "批准并执行" }))
     await screen.findByText("等待执行")
@@ -4501,7 +4612,7 @@ describe("PublicAgentChat", () => {
       resolveRun: () => jsonResponse(run({ status: "running", result: "" })),
     })
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
     sendMessage("生成一张图片")
     fireEvent.click(await screen.findByRole("button", { name: "批准并执行" }))
     await waitFor(() =>
@@ -4919,7 +5030,7 @@ describe("PublicAgentChat", () => {
     })
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
 
     sendMessage("拒绝这个工具")
 
@@ -5125,7 +5236,7 @@ describe("PublicAgentChat", () => {
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain("历史加载失败")
     )
-    expect(screen.getByText("开始新对话")).toBeTruthy()
+    expect(screen.getByRole("form", { name: "开始新对话" })).toBeTruthy()
   })
 
   test("loads tool calls for paused runs from history and ignores failures", async () => {
@@ -5243,7 +5354,7 @@ describe("PublicAgentChat", () => {
     )
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
 
     const fileInput = document.querySelector('input[type="file"]')
     const file = new File(["# 标题"], "notes.md", { type: "text/markdown" })
@@ -5271,7 +5382,7 @@ describe("PublicAgentChat", () => {
   test("appends pasted, dropped, and separately selected public attachments", async () => {
     fetchHandler = agentFetchHandler({ conversations: { items: [] } })
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
 
     const textarea = screen.getByLabelText("请输入问题")
     const pasted = new File(["png"], "pasted.png", { type: "image/png" })
@@ -5349,7 +5460,7 @@ describe("PublicAgentChat", () => {
     )
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
 
     const fileInput = document.querySelector('input[type="file"]')
     fireEvent.change(fileInput as HTMLInputElement, {

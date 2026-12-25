@@ -80,7 +80,13 @@ class ModelTestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         length = int(self.headers.get("content-length", "0"))
-        body = json.loads(self.rfile.read(length))
+        raw = self.rfile.read(length)
+        if self.path == "/v1/audio/transcriptions":
+            assert self.headers.get_content_type() == "multipart/form-data"
+            assert b'filename="speech.wav"' in raw and b"RIFF" in raw
+            body = {"multipart_bytes": len(raw)}
+        else:
+            body = json.loads(raw)
         ModelTestHandler.calls.append(
             {
                 "path": self.path,
@@ -175,7 +181,9 @@ class ModelTestHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        if self.path == "/v1/embeddings":
+        if self.path == "/v1/audio/transcriptions":
+            self.wfile.write(b'{"text":""}')
+        elif self.path == "/v1/embeddings":
             inputs = body.get("input", [])
             input_count = len(inputs) if isinstance(inputs, list) else 1
             self.wfile.write(
@@ -509,6 +517,111 @@ async def assert_active_knowledge_model_preserved(
         assert knowledge_base is not None
         assert knowledge_base.embedding_model_id == model_id
         assert await db.get(RegisteredModel, model_id) is not None
+
+
+def test_edit_models_bound_to_agent() -> None:
+    with test_client() as client, model_test_server() as base_url:
+        admin, workspace_id = activate_admin(client)
+        headers = auth_headers(admin)
+        models = models_url(workspace_id)
+        main = client.post(models, headers=headers, json=model_payload(base_url))
+        main.raise_for_status()
+        main_id = main.json()["id"]
+        speech = client.post(
+            models,
+            headers=headers,
+            json={
+                **model_payload(f"{base_url}/v1"),
+                "name": "Speech",
+                "provider": "model_custom_provider",
+                "provider_type": "openai_compatible",
+                "model_type": "STT",
+                "model_name": "recording",
+            },
+        )
+        speech.raise_for_status()
+        assert ModelTestHandler.calls[-1]["path"] == "/v1/audio/transcriptions"
+        assert ModelTestHandler.calls[-1]["body"]["multipart_bytes"] > 32000
+        speech_id = speech.json()["id"]
+        agents = f"/api/v1/workspaces/{workspace_id}/agents"
+        agent = client.post(
+            agents,
+            headers=headers,
+            json={
+                "name": "Bound models",
+                "model_id": main_id,
+                "interaction_config": {
+                    "stt_type": "RECORDING",
+                    "stt_model_id": speech_id,
+                },
+            },
+        )
+        agent.raise_for_status()
+        agent_url = f"{agents}/{agent.json()['id']}"
+        published = client.patch(agent_url, headers=headers, json={"published": True})
+        published.raise_for_status()
+
+        main_url = f"{models}/{main_id}"
+        rotated = client.patch(
+            main_url,
+            headers=headers,
+            json={"credential": {"api_key": "updated-key-5678"}},
+        )
+        assert rotated.status_code == 200, rotated.text
+        assert rotated.json()["credential"]["api_key"] == "****5678"
+        changed = client.patch(
+            main_url, headers=headers, json={"model_name": "deepseek-flash"}
+        )
+        assert changed.status_code == 200, changed.text
+        assert changed.json()["id"] == main_id
+        ModelTestHandler.fail_next = True
+        rejected = client.patch(
+            main_url, headers=headers, json={"credential": {"api_key": "invalid"}}
+        )
+        assert rejected.status_code == 400, rejected.text
+        asyncio.run(assert_registered_model_runtime_call(main_id, "LLM"))
+        assert ModelTestHandler.calls[-1]["body"]["model"] == "deepseek-flash"
+        assert ModelTestHandler.calls[-1]["authorization"] == "Bearer updated-key-5678"
+
+        speech_url = f"{models}/{speech_id}"
+        replaced = client.patch(
+            speech_url,
+            headers=headers,
+            json={
+                "provider": "model_openai_provider",
+                "model_type": "STT",
+                "model_name": "whisper-1",
+                "credential": {"api_base": f"{base_url}/v1", "api_key": "speech-key-1234"},
+            },
+        )
+        assert replaced.status_code == 200, replaced.text
+        assert replaced.json()["id"] == speech_id
+        assert replaced.json()["model_type"] == "STT"
+        assert replaced.json()["model_name"] == "whisper-1"
+        assert replaced.json()["credential"]["api_key"] == "****1234"
+        assert ModelTestHandler.calls[-1]["authorization"] == "Bearer speech-key-1234"
+        ModelTestHandler.fail_next = True
+        failed = client.patch(
+            speech_url, headers=headers, json={"credential": {"api_key": "wrong-key-9999"}}
+        )
+        assert failed.status_code == 400, failed.text
+        assert failed.json()["detail"] == "Model test failed with provider status 401: invalid credentials."
+        assert ModelTestHandler.calls[-1]["authorization"] == "Bearer wrong-key-9999"
+        unchanged = next(m for m in client.get(models, headers=headers).json() if m["id"] == speech_id)
+        assert unchanged["credential"]["api_key"] == "****1234"
+        conflict = client.patch(
+            speech_url, headers=headers, json={"model_type": "STT_REALTIME"}
+        )
+        assert conflict.status_code == 409, conflict.text
+        assert conflict.json()["detail"] == "Cannot change the type of a model in use."
+        for url in (main_url, speech_url):
+            deleted = client.delete(url, headers=headers)
+            assert deleted.status_code == 409, deleted.text
+            assert deleted.json()["detail"] == "Model is in use."
+        saved = client.get(agent_url, headers=headers).json()
+        assert saved["model_id"] == main_id
+        assert saved["interaction_config"]["stt_model_id"] == speech_id
+        assert saved["published"] and not saved["has_unpublished_changes"]
 
 
 def test_delete_model_with_active_knowledge_reference() -> None:
@@ -875,6 +988,7 @@ def main() -> None:
             json={**model_payload(model_base_url, "sk-bad-key-0000"), "name": "Bad Key Model"},
         )
         assert failed_test.status_code == 400, failed_test.text
+        assert "401" in failed_test.json()["detail"]
         asyncio.run(assert_model_count(0))
 
         model = client.post(
@@ -1034,6 +1148,7 @@ def main() -> None:
         assert "model.update" in actions
         assert "model.delete" in actions
 
+    test_edit_models_bound_to_agent()
     test_delete_model_with_active_knowledge_reference()
 
 

@@ -480,6 +480,20 @@ button.bui-reasoning-trigger:hover {
   color: var(--bui-surface);
   box-shadow: var(--bui-shadow-btn);
 }
+@media (prefers-reduced-motion: no-preference) {
+  .bui-speech-wave {
+    transform: scaleY(min(1, 0.45 + 6 * var(--speech-level, 0)));
+    transition: transform 120ms ease-out;
+  }
+  .bui-speech-wave > span {
+    animation: bui-speech-pulse 900ms ease-in-out infinite;
+  }
+}
+@keyframes bui-speech-pulse {
+  50% {
+    transform: scaleY(0.35);
+  }
+}
 .bui-prompt-files {
   grid-column: 1 / -1;
   grid-row: 1;
@@ -498,6 +512,63 @@ button.bui-reasoning-trigger:hover {
 .bui-prompt-bar:has(> .bui-prompt-files) .bui-prompt-attach,
 .bui-prompt-bar:has(> .bui-prompt-files) .bui-prompt-actions {
   grid-row: 2;
+}
+
+/* Only the new-conversation composer has a separate writing area and toolbar. */
+.bui-prompt-bar[data-welcome] {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 12px;
+  border-color: var(--border);
+  border-radius: var(--radius-3xl);
+  background: var(--card);
+  box-shadow: var(--bui-shadow-sm);
+}
+.bui-prompt-bar[data-welcome]:focus-within {
+  border-color: var(--ring);
+  box-shadow: var(--bui-shadow-md);
+}
+.bui-prompt-bar[data-welcome] .bui-prompt-input {
+  min-height: 48px;
+  padding: 6px 8px;
+  color: var(--foreground);
+  font-size: 16px;
+  line-height: 24px;
+}
+.bui-prompt-bar[data-welcome] .bui-prompt-input::placeholder {
+  color: var(--muted-foreground);
+}
+.bui-prompt-bar[data-welcome] .bui-prompt-files {
+  order: -1;
+}
+.bui-prompt-bar[data-welcome] .bui-prompt-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bui-prompt-bar[data-welcome] .bui-prompt-attach > button,
+.bui-prompt-bar[data-welcome]
+  .bui-prompt-actions
+  > button:not([aria-haspopup="menu"]) {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+}
+.bui-prompt-bar[data-welcome] .bui-prompt-attach > button {
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.bui-prompt-bar[data-welcome] .bui-prompt-attach > button:hover {
+  color: var(--foreground);
+}
+.bui-prompt-bar[data-welcome]
+  .bui-prompt-actions
+  > button[data-variant="default"] {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow: none;
 }
 
 .bui-context-card {

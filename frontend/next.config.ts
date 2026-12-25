@@ -72,6 +72,20 @@ const nextConfig: NextConfig = {
           { key: "Content-Security-Policy", value: hostCsp() },
         ],
       },
+      // Limit microphone permission to first-party Agent chats and previews.
+      ...[
+        "/chat/:id",
+        "/chat/:id/projects/:projectId",
+        "/app/apps/:id/settings",
+      ].map((source) => ({
+        source,
+        headers: [
+          {
+            key: "Permissions-Policy",
+            value: "camera=(), microphone=(self), geolocation=()",
+          },
+        ],
+      })),
       {
         // /embed/[id] receives a per-request frame-ancestors policy from proxy.ts.
         source: "/((?!embed/[^/]+/?$).*)",

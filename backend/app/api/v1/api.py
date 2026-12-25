@@ -10,6 +10,7 @@ from app.api.v1.agents import access as agent_access
 from app.api.v1.agents import embed
 from app.api.v1.agents import projects as chat_projects
 from app.api.v1.agents import routes as agents
+from app.api.v1.agents import speech as agent_speech
 from app.api.v1.announcements import routes as announcements
 from app.api.v1.artifacts import routes as artifacts
 from app.api.v1.automations import routes as automations
@@ -66,6 +67,7 @@ api_router.include_router(tool_sources.router)
 api_router.include_router(tools.router)
 api_router.include_router(agent_skills.router)
 api_router.include_router(agents.router)
+api_router.include_router(agent_speech.router)
 api_router.include_router(chat_projects.router)
 api_router.include_router(workspace_memories.router)
 api_router.include_router(workflows.router)

@@ -54,7 +54,7 @@ class RegisteredModel(Base):
             name="ck_model_registry_models_provider_type",
         ),
         CheckConstraint(
-            "model_type IN ('LLM', 'VISION', 'EMBEDDING', 'RERANKER', 'IMAGE')",
+            "model_type IN ('LLM', 'VISION', 'EMBEDDING', 'RERANKER', 'IMAGE', 'STT', 'STT_REALTIME')",
             name="ck_model_registry_models_type",
         ),
         CheckConstraint(

@@ -36,10 +36,12 @@ function Panel({
   manager = true,
   published = true,
   kind = "agent",
+  prologue = "",
 }: {
   manager?: boolean
   published?: boolean
   kind?: "agent" | "workflow"
+  prologue?: string
 }) {
   const { t } = useLanguage()
   return (
@@ -50,7 +52,7 @@ function Panel({
         app_type: kind,
         name: 'My "assistant" & <test>',
         description: "",
-        interaction_config: defaultInteractionConfig(),
+        interaction_config: { ...defaultInteractionConfig(), prologue },
         instructions: "",
         model_id: "model-1",
         knowledge_base_ids: [],
@@ -102,6 +104,19 @@ test("only managers may open embed settings", async () => {
   expect(button("获取嵌入代码").disabled).toBe(true)
   expect(screen.queryByRole("dialog")).toBeNull()
 })
+
+test.each(["agent", "workflow"] as const)(
+  "respects workflow-only greetings in the %s embed preview",
+  async (kind) => {
+    withFetch(() => jsonResponse(active))
+    renderPage(<Panel kind={kind} prologue="Legacy greeting" />)
+    fireEvent.click(button("获取嵌入代码"))
+    const preview = await screen.findByRole("tabpanel")
+    expect(preview.textContent).toContain(
+      kind === "workflow" ? "Legacy greeting" : "你好！有什么可以帮你？"
+    )
+  }
+)
 
 test("validates and saves server access separately from the local iframe and script previews", async () => {
   const requests: string[] = []

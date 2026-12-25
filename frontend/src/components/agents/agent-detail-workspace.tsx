@@ -1,5 +1,9 @@
 "use client"
 import { AgentChatTurn } from "./agent-chat-turn"
+import {
+  AgentConversationStarters,
+  AgentConversationWelcome,
+} from "./agent-conversation-starters"
 import type { AnswerQuestion } from "./agent-questions"
 import { pendingQuestion as awaitingQuestion } from "@/lib/agent-questions"
 import { agentCallKey, agentProcessKey } from "@/lib/agent-process-stream"
@@ -51,7 +55,7 @@ import type { KnowledgeBase } from "@/lib/api/knowledge"
 import type { RegisteredModel } from "@/lib/api/llm"
 import type { ToolSummary } from "@/lib/api/tools"
 import { splitAgentSessionEvents } from "@/lib/agent-session-handoff"
-import { isRegularTool } from "@/lib/tool-visibility"
+import { isRegularAgentTool } from "@/lib/tool-visibility"
 import { toolBindingGroups } from "@/lib/tool-groups"
 
 import { AgentPublicationDialog } from "./agent-publication-dialog"
@@ -337,6 +341,8 @@ export function AgentDetailWorkspace({
   notify,
   t,
 }: AgentDetailWorkspaceProps) {
+  const localComposerRef = React.useRef<AgentChatComposerApi | null>(null)
+  const composer = composerApiRef ?? localComposerRef
   const [activePanel, setActivePanel] = React.useState<"config" | "preview">(
     "config"
   )
@@ -361,6 +367,8 @@ export function AgentDetailWorkspace({
 
   const selectedModel = models.find((model) => model.id === form.modelId)
   const visibleRuns = [...runs].reverse()
+  const isEmptyConversation =
+    !isRunsLoading && visibleRuns.length === 0 && !pendingQuestion
   const { navigationItems, visibleActiveView, currentViewLabel } =
     agentWorkspaceNavigation(activeView, agent.can_edit, t)
   const [publicationOpen, setPublicationOpen] = React.useState(false)
@@ -685,9 +693,7 @@ export function AgentDetailWorkspace({
                                 const tool = tools.find(
                                   (item) => item.id === reference.tool_id
                                 )
-                                return (
-                                  !tool || isRegularTool(tool.function_name)
-                                )
+                                return !tool || isRegularAgentTool(tool)
                               }),
                               tools,
                               t
@@ -719,7 +725,7 @@ export function AgentDetailWorkspace({
                             agent.tools === undefined &&
                             Boolean(agent.mcp_tools?.length)
                           }
-                          readOnly={!agent.can_edit}
+                          readOnly={!agent.can_edit || isSaving}
                           t={t}
                         />
                       </form>
@@ -749,6 +755,7 @@ export function AgentDetailWorkspace({
 
                     <div
                       ref={previewScrollRef}
+                      hidden={isEmptyConversation}
                       data-conversation-scroll
                       className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain bg-muted/20"
                     >
@@ -759,21 +766,6 @@ export function AgentDetailWorkspace({
                           <div className="flex min-h-72 flex-1 items-center justify-center text-muted-foreground">
                             <LoaderCircleIcon className="mr-2 size-4 animate-spin" />
                             {t("正在加载")}
-                          </div>
-                        ) : visibleRuns.length === 0 && !pendingQuestion ? (
-                          <div className="flex min-h-72 flex-1 flex-col items-center justify-center text-center">
-                            <span className="relative flex size-16 items-center justify-center rounded-2xl bg-foreground text-background shadow-lg">
-                              <BotIcon className="size-7" />
-                              <span className="absolute -right-1 -bottom-1 size-4 rounded-full border-2 border-muted bg-emerald-500" />
-                            </span>
-                            <p className="mt-5 text-base font-semibold">
-                              {t("开始和 Agent 对话")}
-                            </p>
-                            <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">
-                              {t(
-                                "直接提问，Agent 会按需使用已配置的知识库和工具。"
-                              )}
-                            </p>
                           </div>
                         ) : (
                           <div className="space-y-6 sm:space-y-8">
@@ -834,12 +826,27 @@ export function AgentDetailWorkspace({
                       </div>
                     </div>
 
-                    <div className="shrink-0 bg-background p-2 sm:p-4">
+                    <div
+                      className={
+                        isEmptyConversation
+                          ? "my-auto min-h-0 overflow-y-auto p-4"
+                          : "shrink-0 bg-background p-2 sm:p-4"
+                      }
+                    >
+                      {isEmptyConversation && <AgentConversationWelcome />}
                       <AgentChatComposer
                         mode="debug"
+                        isEmptyConversation={isEmptyConversation}
                         controlledQuestion={question}
                         onControlledQuestionChange={setQuestion}
-                        composerApiRef={composerApiRef}
+                        composerApiRef={composer}
+                        speech={
+                          form.interactionConfig.stt_model_id &&
+                          (form.interactionConfig.stt_type === "REALTIME" ||
+                           form.interactionConfig.stt_type === "RECORDING")
+                            ? {token, workspaceId, agentId: agent.id, mode: form.interactionConfig.stt_type, conversation: runs[0]?.conversation_id ?? ""}
+                            : undefined
+                        }
                         files={files}
                         setFiles={setFiles}
                         isReadingFiles={fileDrop.isReadingFiles}
@@ -861,6 +868,17 @@ export function AgentDetailWorkspace({
                         onCancelAsk={onCancelAsk}
                         t={t}
                       />
+                      {isEmptyConversation && (
+                        <AgentConversationStarters
+                          value={form.interactionConfig}
+                          disabled={
+                            isDirty || isAsking || agent.status !== "active"
+                          }
+                          onSelect={(prompt) =>
+                            composer.current?.prefillDraft(prompt)
+                          }
+                        />
+                      )}
                     </div>
                   </section>
                   <AgentArtifactPreviewPanel />
