@@ -253,7 +253,12 @@ async def destroy_sandbox(platform, sandbox: Sandbox | str, *, deadline=None) ->
             remaining = min(
                 remaining, max(0, deadline - asyncio.get_running_loop().time())
             )
-        await asyncio.wait_for(asyncio.shield(cleanup), remaining)
+        # Leave cleanup running on timeout or cancellation. A cancelled shield
+        # reports late failures to the event loop even when we consume them.
+        done, _ = await asyncio.wait({cleanup}, timeout=remaining)
+        if not done:
+            raise TimeoutError
+        cleanup.result()
     except asyncio.CancelledError:
         cleanup.add_done_callback(_consume_cleanup)
         raise
