@@ -7,6 +7,7 @@ import { ArrowUpRightIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useLanguage } from "@/contexts/language-provider"
 import type { AgentInteractionConfig } from "@/lib/api/agents"
+import { cn } from "@/lib/utils"
 
 const greetings = [
   "今天想做点什么？",
@@ -17,7 +18,11 @@ const greetings = [
   "想一起解决什么问题？",
 ] as const
 
-export function AgentConversationWelcome() {
+export function AgentConversationWelcome({
+  compact = false,
+}: {
+  compact?: boolean
+}) {
   const { t } = useLanguage()
   const [index, setIndex] = React.useState(0)
 
@@ -37,15 +42,28 @@ export function AgentConversationWelcome() {
   }, [])
 
   return (
-    <div className="@container mx-auto mb-8 flex w-full max-w-2xl flex-col items-center gap-4 text-center">
+    <div
+      className={cn(
+        "@container mx-auto flex w-full max-w-2xl flex-col items-center text-center",
+        compact ? "mb-5 gap-2" : "mb-8 gap-4"
+      )}
+    >
       <Image
         src="/NexaFlow-welcome.svg"
         alt=""
-        width={80}
-        height={80}
-        className="size-16 shrink-0 @lg:size-20 dark:invert"
+        width={compact ? 48 : 80}
+        height={compact ? 48 : 80}
+        className={cn(
+          "shrink-0 dark:invert",
+          compact ? "size-12" : "size-16 @lg:size-20"
+        )}
       />
-      <h2 className="text-2xl leading-tight font-semibold tracking-tight text-balance @lg:text-[2rem]">
+      <h2
+        className={cn(
+          compact ? "text-[1.375rem]" : "text-2xl @lg:text-[2rem]",
+          "leading-tight font-semibold tracking-tight text-balance"
+        )}
+      >
         {t(greetings[index])}
       </h2>
     </div>

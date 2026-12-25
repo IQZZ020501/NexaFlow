@@ -570,10 +570,16 @@ describe("AgentDetailWorkspace header and navigation", () => {
     renderPage(
       <Harness activeView="settings" onNewConversation={onNewConversation} />
     )
+    const config = document
+      .getElementById("agent-settings-form")
+      ?.closest("section")
+    expect(config?.classList.contains("lg:w-3/5")).toBe(true)
     fireEvent.click(screen.getByLabelText("新建对话"))
     expect(newConversationCalls).toBe(1)
     fireEvent.click(screen.getByLabelText("预览"))
-    expect(screen.getByLabelText("设置")).toBeTruthy()
+    expect(config?.classList.contains("lg:hidden")).toBe(true)
+    fireEvent.click(screen.getByLabelText("设置"))
+    expect(config?.classList.contains("lg:w-3/5")).toBe(true)
   })
 
   test("exposes delete as a standalone action", () => {
@@ -796,7 +802,7 @@ describe("AgentDetailWorkspace preview", () => {
     )
   })
 
-  test("shows the icon and default greeting above the empty composer", () => {
+  test("keeps the debug greeting and empty composer compact", () => {
     renderPage(<Harness activeView="settings" />)
     const composer = screen.getByRole("form", { name: "开始和 Agent 对话" })
     expect(within(composer).getByLabelText("向 Agent 提问")).toBeTruthy()
@@ -805,6 +811,9 @@ describe("AgentDetailWorkspace preview", () => {
       'img[src="/NexaFlow-welcome.svg"][alt=""]'
     )
     const greeting = welcome?.querySelector("h2")
+    expect(icon?.classList.contains("size-12")).toBe(true)
+    expect(greeting?.classList.contains("text-[1.375rem]")).toBe(true)
+    expect(composer.matches("[data-debug][data-welcome]")).toBe(true)
     expect(greeting?.textContent?.endsWith("？")).toBe(true)
     expect(icon?.nextElementSibling === greeting).toBe(true)
     expect(

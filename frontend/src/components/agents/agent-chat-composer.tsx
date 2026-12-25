@@ -156,6 +156,7 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
   return (
     <AgentPromptBar
       ref={formRef}
+      data-debug={debug ? "" : undefined}
       data-welcome={props.isEmptyConversation ? "" : undefined}
       aria-label={
         props.isEmptyConversation

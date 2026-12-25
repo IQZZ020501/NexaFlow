@@ -571,6 +571,30 @@ button.bui-reasoning-trigger:hover {
   box-shadow: none;
 }
 
+.bui-prompt-bar[data-debug] {
+  container: debug-prompt / inline-size;
+}
+.bui-prompt-bar[data-debug][data-welcome] {
+  gap: 4px;
+  padding: 8px;
+}
+.bui-prompt-bar[data-debug][data-welcome] .bui-prompt-input {
+  min-height: 40px;
+  padding: 0 6px;
+  line-height: 20px;
+}
+/* The split preview can be narrow even on a desktop viewport. */
+@container debug-prompt (width < 24rem) {
+  .bui-prompt-actions > button[aria-haspopup="menu"] {
+    width: 28px;
+    padding: 0;
+  }
+  .bui-prompt-actions > button[aria-haspopup="menu"] > span,
+  .bui-prompt-actions > button[aria-haspopup="menu"] > svg:last-child {
+    display: none;
+  }
+}
+
 .bui-context-card {
   width: 100%;
   max-width: none;

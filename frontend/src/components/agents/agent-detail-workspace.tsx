@@ -669,7 +669,7 @@ export function AgentDetailWorkspace({
                   className={`flex min-h-0 min-w-0 flex-1 bg-muted/20 ${hasArtifactPreview ? "max-md:h-[70dvh] max-md:flex-none" : ""}`}
                 >
                   <section
-                    className={`${hasArtifactPreview ? "hidden" : `${activePanel === "config" ? "flex" : "hidden"} lg:flex ${isConfigVisible ? "lg:w-[46%] lg:max-w-[680px]" : "lg:hidden"}`} min-h-0 w-full flex-col border-r bg-muted/30`}
+                    className={`${hasArtifactPreview ? "hidden" : `${activePanel === "config" ? "flex" : "hidden"} lg:flex ${isConfigVisible ? "lg:w-3/5" : "lg:hidden"}`} min-h-0 w-full min-w-0 flex-col border-r bg-muted/30`}
                   >
                     <div className="flex items-center justify-between border-b bg-background/70 px-5 py-3">
                       <div>
@@ -833,7 +833,9 @@ export function AgentDetailWorkspace({
                           : "shrink-0 bg-background p-2 sm:p-4"
                       }
                     >
-                      {isEmptyConversation && <AgentConversationWelcome />}
+                      {isEmptyConversation && (
+                        <AgentConversationWelcome compact />
+                      )}
                       <AgentChatComposer
                         mode="debug"
                         isEmptyConversation={isEmptyConversation}

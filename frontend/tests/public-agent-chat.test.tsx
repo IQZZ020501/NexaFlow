@@ -2051,6 +2051,7 @@ describe("PublicAgentChat", () => {
     const group = await screen.findByRole("group", { name: "对话引导" })
     const input = screen.getByLabelText("请输入问题") as HTMLTextAreaElement
     expect(input.form?.hasAttribute("data-welcome")).toBe(true)
+    expect(input.form?.hasAttribute("data-debug")).toBe(false)
     expect(input.form?.nextElementSibling === group).toBe(true)
     expect(group.classList.contains("flex-nowrap")).toBe(true)
     expect(group.classList.contains("justify-center-safe")).toBe(true)
@@ -2063,6 +2064,9 @@ describe("PublicAgentChat", () => {
     ).toBe(true)
     expect(
       welcome?.querySelector("h2")?.classList.contains("@lg:text-[2rem]")
+    ).toBe(true)
+    expect(
+      welcome?.querySelector("h2")?.classList.contains("leading-tight")
     ).toBe(true)
     expect(within(group).getAllByRole("button")).toHaveLength(4)
     for (const task of tasks) {
