@@ -14,6 +14,7 @@ from app.application.chat_completions.published import (
     ChatRun,
     completed_result,
     start_application,
+    subject_hash,
     wait_for_run,
 )
 from app.application.runs.lifecycle import (
@@ -29,6 +30,7 @@ from app.infra.db.repositories.agents import repository as runs
 from app.infra.db.repositories.runs.leases import expire_agent_chat_waits
 from app.infra.db.repositories.runs.responses import continuation, owns_response_run
 from app.infra.db.session import database_now
+from app.schemas.openai_files import APIFilePart
 from app.schemas.responses import (
     ApplicationModel,
     ApplicationResponse,
@@ -72,6 +74,8 @@ async def _load(
     *,
     lock: bool = False,
     model: str | None = None,
+    chat: bool = False,
+    user: str | None = None,
 ) -> tuple[AgentRun, ApplicationResponse]:
     context, key = await agents.authenticate_agent_api_credential(
         db, model, token, application_type=None
@@ -89,6 +93,11 @@ async def _load(
     if run is None or not is_responses_run(run):
         raise HTTPException(404, "Response not found.")
     metadata = run.application_snapshot["responses"]
+    if bool(metadata.get("chat")) != chat:
+        raise HTTPException(404, "Response not found.")
+    owner = run.application_snapshot.get("api_memory")
+    if owner and (not user or owner["subject_hash"] != subject_hash(key.id, user)):
+        raise HTTPException(404, "Response not found.")
     current = f"resp_{UUID(run.id).hex}"
     previous = metadata.get("previous_response_id")
     created = run.created_at
@@ -143,32 +152,59 @@ async def _conversation(db: AsyncSession, run: AgentRun) -> str:
 
 
 async def start_response(
-    db: AsyncSession, settings: Settings, token: str, payload: ResponseCreate
+    db: AsyncSession,
+    settings: Settings,
+    token: str,
+    payload: ResponseCreate,
+    *,
+    chat: bool = False,
+    files: list[APIFilePart] | None = None,
+    memory_text: str | None = None,
 ) -> ApplicationResponse:
     conversation_id = None
     if payload.previous_response_id is not None:
         run, previous = await _load(
-            db, token, payload.previous_response_id, model=payload.model, lock=True
+            db,
+            token,
+            payload.previous_response_id,
+            model=payload.model,
+            lock=True,
+            chat=chat,
+            user=payload.user,
         )
         if payload.result is not None:
             response_id = await resume(
                 db, settings, run, previous, payload.result, payload.background
             )
-            return await retrieve_response(db, token, response_id)
+            return await retrieve_response(
+                db, token, response_id, chat=chat, user=payload.user
+            )
+        # Do not carry a personalized history into an unscoped conversation or vice versa.
+        if bool(run.application_snapshot.get("api_memory")) != payload.use_memory:
+            raise HTTPException(
+                409, "Use the same memory policy or start a new conversation."
+            )
         conversation_id = await _conversation(db, run)
-    chat = await start_application(
+    started = await start_application(
         db,
         settings,
         token,
         payload.model,
         payload.question,
         conversation_id=conversation_id,
+        user=payload.user,
+        use_memory=payload.use_memory,
+        memory_text=memory_text if chat else payload.memory_text,
+        files=files if chat else payload.files,
         responses={
+            **({"chat": True} if chat else {}),
             "background": payload.background,
             "previous_response_id": payload.previous_response_id,
         },
     )
-    return await retrieve_response(db, token, f"resp_{UUID(chat.run_id).hex}")
+    return await retrieve_response(
+        db, token, f"resp_{UUID(started.run_id).hex}", chat=chat, user=payload.user
+    )
 
 
 def _usage(usage: dict) -> ResponseUsage | None:
@@ -197,8 +233,11 @@ async def retrieve_response(
     db: AsyncSession,
     token: str,
     response_id: str,
+    *,
+    chat: bool = False,
+    user: str | None = None,
 ) -> ApplicationResponse:
-    run, response = await _load(db, token, response_id)
+    run, response = await _load(db, token, response_id, chat=chat, user=user)
     state = agent_run_display_status(run.status)
     if response.output:
         # A previous turn stays immutable after the original Run resumes.
@@ -212,14 +251,14 @@ async def retrieve_response(
         response.completed_at = None
         state = "failed"
     if state == "succeeded":
-        chat = ChatRun(
+        completed = ChatRun(
             run.id,
             run.agent_id,
             run.consumer_id,
             run.application_snapshot.get("application_type") == "workflow",
             response.created_at,
         )
-        run, text = await completed_result(db, chat, responses=True)
+        run, text = await completed_result(db, completed, responses=True)
         response.status = "completed"
         response.completed_at = int(
             aware(run.finished_at or run.updated_at).timestamp()
@@ -242,9 +281,14 @@ async def retrieve_response(
 
 
 async def cancel_response(
-    db: AsyncSession, token: str, response_id: str
+    db: AsyncSession,
+    token: str,
+    response_id: str,
+    *,
+    chat: bool = False,
+    user: str | None = None,
 ) -> ApplicationResponse:
-    run, response = await _load(db, token, response_id, lock=True)
+    run, response = await _load(db, token, response_id, lock=True, chat=chat, user=user)
     if not response.background:
         raise HTTPException(400, "Only background responses can be cancelled.")
     if await cancel_run_tree(db, run.id):
@@ -252,7 +296,7 @@ async def cancel_response(
         await close_cancelled_execution_sessions(db)
     else:
         await db.rollback()
-    return await retrieve_response(db, token, response_id)
+    return await retrieve_response(db, token, response_id, chat=chat, user=user)
 
 
 async def observe_response(
@@ -262,6 +306,8 @@ async def observe_response(
     initial: ApplicationResponse,
     *,
     stream: bool = False,
+    chat: bool = False,
+    user: str | None = None,
 ) -> AsyncIterator[ApplicationResponse | TextDelta | None]:
     """Release the connection between polls, including while sending heartbeats."""
     if initial.status not in {"queued", "in_progress"} or initial.background:
@@ -277,4 +323,4 @@ async def observe_response(
         if not isinstance(status, str):
             yield status
         else:
-            yield await retrieve_response(db, token, initial.id)
+            yield await retrieve_response(db, token, initial.id, chat=chat, user=user)

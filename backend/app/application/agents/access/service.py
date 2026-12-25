@@ -7,7 +7,7 @@ from datetime import UTC, datetime, time, timedelta
 from itertools import islice
 from typing import Any, Literal
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException, UploadFile, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,7 +37,10 @@ from app.application.publications.service import (
     get_workspace_published_agent_context,
     is_embed_consumer,
 )
-from app.application.uploads.service import resolve_public_agent_files
+from app.application.uploads.service import (
+    api_uploads,
+    resolve_public_agent_files,
+)
 from app.domain.agents.access.permissions import require_agent_edit, require_agent_ops
 from app.domain.agents.approval import (
     DEFAULT_AGENT_APPROVAL_MODE,
@@ -906,6 +909,8 @@ async def create_external_agent_run(
     from_suggestion: bool = False,
     *,
     responses: dict | None = None,
+    api_files: list[UploadFile] | None = None,
+    api_memory: dict | None = None,
 ) -> ExternalAgentRunResponse:
     from app.application.agents.runs.requests import replay_run_request
 
@@ -927,6 +932,7 @@ async def create_external_agent_run(
             "approval_mode": DEFAULT_AGENT_APPROVAL_MODE
             if access_source == "api"
             else approval_mode,
+            **({"api_memory": api_memory} if api_memory else {}),
         },
     )
     if previous is not None:
@@ -934,47 +940,49 @@ async def create_external_agent_run(
     await _enforce_rate_limit(settings, context.agent.id, access_source, consumer_id)
     if context.publication is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Published agent not found.")
-    attachment_context = ""
-    input_files = []
-    attachments: list[dict[str, Any]] = []
-    if file_ids:
-        embedded = is_embed_consumer(access_source, consumer_id)
-        if access_source != "public" and not embedded:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                "Agent API runs do not accept public upload ids.",
-            )
-        attachment_context, attachments, input_files = await resolve_public_agent_files(
-            db,
-            context,
-            context.publisher.id if embedded else consumer_id,
-            file_ids,
-            settings,
-            embed_consumer_id=consumer_id if embedded else None,
+    embedded = is_embed_consumer(access_source, consumer_id)
+    if file_ids and access_source != "public" and not embedded:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "Agent API runs do not accept public upload ids.",
         )
-    run, _ = await prepare_agent_run(
-        db,
-        context.agent.workspace_id,
-        context.agent.id,
-        goal,
-        context.publisher,
-        context.workspace.membership_role,
-        conversation_id=conversation_id,
-        access_source=access_source,
-        consumer_id=consumer_id,
-        publication=context.publication,
-        publication_version=context.publication_version,
-        attachment_context=attachment_context,
-        attachments=attachments,
-        input_files=input_files,
-        settings=settings,
-        approval_mode=approval_mode,
-        request_id=request_id,
-        use_memory=use_memory,
-        from_suggestion=from_suggestion,
-        request_hash=fingerprint,
-        responses=responses,
-    )
+    async with api_uploads(db, settings, context, consumer_id, api_files) as (ids, scope):
+        attachment_context = ""
+        input_files = []
+        attachments: list[dict[str, Any]] = []
+        if file_ids or ids:
+            attachment_context, attachments, input_files = await resolve_public_agent_files(
+                db,
+                context,
+                context.publisher.id if embedded or scope else consumer_id,
+                ids or file_ids or [],
+                settings,
+                embed_consumer_id=scope or (consumer_id if embedded else None),
+            )
+        run, _ = await prepare_agent_run(
+            db,
+            context.agent.workspace_id,
+            context.agent.id,
+            goal,
+            context.publisher,
+            context.workspace.membership_role,
+            conversation_id=conversation_id,
+            access_source=access_source,
+            consumer_id=consumer_id,
+            publication=context.publication,
+            publication_version=context.publication_version,
+            attachment_context=attachment_context,
+            attachments=attachments,
+            input_files=input_files,
+            settings=settings,
+            approval_mode=approval_mode,
+            request_id=request_id,
+            use_memory=use_memory,
+            from_suggestion=from_suggestion,
+            request_hash=fingerprint,
+            responses=responses,
+            api_memory=api_memory,
+        )
     await enqueue_prepared_agent_run(
         run.id,
         settings,

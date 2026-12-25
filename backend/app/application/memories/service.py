@@ -1,12 +1,16 @@
 """User-controlled personalization; all writes fence older extraction work."""
 
 import json
-from datetime import timezone
+import re
+from datetime import UTC
 from typing import Literal, cast
 
 from fastapi import HTTPException
 
-from app.application.publications.service import get_workspace_published_agent_context
+from app.application.publications.service import (
+    get_published_agent_context,
+    get_workspace_published_agent_context,
+)
 from app.domain.memories.services import (
     MAX_MEMORIES,
     MEMORY_REQUEST,
@@ -85,7 +89,7 @@ async def get_memory_profile(db, workspace_id, actor):
     responses = []
     for item in items:
         if item.expires_at is not None and item.expires_at.tzinfo is None:
-            item.expires_at = item.expires_at.replace(tzinfo=timezone.utc)
+            item.expires_at = item.expires_at.replace(tzinfo=UTC)
         source = source_runs.get(item.source_run_id) if item.source_run_id else None
         is_accessible_source = bool(
             source is not None
@@ -225,12 +229,54 @@ async def clear_memories(db, workspace_id, actor):
     await db.commit()
 
 
-async def freeze_memory_policy(db, run, *, use_memory=True):
-    if run.access_source not in {"console", "public"} or run.depth:
-        return
-    profile = await repository.get_or_create_preferences(
-        db, run.workspace_id, run.consumer_id, lock=True
+async def clear_api_memories(db, workspace_id, agent_id, credential_id, subject_hash):
+    """Forget one authenticated API subject, including any pending writes."""
+    profile = await repository.get_api_preferences(
+        db, workspace_id, agent_id, credential_id, subject_hash, lock=True
     )
+    if profile is not None:
+        await repository.delete_api_profiles(db, credential_id, profile_id=profile.id)
+    await db.commit()
+
+
+async def _api_profile(db, run, *, lock=False, freeze=False):
+    subject = run.application_snapshot.get("api_memory")
+    if (
+        not isinstance(subject, dict)
+        or not isinstance(subject.get("subject_hash"), str)
+        or not re.fullmatch(r"[0-9a-f]{64}", subject["subject_hash"])
+        or not isinstance(subject.get("text"), str)
+        or run.parent_run_id
+    ):
+        return None
+    try:
+        context = await get_published_agent_context(db, run.agent_id)
+    except HTTPException:
+        return None
+    if context.agent.workspace_id != run.workspace_id:
+        return None
+    return await repository.get_api_preferences(
+        db,
+        run.workspace_id,
+        run.agent_id,
+        run.consumer_id,
+        subject["subject_hash"],
+        lock=lock,
+        create=freeze and bool(MEMORY_REQUEST.search(subject["text"])),
+    )
+
+
+async def freeze_memory_policy(db, run, *, use_memory=True):
+    if run.depth:
+        return
+    if run.access_source == "api" and use_memory:
+        profile = await _api_profile(db, run, freeze=True)
+    elif run.access_source in {"console", "public"}:
+        profile = await repository.get_or_create_preferences(
+            db, run.workspace_id, run.consumer_id, lock=True
+        )
+    else:
+        return
     if profile is None:
         return
     run.application_snapshot["user_memory"] = {
@@ -243,31 +289,34 @@ async def freeze_memory_policy(db, run, *, use_memory=True):
 
 async def _run_profile(db, run, *, lock=False):
     policy = run.application_snapshot.get("user_memory", {})
-    if (
-        run.access_source not in {"console", "public"}
-        or run.depth
-        or not policy.get("enabled")
-    ):
+    if run.depth or not policy.get("enabled"):
         return None
-    user = await users.get_user_by_id(db, run.consumer_id)
-    if user is None or not user.is_active:
-        return None
-    if run.access_source == "public":
-        try:
-            await get_workspace_published_agent_context(db, run.agent_id, user)
-        except HTTPException:
+    if run.access_source == "api":
+        profile = await _api_profile(db, run, lock=lock)
+    elif run.access_source in {"console", "public"}:
+        user = await users.get_user_by_id(db, run.consumer_id)
+        if user is None or not user.is_active:
             return None
-    profile = await repository.get_preferences(
-        db, run.workspace_id, run.consumer_id, lock=lock
-    )
+        if run.access_source == "public":
+            try:
+                await get_workspace_published_agent_context(db, run.agent_id, user)
+            except HTTPException:
+                return None
+        profile = await repository.get_preferences(
+            db, run.workspace_id, run.consumer_id, lock=lock
+        )
+    else:
+        return None
     if profile is None or profile.id != policy.get("profile_id") or not profile.enabled:
         return None
     return profile
 
 
 async def memory_context(db, run, query):
-    explicit_request = bool(MEMORY_REQUEST.search(query))
     profile = await _run_profile(db, run)
+    if profile and run.access_source == "api":
+        query = run.application_snapshot["api_memory"]["text"]
+    explicit_request = bool(MEMORY_REQUEST.search(query))
     if profile is None:
         if explicit_request and run.application_snapshot.get("user_memory"):
             return (
@@ -300,6 +349,20 @@ async def memory_context(db, run, query):
     )
 
 
+def _memory_sources(run):
+    if run.access_source == "api":
+        # The combined goal includes untrusted history and client instructions.
+        # Only the final user message can supply facts or a request to forget.
+        return [run.application_snapshot["api_memory"]["text"]]
+    sources = [] if run.application_snapshot.get("from_suggestion") else [run.goal]
+    sources.extend(
+        item["content"]
+        for item in run.checkpoint.get("harness", {}).get("inputs", [])
+        if isinstance(item, dict) and isinstance(item.get("content"), str)
+    )
+    return sources
+
+
 async def queue_memory_job(db, run):
     profile = await _run_profile(db, run, lock=True)
     policy = run.application_snapshot.get("user_memory", {})
@@ -309,11 +372,7 @@ async def queue_memory_job(db, run):
         or run.regenerated_from_run_id
     ):
         return
-    sources = [] if run.application_snapshot.get("from_suggestion") else [run.goal]
-    sources.extend(
-        item.get("content", "")
-        for item in run.checkpoint.get("harness", {}).get("inputs", [])
-    )
+    sources = _memory_sources(run)
     if not sources:
         return
     if not (profile.automatic and policy.get("automatic")) and not any(

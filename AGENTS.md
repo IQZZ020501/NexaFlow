@@ -715,6 +715,7 @@ examples.
   over the touched packages, then run the affected suite from `backend/` with
   `uv run python -m tests.<suite>` (agents.agents, agents.unit, agents.evaluation, agents.harness, agents.admission, agents.agent_access,
   agents.embed_settings, agents.embed_runtime, agents.chat_completions, agents.responses,
+  agents.openai_files, agents.api_memory,
   agents.openai_streaming, agents.response_approvals, agents.transfer,
   agents.agent_services_coverage, agents.agent_runtime_coverage, workflows.workflows,
   workflows.unit, workflows.control_flow, workflows.workflow_run_coverage, workflows.workflow_node_coverage,

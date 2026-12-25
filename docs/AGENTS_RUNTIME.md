@@ -49,7 +49,7 @@ api/v1/responses.py + chat_completions.py → application/chat_completions（应
 - `backend/app/domain/agents/evaluation.py` — 无副作用的 Agent 评测数据集契约、单样本断言与发布门禁聚合规则。
 - `backend/app/domain/agents/access/permissions.py` — Agent 资源权限规则：`AGENT_RESOURCE_TYPE`、view/edit 判定与授权/撤销用例。
 - `backend/app/domain/agents/access/publications.py` — 规范化不可变发布快照：schema 版本、定义哈希、配置/资源快照构造与从快照还原。
-- `backend/app/domain/agents/approval.py` — 每次 Run 的交互式同意模式（`always_ask`/`ask_risky`/`full_access`）与 Tool/MCP 审批判定。API 预检拒绝非自动审批或不安全的工具。顶层 Responses 调用使用 `always_ask` 额外确认获准的外部读取，其他 API 调用使用 `ask_risky`。
+- `backend/app/domain/agents/approval.py` — 每次 Run 的交互式同意模式（`always_ask`/`ask_risky`/`full_access`）与 Tool/MCP 审批判定。API 预检拒绝非自动审批或不安全的工具。顶层 Responses 和启用后台任务或交互的 Chat Completions 调用使用 `always_ask` 额外确认获准的外部读取，其他 API 调用使用 `ask_risky`。
 
 ### domain/agents/runtime/（LangGraph 执行内核）
 
@@ -141,7 +141,9 @@ Agent feature 测试并入 `backend/tests/agents/` 包，从 `backend/` 以 `uv 
 
 ## 用户长期记忆与相关问题
 
-已登录用户从头像菜单的「系统管理」进入「记忆」页 `/system/memories`；普通成员也可进入系统管理查看团队和管理自己的记忆。旧入口 `/app/memories` 自动跳转到新位置。每个用户在一个工作空间内共用一份画像，不按 Agent 区分；不同工作空间互相隔离。画像由沟通与工作偏好、明确背景、长期目标和项目记忆条目组成，并额外保存项目进度、Agent 经验和历史任务。后三类只从完成 Run 的最终回答及受限的工具类型和状态证据中自动提取，按用户、Agent、控制台或公开入口和项目范围隔离。支持查看来源、手动添加、编辑、删除、清空及关闭。公开运行按访问者身份读写，执行时使用的发布者身份不会成为画像所有者。项目条目仅在对应个人项目内使用。API Key 与 Workflow 子运行不读写个人记忆。
+已登录用户从头像菜单的「系统管理」进入「记忆」页 `/system/memories`；普通成员也可进入系统管理查看团队和管理自己的记忆。旧入口 `/app/memories` 自动跳转到新位置。每个用户在一个工作空间内共用一份画像，不按 Agent 区分；不同工作空间互相隔离。画像由沟通与工作偏好、明确背景、长期目标和项目记忆条目组成，并额外保存项目进度、Agent 经验和历史任务。后三类只从完成 Run 的最终回答及受限的工具类型和状态证据中自动提取，按用户、Agent、控制台或公开入口和项目范围隔离。支持查看来源、手动添加、编辑、删除、清空及关闭。公开运行按访问者身份读写，执行时使用的发布者身份不会成为画像所有者。项目条目仅在对应个人项目内使用。API Key 与 Workflow 子运行不读写站内个人记忆。
+
+工作空间发布的顶层 Agent 可显式开启[外部用户记忆](API.md#外部用户记忆)。两种对话协议共用按工作空间、应用密钥记录和外部主体摘要隔离的画像。仅在用户明确提出记住或忘记时，后台任务从本轮最后一条用户文本提取信息。API 画像禁止自动提取，发布者、站内用户和工作流子运行不共享该画像。执行和写回前复核发布状态、密钥和画像 ID，清空画像会同时移除待处理任务，避免旧任务写回。
 
 新画像默认使用已有记忆并开启自动提取；已有画像保留保存的开关状态。用户可关闭自动提取，也可手动添加或明确要求「记住／忘记」。公开聊天默认使用记忆，不提供单次跳过开关；关闭工作空间内个人画像后会暂停读取和更新。每个画像最多 100 条，单条 600 字符；回答按范围、过期时间、关键词和任务续接意图选取最多 8 条，内容合计最多 2400 字符。任务记忆不会写入共享用户画像，工具参数、原始输出、凭据和下载令牌不进入任务提取。当前明确要求优先，记忆不授予权限；每轮重新读取，投影不参与上下文摘要。
 
@@ -190,9 +192,9 @@ Agent feature 测试并入 `backend/tests/agents/` 包，从 `backend/` 以 `uv 
 - MCP 聊天审批统一由每次 Run 冻结的对话模式决定：请求批准（`always_ask`）在每次 MCP 调用前确认；按策略自动执行（`ask_risky`）由当前模型结合用户请求和调用参数选择直接执行或请求确认，授权或影响不明确时请求确认；完全访问（`full_access`）自动通过已授权工具的交互审批。新 Run 冻结 `mcp_approval_version=2`；中间档的模型决策随工具调用一起保存，缺失或无效决策默认确认，不增加辅助模型请求，审批恢复不重新决策或重复派发。执行参数与审批决策分离，远端 MCP 只收到原始业务参数。旧 Run/checkpoint 保留原策略语义。工具页不再提供 MCP「管理工具」及逐工具执行策略入口，连接、刷新、来源启停和删除继续保留。刷新产生新定义时，把策略版本同步到新定义并清除旧的自动/只读授权、保留禁用；旧 Run 快照仍因定义或策略漂移被拦截。数据迁移 `202611190003` 为既有工作区补齐同样的同步：只更新上游可用且未归档工具中版本或哈希已漂移的策略，保留显式禁用，不改写工具定义、应用绑定或历史 Run 快照；已经同步的策略保持原状。API Key 不采用模型自动决策，继续要求已授权的自动只读工具；Workflow 沿用冻结的工具策略与既有审批机制。远端 `readOnlyHint` 等注解不能单独授予权限。副作用调用携带稳定幂等键；传输超时、worker 在外部调用后崩溃或结果未落账时在调用账本中标记 `uncertain`。Agent 本轮失败，禁止自动重试。用户再次发起请求前应先核对外部结果。远端 MCP 若不兑现幂等键，系统提供的是保守恢复而非跨系统 exactly-once。
 - Agent 创建者可以私有发布，只有同时为工作空间管理员的创建者才能发布到工作空间。发布固化当时的模型、知识库和 ToolSnapshot。后续草稿修改不会改变已发布版本。草稿查看授权与发布范围独立。
 - 私有发布允许创建者使用个人主模型和本人邮箱。私有版本在资源快照中记录 `publication_scope=private`，使用发布快照 schema v2。聊天只允许本人使用当前版本，定时任务可固定同一范围内的旧版本。执行、恢复和邮箱调用时复核用户及版本。私有聊天不开放子任务委派。私有版本不向其他成员展示问题和回答。
-- 工作空间发布沿用 schema v1。登录后的分享页和自动化保留调用者身份，按发布者身份执行。请在分享前核对[已绑定的个人集成](INTEGRATIONS.md)。管理 API 凭据需要管理员权限。机器 API 仅允许仍有效、无需逐次审批的只读工具，不开放交互审批。
+- 工作空间发布沿用 schema v1。登录后的分享页和自动化保留调用者身份，按发布者身份执行。请在分享前核对[已绑定的个人集成](INTEGRATIONS.md)。管理 API 凭据需要管理员权限。机器 API 只允许原有 API 策略已授权的只读工具。交互式确认不能扩大授权。
 - 公开访客 Cookie 和 API Key 都使用高熵随机值，数据库只保存 SHA-256 派生标识或密钥哈希。外部提交同时受 Agent 总量桶和来源主体桶限流；Redis 不可用时成本型请求失败关闭，不先排队后补跑。
 - 站内公开聊天复用内部 durable 事件链，HTTP 契约只投影固定枚举的分析、知识检索、工具调用、回答生成状态、知识片段数量与模型思考过程（`reasoning_delta` 增量及 progress 上的累积文本）；工具名称/参数、检索原文、System Prompt 和 trace 不离开内部边界。
-- 应用密钥调用统一使用 [OpenAI 兼容接口](API.md#openai-兼容对话)。两个 SSE 入口仅转发可公开的回答，不推送内部推理或命令日志。Responses 还会在表单或已授权只读工具需要确认时返回函数调用。
+- 应用密钥调用统一使用 [OpenAI 兼容接口](API.md#openai-兼容对话)。两个 SSE 入口仅转发可公开的回答，不推送内部推理或命令日志。Responses 和启用后台任务或交互的 Chat Completions 在表单或已授权只读工具需要确认时返回函数调用。
 
 - 退役字段：数据库及 Run API 的 `grounding_status` / `grounding_meta` 尚未做删列迁移，新运行固定为 `skipped` / `{}`，不显示或投影核验事件。Skill 升级 schema-v2，拒绝旧 retrieval/stop/evaluation/budgets；旧测试包重新创建，不保留全局预算钳制。知识/工具引用仍受授权与审批；脚本只允许绑定版本的 .py/.js，执行镜像/网络指纹随 Run 冻结。可执行 Skills 通过 `install_skill_dependencies`（隐式绑定，`application/agent_skills/dependencies.py`，含 egress 域名校验与 OpenSandbox 执行）与 `run_skill_script` 参与同一 ledger；内置 `generate_image` 工具按调用冻结 image 模型资源快照并写入 artifact store；Agent 可在设置页选定一个生图模型（`agents.image_model_id`，冻结进运行配置快照，重试不会静默换模型），未选定或非 Agent 调用（Workflow/测试工具）回退到工作空间唯一启用的生图模型；工具接受可选的 `filename`（模型依据用户原话起名，缺省用提示词首个分句），由 `domain/artifacts/services.py::artifact_filename_from_label` 清洗与截断，下载文件名与聊天展示都用它。内置工具定义变更（例如新增参数）通过一次性 Alembic 数据迁移前滚已有工作区：新版本按定义哈希生成，迁移同时把 `tools.current_version_id` 与 policy 的 `tool_version_id`/`definition_hash` 指向它，已绑定旧版本的 Agent 继续执行其固定版本。

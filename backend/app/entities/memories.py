@@ -10,7 +10,9 @@ from app.entities.defaults import new_id, utc_now
 class MemoryPreferences:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
-    user_id: str = ""
+    user_id: str | None = None
+    credential_id: str | None = None
+    subject_hash: str | None = None
     enabled: bool = True
     automatic: bool = True
     epoch: int = 0

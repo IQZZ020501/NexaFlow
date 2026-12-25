@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import httpx
 from openai import OpenAI
+from openai.types.chat import ChatCompletionMessageParam, ChatCompletionToolMessageParam
 from tests.agents.agent_access import agent_model_server, model_payload
 from tests.support import activate_admin, auth_headers, test_client
 from tests.workflows.workflows import graph
@@ -12,14 +13,14 @@ from tests.workflows.workflows import graph
 from app.infra.security.agent_rate_limit import AgentRateLimitExceeded
 
 PATH = "/v1/chat/completions"
-MESSAGES = [{"role": "user", "content": "Hello!"}]
+MESSAGES: list[ChatCompletionMessageParam] = [{"role": "user", "content": "Hello!"}]
 
 
-def publish(client, workspace, admin, model_id, kind):
+def publish(client, workspace, admin, model_id, kind, *, name=None):
     response = client.post(
         f"{workspace}/agents",
         headers=admin,
-        json={"name": kind, "app_type": kind, "model_id": model_id},
+        json={"name": name or kind, "app_type": kind, "model_id": model_id},
     )
     assert response.status_code == 201, response.text
     app_id = response.json()["id"]
@@ -119,6 +120,7 @@ def check_workflow_interaction(client, workspace, admin, workflow, token):
             "form_content_format": "Fill {{ form }}",
         },
     }
+    definition["nodes"][-1]["data"]["config"]["outputs"] = {"result": "{{value.name}}"}
     workflow_base = f"{workspace}/workflows/{workflow}"
     saved = client.put(
         f"{workflow_base}/definition",
@@ -139,6 +141,159 @@ def check_workflow_interaction(client, workspace, admin, workflow, token):
     assert latest.status_code == 200, latest.text
     assert latest.json()["items"][0]["status"] == "cancelled", latest.text
 
+    from tests.agents.responses import expect_error, openai_client
+
+    with openai_client(client, token) as sdk:
+        completions = sdk.chat.completions
+        chunks = list(
+            completions.create(
+                model=workflow,
+                messages=MESSAGES,
+                stream=True,
+                extra_body={"interactive": True},
+            )
+        )
+        assert chunks[-1].choices[0].finish_reason == "tool_calls"
+        (delta,) = chunks[-2].choices[0].delta.tool_calls or []
+        assert delta.id and delta.function and delta.function.arguments
+        assert delta.index == 0 and delta.function.name == "submit_form"
+        assert json.loads(delta.function.arguments)["fields"][0]["variable"] == "name"
+        pending = completions.retrieve(chunks[0].id)
+        assert pending.model_dump()["status"] == "completed"
+        (call,) = pending.choices[0].message.tool_calls or []
+        assert call.id == delta.id
+        with expect_error(400):
+            sdk.post(f"/chat/completions/{pending.id}/cancel", cast_to=object)
+        message: ChatCompletionToolMessageParam = {
+            "role": "tool",
+            "tool_call_id": delta.id,
+            "content": '{"name":"Ada"}',
+        }
+        options = {"previous_completion_id": pending.id}
+        for messages, status in (
+            ([{**message, "content": "{}"}], 400),
+            ([{**message, "tool_call_id": "other"}], 409),
+            ([*MESSAGES, message], 400),
+            ([message, *MESSAGES], 400),
+        ):
+            failed = client.post(
+                PATH,
+                headers=auth_headers(token),
+                json={"model": workflow, "messages": messages, **options},
+            )
+            assert failed.status_code == status
+        result = completions.create(
+            model=workflow, messages=[message], extra_body=options
+        )
+        assert result.id != pending.id
+        assert result.model_dump()["previous_completion_id"] == pending.id
+        assert result.choices[0].message.content == "Ada"
+        assert completions.retrieve(pending.id).choices == pending.choices
+        with expect_error(409):
+            completions.create(model=workflow, messages=[message], extra_body=options)
+
+
+def check_background(client, workspace, admin, model, token):
+    from tests.agents.response_approvals import credential
+    from tests.agents.responses import expect_error, openai_client
+
+    second, _ = credential(client, workspace, admin, model, "Second key")
+    with openai_client(client, token) as sdk, openai_client(client, second) as other:
+        completions = sdk.chat.completions
+        done = completions.create(
+            model=model, messages=MESSAGES, extra_body={"background": True}
+        )
+        assert (
+            done.model_dump()["background"]
+            and done.model_dump()["status"] == "completed"
+        )
+        assert done.choices[0].message.content == "Completed."
+        assert completions.retrieve(done.id).choices == done.choices
+        follow = completions.create(
+            model=model,
+            messages=MESSAGES,
+            extra_body={"previous_completion_id": done.id},
+        )
+        assert follow.model_dump()["previous_completion_id"] == done.id
+        assert follow.model_dump()["status"] == "completed" and follow.id != done.id
+        with expect_error(404):
+            other.chat.completions.retrieve(done.id)
+        with expect_error(404):
+            sdk.responses.retrieve(done.id.replace("chatcmpl-", "resp_"))
+        native = sdk.responses.create(model=model, input="Native response")
+        with expect_error(404):
+            completions.retrieve(native.id.replace("resp_", "chatcmpl-"))
+        with expect_error(404):
+            completions.retrieve(native.id)
+        with patch("app.bootstrap.runs.enqueue_agent_run", return_value=True):
+            queued = completions.create(
+                model=model, messages=MESSAGES, extra_body={"background": True}
+            )
+        assert queued.model_dump()["status"] == "queued" and not queued.choices
+        path = f"{PATH}/{queued.id}/cancel"
+        assert client.post(path, headers=auth_headers(second)).status_code == 404
+        assert completions.retrieve(queued.id).model_dump()["status"] == "queued"
+        cancelled = sdk.post(f"/chat/completions/{queued.id}/cancel", cast_to=dict)
+        assert cancelled["status"] == "cancelled"
+        assert completions.retrieve(queued.id).model_dump()["status"] == "cancelled"
+
+
+def check_approvals(client, workspace, admin, model_id):
+    from tests.agents.response_approvals import credential, publish, read_only_tool
+
+    from app.ports.mcp import McpCallResult
+
+    tool, _ = read_only_tool(client, workspace, admin)
+    model = publish(client, workspace, admin, model_id, tool, "workflow")
+    token, _ = credential(client, workspace, admin, model, "Approvals")
+    other, _ = credential(client, workspace, admin, model, "Other")
+    headers = auth_headers(token)
+    with patch(
+        "app.application.tools.runtime.adapters.mcp.call_mcp_tool",
+        return_value=McpCallResult(content=[], structured_content={"result": "ok"}),
+    ) as invoke:
+        pending = client.post(
+            PATH,
+            headers=headers,
+            json={"model": model, "messages": MESSAGES, "interactive": True},
+        )
+        for _ in range(2):
+            assert pending.status_code == 200, pending.text
+            choice = pending.json()["choices"][0]
+            assert choice["finish_reason"] == "tool_calls"
+            (call,) = choice["message"]["tool_calls"]
+            assert (
+                call["type"] == "function"
+                and call["function"]["name"] == "approve_tool"
+            )
+            assert "private value" not in pending.text and "Hello!" not in pending.text
+            assert json.loads(call["function"]["arguments"])["argument_types"] == {
+                "topic": "string"
+            }
+            assert not invoke.await_count
+            message = {
+                "role": "tool",
+                "tool_call_id": call["id"],
+                "content": '{"approve":true}',
+            }
+            body = {
+                "model": model,
+                "previous_completion_id": pending.json()["id"],
+                "messages": [message],
+            }
+            assert (
+                client.post(PATH, headers=auth_headers(other), json=body).status_code
+                == 404
+            )
+            invalid = {
+                **body,
+                "messages": [{**message, "content": '{"approve":"true"}'}],
+            }
+            assert client.post(PATH, headers=headers, json=invalid).status_code == 400
+            pending = client.post(PATH, headers=headers, json=body)
+        assert pending.json()["choices"][0]["message"]["content"] == "done"
+        assert invoke.await_count == 2
+
 
 def run():
     with test_client() as client, agent_model_server() as model_base:
@@ -152,7 +307,7 @@ def run():
         model_id = model.json()["id"]
         agent, token, key_id = publish(client, workspace, admin, model_id, "agent")
         workflow, workflow_token, _ = publish(
-            client, workspace, admin, model_id, "workflow"
+            client, workspace, admin, model_id, "workflow", name="Form workflow"
         )
         body = {"model": agent, "messages": MESSAGES}
         headers = auth_headers(token)
@@ -168,6 +323,10 @@ def run():
             {"messages": [{"role": "user", "content": [{"type": "image_url"}]}]},
             {"messages": [{"role": "user", "content": "x" * 2000}] * 2},
             {"n": 2},
+            {"stream": True, "background": True},
+            {"use_memory": True},
+            {"interactive": "true"},
+            {"messages": [{"role": "tool", "tool_call_id": "call_1", "content": "{}"}]},
             {"stream_options": {"include_usage": True}},
             {"tools": [{"type": "function", "secret": "private value"}]},
             {"approval_mode": "full_access"},
@@ -189,6 +348,7 @@ def run():
 
         check_sdk(client, agent, token, "Completed.")
         check_sdk(client, workflow, workflow_token, "Hello!")
+        check_background(client, workspace, admin, agent, token)
         previous = [
             {"role": "system", "content": "Speak briefly."},
             {"role": "user", "content": "One"},
@@ -226,6 +386,7 @@ def run():
             == original
         )
         check_workflow_interaction(client, workspace, admin, workflow, workflow_token)
+        check_approvals(client, workspace, admin, model_id)
 
         with patch(
             "app.application.chat_completions.published.runs.get_agent_run_poll_state",

@@ -20,7 +20,7 @@ HTTP → api/deps.py（Bearer 校验、WorkspaceContext、角色守卫）
 ## 接口约定（速查）
 
 - 工作空间上下文：路径参数 `/workspaces/{workspace_id}/...`；非成员按不可枚举策略返回 404，已确认成员但工作空间非 active 或操作权限不足时返回 403。
-- 状态码：创建 201、删除 204、异步任务 202；站内错误采用 FastAPI `{"detail": ...}`。对外 `/v1` 接口成功响应为 200，HTTP 错误使用 `{"error": ...}`。
+- 站内创建、删除、异步任务分别返回 201、204、202，错误采用 FastAPI `{"detail": ...}`。对外 `/v1` 调用成功返回 200，清空长期记忆返回 204，HTTP 错误使用 `{"error": ...}`。
 - 分页：列表端点使用 `limit` + `offset`（`offset` 统一 `ge=0`）；`limit` 上界与默认值按模块不同——多数为 `ge=1 le=200` 默认 100，Agent 会话/日志与公开会话默认 50，评测运行默认 20、公告消息默认 50（均为 `le=100`），评测用例列表为 `le=200` 默认 200。
 - `/auth/login|refresh|logout`、`/auth/password-reset/request|confirm`、`/auth/invitations/accept`、`/auth/enterprise/*`、`/health` 不要求登录。已发布应用的 `/public/agents/{agent_id}/*`、`/public/workflows/{workflow_id}/*` 包括资料、会话和 Run，均要求使用登录 Bearer 并具备工作空间访问权限，消费方标识为登录用户 ID。私有 Agent 仅允许创建者本人访问。对外调用统一使用 `/v1/` 和应用级 API Key 进行 Bearer 鉴权。网站嵌入按[独立访问策略](#网站嵌入)签发限时凭据。其余接口使用登录 Bearer，且需完成初始改密（`require_password_changed`）。
 - API 文档：后端 `/docs` 与 `/openapi.json` 保留完整 FastAPI 文档。应用概览的专属文档页支持成员登录或使用应用密钥解锁。后者通过 `GET /v1/models/{model_id}` 验证应用和类型。
@@ -64,14 +64,14 @@ HTTP → api/deps.py（Bearer 校验、WorkspaceContext、角色守卫）
 | 订阅 NDJSON | 创建时设置 `stream=True`，按 SSE 事件类型处理 |
 | 填写表单或确认工具 | 接收 `function_call` 并用 `previous_response_id` 和 `function_call_output` 续跑 |
 
-旧 Run ID 不能当作响应 ID。当前兼容接口仅接受文本和交互结果，不提供旧协议的运行中追加文本、独立文件下载、详细节点跟踪或 `request_id` 去重。升级前应先处理完旧接口发起的待交互任务。
+旧 Run ID 不能当作响应 ID。两个接口都接受[文件与图片](#文件与图片)，顶层 Agent 还可开启[外部用户记忆](#外部用户记忆)。旧协议的运行中追加文本、独立文件下载、详细节点跟踪和 `request_id` 去重仍不可用。升级前应先处理完旧接口发起的待交互任务。
 
 ### Responses API
 
 | 调用 | 用途 |
 | --- | --- |
 | `GET /v1/models`、`GET /v1/models/{model_id}` | 只列出当前密钥对应的已发布应用，不列出其他应用或底层模型 |
-| `POST /v1/responses` | 发起文本请求、继续对话或提交交互结果 |
+| `POST /v1/responses` | 发起请求、携带附件、继续对话或提交交互结果 |
 | `GET /v1/responses/{response_id}` | 用创建响应的同一把应用密钥查看状态和结果 |
 | `POST /v1/responses/{response_id}/cancel` | 取消当前后台任务及其子任务 |
 
@@ -129,14 +129,14 @@ while True:
 - 交互采用 [OpenAI 函数调用](https://developers.openai.com/api/docs/guides/function-calling)的消息结构。`submit_form` 和 `approve_tool` 是 NexaFlow 定义的函数名，客户端负责展示和收集输入。表单直接回传字段值对象。审批只接受布尔值 `{"approve":true}` 或 `{"approve":false}`，不自动同意。外部读取和 MCP 的确认只适用于顶层 Agent 或工作流中 API 原本获准执行的工具。只提供工具名、类型和参数类型摘要，不公开参数值或凭据。需要用户本人授权的工具仍受原 API 限制。
 - 每次提交一个结果，必须匹配当前响应及其 `call_id`。提交后得到新响应 ID，原 Run 在原期限和预算内继续执行。旧 ID 仍可回查。等待交互超时后，查询当前响应会返回 `failed`。错误字段返回 400，重复、过期或错配提交返回 409。不同密钥不能互查、取消或代答。密钥撤销后无法继续访问。
 - 最终回答后可用 `previous_response_id` 和新的文本输入继续最近一轮成功的对话。新问题创建新 Run，沿用原会话和应用自身的上下文策略。工作流仍由图定义决定如何处理输入。历史分支不支持。断开连接不会撤销已提交的执行，避免自动重发。
-- `input` 支持文本或最多 100 条文本消息，最后一条为 `user`。多条消息按角色合并，客户提供的 `instructions` 作为普通输入一并传递，合计最多 4000 字符。运行记录持久化，不支持 `store=false`、任意客户端工具定义、图像输入或覆盖已发布模型的参数。
+- `input` 支持文本或最多 100 条消息，最后一条为 `user`，可附文件和图片。多条消息按角色合并，客户提供的 `instructions` 作为普通输入一并传递，文本合计最多 4000 字符。运行记录持久化，不支持 `store=false`、任意客户端工具定义或覆盖已发布模型的参数。
 - 使用 `stream=True` 接收有序 SSE 事件，可读取 `response.output_text.delta` 或 `response.function_call_arguments.delta`。流式与后台模式分开使用。用量在最终回答时汇总，模型上报不完整时返回 `null`。
 
 ### 实时输出
 
 两个对话接口都支持 `stream=True`。普通 Agent 边生成边返回正文。工作流在结束节点直接采用唯一前驱 LLM 的文本时可实时返回，例如 `outputs.result` 为 `{{answer.text}}`，其中 `answer` 是开启了结果输出的 LLM 节点。未指定 `result` 且只有这一个回答来源时也支持。
 
-- 有业务工具、知识库或技能的 Agent，以及需工具决策、重试、错误分支、循环或多节点拼接的输出，等本轮结果确定后发送。表单与审批在任务暂停后立即以函数调用返回。
+- 有业务工具、知识库或技能的 Agent，以及需工具决策、重试、错误分支、循环或多节点拼接的输出，等本轮结果确定后发送。启用沙箱时，自动加载的 Skill Creator 也会触发这一行为。Responses 和开启交互的 Chat 在任务暂停后以函数调用返回表单与审批。
 - 实时流只发送对应任务的公开正文。推理、工具参数草稿和命令日志不会转发。Redis 不可用或增量缺失时，服务端根据已发送的前缀从持久化结果补齐。
 - 增量在收到成功结束事件前都是暂定内容。若重试后正文与已发送的前缀冲突，流会报错并停止。Responses 客户端可用 `response.created` 中的 ID 查询实际结果。未收到结束事件时，请勿把局部输出当成完整回答或自动重发请求。
 
@@ -160,12 +160,97 @@ result = client.chat.completions.create(
 print(result.choices[0].message.content)
 ```
 
-- 每次请求创建独立的持久 Run，沿用应用发布版本、API 工具权限、队列、配额和限流。断线后 Run 可能继续执行，重发请求可能产生重复操作。响应 ID 为 `chatcmpl-{run_id}`，仅用于关联该次调用。需要查询请使用 Responses。
-- 支持文本对话。最多 100 条消息，最后一条须为 `user`。单条消息直接作为问题，多条消息按角色标注后合并成普通用户输入，合计最多 4000 字符。`system`、`developer`、`assistant` 只作为上下文，不能覆盖应用的系统指令。多轮对话由客户端携带历史。
-- 支持 `n=1`。可传 `user`、`temperature` 和 `top_p`，身份仍由 API Key 决定，采样参数沿用发布配置。工具定义、图片、`max_tokens`、`max_completion_tokens` 等未支持的字段返回 400。
+- 默认每次请求独立执行，历史由客户端携带。最多 100 条消息，最后一条为 `user`，可附文件和图片。单条消息直接作为问题，多条消息按角色标注后合并，文本合计最多 4000 字符。`system`、`developer`、`assistant` 只作为上下文，不能覆盖发布配置。
+- 支持 `n=1`。可传 `user`、`temperature` 和 `top_p`。身份由 API Key 决定，采样沿用发布配置。客户端工具定义、`max_tokens` 和 `max_completion_tokens` 等字段会返回 400。
 - 默认返回 `chat.completion`。工作流优先使用字符串 `outputs.result`，其他情况把整个输出对象序列化成 JSON 文本。用量取当前 Run 的模型调用汇总，缺少上报时返回 `null`。
 - `stream=true` 返回 SSE。先发送角色，等待期间每 15 秒保活。正文通过 `choices[0].delta.content` 返回，适用条件见[实时输出](#实时输出)。设置 `stream_options={"include_usage": true}` 可在结束前收到额外的用量帧。成功流以 `data: [DONE]` 结束。
-- 失败使用 `error` 对象。需要表单或审批时取消该次 Run 并返回 `interaction_required`，交互式调用请使用 `/v1/responses`。流开始后的运行错误通过 SSE 错误帧返回。
+- 默认请求的 ID 仅用于关联本次调用。遇到需要交互的步骤时取消该次 Run 并返回 406 `interaction_required`。流开始后的运行错误通过 SSE 错误帧返回。断开连接后 Run 可能继续执行，自动重发可能导致重复操作。
+
+#### Chat 后台任务和交互
+
+以下是 NexaFlow 扩展。直接用 HTTP 时将参数写入请求体，OpenAI Python SDK 使用 `extra_body`。
+
+| 参数或路径 | 用途 |
+| --- | --- |
+| `interactive=true` | 同步或流式等待回答、审批或表单。流中从 `delta.tool_calls` 读取交互请求 |
+| `background=true` | 后台执行并自动支持交互，不能同时传 `stream=true` |
+| `GET /v1/chat/completions/{completion_id}` | 查询扩展请求返回的 ID。SDK 使用 `client.chat.completions.retrieve(id)` |
+| `POST /v1/chat/completions/{completion_id}/cancel` | 只允许取消当前后台任务。SDK 使用 `client.post(f"/chat/completions/{completion_id}/cancel", cast_to=dict)` |
+| `previous_completion_id` | 提交上一轮的交互结果，或在最近一次成功回答后用新的 `user` 消息继续会话 |
+
+状态与 Responses 相同。`queued` 和 `in_progress` 的 `choices` 为空，`failed` 可查看 `error`。`completed` 时检查 `choices[0].finish_reason`。若为 `tool_calls`，取 `message.tool_calls[0]`，读取其 `function.name` 和 JSON 字符串 `function.arguments`。按 Responses 的规则展示表单或请用户确认工具操作。客户端不能自动批准。用返回的 ID 原样续跑，不能和 Responses ID 混用。
+
+```python
+import json
+
+response = client.chat.completions.create(
+    model=os.environ["NEXAFLOW_APP_ID"],
+    messages=[{"role": "user", "content": "请处理这条请求"}],
+    extra_body={"background": True},
+)
+completion_id = response.id
+response = client.chat.completions.retrieve(completion_id)
+
+def submit_decision(client, response, result):
+    # result 由用户填写，表单提交字段对象，审批提交 {"approve": True} 或 {"approve": False}。
+    call = response.choices[0].message.tool_calls[0]
+    return client.chat.completions.create(
+        model=response.model,
+        messages=[{"role": "tool", "tool_call_id": call.id, "content": json.dumps(result)}],
+        extra_body={"previous_completion_id": response.id, "background": True},
+    )
+```
+
+每次只提交一条 `tool` 消息，继续检查新 ID 的状态和下一次交互。原 Run 的预算、截止时间和权限不变。重复提交或回到历史分支返回 409。
+
+### 文件与图片
+
+将附件放入最后一条 `user` 消息的 `content` 数组，并附非空文本。示例中的 `client` 和 `model` 沿用 Responses 示例。两个接口选择其一调用即可。
+
+```python
+from base64 import b64encode
+from pathlib import Path
+
+file = {"filename": "note.txt", "file_data": b64encode(Path("note.txt").read_bytes()).decode("ascii")}
+image = "data:image/png;base64," + b64encode(Path("chart.png").read_bytes()).decode("ascii")
+parts = [
+    {"type": "input_text", "text": "请总结这两份材料"},
+    {"type": "input_file", **file},
+    {"type": "input_image", "image_url": image},
+]
+response = client.responses.create(model=model, input=[{"role": "user", "content": parts}])
+```
+
+```python
+parts = [
+    {"type": "text", "text": "请总结这两份材料"},
+    {"type": "file", "file": file},
+    {"type": "image_url", "image_url": {"url": image}},
+]
+result = client.chat.completions.create(model=model, messages=[{"role": "user", "content": parts}])
+```
+
+- 每次最多 10 个附件，按解码后的大小计算，单个最多 5 MiB，合计最多 20 MiB。代理还需留出 Base64 和 JSON 的空间。文档可传纯 Base64 或 Base64 data URL，支持 TXT、Markdown、PDF、DOCX 等可解析文档。文件名不能带路径，拒绝 ZIP、外部链接和已有上传 ID。
+- 图片使用 PNG、JPEG 或 WebP 的 Base64 data URL，由工作空间共享的 VISION 模型提取内容，可能产生额外调用。个人模型不能替代共享模型。请确认允许将材料交给相应的模型服务。
+- 工作流发布版本需启用文件上传并允许相应文件类型。用文档提取节点读取 `start.files` 的正文。临时上传只消费一次，清理上传对象不会删除已保存的运行记录。
+
+### 外部用户记忆
+
+仅工作空间发布的顶层 Agent 支持。两个接口默认关闭记忆。可信后端应认证来访用户，按租户和用户分配稳定的不透明 ID，并覆盖客户端传入的身份。`user` 允许 1 至 256 位 ASCII 字母、数字和 `_.:-`。不要传邮箱、手机号或凭据。持有应用密钥的服务可以代表该密钥下的任意用户，不能向浏览器分发密钥。
+
+```python
+user = os.environ["NEXAFLOW_EXTERNAL_USER"]
+headers = {"X-NexaFlow-User": user}
+response = client.responses.create(
+    model=model, input="请记住，我偏好分点回答。", user=user, extra_body={"use_memory": True}
+)
+saved = client.responses.retrieve(response.id, extra_headers=headers)
+```
+
+- Chat 同样传 `user=user, extra_body={"use_memory": True}`。同一工作空间、应用、密钥记录和用户 ID 在两个接口间共享长期记忆，独立于站内画像和会话历史。单独传 `user` 不会开启记忆。工作流开启记忆返回 400。
+- 续聊继续传同一 `user` 和 `use_memory=true`。审批或表单回传保留原运行策略，也需传同一 `user`。查询、取消时在 `X-NexaFlow-User` 请求头传相同 ID。缺失或不匹配时无法访问该响应。
+- 成功运行后，仅对最后一条用户文本中明确提出的记住或忘记请求异步提取，可能产生额外模型调用。提取不使用历史、指令、附件、工具输出或回答，也不自动建立兴趣和任务记忆。回答成功不代表更新已完成。
+- 同一密钥带 `X-NexaFlow-User` 调用 `DELETE /v1/memories`，成功返回 204，清空该用户的画像和待提取任务。轮换同一密钥记录保留画像，撤销时删除该密钥下的所有画像。清空记忆不删除历史 Run，避免继续引用旧内容时请新建会话。
 
 ## 网站嵌入
 

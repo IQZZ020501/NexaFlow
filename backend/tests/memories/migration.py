@@ -32,6 +32,94 @@ def create_parents(connection):
 
 
 class MigrationTests(unittest.TestCase):
+    def test_api_profiles_keep_member_data_and_isolate_subjects(self):
+        columns = load_migration("202612250005_api_memory_profiles.py")
+        index = load_migration("202612250006_api_memory_owner.py")
+        engine = sa.create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        with engine.begin() as db, Operations.context(MigrationContext.configure(db)):
+            create_parents(db)
+            db.exec_driver_sql(
+                "CREATE TABLE agent_api_credentials (id TEXT PRIMARY KEY)"
+            )
+            db.exec_driver_sql("INSERT INTO agent_api_credentials VALUES ('a'), ('b')")
+            load_migration("202611190004_user_memories.py").upgrade()
+            load_migration("202612200005_user_interests.py").upgrade()
+            db.exec_driver_sql("""
+                INSERT INTO user_memory_preferences (id, workspace_id, user_id, created_at)
+                VALUES ('member', 'existing', 'existing', CURRENT_TIMESTAMP)
+            """)
+            db.exec_driver_sql("""
+                INSERT INTO user_memories (id, profile_id, category, key, content, origin,
+                    source_created_at, created_at, updated_at)
+                VALUES ('memory', 'member', 'preference', 'language', 'Chinese',
+                    'manual', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """)
+            db.exec_driver_sql("""
+                INSERT INTO user_memory_jobs (id, profile_id, run_id, epoch, status, available_at)
+                VALUES ('job', 'member', 'existing', 0, 'pending', CURRENT_TIMESTAMP)
+            """)
+            db.exec_driver_sql("""
+                INSERT INTO user_interests (id, profile_id, topic_key, topic, keywords,
+                    status, conversations, source_quote, updated_at)
+                VALUES ('interest', 'member', 'cats', 'Cats', '[]', 'confirmed', '[]',
+                    '', CURRENT_TIMESTAMP)
+            """)
+            columns.upgrade()
+            index.upgrade()
+            profiles = sa.Table(
+                "user_memory_preferences", sa.MetaData(), autoload_with=db
+            )
+            insert = profiles.insert().values(
+                id="first",
+                workspace_id="existing",
+                credential_id="a",
+                subject_hash="1" * 64,
+                automatic=False,
+                created_at=sa.func.now(),
+            )
+            db.execute(insert)
+            db.execute(insert.values(id="other-user", subject_hash="2" * 64))
+            db.execute(insert.values(id="other-key", credential_id="b"))
+            with self.assertRaises(IntegrityError):
+                db.execute(insert.values(id="duplicate"))
+            distinct = insert.values(id="invalid", subject_hash="3" * 64)
+            for invalid in (
+                {"user_id": "existing"},
+                {"credential_id": None},
+                {"subject_hash": None},
+                {"subject_hash": "short"},
+                {"automatic": True},
+                {"credential_id": "missing"},
+            ):
+                with self.subTest(invalid=invalid), self.assertRaises(IntegrityError):
+                    db.execute(distinct.values(**invalid))
+            for migration in (index, columns):
+                with self.assertRaisesRegex(RuntimeError, "Clear API memory profiles"):
+                    migration.downgrade()
+            with self.assertRaises(IntegrityError):
+                db.execute(insert.values(id="duplicate-after-blocked-downgrade"))
+            db.exec_driver_sql("DELETE FROM agent_api_credentials WHERE id='a'")
+            self.assertEqual(
+                set(db.scalars(sa.select(profiles.c.id))), {"member", "other-key"}
+            )
+            db.exec_driver_sql("DELETE FROM agent_api_credentials")
+            index.downgrade()
+            columns.downgrade()
+            restored = sa.Table(profiles.name, sa.MetaData(), autoload_with=db)
+            self.assertFalse(restored.c.user_id.nullable)
+            self.assertNotIn("credential_id", restored.c)
+            self.assertNotIn("subject_hash", restored.c)
+            self.assertEqual(
+                db.exec_driver_sql("""
+                    SELECT content, user_memory_jobs.status, topic FROM user_memories
+                    JOIN user_memory_jobs USING(profile_id)
+                    JOIN user_interests USING(profile_id) WHERE profile_id = 'member'
+                """).one(),
+                ("Chinese", "pending", "Cats"),
+            )
+            self.assertFalse(db.exec_driver_sql("PRAGMA foreign_key_check").all())
+
     def test_shared_profiles_keep_ids_and_reject_ambiguous_owners(self):
         migration = load_migration("202612250001_shared_memory_profiles.py")
         engine = sa.create_engine("sqlite://")

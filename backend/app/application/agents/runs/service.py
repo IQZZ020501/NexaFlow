@@ -1378,6 +1378,7 @@ async def prepare_agent_run(
     use_memory: bool = True,
     from_suggestion: bool = False,
     responses: dict | None = None,
+    api_memory: dict | None = None,
 ) -> tuple[AgentRun, Any]:
     """
     Prepare a queued agent run using the selected agent configuration, resources, model, tools, and conversation.
@@ -1401,10 +1402,10 @@ async def prepare_agent_run(
     """
     if access_source not in {"console", "public", "api", "automation"}:
         raise ValueError("Invalid Agent run access source.")
-    if responses and (
+    if (responses or api_memory) and (
         access_source != "api" or authorized_by_parent or not publication_version
     ):
-        raise ValueError("Responses requires a published top-level API run.")
+        raise ValueError("API features require a published top-level API run.")
     if access_source == "api":
         approval_mode = "always_ask" if responses else "ask_risky"
     else:
@@ -1800,6 +1801,7 @@ async def prepare_agent_run(
             "mcp_approval_version": 2,
             **({"mcp_calls": mcp_calls} if mcp_calls else {}),
             **({"responses": responses} if responses else {}),
+            **({"api_memory": api_memory} if api_memory else {}),
             **execution_snapshot,
         },
         application_snapshot_hash=snapshot_hash,

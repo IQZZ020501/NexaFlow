@@ -70,6 +70,8 @@ SUITES = (
     "agents.agents",
     "agents.agent_access",
     "agents.chat_completions",
+    "agents.openai_files",
+    "agents.api_memory",
     "agents.responses",
     "agents.openai_streaming",
     "agents.response_approvals",

@@ -2602,6 +2602,31 @@ describe("AgentDetailWorkspace preview", () => {
 })
 
 describe("AgentOverviewPanel", () => {
+  test.each(["agent", "workflow"] as const)(
+    "shows the OpenAI base URL and keeps the %s documentation link",
+    async (kind) => {
+      const testWindow = window as typeof window & {
+        happyDOM: { setURL: (url: string) => void }
+      }
+      testWindow.happyDOM.setURL("https://nexaflow.example/app/apps/app-1")
+      await act(async () => {
+        renderPage(
+          <Harness
+            agent={makeAgent({ id: "app-1", app_type: kind, published: true })}
+          />
+        )
+      })
+      const baseUrl = "https://nexaflow.example/v1"
+      expect(screen.getByText(baseUrl).getAttribute("title")).toBe(baseUrl)
+      expect(screen.getByText("Base URL")).toBeTruthy()
+      const docs = screen.getByRole("link", { name: "API 文档" })
+      expect(docs.getAttribute("href")).toBe(
+        `https://nexaflow.example/${kind}-api/app-1/docs`
+      )
+      expect(screen.queryByText(/\/app-1\/runs/)).toBeNull()
+    }
+  )
+
   test("shows public URL and copy/open actions", async () => {
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText: async () => undefined },

@@ -480,15 +480,20 @@ async def revoke_agent_api_credential(
     credential_id: str,
     revoked_at: datetime,
 ) -> bool:
-    result = await db.execute(
+    result = await db.scalar(
         update(AgentApiCredential)
         .where(
             AgentApiCredential.id == credential_id,
             AgentApiCredential.revoked_at.is_(None),
         )
         .values(revoked_at=revoked_at)
+        .returning(AgentApiCredential.id)
     )
-    return bool(result.rowcount)
+    if result is not None:
+        from app.infra.db.repositories.memories import delete_api_profiles
+
+        await delete_api_profiles(db, credential_id)
+    return result is not None
 
 
 async def rotate_agent_api_credential(

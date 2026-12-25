@@ -114,6 +114,13 @@ describe("API documentation browser session", () => {
       'print(event.delta, end="", flush=True)'
     )
     expect(await copyFrom("复制代码")).toBe(example.textContent)
+    fireEvent.click(screen.getByRole("tab", { name: "长期记忆" }))
+    expect(screen.getByText("DELETE /v1/memories")).toBeTruthy()
+    const memory = screen.getByRole("tabpanel", { name: "长期记忆" })
+    expect(memory.textContent).toContain('extra_body={"use_memory": True}')
+    expect(memory.textContent).toContain('"X-NexaFlow-User": user')
+    expect(memory.textContent).toContain("if input(")
+    expect(memory.textContent).not.toContain("session-token")
     expect(document.body.textContent).not.toMatch(
       /NDJSON|\/runs|原生 API|\/agent-api\//
     )
@@ -149,10 +156,13 @@ describe("API documentation browser session", () => {
     expect(sdk.textContent).toContain("client.responses.create(")
     expect(await copyFrom("复制 Base URL")).toBe("https://nexaflow.example/v1")
     expect(await copyFrom("复制应用 ID")).toBe("workflow-1")
+    expect(screen.queryByRole("tab", { name: "长期记忆" })).toBeNull()
   })
 
   test("switches SDK examples and copies the interactive flow with explicit approval", async () => {
-    renderPage(<OpenAiApiReference applicationId="workflow-1" />)
+    renderPage(
+      <OpenAiApiReference applicationId="workflow-1" type="workflow" />
+    )
     fireEvent.keyDown(screen.getByRole("tab", { name: "Responses API" }), {
       key: "ArrowRight",
     })
@@ -193,6 +203,24 @@ describe("API documentation browser session", () => {
     expect(chat.textContent).toContain('model="workflow-1"')
     expect(chat.textContent).toContain("stream=True")
     expect(chat.textContent).toContain("chunk.choices[0].delta.content")
+    fireEvent.click(screen.getByRole("tab", { name: "Chat 后台与交互" }))
+    expect(
+      screen.getByText("GET /v1/chat/completions/{completion_id}")
+    ).toBeTruthy()
+    expect(
+      screen.getByText("POST /v1/chat/completions/{completion_id}/cancel")
+    ).toBeTruthy()
+    const tasks = await copyFrom("复制代码")
+    expect(tasks).toContain('"background": True')
+    expect(tasks).toContain("chat.retrieve(response.id)")
+    expect(tasks).toContain('"previous_completion_id": response.id')
+    expect(tasks).toContain('"tool_call_id": tool.id')
+    expect(tasks).toContain("approved = input(")
+    fireEvent.click(screen.getByRole("tab", { name: "文件与图片" }))
+    const files = await copyFrom("复制代码")
+    expect(files).toContain('"type": "input_file"')
+    expect(files).toContain('"type": "input_image"')
+    expect(files).toContain("data:image/png;base64,")
     fireEvent.click(screen.getByRole("tab", { name: "应用信息" }))
     expect(screen.getByText("GET /v1/models")).toBeTruthy()
     expect(screen.getByText("GET /v1/models/{model_id}")).toBeTruthy()

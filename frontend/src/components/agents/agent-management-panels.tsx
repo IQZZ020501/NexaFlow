@@ -52,6 +52,7 @@ import {
   type AgentLog,
   type PaginatedResponse,
 } from "@/lib/api/agents"
+import { applicationApiBaseUrl } from "@/lib/api/application-model"
 import { copyText } from "@/lib/clipboard"
 import { formatDateTime } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
@@ -354,9 +355,7 @@ export function AgentOverviewPanel({
 
   const publicUrl = origin ? `${origin}/chat/${agent.id}` : `/chat/${agent.id}`
   const apiKind = agent.app_type === "workflow" ? "workflow-api" : "agent-api"
-  const apiBaseUrl = origin
-    ? `${origin}/api/v1/${apiKind}/${agent.id}/runs`
-    : `/api/v1/${apiKind}/${agent.id}/runs`
+  const apiBaseUrl = applicationApiBaseUrl(origin)
   const docsUrl = origin
     ? `${origin}/${apiKind}/${agent.id}/docs`
     : `/${apiKind}/${agent.id}/docs`
@@ -559,12 +558,12 @@ export function AgentOverviewPanel({
               <KeyRoundIcon className="size-4 text-primary" />
               {t("API 访问")}
             </div>
-            <p
-              className="mt-3 truncate rounded-md bg-muted/50 px-3 py-2 font-mono text-xs text-foreground"
-              title={apiBaseUrl}
-            >
-              {apiBaseUrl}
-            </p>
+            <div className="mt-3 flex items-baseline gap-2 rounded-md bg-muted/50 px-3 py-2 text-xs">
+              <span className="shrink-0 text-muted-foreground">{t("Base URL")}</span>
+              <code className="min-w-0 break-all" title={apiBaseUrl}>
+                {apiBaseUrl}
+              </code>
+            </div>
             <div className="mt-3 flex flex-wrap gap-2">
               <Button type="button" variant="outline" size="sm" asChild>
                 <a href={docsUrl} target="_blank" rel="noreferrer">

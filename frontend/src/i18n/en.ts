@@ -2730,8 +2730,20 @@ export const en = {
   "确认执行工具？输入 yes 批准，其他输入均拒绝。":
     "Run this tool? Type yes to approve. Any other input denies the request.",
   "Chat Completions": "Chat Completions",
-  "适用于只支持 Chat Completions 的文本客户端。需要表单或审批的应用请使用 Responses API。":
-    "For text clients that only support Chat Completions. Use the Responses API for apps that need forms or approvals.",
+  长期记忆: "Long-term memory",
+  "Chat Completions 支持后台任务、查询、取消、审批和表单续跑。":
+    "Chat Completions supports background tasks, retrieval, cancellation, approvals, and forms.",
+  "Chat 后台与交互": "Chat tasks and interactions",
+  "使用 background 开启后台任务，或使用 interactive 同步等待交互。遇到 tool_calls 时，确认后用上一轮 ID 回传结果。":
+    "Use background for asynchronous tasks or interactive to wait for an interaction. When you receive tool_calls, collect the decision and send the result with the previous completion ID.",
+  文件与图片: "Files and images",
+  "在最后一条用户消息中附上文本和 Base64 文件。最多 10 个，单个 5 MiB，合计 20 MiB。图片需要共享视觉模型，工作流需启用对应上传类型。":
+    "Include text and Base64 files in the last user message. Send up to 10 files, 5 MiB each and 20 MiB total. Images require a shared vision model. Workflows must enable the relevant upload types.",
+  "记忆默认关闭，按密钥和用户隔离。请由服务端设置 user，查询、取消和清空时用 X-NexaFlow-User 传入同一标识。仅在用户明确要求时异步更新。":
+    "Memory is off by default and scoped to the key and user. Set user on your server. Pass the same ID in X-NexaFlow-User to retrieve, cancel, or clear. Updates run asynchronously only on explicit request.",
+  "请记住，我偏好分点回答。": "Please remember that I prefer bullet points.",
+  "清空此用户的长期记忆？输入 yes 确认。":
+    "Clear this user's long-term memory? Type yes to confirm.",
   请求头: "Request header",
   安全提示: "Security",
   "请勿在浏览器前端代码或公开仓库中暴露 API Key。":

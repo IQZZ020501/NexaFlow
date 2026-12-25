@@ -8,6 +8,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -24,15 +25,28 @@ class MemoryPreferences(Base):
     __tablename__ = "user_memory_preferences"
     __table_args__ = (
         UniqueConstraint("workspace_id", "user_id", name="uq_user_memory_owner"),
+        Index("uq_api_memory_owner", "credential_id", "subject_hash", unique=True),
+        CheckConstraint(
+            "(user_id IS NOT NULL AND credential_id IS NULL AND subject_hash IS NULL) OR "
+            "(user_id IS NULL AND credential_id IS NOT NULL AND subject_hash IS NOT NULL "
+            "AND length(subject_hash) = 64 AND NOT automatic)",
+            name="ck_memory_profile_owner",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     workspace_id: Mapped[str] = mapped_column(
         ForeignKey("workspaces.id", ondelete="CASCADE"), index=True
     )
-    user_id: Mapped[str] = mapped_column(
+    user_id: Mapped[str | None] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
+    credential_id: Mapped[str | None] = mapped_column(
+        ForeignKey(
+            "agent_api_credentials.id", name="fk_memory_credential", ondelete="CASCADE"
+        )
+    )
+    subject_hash: Mapped[str | None] = mapped_column(String(64))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     automatic: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     epoch: Mapped[int] = mapped_column(Integer, default=0)

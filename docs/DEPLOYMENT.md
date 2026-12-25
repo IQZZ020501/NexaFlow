@@ -132,7 +132,7 @@ HTTP 网站使用 `environment: development`，前端仍运行已经构建的镜
 - `frontend` 在专用 `frontend-api` 网络中通过 `http://api:8000` 转发 `/api/*`、`/v1/*` 与 `/health`。`api` 的 `FORWARDED_ALLOW_IPS` 只信任 `frontend-proxy-ip`。前端启动时加载 `forwarded-peer.cjs`，按 TCP 对端或明确配置的代理重写 `X-Forwarded-For`，并清除 `X-Real-IP` 与 `Forwarded`。API 先于前端启动，两个服务在此网络上使用不同的固定地址。如子网冲突，请在 `x-settings` 同时调整 `frontend-proxy-subnet`、`frontend-proxy-ip` 和 `api-ip`，避开网关和其他容器地址。
 - 若前置了外部反向代理（如 Nginx、Caddy、ALB），反向代理必须覆写 `X-Forwarded-For` 为一个真实客户端地址，例如 `proxy_set_header X-Forwarded-For $remote_addr;`。在 `frontend` 环境将 `NEXAFLOW_TRUSTED_PROXY_IP` 设为该反向代理连接 `frontend` 时呈现的单个精确源 IP。
 - **严禁**将 `NEXAFLOW_TRUSTED_PROXY_IP` 或 `FORWARDED_ALLOW_IPS` 设为所有来源（`*`）、宽泛私网网段或多人共享的 NAT/网关出口地址，否则攻击者可伪造来源绕过限流，或导致所有用户共享同一限流桶而互相阻断。
-- 自建代理需要将整个 `/v1/` 路径转发到 API，并为事件流关闭响应缓冲。仅转发 `/v1/chat/completions` 的部署还需覆盖 Responses、查询、取消和模型发现路径。
+- 自建代理需要将整个 `/v1/` 路径转发到 API，并为事件流关闭响应缓冲。同时转发 Responses、Chat 的查询与取消路径、模型发现和清空记忆接口。保留 `X-NexaFlow-User` 请求头。内联附件解码后上限为 20 MiB，代理需容纳 Base64 和 JSON 开销。
 - 容器化 Nginx 使用 `deploy/nginx/default.conf` 直连 `api` 和 `frontend` 时，接入 `frontend-api` 网络，并将 Nginx 的精确源 IP 加入 `api` 的 `FORWARDED_ALLOW_IPS`。保留示例中的访问日志脱敏与错误日志配置，避免下载、邀请或 OAuth 令牌落入代理日志。
 
 云安全组/外部防火墙仅开放网站和必要运维端口。控制面不发布 `8088`，但上游 OpenSandbox 动态映射宿主 `40000–60000` 沙箱端口，须阻止公网访问该范围。普通 Docker 共享宿主内核。需要 VM 隔离时，可在当前任务结束后将执行平面迁到[独立 Kata 主机](../deploy/opensandbox/README.md)。改用受信任的外部 HTTPS `OPENSANDBOX_URL` 和对应 API Key，设置 `OPENSANDBOX_ALLOW_INSECURE_HTTP=0`。单机模板始终启动本地控制面，仅修改 URL 仍会保留本地控制面及 Docker socket。独立主机部署需在私有编排中将本地控制面、镜像预拉取和相关就绪依赖一起迁到执行主机，确保外部控制面通过鉴权检查后再启动业务服务。
@@ -159,7 +159,7 @@ docker compose down
 
 使用示例 Nginx 配置时，保留全局错误日志以诊断启动与配置错误。代理请求用访问日志中的上游地址、状态、连接耗时、响应头耗时和响应耗时定位，日志格式省略含令牌的 URI、查询串和 Referer。
 
-#### PostgreSQL 结构升级与回退（202612250001 至 202612250004）
+#### PostgreSQL 结构升级与回退（202612250001 至 202612250006）
 
 升级前先在备份副本上走完整迁移并记录耗时、磁盘和 WAL 增长。正式升级安排停写窗口，排空 API 和 Worker 连接。时间字段校验会扫描多张表，事件主键扩容会重写表并重建索引。迁移中的 5 秒锁等待上限不限制扫描和重写耗时，并发索引操作也可能等待旧事务。
 
@@ -169,6 +169,8 @@ docker compose down
 | `202612250002` | 检查迁移中列出的历史时间是否为空、当前发布版本是否属于同一工作空间和应用、再生引用是否同属一个工作空间。遇到不合规记录会回滚本批。根据原始记录核实后修复，避免用迁移时间代替历史时间。 |
 | `202612250003` | 仅清理有等价有效唯一键的普通索引。新库复用现有邀请令牌唯一索引作为约束，旧库保留已有唯一约束。并发索引 DDL 单独提交，中断后先检查索引有效性，再重跑升级。 |
 | `202612250004` | 将事件 ID 和所属序列一起扩为 bigint，保留旧 ID。核对序列上限、事件续传和追加输入。已有 ID 或下一次发号超出 int4 范围时会拒绝降级，禁止手工回拨序列。 |
+| `202612250005` | 为记忆画像增加应用密钥和外部用户摘要，约束站内用户与外部用户两种归属互斥，已有站内画像保留。仍有外部画像时拒绝降级。请在开始回退前核对数据保留要求并备份，若需保留画像应恢复配套备份。 |
+| `202612250006` | 并发建立应用密钥和外部用户摘要唯一索引，升级完成前不要放开写入。降级会在移除索引前检查外部画像，存在记录时停止并保留唯一性约束。 |
 
 在 `backend/` 对已升级的副本执行 `uv run python -m alembic check`，再用下方空间诊断检查索引状态，并回归个人记忆、发布、邀请、历史对话和知识库中文检索。降级目标是上一版正式迁移链的结构，不会恢复旧库特有的 Agent 画像绑定。若需还原原始结构或已超出 int4 范围，应恢复升级前的配套备份。
 

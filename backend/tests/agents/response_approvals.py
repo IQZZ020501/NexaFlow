@@ -247,6 +247,40 @@ def check_agent(sdk, app_id, key_id, invoke):
     run, _, _ = asyncio.run(latest(app_id, key_id))
     assert "responses" not in run.application_snapshot
 
+    # Even a second user of the same application key cannot approve this call.
+    chat = sdk.chat.completions
+    waiting = chat.create(
+        model=app_id,
+        messages=[{"role": "user", "content": "Check this tool"}],
+        user="crm:1",
+        extra_body={"interactive": True, "use_memory": True},
+    )
+    choice = waiting.choices[0]
+    assert choice.finish_reason == "tool_calls"
+    (call,) = choice.message.tool_calls
+    assert call.function.name == "approve_tool"
+
+    def reject(user):
+        return chat.create(
+            model=app_id,
+            messages=[
+                {
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": '{"approve":false}',
+                }
+            ],
+            user=user,
+            extra_body={"previous_completion_id": waiting.id},
+        )
+
+    with expect_error(404):
+        reject("crm:2")
+    assert reject("crm:1").choices[0].message.content == "Completed."
+    assert invoke.await_count == count + 1
+    _, calls, _ = asyncio.run(latest(app_id, key_id))
+    assert calls[0].status == "rejected"
+
 
 def run():
     with (

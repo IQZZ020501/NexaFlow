@@ -6,7 +6,12 @@ from datetime import timedelta
 from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from app.domain.agents.models import Agent, AgentPublicationVersion, AgentRun
+from app.domain.agents.models import (
+    Agent,
+    AgentApiCredential,
+    AgentPublicationVersion,
+    AgentRun,
+)
 from app.domain.memories import models as rows
 from app.domain.platform.models import User, WorkspaceMembership
 from app.domain.projects.models import ChatProject as ChatProjectRow
@@ -18,6 +23,8 @@ from app.infra.db import mapping
 
 
 async def get_preferences(db, workspace_id, user_id, *, lock=False):
+    if user_id is None:
+        return None
     statement = select(rows.MemoryPreferences).where(
         rows.MemoryPreferences.workspace_id == workspace_id,
         rows.MemoryPreferences.user_id == user_id,
@@ -45,6 +52,56 @@ async def get_or_create_preferences(db, workspace_id, user_id, *, lock=False):
     except IntegrityError:
         pass
     return await get_preferences(db, workspace_id, user_id, lock=lock)
+
+
+async def get_api_preferences(
+    db, workspace_id, agent_id, credential_id, subject_hash, *, lock=False, create=False
+):
+    # Lock the credential first, like revocation. Serialize profile creation for
+    # the same key and prevent an in-flight write from outliving a revoked key.
+    key = select(AgentApiCredential.id).where(
+        AgentApiCredential.workspace_id == workspace_id,
+        AgentApiCredential.agent_id == agent_id,
+        AgentApiCredential.id == credential_id,
+        AgentApiCredential.revoked_at.is_(None),
+    )
+    if lock or create:
+        key = key.with_for_update(read=not create)
+    if await db.scalar(key) is None:
+        return None
+    statement = select(rows.MemoryPreferences).where(
+        rows.MemoryPreferences.workspace_id == workspace_id,
+        rows.MemoryPreferences.credential_id == credential_id,
+        rows.MemoryPreferences.subject_hash == subject_hash,
+        rows.MemoryPreferences.user_id.is_(None),
+    )
+    if lock or create:
+        statement = statement.with_for_update()
+    row = await db.scalar(statement.execution_options(populate_existing=True))
+    if row is not None:
+        return mapping.to_entity(MemoryPreferences, row)
+    if create:
+        return await save_preferences(
+            db,
+            MemoryPreferences(
+                workspace_id=workspace_id,
+                credential_id=credential_id,
+                subject_hash=subject_hash,
+                automatic=False,
+            ),
+        )
+    return None
+
+
+async def delete_api_profiles(db, credential_id, *, profile_id=None):
+    statement = delete(rows.MemoryPreferences).where(
+        rows.MemoryPreferences.credential_id == credential_id,
+        rows.MemoryPreferences.user_id.is_(None),
+    )
+    if profile_id is not None:
+        statement = statement.where(rows.MemoryPreferences.id == profile_id)
+    # Dependent memories and leased extraction jobs are ON DELETE CASCADE.
+    await db.execute(statement)
 
 
 async def list_memories(db, profile_id):

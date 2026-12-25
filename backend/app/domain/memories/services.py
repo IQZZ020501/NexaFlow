@@ -2,7 +2,7 @@
 
 import json
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 CATEGORIES = {"preference", "background", "goal", "project"}
 TASK_CATEGORIES = {"progress", "experience", "episode"}
@@ -28,7 +28,7 @@ PAST_TASK = re.compile(
 
 
 def timestamp(value: datetime) -> float:
-    return value.replace(tzinfo=value.tzinfo or timezone.utc).timestamp()
+    return value.replace(tzinfo=value.tzinfo or UTC).timestamp()
 
 
 def terms(text: str) -> set[str]:
@@ -96,7 +96,7 @@ def select_memories(
                 "project_id": item.project_id,
                 **(
                     {"recorded_at": datetime.fromtimestamp(
-                        timestamp(item.source_created_at), timezone.utc
+                        timestamp(item.source_created_at), UTC
                     ).isoformat()}
                     if item.category in TASK_CATEGORIES else {}
                 ),
