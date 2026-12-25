@@ -6,10 +6,19 @@ const readSource = (path: string) =>
   readFileSync(join(import.meta.dir, path), "utf8")
 
 describe("App Router scroll candidates", () => {
-  test("keeps the workspace scrollbar gutter when menus lock scrolling", () => {
+  test("uses thin scrollbars on the page and nested scroll containers", () => {
+    const styles = readSource("../src/app/globals.css")
+    expect(styles).toMatch(/\*\s*\{[^}]*scrollbar-width:\s*thin;/)
+    expect(styles).toMatch(/scrollbar-color:[^;]+ transparent;/)
+  })
+
+  test("reserves the workspace scrollbar width only once when menus lock scrolling", () => {
     const styles = readSource("../src/app/globals.css")
     expect(styles).toMatch(
       /html:has\(\.theme-page-main\)\s*\{\s*scrollbar-gutter:\s*stable;/
+    )
+    expect(styles).toMatch(
+      /html:has\(\.theme-page-main\) body\[data-scroll-locked\]\s*\{\s*margin-right:\s*0 !important;/
     )
   })
 

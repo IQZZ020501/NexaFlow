@@ -245,6 +245,11 @@ test.each([
   }
 )
 
+test("the isolated viewer uses thin scrollbars for documents and nested tables", () => {
+  const doc = filePreviewDocument("https://app.example", "channel-123")
+  expect(doc).toMatch(/\*\s*\{[^}]*scrollbar-width:\s*thin/)
+})
+
 test("viewer CSP allows only its bundled assets and rejects invalid channels", () => {
   const doc = filePreviewDocument("https://app.example", "channel-123")
   expect(doc).toContain("connect-src https://app.example/file-preview/ blob:")
