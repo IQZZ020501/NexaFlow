@@ -1549,6 +1549,46 @@ describe("public-agent-chat helpers", () => {
 // ---------------------------------------------------------------------------
 
 test.each(["agent", "workflow"])(
+  "previews the %s answer on keyboard focus only in the desktop history",
+  async (kind) => {
+    const question = "会议安排"
+    const answer = "明天上午九点开会。"
+    const isAgent = kind === "agent"
+    const item = isAgent
+      ? { ...conversation("conv-1", question), result: answer }
+      : workflowRun({ inputs: { question }, outputs: { answer } })
+    fetchHandler = (url) => {
+      if (url.endsWith("/profile"))
+        return jsonResponse(isAgent ? PROFILE : workflowProfile())
+      if (url.includes("/conversations")) return jsonResponse({ items: [item] })
+      return jsonResponse({ items: [] })
+    }
+    renderPage(
+      isAgent ? (
+        <PublicAgentChat agentId="agent-1" />
+      ) : (
+        <PublicWorkflowChat workflowId="wf-1" />
+      )
+    )
+    const chat = await screen.findByRole("button", { name: question })
+    const title = within(chat).getByText(question)
+    expect(title.classList.contains("text-sm")).toBe(true)
+    expect(title.classList.contains("font-normal")).toBe(true)
+    fireEvent.focus(chat)
+    const preview = await screen.findByRole("tooltip")
+    expect(preview.textContent).toContain(answer)
+    expect(preview.textContent).toContain(isAgent ? "公开助手" : "公开流程")
+    expect(preview.querySelector("time")).toBeTruthy()
+    fireEvent.blur(chat)
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull())
+    fireEvent.click(screen.getByLabelText("打开历史记录"))
+    const drawer = within(await screen.findByRole("dialog"))
+    fireEvent.focus(drawer.getByRole("button", { name: question }))
+    expect(screen.queryByRole("tooltip")).toBeNull()
+  }
+)
+
+test.each(["agent", "workflow"])(
   "keeps the first %s reply spinning in history after starting a new chat",
   async (kind) => {
     const pending = Promise.withResolvers<Response>()
@@ -1999,6 +2039,7 @@ describe("PublicAgentChat", () => {
       {
         profile: {
           ...PROFILE,
+          model_name: "DeepSeek Chat",
           interaction_config: {
             ...PROFILE.interaction_config,
             prologue: "Welcome to meeting planning.",
@@ -2009,12 +2050,22 @@ describe("PublicAgentChat", () => {
       },
       requests
     )
-    renderPage(<PublicAgentChat agentId="agent-1" />)
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
     const composer = await screen.findByRole("form", { name: "开始新对话" })
     expectWelcome(composer)
     expect(screen.queryByText("Welcome to meeting planning.")).toBeNull()
     expect(screen.queryByText("开始新对话")).toBeNull()
-    expect(screen.getByLabelText("开始语音输入")).toBeTruthy()
+    const toolbar = within(composer)
+    const attach = toolbar.getByLabelText("添加附件")
+    const approval = toolbar.getByLabelText("执行权限：请求批准")
+    const mic = toolbar.getByLabelText("开始语音输入")
+    const model = toolbar.getByText("DeepSeek Chat")
+    expect(attach.parentElement?.nextElementSibling).toBe(approval)
+    expect(mic.parentElement?.nextElementSibling).toBe(model)
+    expect(model.nextElementSibling).toBe(toolbar.getByLabelText("发送问题"))
+    expect(model.title).toBe("DeepSeek Chat")
     fireEvent.click(screen.getByRole("button", { name: task.title }))
     const input = screen.getByLabelText("请输入问题") as HTMLTextAreaElement
     expect(input.value).toBe(task.prompt)
@@ -2039,6 +2090,7 @@ describe("PublicAgentChat", () => {
         profile: {
           ...PROFILE,
           description: "",
+          model_name: "DeepSeek Chat",
           interaction_config: {
             ...PROFILE.interaction_config,
             quick_tasks: tasks,
@@ -2058,16 +2110,15 @@ describe("PublicAgentChat", () => {
     expect(group.classList.contains("overflow-x-auto")).toBe(true)
     expect(screen.queryByText("输入问题，Agent 会为你生成回答。")).toBeNull()
     const welcome = input.form?.previousElementSibling
-    expect(welcome?.querySelector("h2")?.textContent?.endsWith("？")).toBe(true)
+    const greeting = welcome?.querySelector("h2")
+    expect(greeting?.textContent?.endsWith("？")).toBe(true)
     expect(
       welcome?.querySelector("img")?.classList.contains("@lg:size-20")
     ).toBe(true)
-    expect(
-      welcome?.querySelector("h2")?.classList.contains("@lg:text-[2rem]")
-    ).toBe(true)
-    expect(
-      welcome?.querySelector("h2")?.classList.contains("leading-tight")
-    ).toBe(true)
+    expect(greeting?.classList.contains("@lg:text-[1.75rem]")).toBe(true)
+    expect(greeting?.classList.contains("leading-tight")).toBe(true)
+    expect(greeting?.classList.contains("font-medium")).toBe(true)
+    expect(greeting?.classList.contains("tracking-tight")).toBe(false)
     expect(within(group).getAllByRole("button")).toHaveLength(4)
     for (const task of tasks) {
       const button = within(group).getByRole("button", { name: task.title })
@@ -2087,6 +2138,7 @@ describe("PublicAgentChat", () => {
     expect(screen.queryByText("开始新对话")).toBeNull()
     expect(input.isConnected).toBe(true)
     expect(input.form?.hasAttribute("data-welcome")).toBe(false)
+    expect(input.form?.contains(screen.getByText("DeepSeek Chat"))).toBe(true)
   })
 
   test("shows only the latest answer's private interest and allows dismissal", async () => {
@@ -2283,6 +2335,54 @@ describe("PublicAgentChat", () => {
     )
     expect(await screen.findByText(title)).toBeTruthy()
     expect(screen.queryByText("正在生成回答")).toBeNull()
+  })
+
+  test("enables related questions before the conversation list refresh finishes", async () => {
+    const refresh = Promise.withResolvers<Response>()
+    const replies = [
+      run({ suggested_questions: ["What next?"] }),
+      run({ id: "run-2", question: "What next?", result: "Next steps" }),
+    ]
+    let turn = 0
+    let refreshing = false
+    const handler = agentFetchHandler({
+      createRun: () => {
+        const { id, question } = replies[turn++]
+        return jsonResponse(
+          run({ id, question, status: "running", result: "" }),
+          201
+        )
+      },
+      streamResponses: replies.map(
+        (reply) => () =>
+          ndjsonResponse([{ type: "complete", sequence: 1, run: reply }])
+      ),
+    })
+    fetchHandler = (url, init) => {
+      if (url.includes("/conversations")) {
+        if (turn === 1) {
+          refreshing = true
+          return refresh.promise
+        }
+        if (turn === 2) {
+          return jsonResponse({
+            items: [conversation("conv-1", "Latest title")],
+          })
+        }
+      }
+      return handler(url, init)
+    }
+    renderPage(<PublicAgentChat agentId="agent-1" />)
+    await screen.findByLabelText("请输入问题")
+    sendMessage("你好")
+    const next = await screen.findByRole("button", { name: "What next?" })
+    expect(refreshing).toBe(true)
+    expect(next.hasAttribute("disabled")).toBe(false)
+    fireEvent.click(next)
+    await screen.findByText("Next steps")
+    const latest = await screen.findByRole("button", { name: "Latest title" })
+    await act(async () => refresh.resolve(jsonResponse({ items: [] })))
+    expect(latest.isConnected).toBe(true)
   })
 
   test("sends a saved related question in the same conversation without sending the draft or files", async () => {
@@ -2639,6 +2739,33 @@ describe("PublicAgentChat", () => {
       (screen.getByLabelText("发送问题") as HTMLButtonElement).disabled
     ).toBe(true)
     expect(replaced).toEqual([])
+  })
+
+  test("gives an active conversation a full draft row and a compact toolbar row", async () => {
+    fetchHandler = agentFetchHandler({
+      conversations: { items: [conversation("conv-1", "已有问题")] },
+      history: {
+        items: [run({ conversation_id: "conv-1", question: "已有问题" })],
+      },
+    })
+
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+
+    await waitFor(() =>
+      expect(screen.queryByRole("form", { name: "开始新对话" })).toBeNull()
+    )
+    const input = (await screen.findByLabelText(
+      "请输入问题"
+    )) as HTMLTextAreaElement
+    const composer = input.form
+    expect(composer).toBeTruthy()
+    expect(composer?.hasAttribute("data-welcome")).toBe(false)
+    expect(composer?.querySelector(".bui-prompt-input")).toBe(input)
+    const toolbar = composer?.querySelector(".bui-prompt-toolbar")
+    expect(toolbar?.classList.contains("justify-between")).toBe(true)
+    expect(toolbar?.querySelector(".bui-prompt-actions")).toBeTruthy()
   })
 
   test("initializes under React Strict Mode", async () => {

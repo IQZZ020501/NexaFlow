@@ -64,6 +64,24 @@ async def get_registered_model_by_id(
     return to_entity(RegisteredModel, row) if row is not None else None
 
 
+async def get_visible_llm_name(
+    db: AsyncSession,
+    workspace_id: str,
+    model_id: str,
+    *,
+    user_id: str | None = None,
+) -> str | None:
+    return await db.scalar(
+        select(ModelRow.name).where(
+            ModelRow.workspace_id == workspace_id,
+            ModelRow.id == model_id,
+            ModelRow.model_type == "LLM",
+            ModelRow.status == "active",
+            visible_models(user_id),
+        )
+    )
+
+
 async def list_active_image_models(
     db: AsyncSession, workspace_id: str, *, user_id: str | None = None
 ) -> list[RegisteredModel]:

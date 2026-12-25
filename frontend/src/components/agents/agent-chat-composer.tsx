@@ -43,6 +43,7 @@ type PublicComposerProps = {
 
 type ComposerProps = (DebugComposerProps | PublicComposerProps) & {
   isEmptyConversation: boolean
+  modelName?: string
   composerApiRef?: React.RefObject<AgentChatComposerApi | null>
   speech?: SpeechTarget
   files: File[]
@@ -174,23 +175,14 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
     >
       <AgentPromptInput
         value={question}
-        onChange={(event) => setQuestion(event.target.value)}
+        onValueChange={setQuestion}
+        onLimit={() => notify("error", t("已达到输入字数上限。"))}
         onPaste={(event) => {
           if (isSending) return
           const pasted = transferredFiles(event.clipboardData)
           if (!pasted.length) return
           event.preventDefault()
           addFiles(pasted)
-        }}
-        onKeyDown={(event) => {
-          if (
-            event.key === "Enter" &&
-            !event.shiftKey &&
-            !event.nativeEvent.isComposing
-          ) {
-            event.preventDefault()
-            event.currentTarget.form?.requestSubmit()
-          }
         }}
         placeholder={placeholder}
         aria-label={inputLabel}
@@ -214,12 +206,20 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
         </div>
       ) : null}
       <div className="bui-prompt-toolbar justify-between">
-        <div className="bui-prompt-attach">
-          <AgentFilePicker
-            disabled={
-              isSending || isRunsLoading || isReadingFiles || debugBlocked
-            }
-            onFiles={addFiles}
+        <div className="bui-prompt-actions">
+          <div className="bui-prompt-attach">
+            <AgentFilePicker
+              disabled={
+                isSending || isRunsLoading || isReadingFiles || debugBlocked
+              }
+              onFiles={addFiles}
+              t={t}
+            />
+          </div>
+          <AgentApprovalModeMenu
+            value={approvalMode}
+            onChange={onApprovalModeChange}
+            disabled={isSending || debugBlocked}
             t={t}
           />
         </div>
@@ -242,12 +242,14 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
               />
             </div>
           )}
-          <AgentApprovalModeMenu
-            value={approvalMode}
-            onChange={onApprovalModeChange}
-            disabled={isSending || debugBlocked}
-            t={t}
-          />
+          {props.modelName && (
+            <span
+              className="bui-prompt-model truncate text-xs text-muted-foreground"
+              title={props.modelName}
+            >
+              {props.modelName}
+            </span>
+          )}
           <AgentChatSubmitButton
             answering={answering}
             isRunning={isSending}

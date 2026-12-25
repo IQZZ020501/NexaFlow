@@ -25,6 +25,7 @@ export type PublicAgentProfile = {
   id: string
   name: string
   description: string
+  model_name?: string
   interaction_config: AgentInteractionConfig
 }
 

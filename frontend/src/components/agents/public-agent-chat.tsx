@@ -953,11 +953,13 @@ export function PublicAgentChat({
     return () => streamControllerRef.current?.abort()
   }, [agentId])
 
+  const refreshIdRef = React.useRef(0)
   const refreshConversations = React.useCallback(async () => {
     const currentToken = tokenRef.current
     if (!currentToken) return []
+    const refreshId = ++refreshIdRef.current
     const response = await listPublicAgentConversations(agentId, currentToken)
-    setConversations(response.items)
+    if (refreshId === refreshIdRef.current) setConversations(response.items)
     return response.items
   }, [agentId, setConversations])
 
@@ -1114,7 +1116,7 @@ export function PublicAgentChat({
                 activeRunIdRef.current = null
                 activePlaceholderIdRef.current = null
                 setIsSending(false)
-                if (current) void refreshConversations()
+                if (current) void refreshConversations().catch(() => undefined)
               })
           }
         }
@@ -1889,7 +1891,8 @@ export function PublicAgentChat({
       askBatcher.flushNow()
       if (controller.signal.aborted) return
       if (!suggestedQuestion) setFiles([])
-      await refreshConversations()
+      // The completed answer is interactive even while history catches up.
+      void refreshConversations().catch(() => undefined)
     } catch (error) {
       askBatcher.flushNow()
       if (!controller.signal.aborted) {
@@ -2196,6 +2199,7 @@ export function PublicAgentChat({
                 {isEmptyConversation && <AgentConversationWelcome />}
                 <AgentChatComposer
                   mode="public"
+                  modelName={profile.model_name}
                   isEmptyConversation={isEmptyConversation}
                   speech={
                     token && (profile.interaction_config.stt_type === "REALTIME" ||

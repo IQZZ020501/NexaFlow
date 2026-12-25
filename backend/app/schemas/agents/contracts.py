@@ -516,6 +516,7 @@ class PublicAgentProfileResponse(BaseModel):
     id: str
     name: str
     description: str
+    model_name: str | None = Field(default=None, exclude_if=lambda v: v is None)
     interaction_config: AgentChatConfig = Field(default_factory=AgentChatConfig)
 
 

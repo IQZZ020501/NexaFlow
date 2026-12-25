@@ -42,6 +42,7 @@ import {
   ConversationActivity,
   useConversationHistory,
 } from "@/components/apps/conversation-activity"
+import { ConversationHistoryButton } from "@/components/apps/conversation-history-button"
 import { CopyButton } from "@/components/ui/copy-button"
 import { SpeechInputButton } from "@/components/ui/speech-input-button"
 import {
@@ -410,18 +411,15 @@ function ConversationHistory({
               key={item.conversation_id}
               className={`group flex items-center gap-1 rounded-md px-2 py-0.5 hover:bg-muted ${conversationId === item.conversation_id ? "bg-muted" : ""}`}
             >
-              <button
-                type="button"
-                className="min-w-0 flex-1 rounded-md px-1 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                aria-current={
-                  conversationId === item.conversation_id ? "page" : undefined
-                }
-                onClick={() => onSelect(item.conversation_id)}
-              >
-                <span className="block truncate text-sm font-medium">
-                  {conversationLabel(item.inputs, t("工作流运行"))}
-                </span>
-              </button>
+              <ConversationHistoryButton
+                conversation={item}
+                title={conversationLabel(item.inputs, t("工作流运行"))}
+                getAnswer={() => conversationResult(item.outputs, "")}
+                appName={profile.name}
+                active={conversationId === item.conversation_id}
+                onSelect={onSelect}
+                showPreview={!onClose}
+              />
               {conversationId !== item.conversation_id && (
                 <ConversationActivity status={item.status} />
               )}

@@ -838,6 +838,7 @@ export function AgentDetailWorkspace({
                       )}
                       <AgentChatComposer
                         mode="debug"
+                        modelName={selectedModel?.name}
                         isEmptyConversation={isEmptyConversation}
                         controlledQuestion={question}
                         onControlledQuestionChange={setQuestion}

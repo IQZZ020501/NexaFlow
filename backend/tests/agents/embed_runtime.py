@@ -46,6 +46,7 @@ def session(client, base, *, site=SITE, previous=None, headers=None):
     assert "no-store" in response.headers["cache-control"]
     assert response.json()["profile"]["id"] == base.rsplit("/", 1)[-1]
     assert response.json()["profile"]["name"] == response.json()["app_type"]
+    assert "model_name" not in response.json()["profile"]
     return response.json()["token"]
 
 

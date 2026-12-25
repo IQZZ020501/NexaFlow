@@ -22,6 +22,7 @@ import {
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { ConversationActivity } from "@/components/apps/conversation-activity"
+import { ConversationHistoryButton } from "@/components/apps/conversation-history-button"
 import { IconButton } from "@/components/ui/icon-button"
 import {
   DropdownMenu,
@@ -171,29 +172,25 @@ export function PublicChatHistory({
     setExpanded((current) => ({ ...current, [projectId]: true }))
     onSelectProject(projectId)
   }
-  function row(conversation: PublicAgentConversation, grouped = false) {
+  function row(conversation: PublicAgentConversation, project?: ChatProject) {
     const pending = Boolean(
       deletingConversationId || exportingConversationId || projectBusy
     )
     return (
       <div
         key={conversation.conversation_id}
-        className={`group flex min-w-0 items-center gap-1 rounded-md py-0.5 transition-colors hover:bg-muted ${grouped ? "px-1" : "px-2"} ${activeConversationId === conversation.conversation_id ? "bg-muted" : ""}`}
+        className={`group flex min-w-0 items-center gap-1 rounded-md py-0.5 transition-colors hover:bg-muted ${project ? "px-1" : "px-2"} ${activeConversationId === conversation.conversation_id ? "bg-muted" : ""}`}
       >
-        <button
-          type="button"
-          className="min-w-0 flex-1 rounded-md px-1 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          aria-current={
-            activeConversationId === conversation.conversation_id
-              ? "page"
-              : undefined
-          }
-          onClick={() => onSelect(conversation.conversation_id)}
-        >
-          <span className="block truncate text-sm font-medium">
-            {conversation.question || t("新对话")}
-          </span>
-        </button>
+        <ConversationHistoryButton
+          conversation={conversation}
+          title={conversation.question || t("新对话")}
+          getAnswer={() => conversation.result}
+          appName={profile?.name ?? t("Agent")}
+          projectName={project?.name}
+          active={activeConversationId === conversation.conversation_id}
+          onSelect={onSelect}
+          showPreview={!onClose}
+        />
         {activeConversationId !== conversation.conversation_id && (
           <ConversationActivity status={conversation.status} />
         )}
@@ -418,7 +415,7 @@ export function PublicChatHistory({
                   {open ? (
                     <div className="mt-1 ml-3 space-y-0.5 border-l border-border/60 pl-2">
                       {items.length ? (
-                        items.map((item) => row(item, true))
+                        items.map((item) => row(item, project))
                       ) : (
                         <p className="px-3 py-2 text-xs text-muted-foreground">
                           {t("暂无项目对话")}

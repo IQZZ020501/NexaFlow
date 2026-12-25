@@ -2450,6 +2450,7 @@ def assert_private_mailbox_chat() -> None:
         published.raise_for_status()
         assert published.json()["is_personal_mailbox"]
         assert not published.json()["has_unpublished_changes"]
+        assert client.get(f"{chat}/profile", headers=owner).json()["model_name"] == "gpt-test"
         for path in ("profile", "runs", "conversations"):
             assert client.get(f"{chat}/{path}", headers=admin).status_code == 404
         payload = {"goal": "Review inbox", "approval_mode": "full_access"}

@@ -9,7 +9,7 @@ import { isTerminalRunStatus } from "@/lib/run-state"
 
 type Conversation = { conversation_id: string; status: string }
 
-function activityLabel(status: string) {
+export function activityLabel(status: string) {
   // Agent history can include durable statuses, while live events use display names.
   switch (status) {
     case "queued":

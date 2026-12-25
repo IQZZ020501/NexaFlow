@@ -391,6 +391,34 @@ function navButton(name: string) {
   return within(navs[0]).getByRole("button", { name })
 }
 
+test("reveals related questions in place without replacing the streamed answer", async () => {
+  const running = makeRun({ status: "running" })
+  const preview = (run: AgentRun) => (
+    <Harness
+      activeView="settings"
+      runs={[run]}
+      onAskSuggestedQuestion={() => undefined}
+    />
+  )
+  const view = renderPage(preview(running))
+  const answer = await screen.findByText(running.result)
+  const footer = answer.closest("article")!.querySelector(".bui-answer-footer")
+  expect(footer?.getAttribute("data-ready")).toBe("false")
+  view.rerender(
+    <LanguageProvider defaultLanguage="zh-Hans">
+      {preview({
+        ...running,
+        status: "succeeded",
+        suggested_questions: ["What next?"],
+      })}
+    </LanguageProvider>
+  )
+  expect(screen.getByText(running.result)).toBe(answer)
+  expect(footer?.getAttribute("data-ready")).toBe("true")
+  const next = screen.getByRole("button", { name: "What next?" })
+  expect(footer?.contains(next)).toBe(true)
+})
+
 test("shows related questions only below the latest answer and sends the selection", () => {
   const selected: string[] = []
   renderPage(
@@ -806,6 +834,7 @@ describe("AgentDetailWorkspace preview", () => {
     renderPage(<Harness activeView="settings" />)
     const composer = screen.getByRole("form", { name: "开始和 Agent 对话" })
     expect(within(composer).getByLabelText("向 Agent 提问")).toBeTruthy()
+    expect(within(composer).getByText("DeepSeek Chat")).toBeTruthy()
     const welcome = composer.previousElementSibling
     const icon = welcome?.querySelector(
       'img[src="/NexaFlow-welcome.svg"][alt=""]'

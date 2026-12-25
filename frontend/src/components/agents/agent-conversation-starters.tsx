@@ -59,8 +59,10 @@ export function AgentConversationWelcome({
       />
       <h2
         className={cn(
-          compact ? "text-[1.375rem]" : "text-2xl @lg:text-[2rem]",
-          "leading-tight font-semibold tracking-tight text-balance"
+          compact
+            ? "text-[1.375rem] font-semibold tracking-tight"
+            : "text-2xl font-medium @lg:text-[1.75rem]",
+          "leading-tight text-balance"
         )}
       >
         {t(greetings[index])}

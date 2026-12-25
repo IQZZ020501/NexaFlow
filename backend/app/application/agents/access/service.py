@@ -69,6 +69,7 @@ from app.entities.runs import (
 from app.infra.config.settings import Settings
 from app.infra.db.repositories.agents import repository as agent_repository
 from app.infra.db.repositories.identity import users as user_repository
+from app.infra.db.repositories.models import registry as model_repository
 from app.infra.runtime.validation import normalize_name
 from app.infra.security.agent_rate_limit import (
     AgentRateLimitExceeded,
@@ -640,6 +641,12 @@ async def get_public_agent_profile(
         id=context.agent.id,
         name=context.publication.name,
         description=context.publication.description,
+        model_name=await model_repository.get_visible_llm_name(
+            db,
+            context.agent.workspace_id,
+            context.publication.model_id,
+            user_id=user.id if context.agent.publication_scope == "private" else None,
+        ),
         interaction_config={
             **context.publication.interaction_config,
             "tts_type": "NONE",

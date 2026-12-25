@@ -3226,8 +3226,10 @@ def assert_external_agent_access() -> None:
                 "id",
                 "name",
                 "description",
+                "model_name",
                 "interaction_config",
             }
+            assert profile.json()["model_name"] == "Public Agent Model"
             assert profile.json()["interaction_config"]["prologue"] == "How can I help?"
             assert profile.json()["interaction_config"]["file_upload"] is False
             upload_user_id, _upload_user_token = create_active_user(
@@ -3936,11 +3938,18 @@ def assert_external_agent_access() -> None:
             assert republished.status_code == 200, republished.text
             assert republished.json()["published"] is True
 
+            draft_model = client.post(
+                f"/api/v1/workspaces/{workspace_id}/models",
+                headers=auth_headers(admin_token),
+                json=model_payload(model_base_url, "New Chat Model"),
+            )
+            draft_model.raise_for_status()
             changed = client.patch(
                 management_base,
                 headers=auth_headers(admin_token),
                 json={
                     "name": "Updated Public Support",
+                    "model_id": draft_model.json()["id"],
                     "description": "Changed after publishing",
                     "instructions": "Use the updated draft instructions.",
                 },
@@ -3956,6 +3965,7 @@ def assert_external_agent_access() -> None:
             )
             assert unchanged_profile.status_code == 200, unchanged_profile.text
             assert unchanged_profile.json()["name"] == "Public Support"
+            assert unchanged_profile.json()["model_name"] == "Public Agent Model"
             assert unchanged_profile.json()["description"] == "Answers public questions"
             unchanged_documentation = client.get(
                 documentation_url,
@@ -3988,6 +3998,7 @@ def assert_external_agent_access() -> None:
             )
             assert updated_profile.status_code == 200, updated_profile.text
             assert updated_profile.json()["name"] == "Updated Public Support"
+            assert updated_profile.json()["model_name"] == "New Chat Model"
             assert updated_profile.json()["description"] == "Changed after publishing"
             updated_run = client.post(
                 f"{public_base}/runs",
