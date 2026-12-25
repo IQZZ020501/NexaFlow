@@ -3,6 +3,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -143,6 +144,16 @@ def queued_agent_run_status(generation: str) -> str:
 class Agent(Base):
     __tablename__ = "agents"
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["workspace_id", "id", "current_published_version_id"],
+            [
+                "agent_publication_versions.workspace_id",
+                "agent_publication_versions.agent_id",
+                "agent_publication_versions.id",
+            ],
+            name="fk_agents_current_publication_workspace",
+            use_alter=True,
+        ),
         ForeignKeyConstraint(
             ["workspace_id", "folder_id"],
             ["resource_folders.workspace_id", "resource_folders.id"],
@@ -366,8 +377,16 @@ class AgentRun(Base):
             ["workspace_id", "regenerated_from_run_id"],
             ["agent_runs.workspace_id", "agent_runs.id"],
             name="fk_agent_runs_regenerated_from",
-            ondelete="SET NULL",
-        ),
+            ondelete="SET NULL (regenerated_from_run_id)",
+        ).ddl_if(dialect="postgresql"),
+        # SQLite cannot target a single column for SET NULL. The repository
+        # clears the lineage before deleting the source conversation.
+        ForeignKeyConstraint(
+            ["workspace_id", "regenerated_from_run_id"],
+            ["agent_runs.workspace_id", "agent_runs.id"],
+            name="fk_agent_runs_regenerated_from_sqlite",
+            info={"sqlite_only": True},
+        ).ddl_if(dialect="sqlite"),
         UniqueConstraint(
             "workspace_id",
             "id",
@@ -775,7 +794,11 @@ class AgentRunEvent(Base):
         ),
     )
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
     workspace_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     run_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     event: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)

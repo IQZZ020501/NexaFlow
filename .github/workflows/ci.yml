@@ -67,6 +67,7 @@ jobs:
       - name: Run unit tests
         run: |
           uv run python -m tests.agents.unit
+          uv run python -m tests.agents.event_id_migration
           uv run python -m tests.agents.harness
           uv run python -m tests.agents.harness_efficiency
           uv run python -m tests.agents.extensions
@@ -99,6 +100,7 @@ jobs:
           uv run python -m tests.models.unit
           uv run python -m tests.platform.unit
           uv run python -m tests.infra.unit
+          uv run python -m tests.infra.duplicate_indexes
 
       - name: Validate sandbox resource admission in Redis
         env:
@@ -274,6 +276,17 @@ jobs:
           done
           docker logs nexaflow-postgres-ci
           exit 1
+      - name: Check PostgreSQL schema and event cursors
+        working-directory: backend
+        env:
+          POSTGRES_DB: test_schema
+        run: |
+          docker exec nexaflow-postgres-ci createdb -U nexaflow "$POSTGRES_DB"
+          export DATABASE_URL="postgresql+psycopg://nexaflow:ci-fixture@127.0.0.1:5432/$POSTGRES_DB"
+          export NEXAFLOW_TEST_DATABASE_URL="$DATABASE_URL"
+          uv run --locked python -m alembic upgrade head
+          uv run --locked python -m alembic check
+          uv run --locked python -m tests.agents.event_id_migration
       - name: Migrate and run PostgreSQL integration suites
         working-directory: backend
         run: |

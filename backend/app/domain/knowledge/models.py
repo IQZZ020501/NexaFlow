@@ -27,6 +27,8 @@ from app.infra.db.base import Base
 class KnowledgeBase(Base):
     __tablename__ = "knowledge"
     __table_args__ = (
+        Index("ix_knowledge_bases_workspace_id", "workspace_id"),
+        Index("ix_knowledge_bases_created_by_user_id", "created_by_user_id"),
         UniqueConstraint("workspace_id", "name", name="uq_knowledge_base_workspace_name"),
         UniqueConstraint("workspace_id", "id", name="uq_knowledge_base_workspace_id"),
         ForeignKeyConstraint(
@@ -41,7 +43,7 @@ class KnowledgeBase(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), nullable=False, index=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     document_folders: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     folder_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
@@ -60,7 +62,6 @@ class KnowledgeBase(Base):
     created_by_user_id: Mapped[str] = mapped_column(
         String(36),
         nullable=False,
-        index=True,
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
@@ -150,7 +151,7 @@ class KnowledgeDocument(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), nullable=False, index=True)
     knowledge_base_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
-    attachment_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    attachment_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     content_type: Mapped[str] = mapped_column(
         String(255),
@@ -427,6 +428,7 @@ class KnowledgeTask(Base):
 class KnowledgeEvaluationCase(Base):
     __tablename__ = "knowledge_evaluation_cases"
     __table_args__ = (
+        Index("ix_knowledge_evaluation_cases_scope", "workspace_id", "knowledge_base_id", "created_at"),
         ForeignKeyConstraint(
             ["workspace_id", "knowledge_base_id"],
             ["knowledge.workspace_id", "knowledge.id"],
@@ -443,9 +445,9 @@ class KnowledgeEvaluationCase(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     workspace_id: Mapped[str] = mapped_column(
-        ForeignKey("workspaces.id"), nullable=False, index=True
+        ForeignKey("workspaces.id"), nullable=False
     )
-    knowledge_base_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    knowledge_base_id: Mapped[str] = mapped_column(String(36), nullable=False)
     question: Mapped[str] = mapped_column(Text, nullable=False)
     # Leave the physical column readable by older images on rollback.
     _legacy_answer_points: Mapped[list[str]] = mapped_column(
@@ -455,7 +457,7 @@ class KnowledgeEvaluationCase(Base):
         server_default="[]",
     )
     created_by_user_id: Mapped[str] = mapped_column(
-        String(36), nullable=False, index=True
+        String(36), nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(
@@ -494,9 +496,9 @@ class KnowledgeEvaluationExpectation(Base):
     )
 
     workspace_id: Mapped[str] = mapped_column(
-        ForeignKey("workspaces.id"), nullable=False, index=True
+        ForeignKey("workspaces.id"), nullable=False
     )
-    knowledge_base_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    knowledge_base_id: Mapped[str] = mapped_column(String(36), nullable=False)
     case_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     document_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
@@ -505,6 +507,10 @@ class KnowledgeEvaluationExpectation(Base):
 class KnowledgeEvaluationResult(Base):
     __tablename__ = "knowledge_evaluation_results"
     __table_args__ = (
+        Index(
+            "ix_knowledge_evaluation_results_task",
+            "workspace_id", "knowledge_base_id", "task_id", "created_at",
+        ),
         ForeignKeyConstraint(
             ["workspace_id", "knowledge_base_id"],
             ["knowledge.workspace_id", "knowledge.id"],
@@ -540,11 +546,11 @@ class KnowledgeEvaluationResult(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     workspace_id: Mapped[str] = mapped_column(
-        ForeignKey("workspaces.id"), nullable=False, index=True
+        ForeignKey("workspaces.id"), nullable=False
     )
-    knowledge_base_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
-    task_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
-    case_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    knowledge_base_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    task_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    case_id: Mapped[str] = mapped_column(String(36), nullable=False)
     returned_document_ids: Mapped[list[str]] = mapped_column(
         JSON, nullable=False, default=list
     )

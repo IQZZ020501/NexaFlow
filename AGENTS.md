@@ -733,7 +733,11 @@ examples.
   execution.sessions, execution.probe_unit,
   agent_skills.unit, agent_skills.api, smoke.test_main). For migration changes,
   run Alembic against the target database or a temporary explicit test
-  database. For Celery wiring changes, verify the expected tasks register on
+  database. PostgreSQL CI also runs `uv run python -m alembic check` on a
+  fresh migrated database. Schema regressions use `tests.memories.migration`,
+  `tests.infra.duplicate_indexes` and `tests.agents.event_id_migration` (the
+  PostgreSQL case requires an isolated `NEXAFLOW_TEST_DATABASE_URL`).
+  For Celery wiring changes, verify the expected tasks register on
   `celery_app`.
   Run `tests.tools.integration_concurrency` and `tests.knowledge.postgres` only
   with an explicitly isolated, migrated PostgreSQL database in

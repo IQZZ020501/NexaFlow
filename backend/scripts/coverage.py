@@ -11,6 +11,7 @@ from pathlib import Path
 SUITES = (
     "knowledge.unit",
     "agents.unit",
+    "agents.event_id_migration",
     "agents.harness",
     "agents.admission",
     "agents.extensions",
@@ -38,6 +39,7 @@ SUITES = (
     "models.unit",
     "platform.unit",
     "infra.unit",
+    "infra.duplicate_indexes",
     "infra.logger",
     "infra.timezone",
     "infra.mcp_transports",

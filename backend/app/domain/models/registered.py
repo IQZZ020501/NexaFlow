@@ -22,6 +22,9 @@ from app.infra.db.base import Base
 class RegisteredModel(Base):
     __tablename__ = "model"
     __table_args__ = (
+        Index("ix_model_registry_models_workspace_id", "workspace_id"),
+        Index("ix_model_registry_models_provider", "provider"),
+        Index("ix_model_registry_models_created_by_user_id", "created_by_user_id"),
         ForeignKeyConstraint(
             ["workspace_id", "folder_id"],
             ["resource_folders.workspace_id", "resource_folders.id"],
@@ -64,13 +67,13 @@ class RegisteredModel(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), nullable=False, index=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), nullable=False)
     visibility: Mapped[str] = mapped_column(
         String(20), nullable=False, default="workspace", server_default="workspace"
     )
     folder_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
-    provider: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    provider: Mapped[str] = mapped_column(String(80), nullable=False)
     provider_type: Mapped[str] = mapped_column(String(40), nullable=False, default="openai_compatible")
     api_base: Mapped[str] = mapped_column(Text, nullable=False)
     api_key_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -86,6 +89,6 @@ class RegisteredModel(Base):
     model_name: Mapped[str] = mapped_column(String(160), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
     meta: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
-    created_by_user_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    created_by_user_id: Mapped[str] = mapped_column(String(36), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)

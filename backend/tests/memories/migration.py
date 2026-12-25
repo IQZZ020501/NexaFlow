@@ -32,6 +32,59 @@ def create_parents(connection):
 
 
 class MigrationTests(unittest.TestCase):
+    def test_shared_profiles_keep_ids_and_reject_ambiguous_owners(self):
+        migration = load_migration("202612250001_shared_memory_profiles.py")
+        engine = sa.create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        with engine.begin() as db, Operations.context(MigrationContext.configure(db)):
+            db.exec_driver_sql("""
+                CREATE TABLE user_memory_preferences (
+                    id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, user_id TEXT NOT NULL,
+                    agent_id TEXT NOT NULL, automatic BOOLEAN NOT NULL, epoch INTEGER NOT NULL,
+                    CONSTRAINT uq_user_memory_owner UNIQUE(workspace_id, agent_id, user_id)
+                )
+            """)
+            db.exec_driver_sql("""
+                CREATE INDEX ix_user_memory_preferences_agent_id
+                ON user_memory_preferences(agent_id)
+            """)
+            db.exec_driver_sql("""
+                INSERT INTO user_memory_preferences VALUES
+                ('first', 'ws', 'user', 'a', FALSE, 4), ('second', 'ws', 'user', 'b', TRUE, 2)
+            """)
+            db.exec_driver_sql("""
+                CREATE TABLE user_memory_jobs (
+                    profile_id TEXT REFERENCES user_memory_preferences(id) ON DELETE CASCADE
+                )
+            """)
+            db.exec_driver_sql("INSERT INTO user_memory_jobs VALUES ('first')")
+            with self.assertRaisesRegex(RuntimeError, "Multiple memory profiles"):
+                migration.upgrade()
+            self.assertEqual(
+                db.scalar(sa.text("SELECT count(*) FROM user_memory_preferences")), 2
+            )
+            db.exec_driver_sql(
+                "DELETE FROM user_memory_preferences WHERE id = 'second'"
+            )
+            migration.upgrade()
+            migration.downgrade()
+            migration.upgrade()
+            self.assertEqual(
+                db.exec_driver_sql("""
+                    SELECT id, automatic, epoch FROM user_memory_preferences
+                    JOIN user_memory_jobs ON profile_id = id
+                """).one(),
+                ("first", False, 4),
+            )
+            self.assertFalse(db.exec_driver_sql("PRAGMA foreign_key_check").all())
+            insert = sa.text("""
+                INSERT INTO user_memory_preferences (id, workspace_id, user_id, automatic, epoch)
+                VALUES ('next', :workspace, 'user', TRUE, 0)
+            """)
+            with self.assertRaises(IntegrityError):
+                db.execute(insert, {"workspace": "ws"})
+            db.execute(insert, {"workspace": "other"})
+
     def test_interest_topics_unique_per_profile_and_cascade_on_delete(self):
         initial = load_migration("202611190004_user_memories.py")
         migration = load_migration("202612200005_user_interests.py")

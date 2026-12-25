@@ -58,7 +58,6 @@ class ProjectFileVersion(Base):
             "NOT deleted OR size_bytes = 0",
             name="ck_project_file_deleted_size",
         ),
-        Index("ix_project_file_versions_path", "project_id", "path", "revision"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -84,7 +83,7 @@ class ProjectRunState(Base):
     __tablename__ = "project_run_states"
 
     run_id: Mapped[str] = mapped_column(
-        ForeignKey("agent_runs.id", ondelete="CASCADE"), primary_key=True
+        String(64), ForeignKey("agent_runs.id", ondelete="CASCADE"), primary_key=True
     )
     project_id: Mapped[str] = mapped_column(
         ForeignKey("agent_projects.id", ondelete="CASCADE"), nullable=False

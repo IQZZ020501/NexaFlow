@@ -340,6 +340,7 @@ class WorkspaceGovernance(Base):
 class WorkspaceInvitation(Base):
     __tablename__ = "workspace_invitations"
     __table_args__ = (
+        UniqueConstraint("token_hash", name="workspace_invitations_token_hash_key"),
         CheckConstraint("role IN ('admin', 'member')", name="ck_workspace_invitations_role"),
         CheckConstraint(
             "(username IS NULL AND email IS NULL AND name IS NULL) OR "
@@ -356,7 +357,7 @@ class WorkspaceInvitation(Base):
     email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="member")
-    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     invited_by_user_id: Mapped[str] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
