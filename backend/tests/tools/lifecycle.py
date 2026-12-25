@@ -457,7 +457,11 @@ async def check_image_result_survives_open_connection(workspace_id):
 
     class Body(httpx.AsyncByteStream):
         async def __aiter__(self):
-            yield json.dumps({"data": [{"b64_json": base64.b64encode(png).decode()}]}).encode()
+            yield b'{"data":[{"b64_json":"' + base64.b64encode(png) + b'","extra":"'
+            block = b"x" * 65536
+            for _ in range(128):
+                yield block
+            yield b'"}]}'
             await asyncio.Event().wait()
 
         async def aclose(self):
