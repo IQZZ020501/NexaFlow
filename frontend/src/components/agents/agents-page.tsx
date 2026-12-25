@@ -390,7 +390,9 @@ export function AgentsPage({
   const [workflowTemplate, setWorkflowTemplate] =
     React.useState<WorkflowTemplate>("blank")
   const [isLoading, setIsLoading] = React.useState(true)
-  const [isRunsLoading, setIsRunsLoading] = React.useState(false)
+  const [isRunsLoading, setIsRunsLoading] = React.useState(
+    Boolean(initialConversationId)
+  )
   const [isDialogOpen, setIsDialogOpen] = React.useState(false)
   const [isChooserOpen, setIsChooserOpen] = React.useState(false)
   const createTriggerRef = React.useRef<HTMLButtonElement>(null)
@@ -457,6 +459,10 @@ export function AgentsPage({
       (agent) =>
         agent.id === selectedAgentId && agent.workspace_id === selectedWorkspaceId
     ) ?? null
+  // Render the preview with its configured starters from the first frame.
+  if (selectedAgent && form.id !== selectedAgent.id) {
+    setForm(formFromAgent(selectedAgent))
+  }
   const hasCurrentToolCatalog =
     toolCatalog.agentId === selectedAgentId &&
     toolCatalog.workspaceId === selectedWorkspaceId
@@ -911,12 +917,6 @@ export function AgentsPage({
     // oxlint-disable-next-line react/set-state-in-effect
     setActiveView(initialView)
   }, [initialView, selectedAgentId])
-
-  React.useEffect(() => {
-    if (!selectedAgent || form.id === selectedAgent.id) return
-    // oxlint-disable-next-line react/set-state-in-effect
-    setForm(formFromAgent(selectedAgent))
-  }, [form.id, selectedAgent])
 
   React.useEffect(
     () => () => {
@@ -1405,8 +1405,9 @@ export function AgentsPage({
       view === "settings" &&
       activeView !== "settings"
     ) {
+      // Let the settings effect create a new ID instead of fetching its history.
+      resetPreviewConversation(null)
       setActiveView(view)
-      resetPreviewConversation("replaceState")
       return
     }
     const path = appViewPath(
@@ -1983,11 +1984,7 @@ export function AgentsPage({
     }
   }
 
-  function resetPreviewConversation(
-    historyMethod: "pushState" | "replaceState"
-  ) {
-    if (!selectedAgentId) return
-    const conversationId = createUuid()
+  function resetPreviewConversation(conversationId: string | null) {
     activeConversationIdRef.current = conversationId
     askAbortController?.abort()
     regenerateAbortRef.current?.abort()
@@ -2003,15 +2000,17 @@ export function AgentsPage({
     setRegeneratingRunId(null)
     setFeedbackPendingRunId(null)
     setResolvingCallId(null)
-    window.history[historyMethod](
+  }
+
+  function handleNewConversation() {
+    if (!selectedAgentId) return
+    const conversationId = createUuid()
+    resetPreviewConversation(conversationId)
+    window.history.pushState(
       null,
       "",
       appViewPath(selectedAgentId, "agent", "settings", conversationId)
     )
-  }
-
-  function handleNewConversation() {
-    resetPreviewConversation("pushState")
   }
 
   async function handleToolCallDecision(

@@ -1,5 +1,5 @@
 /* @jsxImportSource react */
-import { beforeEach, describe, expect, test } from "bun:test"
+import { beforeEach, describe, expect, mock, test } from "bun:test"
 
 import { LlmPage } from "@/components/llm/llm-page"
 import type { RegisteredModel } from "@/lib/api/llm"
@@ -461,13 +461,46 @@ describe("LlmPage", () => {
     ])
   })
 
+  test("shows a failed connection test only inside the new model dialog", async () => {
+    const notify = mock(() => undefined)
+    session.notify = notify
+    const previousFetch = globalThis.fetch
+    globalThis.fetch = (async (input, init) => {
+      if (init?.method === "POST" && String(input).endsWith("/models")) {
+        return jsonResponse(
+          { detail: "Model test request failed: connection failed." },
+          400
+        )
+      }
+      return previousFetch(input, init)
+    }) as typeof fetch
+
+    renderPage(<LlmPage />)
+    await screen.findByText("Alpha")
+    fireEvent.click(screen.getByRole("button", { name: "接入模型" }))
+    fireEvent.click(await screen.findByRole("button", { name: /Custom/ }))
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "接入模型" })
+    )
+    fireEvent.change(dialog.getByLabelText("名称"), {
+      target: { value: "Test" },
+    })
+    fireEvent.change(dialog.getByRole("textbox", { name: "基础模型" }), {
+      target: { value: "alpha-chat" },
+    })
+    fireEvent.click(dialog.getByRole("button", { name: "接入模型" }))
+
+    expect((await dialog.findByRole("alert")).textContent).toBe(
+      "模型测试失败。无法连接模型服务，请检查 API URL 和网络。"
+    )
+    expect(notify).not.toHaveBeenCalled()
+  })
+
   test.each(["STT", "STT_REALTIME"])("shows a failed %s test and lets the user correct the credentials", async (model_type) => {
     const previousFetch = globalThis.fetch
     const speech = model({ model_type, model_name: "speech" })
-    const messages: string[] = []
-    Object.assign(session, {
-      notify: (_kind: string, message: string) => messages.push(message),
-    })
+    const notify = mock(() => undefined)
+    session.notify = notify
     let finish!: (response: Response) => void
     globalThis.fetch = (async (input, init) => {
       const url = new URL(String(input), "https://nexaflow.example")
@@ -490,14 +523,14 @@ describe("LlmPage", () => {
     const alert = await dialog.findByRole("alert")
     expect(alert.textContent).toContain("401")
     expect(alert.textContent).toContain("凭据")
-    expect(messages.at(-1)).toBe(alert.textContent)
+    expect(notify).not.toHaveBeenCalled()
     expect(key.value).toBe("wrong")
     fireEvent.change(key, { target: { value: "corrected" } })
     expect(dialog.queryByRole("alert")).toBeNull()
     fireEvent.click(dialog.getByRole("button", { name: "保存" }))
     finish(jsonResponse(speech))
     await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true))
-    expect(messages.at(-1)).toBe("模型测试通过，模型已更新")
+    expect(notify).toHaveBeenCalledWith("success", "模型测试通过，模型已更新")
   })
 
   test("saves image input overrides and restores automatic detection", async () => {

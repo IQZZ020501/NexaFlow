@@ -97,6 +97,67 @@ test("rotates distinct default greetings every 20–40 seconds until unmount", (
   }
 })
 
+test("fades only the scrollable edges of the starter row as it scrolls and resizes", () => {
+  const original = globalThis.ResizeObserver
+  let resize!: () => void
+  const observed = new Set<Element>()
+  globalThis.ResizeObserver = class {
+    constructor(callback: ResizeObserverCallback) {
+      resize = () => callback([], this)
+    }
+    observe(target: Element) {
+      observed.add(target)
+    }
+    unobserve(target: Element) {
+      observed.delete(target)
+    }
+    disconnect() {
+      observed.clear()
+    }
+  }
+  try {
+    const tasks = ["A", "B", "C", "D"].map((title) => ({
+      title,
+      prompt: title,
+    }))
+    const view = renderPage(
+      <AgentConversationStarters
+        value={{ ...defaultInteractionConfig(), quick_tasks: tasks }}
+        disabled={false}
+        onSelect={() => undefined}
+      />
+    )
+    const row = screen.getByRole("group", { name: "对话引导" })
+    const edges = () => [
+      row.hasAttribute("data-fade-left"),
+      row.hasAttribute("data-fade-right"),
+    ]
+    let width = 502
+    Object.defineProperties(row, {
+      clientWidth: { get: () => width },
+      scrollWidth: { value: 620 },
+    })
+    expect(observed.has(row)).toBe(true)
+    expect(observed.has(button("D"))).toBe(true)
+    act(resize)
+    expect(edges()).toEqual([false, true])
+    row.scrollLeft = 64
+    fireEvent.scroll(row)
+    expect(edges()).toEqual([true, true])
+    row.scrollLeft = 117.75
+    fireEvent.scroll(row)
+    expect(edges()).toEqual([true, false])
+    width = 620
+    row.scrollLeft = 0
+    act(resize)
+    expect(edges()).toEqual([false, false])
+    view.unmount()
+    expect(observed.size).toBe(0)
+  } finally {
+    globalThis.ResizeObserver = original
+  }
+})
+
 test("offers only starter questions in guidance and keeps voice controls independent", () => {
   renderPage(<Editor />)
   fireEvent.click(button(/对话引导/))

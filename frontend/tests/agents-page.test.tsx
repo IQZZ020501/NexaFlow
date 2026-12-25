@@ -4,6 +4,7 @@
  * (components/agents/agents-page.tsx + lib/api/agents.ts through page flows).
  */
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
+import { Profiler } from "react"
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { cleanup } from "@testing-library/react"
 
@@ -2147,6 +2148,39 @@ describe("AgentsPage create flow", () => {
 })
 
 describe("AgentsPage detail view", () => {
+  test("shows the chosen greeting and configured starters together from the first preview frame", async () => {
+    const agent = makeAgent()
+    agent.interaction_config.quick_tasks = [
+      { title: "Agenda", prompt: "Draft the agenda." },
+    ]
+    navState.params.id = agent.id
+    routes = baseRoutes([agent])
+    const frames: string[] = []
+    const random = Math.random
+    Math.random = () => 0.5
+    try {
+      await act(async () => {
+        renderPage(
+          <Profiler
+            id="preview"
+            onRender={() => {
+              const form = document.querySelector("form[data-debug]")
+              if (!form) return
+              const heading = form.previousElementSibling?.querySelector("h2")
+              const starters = form.nextElementSibling
+              frames.push(`${heading?.textContent} / ${starters?.textContent}`)
+            }}
+          >
+            <AgentsPage initialView="settings" />
+          </Profiler>
+        )
+      })
+      expect([...new Set(frames)]).toEqual(["今天想聊点什么？ / Agenda"])
+    } finally {
+      Math.random = random
+    }
+  })
+
   test("starts preview conversations on settings entry without native randomUUID", async () => {
     Object.defineProperty(crypto, "randomUUID", {
       configurable: true,
@@ -2156,6 +2190,7 @@ describe("AgentsPage detail view", () => {
       happyDOM: { setURL: (url: string) => void }
     }
     testWindow.happyDOM.setURL("https://nexaflow.example/app/apps/agent-1")
+    const loadRuns = mock(() => jsonResponse([]))
     await renderDetail({
       extraRoutes: [
         {
@@ -2169,7 +2204,7 @@ describe("AgentsPage detail view", () => {
           method: "GET",
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs`,
           exact: true,
-          respond: () => jsonResponse([]),
+          respond: loadRuns,
         },
       ],
     })
@@ -2184,6 +2219,7 @@ describe("AgentsPage detail view", () => {
       "conversation_id"
     )
     expect(firstConversationId).toBeTruthy()
+    expect(loadRuns).not.toHaveBeenCalled()
 
     const logsNavButton = screen
       .getAllByRole("button", { name: "对话日志" })
@@ -2201,6 +2237,7 @@ describe("AgentsPage detail view", () => {
         new URLSearchParams(window.location.search).get("conversation_id")
       ).not.toBe(firstConversationId)
     )
+    expect(loadRuns).not.toHaveBeenCalled()
     expect(
       screen.getByRole("form", { name: "开始和 Agent 对话" })
     ).toBeTruthy()

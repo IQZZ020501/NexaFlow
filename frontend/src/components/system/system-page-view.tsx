@@ -402,6 +402,23 @@ export function SystemPageView({
     })
   }, [activeSystemTab, resourcePermissionType])
 
+  function handleTabClick(
+    event: React.MouseEvent<HTMLAnchorElement>,
+    tab: SystemTab,
+    type?: ResourcePermissionPageType
+  ) {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) return
+    event.preventDefault()
+    onSystemTabChange(tab, type)
+  }
+
   function renderTab({ key, icon: Icon, label }: SystemTabItem, primary: boolean) {
     const active = activeSystemTab === key
     return (
@@ -420,18 +437,7 @@ export function SystemPageView({
           "flex min-w-32 items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-reduce:transition-none max-sm:min-h-11 max-sm:snap-start lg:min-w-0",
           active && "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background"
         )}
-        onClick={(event) => {
-          if (
-            event.defaultPrevented ||
-            event.button !== 0 ||
-            event.metaKey ||
-            event.ctrlKey ||
-            event.shiftKey ||
-            event.altKey
-          ) return
-          event.preventDefault()
-          onSystemTabChange(key)
-        }}
+        onClick={(event) => handleTabClick(event, key)}
       >
         <Icon className="size-4 shrink-0" />
         <span>{label}</span>
@@ -463,7 +469,7 @@ export function SystemPageView({
                   ? resourcePermissionType
                   : undefined
               }
-              onSelect={(type) => onSystemTabChange("permissions", type)}
+              onSelect={(event, type) => handleTabClick(event, "permissions", type)}
             />
           ) : null}
           {managementTabs.map((tab) => access[tab.key] && renderTab(tab, false))}

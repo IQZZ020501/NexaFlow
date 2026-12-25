@@ -96,6 +96,40 @@ afterEach(() => {
   resetFetch()
 })
 
+test("resource links expose their destinations and leave modified clicks to the browser", async () => {
+  withFetch(() => jsonResponse([]))
+  renderPage(<SystemShell activeTab="workspaces" />)
+  fireEvent.click(screen.getByText("资源授权"))
+  for (const [name, type] of [
+    ["应用", "apps"],
+    ["知识库", "knowledge"],
+    ["工具", "tools"],
+  ]) {
+    const link = screen.getByRole("link", { name })
+    expect(link.getAttribute("href")).toBe(`/system/permissions?type=${type}`)
+  }
+
+  const tools = screen.getByRole("link", { name: "工具" })
+  for (const modifier of [{ metaKey: true }, { ctrlKey: true }]) {
+    let intercepted: boolean | undefined
+    document.addEventListener(
+      "click",
+      (event) => {
+        intercepted = event.defaultPrevented
+        event.preventDefault() // Keep happy-dom from following the link.
+      },
+      { once: true }
+    )
+    fireEvent.click(tools, modifier)
+    expect(intercepted).toBe(false)
+    expect(window.location.pathname).toBe("/system/workspaces")
+  }
+  await act(async () => {
+    fireEvent.click(tools)
+  })
+  expect(tools.getAttribute("aria-current")).toBe("page")
+})
+
 describe("system memories tab", () => {
   test("keeps loaded memories visible while revalidating after another tab", async () => {
     const response = deferredResponse()
@@ -317,14 +351,14 @@ describe("other system tabs", () => {
     const frames: PanelFrame[] = []
     renderPage(trackedShell("teams", frames, "div.w-full.min-w-0"))
     fireEvent.click(
-      screen.getByRole("button", { name: "知识库", hidden: true })
+      screen.getByRole("link", { name: "知识库", hidden: true })
     )
     await screen.findByText("Saved knowledge base")
     fireEvent.click(screen.getByRole("tab", { name: "团队" }))
     frames.length = 0
 
     fireEvent.click(
-      screen.getByRole("button", { name: "知识库", hidden: true })
+      screen.getByRole("link", { name: "知识库", hidden: true })
     )
     await waitFor(() => expect(resourceRequests).toBe(2))
     const pendingFrames = [...frames]
@@ -488,7 +522,7 @@ describe("other system tabs", () => {
         trackedShell("teams", frames, "div.w-full.min-w-0")
       )
       fireEvent.click(
-        screen.getByRole("button", { name: "知识库", hidden: true })
+        screen.getByRole("link", { name: "知识库", hidden: true })
       )
       await screen.findByText("Private old catalog")
       fireEvent.click(screen.getByRole("tab", { name: "团队" }))
@@ -505,7 +539,7 @@ describe("other system tabs", () => {
       frames.length = 0
 
       fireEvent.click(
-        screen.getByRole("button", { name: "知识库", hidden: true })
+        screen.getByRole("link", { name: "知识库", hidden: true })
       )
       await waitFor(() => expect(resourceRequests).toBe(2))
       const pendingFrames = [...frames]

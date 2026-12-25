@@ -24,22 +24,20 @@ export function AgentConversationWelcome({
   compact?: boolean
 }) {
   const { t } = useLanguage()
-  const [index, setIndex] = React.useState(0)
+  // Both chats mount the welcome after their agent data loads on the client.
+  const [index, setIndex] = React.useState(() =>
+    Math.floor(Math.random() * greetings.length)
+  )
 
-  React.useLayoutEffect(() => {
-    let timer: number
-    function show(current: number) {
-      setIndex(current)
-      const delay = 20_000 + Math.floor(Math.random() * 20_001)
-      timer = window.setTimeout(() => {
-        // Choose from the other greetings, even if the random value repeats.
-        const offset = 1 + Math.floor(Math.random() * (greetings.length - 1))
-        show((current + offset) % greetings.length)
-      }, delay)
-    }
-    show(Math.floor(Math.random() * greetings.length))
+  React.useEffect(() => {
+    const delay = 20_000 + Math.floor(Math.random() * 20_001)
+    const timer = window.setTimeout(() => {
+      // Choose from the other greetings, even if the random value repeats.
+      const offset = 1 + Math.floor(Math.random() * (greetings.length - 1))
+      setIndex((index + offset) % greetings.length)
+    }, delay)
     return () => window.clearTimeout(timer)
-  }, [])
+  }, [index])
 
   return (
     <div
@@ -51,6 +49,7 @@ export function AgentConversationWelcome({
       <Image
         src="/NexaFlow-welcome.svg"
         alt=""
+        loading="eager"
         width={compact ? 48 : 80}
         height={compact ? 48 : 80}
         className={cn(
@@ -70,6 +69,16 @@ export function AgentConversationWelcome({
   )
 }
 
+function updateStarterEdges(row: HTMLDivElement) {
+  const overflow = row.scrollWidth - row.clientWidth
+  // Allow for fractional scroll positions and elastic overscroll at either end.
+  row.toggleAttribute("data-fade-left", overflow > 1 && row.scrollLeft > 1)
+  row.toggleAttribute(
+    "data-fade-right",
+    overflow > 1 && overflow - row.scrollLeft > 1
+  )
+}
+
 export function AgentConversationStarters({
   value,
   disabled,
@@ -83,12 +92,26 @@ export function AgentConversationStarters({
   const tasks = value.quick_tasks?.filter(
     (task) => task.title.trim() && task.prompt.trim()
   )
+  const rowRef = React.useRef<HTMLDivElement>(null)
+  React.useLayoutEffect(() => {
+    const row = rowRef.current
+    if (!row) return
+    updateStarterEdges(row)
+    const observer = new ResizeObserver(() => updateStarterEdges(row))
+    observer.observe(row)
+    // Editing a label or loading a font can change the overflow at the same width.
+    for (const button of row.children) observer.observe(button)
+    return () => observer.disconnect()
+  }, [tasks?.length])
+
   if (!tasks?.length) return null
   return (
     <div
+      ref={rowRef}
       role="group"
       aria-label={t("对话引导")}
-      className="@container mx-auto mt-5 flex w-full max-w-3xl [scrollbar-width:none] flex-nowrap items-center justify-center-safe gap-2 overflow-x-auto p-1 [&::-webkit-scrollbar]:hidden"
+      onScroll={(event) => updateStarterEdges(event.currentTarget)}
+      className="@container mx-auto mt-5 flex w-full max-w-3xl scroll-px-8 [scrollbar-width:none] flex-nowrap items-center justify-center-safe gap-2 overflow-x-auto p-1 data-fade-left:mask-l-from-[calc(100%-2rem)] data-fade-right:mask-r-from-[calc(100%-2rem)] [&::-webkit-scrollbar]:hidden"
     >
       {tasks.map((task, index) => (
         <Button

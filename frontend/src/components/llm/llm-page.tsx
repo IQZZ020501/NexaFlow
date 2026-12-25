@@ -740,7 +740,7 @@ export function LlmPage() {
       setBaseModels([])
       setCredentialFields([])
     } catch (error) {
-      setSaveError(reportError(error))
+      setSaveError(getErrorMessage(error, t))
     } finally {
       setIsSaving(false)
     }
