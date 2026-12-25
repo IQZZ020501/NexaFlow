@@ -192,6 +192,45 @@ afterEach(() => {
 })
 
 describe("Automations UI", () => {
+  test("keeps the automation and its latest execution independently linked on the resource card", async () => {
+    const task = sampleAutomation({
+      name: "归档通知",
+      description: "",
+      target_app_type: "workflow",
+      target_app_name: "Archive",
+      trigger_type: "webhook",
+      trigger_config: {},
+      next_run_at: null,
+    })
+    withFetch(() =>
+      jsonResponse({ items: [task], total: 1, limit: 50, offset: 0 })
+    )
+    renderPage(<AutomationsPage />)
+
+    const card = within(await screen.findByRole("article", { name: task.name }))
+    expect(
+      card.getByRole("link", { name: task.name }).getAttribute("href")
+    ).toBe("/app/automations/auto-1")
+    expect(card.getByText(/Archive/).textContent).toContain(
+      "工作流 · Archive v2"
+    )
+    expect(card.getByText("Webhook 事件")).toBeTruthy()
+    expect(card.queryByText("下次执行时间")).toBeNull()
+    expect(card.getByText("已成功").closest("a")?.getAttribute("href")).toBe(
+      "/app/automations/auto-1?execution=exec-1"
+    )
+  })
+
+  test("shows a load error without suggesting the workspace is empty", async () => {
+    withFetch(() => jsonResponse({ detail: "Request failed" }, 500))
+    renderPage(<AutomationsPage />)
+    await screen.findByRole("alert")
+    expect(screen.queryByText("暂无自动化")).toBeNull()
+    expect(
+      screen.getByRole("button", { name: "刷新" }).hasAttribute("disabled")
+    ).toBe(false)
+  })
+
   test("localizes skip reasons in the list and execution details", async () => {
     const reason = "Skipped because a previous run is still active."
     const detail = sampleExecutionDetail({
@@ -317,12 +356,18 @@ describe("Automations UI", () => {
     renderPage(<AutomationsPage />)
 
     expect(await screen.findByText("每日日报机器人")).toBeTruthy()
-    expect(screen.getByText(/Helper Agent/)).toBeTruthy()
+    const app = screen.getByText(/Helper Agent/)
+    expect(app.textContent).toBe("Agent · Helper Agent")
+    expect(app.title).toBe("Agent · Helper Agent")
     expect(screen.getByText("每天定时")).toBeTruthy()
+    expect(screen.getByText("已启用")).toBeTruthy()
+    expect(screen.getByText("下次执行时间")).toBeTruthy()
     expect(screen.getByText("已成功")).toBeTruthy()
 
     fireEvent.click(screen.getByRole("button", { name: "暂停" }))
     await waitFor(() => expect(screen.getByText("已暂停")).toBeTruthy())
+    expect(screen.queryByText("下次执行时间")).toBeNull()
+    expect(screen.getByText("每天定时 · 09:00")).toBeTruthy()
 
     const execute = screen.getByRole("button", { name: "立即执行" })
     expect(execute.hasAttribute("disabled")).toBe(true)
@@ -393,6 +438,25 @@ describe("Automations UI", () => {
     const refresh = screen.getByRole("button", { name: "刷新" })
     await waitFor(() => expect(refresh.hasAttribute("disabled")).toBe(false))
     expect(refresh.getAttribute("aria-label")).toBe("刷新")
+  })
+
+  test("fits the page size menu to its trigger and applies the selected limit", async () => {
+    const requests: string[] = []
+    withFetch((url) => {
+      requests.push(url)
+      return jsonResponse({ items: [sampleAutomation()], total: 1 })
+    })
+    renderPage(<AutomationsPage />)
+    fireEvent.pointerDown(
+      await screen.findByRole("button", { name: "每页 50 条" })
+    )
+    const menu = await screen.findByRole("menu")
+    expect(menu.classList.contains("min-w-56")).toBe(false)
+    expect(menu.className).toContain("--radix-dropdown-menu-trigger-width")
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "每页 100 条" }))
+    await waitFor(() =>
+      expect(requests.at(-1)).toContain("/automations?limit=100&offset=0")
+    )
   })
 
   test("confirms the selected automation and returns from an empty last page", async () => {
@@ -1494,7 +1558,10 @@ describe("Automations UI", () => {
     expect(await screen.findByText("briefing.pdf")).toBeTruthy()
     expect(screen.getByText("notes.md")).toBeTruthy()
     expect(
-      document.querySelector('img[src="/artifact-icons/markdown.svg"]')
+      document.querySelector('use[href="/file-icons.svg#text"]')
+    ).toBeTruthy()
+    expect(
+      document.querySelector('use[href="/file-icons.svg#pdf"]')
     ).toBeTruthy()
     expect(screen.getAllByRole("button", { name: "预览" })).toHaveLength(2)
     expect(screen.getAllByRole("button", { name: "下载产物" })).toHaveLength(2)

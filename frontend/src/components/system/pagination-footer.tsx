@@ -14,6 +14,44 @@ import {
 export const SYSTEM_PAGE_SIZES = [20, 50, 100] as const
 export type SystemPageSize = (typeof SYSTEM_PAGE_SIZES)[number]
 
+export function PageSizeMenu({
+  pageSize,
+  onPageSizeChange,
+}: {
+  pageSize: SystemPageSize
+  onPageSizeChange: (pageSize: SystemPageSize) => void
+}) {
+  const { t } = useLanguage()
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" variant="outline" size="sm" className="gap-2">
+          <span>{t("每页 {value} 条", { value: pageSize })}</span>
+          <ChevronDownIcon className="size-3.5" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="start"
+        className="w-(--radix-dropdown-menu-trigger-width) min-w-0"
+      >
+        {SYSTEM_PAGE_SIZES.map((option) => (
+          <DropdownMenuItem
+            key={option}
+            className="justify-between gap-1 px-1.5 text-xs whitespace-nowrap"
+            onSelect={() => onPageSizeChange(option)}
+          >
+            {t("每页 {value} 条", { value: option })}
+            {pageSize === option ? (
+              <CheckIcon className="size-3.5 text-primary" />
+            ) : null}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 export function SystemPagination({
   page,
   pageSize,
@@ -60,26 +98,10 @@ export function SystemPagination({
               })
             : t("共 {value} 条", { value: total })}
         </span>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button type="button" variant="outline" size="sm" className="h-7 gap-2">
-              <span>{t("每页 {value} 条", { value: pageSize })}</span>
-              <ChevronDownIcon className="size-3.5" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-36">
-            {SYSTEM_PAGE_SIZES.map((option) => (
-              <DropdownMenuItem
-                key={option}
-                className="justify-between"
-                onSelect={() => onPageSizeChange(option)}
-              >
-                {t("每页 {value} 条", { value: option })}
-                {pageSize === option ? <CheckIcon className="size-3.5 text-primary" /> : null}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <PageSizeMenu
+          pageSize={pageSize}
+          onPageSizeChange={onPageSizeChange}
+        />
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" variant="outline" size="sm" disabled={!hasPrevious} onClick={() => onPageChange(currentPage - 1)}>

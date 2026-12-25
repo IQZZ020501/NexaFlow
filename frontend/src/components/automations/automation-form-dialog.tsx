@@ -39,6 +39,9 @@ import {
 import { appDateTimeInputToIso, toAppDateTimeInput } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
 
+const textAreaClass =
+  "min-w-0 resize-y rounded-lg border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
+
 const WEEKDAY_KEYS: Array<{ value: number; labelKey: TranslationKey }> = [
   { value: 1, labelKey: "周一" },
   { value: 2, labelKey: "周二" },
@@ -359,10 +362,10 @@ function AutomationFormDialogBody({
   }
 
   return (
-    <DialogContent className="sm:max-w-2xl">
-      <DialogHeader>
+    <DialogContent className="grid-cols-1 grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden rounded-xl p-0 sm:max-w-2xl">
+      <DialogHeader className="border-b px-4 py-4 sm:px-6">
         <DialogTitle>{t(isEditing ? "编辑自动化" : "创建自动化")}</DialogTitle>
-        <DialogDescription>
+        <DialogDescription className="text-xs leading-5">
           {personal
             ? t(
                 "个人邮箱任务使用创建时的 Agent 快照，仅本人可用。发送邮件或更改邮箱内容需逐次确认。"
@@ -374,11 +377,11 @@ function AutomationFormDialogBody({
       </DialogHeader>
 
       <form
-        className="grid gap-5"
+        className="flex min-h-0 flex-col"
         onSubmit={(event) => void handleSubmit(event)}
       >
-        <FieldGroup>
-          <div className="grid gap-4 sm:grid-cols-2">
+        <FieldGroup className="min-h-0 overflow-y-auto overscroll-contain p-4 sm:px-6">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field>
               <FieldLabel htmlFor="automation-name">{t("名称")}</FieldLabel>
               <Input
@@ -418,6 +421,7 @@ function AutomationFormDialogBody({
               </FieldLabel>
               <FilterDropdown
                 id="automation-target-app"
+                className="h-(--theme-control-large-height) border-input shadow-xs dark:bg-input/30"
                 ariaLabel={t("选择目标应用")}
                 value={targetAppId}
                 disabled={isLoadingApps || !apps.length}
@@ -435,17 +439,18 @@ function AutomationFormDialogBody({
                 }
                 onChange={setTargetAppId}
               />
-              <FieldDescription>
+              <FieldDescription className="text-xs leading-5">
                 {t("可选择已发布的应用，或已绑定个人邮箱的自有 Agent 草稿。")}
               </FieldDescription>
             </Field>
           ) : null}
 
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field>
               <FieldLabel>{t("触发方式")}</FieldLabel>
               <FilterDropdown
                 ariaLabel={t("触发方式")}
+                className="h-(--theme-control-large-height) border-input shadow-xs dark:bg-input/30"
                 value={triggerType}
                 options={[
                   { value: "once", label: t("单次定时") },
@@ -530,7 +535,7 @@ function AutomationFormDialogBody({
             </p>
           ) : null}
 
-          <div className="grid gap-3">
+          <div className="grid grid-cols-1 gap-3">
             <Field>
               <FieldLabel htmlFor="automation-input-text">
                 {t("任务提示词")}
@@ -540,12 +545,12 @@ function AutomationFormDialogBody({
                 rows={3}
                 value={inputText}
                 onChange={(event) => setInputText(event.target.value)}
-                className="resize-y rounded-md border bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className={textAreaClass}
               />
             </Field>
 
             {triggerType === "webhook" ? (
-              <div className="grid gap-3 rounded-lg border bg-muted/20 p-3">
+              <div className="grid grid-cols-1 gap-3 rounded-lg border bg-muted/20 p-3">
                 <Field>
                   <FieldLabel htmlFor="automation-webhook-path">
                     {t("Webhook 提取路径（可选）")}
@@ -570,7 +575,7 @@ function AutomationFormDialogBody({
                     onChange={(event) =>
                       setWebhookPromptTemplate(event.target.value)
                     }
-                    className="resize-y rounded-md border bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className={textAreaClass}
                   />
                 </Field>
                 <p className="text-xs text-muted-foreground">
@@ -584,14 +589,15 @@ function AutomationFormDialogBody({
 
           <Field>
             <FieldLabel>{t("通知偏好")}</FieldLabel>
-            <div className="grid gap-2 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-3">
               {NOTIFICATION_FIELDS.map((item) => (
                 <label
                   key={item.key}
-                  className="flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-2 text-xs"
+                  className="flex cursor-pointer items-center gap-2 py-1.5 text-sm max-sm:min-h-10"
                 >
                   <input
                     type="checkbox"
+                    className="size-4 shrink-0 accent-primary"
                     checked={notifications[item.key]}
                     onChange={(event) =>
                       setNotifications((current) => ({
@@ -608,12 +614,15 @@ function AutomationFormDialogBody({
         </FieldGroup>
 
         {formError ? (
-          <p role="alert" className="text-sm text-destructive">
+          <p
+            role="alert"
+            className="max-h-20 shrink-0 overflow-y-auto px-4 pb-3 text-sm [overflow-wrap:anywhere] text-destructive sm:px-6"
+          >
             {formError}
           </p>
         ) : null}
 
-        <DialogFooter>
+        <DialogFooter className="shrink-0 flex-row justify-end border-t px-4 py-3 sm:px-6">
           <Button
             type="button"
             variant="outline"

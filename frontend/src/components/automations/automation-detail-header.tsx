@@ -16,6 +16,7 @@ import {
 } from "@/components/automations/automation-badges"
 import { AutomationDeleteButton } from "@/components/automations/automation-delete"
 import { Button } from "@/components/ui/button"
+import { DisabledButtonHint } from "@/components/ui/disabled-button-hint"
 import type { TFunction } from "@/i18n"
 import type { Automation } from "@/lib/api/automations"
 import { formatDateTime } from "@/lib/display"
@@ -89,12 +90,12 @@ export function AutomationDetailHeader({
         </div>
 
         {automation ? (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
             <div
               role="tablist"
               onKeyDown={navigateTabs}
               aria-label={t("自动化详情")}
-              className="inline-flex items-center rounded-lg bg-muted/60 p-0.5"
+              className="inline-flex max-w-full items-center rounded-lg bg-muted p-0.5 max-sm:w-full max-sm:[&>button]:flex-1 max-sm:[&>button]:justify-center"
             >
               <button
                 type="button"
@@ -189,7 +190,7 @@ export function AutomationDetailHeader({
                 </span>
               </Button>
             ) : null}
-            <span title={disabledReason}>
+            <DisabledButtonHint reason={disabledReason}>
               <Button
                 type="button"
                 size="sm"
@@ -200,7 +201,7 @@ export function AutomationDetailHeader({
                 <PlayIcon />
                 <span>{t("立即执行")}</span>
               </Button>
-            </span>
+            </DisabledButtonHint>
           </div>
         ) : null}
       </div>
