@@ -1,6 +1,6 @@
 import type { ReactNode } from "react"
-import { FileTextIcon } from "lucide-react"
 
+import { FileIcon } from "@/components/ui/file-icon"
 import type { TFunction } from "@/i18n"
 
 /** The same source card is used in retrieval results and citation details. */
@@ -24,7 +24,7 @@ export function AgentContextCard({
     <article className="agent-beautiful bui-context-card">
       <div className="bui-context-header">
         <span className="bui-context-title">
-          <FileTextIcon className="size-3 shrink-0" aria-hidden="true" />
+          <FileIcon filename={document} className="size-4" />
           <span className="truncate">{title || document || t("未知文档")}</span>
         </span>
         <span className="bui-context-count">

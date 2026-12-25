@@ -4,6 +4,7 @@ import * as React from "react"
 import { EyeIcon, FileX2Icon, LoaderCircleIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { FileIcon } from "@/components/ui/file-icon"
 import { useLanguage } from "@/contexts/language-provider"
 import { useOptionalSession } from "@/contexts/session-context"
 import {
@@ -16,7 +17,6 @@ import {
   type PreviewArtifact,
 } from "@/lib/agent-artifacts"
 import { ApiError, requestBlob } from "@/lib/api-client"
-import { ArtifactIcon } from "./artifact-icon"
 import { ArtifactPreviewHeader, DownloadFile } from "./artifact-preview-header"
 import { FilePreviewFrame } from "./file-preview-frame"
 import { AgentArtifactPreviewContext } from "./agent-artifact-preview-context"
@@ -252,7 +252,7 @@ export function AgentArtifactPreviews({
               }}
               className="flex min-w-0 flex-1 items-center gap-3 rounded-md px-2 py-2 text-left transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-expanded:bg-muted"
             >
-              <ArtifactIcon format={artifact.format} className="-m-1 size-8" />
+              <FileIcon filename={artifact.filename} className="-m-1 size-8" />
               <span className="min-w-0 flex-1 text-sm font-medium">
                 <span className="block truncate">
                   {artifact.relativePath ?? artifact.filename}

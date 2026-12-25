@@ -12,17 +12,13 @@ import {
 import type { Components } from "react-markdown"
 
 import type { useAgentArtifactPreview } from "@/components/agents/artifacts/agent-artifact-preview-context"
-import { ArtifactIcon } from "@/components/agents/artifacts/artifact-icon"
 import { AgentAnswer } from "@/components/agents/agent-source-references"
-import {
-  getDocumentFileIcon,
-  getDocumentFileIconColor,
-} from "@/components/knowledge/document-file-icon"
 import {
   ArtifactDownloadLink,
   MarkdownContent,
 } from "@/components/knowledge/markdown-content"
 import { Button } from "@/components/ui/button"
+import { FileIcon } from "@/components/ui/file-icon"
 import type { TFunction } from "@/i18n"
 import type { PreviewArtifact } from "@/lib/agent-artifacts"
 import type { AgentRunEvent } from "@/lib/api/agents"
@@ -633,9 +629,6 @@ export function AutomationOutputView({
             {previewableEntries.map(({ artifact, preview: pItem }) => {
               const busyDownload =
                 downloadingArtifactId === artifact.artifact_id
-              const FileIcon = getDocumentFileIcon(artifact.filename)
-              const showArtifactIcon =
-                pItem && !["docx", "xlsx", "pptx", "pdf"].includes(pItem.format)
               const isPreviewSelected =
                 pItem !== null &&
                 preview.selection?.artifact.downloadUrl === pItem.downloadUrl
@@ -646,19 +639,11 @@ export function AutomationOutputView({
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-3">
                     <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-background/80">
-                      {showArtifactIcon ? (
-                        <ArtifactIcon
-                          format={pItem.format}
-                          className="size-6"
-                        />
-                      ) : (
-                        <FileIcon
-                          className={cn(
-                            "text-xl",
-                            getDocumentFileIconColor(artifact.filename)
-                          )}
-                        />
-                      )}
+                      <FileIcon
+                        filename={artifact.filename}
+                        contentType={artifact.media_type}
+                        className="size-6"
+                      />
                     </div>
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <p className="truncate font-medium text-foreground">

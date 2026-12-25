@@ -20,6 +20,7 @@ import { agentUploadPath, droppedAgentFiles } from "@/lib/agent-upload"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { FileIcon } from "@/components/ui/file-icon"
 import {
   Field,
   FieldDescription,
@@ -1662,7 +1663,7 @@ export function KnowledgeUploadFlow({
                         {document.status === "parse_failed" ? (
                           <AlertCircleIcon className="size-4 shrink-0 text-destructive" aria-label={t("分段失败")} />
                         ) : (
-                          <FileTextIcon className="size-4 shrink-0" />
+                          <FileIcon filename={document.filename} className="size-4" />
                         )}
                         <span className="truncate">{document.filename}</span>
                       </button>
@@ -1907,7 +1908,7 @@ function FileList({
           >
             <div className="flex min-w-0 items-center gap-3">
               <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted">
-                <FileTextIcon className="size-4 text-muted-foreground" />
+                <FileIcon filename={file.name} contentType={file.type} />
               </span>
               <div className="min-w-0">
                 <p className="truncate font-medium text-foreground" title={agentUploadPath(file)}>

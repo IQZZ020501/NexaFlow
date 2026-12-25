@@ -10,6 +10,7 @@ import {
   droppedAgentFiles,
 } from "@/lib/agent-upload"
 import {
+  AgentAttachmentList,
   appendAttachmentFiles,
   RunAttachmentCards,
 } from "@/components/agents/agent-attachment-list"
@@ -24,6 +25,40 @@ function nested(name: string, path: string) {
 }
 
 afterEach(cleanup)
+
+test("keeps the file type icon when a nested presentation is sent", () => {
+  const slides = nested("deck.PPTX", "reports.v2/deck.PPTX")
+  let removed = -1
+  renderPage(
+    <>
+      <AgentAttachmentList
+        files={[slides]}
+        onRemove={(index) => (removed = index)}
+        t={t}
+      />
+      <RunAttachmentCards
+        attachments={[
+          { name: agentUploadPath(slides) },
+          { filename: "scan", category: "image" },
+          { filename: "notes", content_type: "application/pdf" },
+        ]}
+        t={t}
+      />
+    </>
+  )
+  expect(
+    Array.from(document.querySelectorAll("li use"), (icon) =>
+      icon.getAttribute("href")
+    )
+  ).toEqual([
+    "/file-icons.svg#powerpoint",
+    "/file-icons.svg#powerpoint",
+    "/file-icons.svg#image",
+    "/file-icons.svg#pdf",
+  ])
+  fireEvent.click(screen.getByRole("button"))
+  expect(removed).toBe(0)
+})
 
 test("labels large standalone attachments as text excerpts", () => {
   renderPage(
