@@ -12,6 +12,7 @@ from app.infra.db.session import configure_database
 from app.infra.http_clients import close_http_clients
 from app.infra.observability.errors import log_error
 from app.infra.observability.logger import get_logger
+from app.infra.runtime.event_loop import new_event_loop
 from app.infra.security.keyring import initialize_secret_keys
 
 # One task event loop serves every Celery thread of a threads-pool worker, so
@@ -60,7 +61,7 @@ def _get_task_event_loop() -> asyncio.AbstractEventLoop:
             and _event_loop.is_running()
         ):
             return _event_loop
-        loop = asyncio.new_event_loop()
+        loop = new_event_loop()
         loop.set_default_executor(
             ThreadPoolExecutor(
                 max_workers=TASK_LOOP_EXECUTOR_THREADS,

@@ -4,7 +4,7 @@ from datetime import datetime
 from app.entities.defaults import new_id, utc_now
 
 
-@dataclass
+@dataclass(slots=True)
 class User:
     id: str = field(default_factory=new_id)
     username: str = ""
@@ -19,7 +19,7 @@ class User:
     initial_password_expires_at: datetime | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class RefreshSession:
     id: str = field(default_factory=new_id)
     user_id: str = ""
@@ -33,7 +33,7 @@ class RefreshSession:
     enterprise_identity_id: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RotatedRefreshToken:
     token_hash: str
     session_id: str

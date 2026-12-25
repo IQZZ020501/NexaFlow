@@ -6,7 +6,7 @@ from datetime import datetime
 from app.entities.defaults import new_id, utc_now
 
 
-@dataclass
+@dataclass(slots=True)
 class AgentProject:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -18,7 +18,7 @@ class AgentProject:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class ProjectFileVersion:
     id: str = field(default_factory=new_id)
     project_id: str = ""
@@ -35,7 +35,7 @@ class ProjectFileVersion:
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class ProjectRunState:
     run_id: str = ""
     project_id: str = ""
@@ -44,7 +44,7 @@ class ProjectRunState:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class ChatProject:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -59,7 +59,7 @@ class ChatProject:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class ChatConversation:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""

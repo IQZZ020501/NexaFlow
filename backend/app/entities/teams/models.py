@@ -6,7 +6,7 @@ from app.entities.defaults import new_id, utc_now
 TEAM_MEMBER_ROLES = {"admin", "member"}
 
 
-@dataclass
+@dataclass(slots=True)
 class Team:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -19,7 +19,7 @@ class Team:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class TeamMembership:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""

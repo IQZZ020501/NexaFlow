@@ -4,7 +4,7 @@ from datetime import datetime
 from app.entities.defaults import new_id, utc_now
 
 
-@dataclass
+@dataclass(slots=True)
 class ResourceFolder:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""

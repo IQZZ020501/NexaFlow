@@ -5,7 +5,7 @@ from typing import Any, Literal
 from app.entities.defaults import new_id, utc_now
 
 
-@dataclass
+@dataclass(slots=True)
 class Agent:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -30,7 +30,7 @@ class Agent:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class AgentPublicationVersion:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -44,7 +44,7 @@ class AgentPublicationVersion:
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class AgentKnowledgeBase:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -53,7 +53,7 @@ class AgentKnowledgeBase:
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class AgentApiCredential:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -67,7 +67,7 @@ class AgentApiCredential:
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class AgentRun:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -126,7 +126,7 @@ class AgentRun:
             self.consumer_id = self.consumer_id or self.requested_by_user_id
 
 
-@dataclass
+@dataclass(slots=True)
 class AgentRunEvent:
     id: int | None = None
     workspace_id: str = ""
@@ -135,7 +135,7 @@ class AgentRunEvent:
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class AgentToolCall:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -168,7 +168,7 @@ class AgentToolCall:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class AgentConsumerStats:
     """Aggregated per-consumer activity for one Agent."""
 
@@ -180,7 +180,7 @@ class AgentConsumerStats:
     run_count: int = 0
 
 
-@dataclass
+@dataclass(slots=True)
 class AgentMonitoringTotals:
     active_users: int = 0
     conversations: int = 0
@@ -190,7 +190,7 @@ class AgentMonitoringTotals:
     total_tokens: int = 0
 
 
-@dataclass
+@dataclass(slots=True)
 class AgentConsumerConversation:
     """Latest visible run plus activity totals for one consumer conversation."""
 

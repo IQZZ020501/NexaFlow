@@ -145,15 +145,13 @@ def test_agent_publication_snapshot_is_canonical_and_tool_versioned() -> None:
         parallel_safe=False,
         execution_spec={"code": "result = {}"},
     )
-    second = ToolSnapshot(
-        **{
-            **first.__dict__,
-            "tool_id": "tool-a",
-            "version_id": "version-a",
-            "function_name": "first",
-            "definition_hash": "hash-a",
-            "policy_id": "policy-a",
-        }
+    second = replace(
+        first,
+        tool_id="tool-a",
+        version_id="version-a",
+        function_name="first",
+        definition_hash="hash-a",
+        policy_id="policy-a",
     )
 
     configuration = build_agent_configuration_snapshot(agent)

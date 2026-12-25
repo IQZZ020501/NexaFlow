@@ -7,7 +7,7 @@ from app.entities.defaults import new_id, utc_now
 AgentSkillGrant = Literal["view", "use"]
 
 
-@dataclass
+@dataclass(slots=True)
 class AgentSkill:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -21,7 +21,7 @@ class AgentSkill:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AgentSkillRef:
     skill_id: str
     version_id: str
@@ -31,7 +31,7 @@ class AgentSkillRef:
             raise ValueError("Agent Skill references require skill and version IDs.")
 
 
-@dataclass
+@dataclass(slots=True)
 class AgentSkillVersion:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -46,7 +46,7 @@ class AgentSkillVersion:
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class AgentSkillBinding:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -57,7 +57,7 @@ class AgentSkillBinding:
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AgentSkillSnapshot:
     schema_version: int
     skill_id: str

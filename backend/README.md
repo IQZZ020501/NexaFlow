@@ -20,6 +20,8 @@ make dev
 
 开发 API 仅监听 `backend/app/` 下的 Python 文件。热重载时消息中心的 SSE 连接会结束并由浏览器自动重连。其他请求仍有 5 秒退出时间，超时后 Uvicorn 会记录并取消未完成的请求。
 
+Windows 上异步 psycopg 需要 Selector 事件循环。开发入口已自动指定，手动启动 Uvicorn 时请使用 `uv run uvicorn app.main:app --loop asyncio:SelectorEventLoop`。
+
 ## 后台任务
 
 在 `backend/` 启动本地混合 Worker：

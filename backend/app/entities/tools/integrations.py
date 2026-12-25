@@ -4,7 +4,7 @@ from datetime import datetime
 from app.entities.defaults import new_id, utc_now
 
 
-@dataclass
+@dataclass(slots=True)
 class IntegrationConnection:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -23,7 +23,7 @@ class IntegrationConnection:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class IntegrationAuthorization:
     id: str = field(default_factory=new_id)
     connection_id: str = ""

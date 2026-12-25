@@ -24,7 +24,6 @@ from app.infra.observability.telemetry import (
     metrics_response,
     tracing_enabled,
 )
-from app.infra.runtime.event_loop import configure_windows_event_loop_policy
 from app.infra.runtime.request_body_limit import RequestBodyLimitMiddleware
 from app.infra.runtime.timezone import configure_process_timezone
 from app.infra.security.keyring import initialize_secret_keys
@@ -139,7 +138,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env(require_bootstrap=False)
     configure_process_timezone()
     setup_logging(level=settings.log_level)
-    configure_windows_event_loop_policy()
     configure_database(settings)
 
     @asynccontextmanager

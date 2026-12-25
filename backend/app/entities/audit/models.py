@@ -5,7 +5,7 @@ from typing import Any
 from app.entities.defaults import new_id, utc_now
 
 
-@dataclass
+@dataclass(slots=True)
 class AuditLog:
     id: str = field(default_factory=new_id)
     actor_user_id: str = ""
@@ -20,7 +20,7 @@ class AuditLog:
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class AuditRetentionSettings:
     id: str = "default"
     retention_days: int | None = None

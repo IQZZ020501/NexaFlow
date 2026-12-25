@@ -1,3 +1,4 @@
+from dataclasses import asdict
 from datetime import datetime
 
 from sqlalchemy import and_, desc, func, literal, or_, select
@@ -52,7 +53,7 @@ async def create(
     db: AsyncSession,
     announcement: Announcement,
 ) -> Announcement:
-    row = AnnouncementOrm(**announcement.__dict__)
+    row = mapping.to_orm(AnnouncementOrm, announcement)
     db.add(row)
     await db.flush()
     return mapping.to_entity(Announcement, row)
@@ -282,7 +283,7 @@ async def save_read(
         )
     )
     if row is None:
-        row = AnnouncementReadOrm(**read.__dict__)
+        row = mapping.to_orm(AnnouncementReadOrm, read)
         db.add(row)
     else:
         row.read_at = read.read_at
@@ -305,7 +306,7 @@ async def create_reads(
     else:
         raise RuntimeError(f"Unsupported announcement read dialect: {dialect}")
     await db.execute(
-        statement.values([read.__dict__ for read in reads]).on_conflict_do_nothing(
+        statement.values([asdict(read) for read in reads]).on_conflict_do_nothing(
             index_elements=("announcement_id", "user_id")
         )
     )

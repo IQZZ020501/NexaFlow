@@ -67,6 +67,7 @@ from app.domain.agents.models import (
     AgentRunState,
 )
 from app.entities.defaults import utc_now
+from app.entities.runs import AgentRun
 from app.infra.db.repositories.agents import repository as agent_repository
 from app.infra.db.repositories.analytics.expressions import usage_count
 from app.infra.db.repositories.identity import users as user_repository
@@ -500,23 +501,19 @@ def assert_external_progress_events() -> None:
 
 def assert_external_run_to_response() -> None:
     # 342: cancelled run → generic error.
-    cancelled = SimpleNamespace(
+    cancelled = AgentRun(
         id="r-cancelled",
         conversation_id="c-1",
         status="cancelled",
         goal="goal",
         result="",
         events=[],
-        created_at="2026-01-01T00:00:00Z",
-        updated_at="2026-01-01T00:00:00Z",
-        started_at=None,
-        finished_at=None,
     )
     response = external_run_to_response(cancelled)
     assert response.error == "Agent run was cancelled."
 
     # Failed runs expose the persisted, already-sanitized execution error.
-    failed = SimpleNamespace(
+    failed = AgentRun(
         id="r-failed",
         conversation_id="c-2",
         status="failed",
@@ -524,10 +521,6 @@ def assert_external_run_to_response() -> None:
         result="",
         events=[],
         last_error="Provider returned status 402: Insufficient Balance",
-        created_at="2026-01-01T00:00:00Z",
-        updated_at="2026-01-01T00:00:00Z",
-        started_at=None,
-        finished_at=None,
     )
     response = external_run_to_response(failed)
     assert response.error == "Provider returned status 402"

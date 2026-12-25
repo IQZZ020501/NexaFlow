@@ -404,7 +404,12 @@ def describe_knowledge_sources(
 
 
 def session_inputs_to_response(run: AgentRun | dict[str, Any]) -> list[dict[str, Any]]:
-    value = run if isinstance(run, dict) else vars(run)
+    value = run if isinstance(run, dict) else {
+        "id": run.id,
+        "session_inputs": run.session_inputs,
+        "checkpoint": run.checkpoint,
+        "events": run.events,
+    }
     inputs = value.get("session_inputs") or [
         {
             "sequence": item["id"],

@@ -6,7 +6,7 @@ from app.entities.defaults import utc_now
 SMTP_SETTINGS_ID = "default"
 
 
-@dataclass
+@dataclass(slots=True)
 class SmtpSettings:
     """Global SMTP configuration stored as a singleton row."""
 

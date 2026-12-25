@@ -4,7 +4,7 @@ from datetime import datetime
 from app.entities.defaults import APP_TIMEZONE_NAME, new_id, utc_now
 
 
-@dataclass
+@dataclass(slots=True)
 class SandboxNetworkSettings:
     id: str = "default"
     revision: int = 0
@@ -13,7 +13,7 @@ class SandboxNetworkSettings:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class WorkspaceGovernance:
     workspace_id: str = ""
     daily_run_limit: int | None = None
@@ -26,7 +26,7 @@ class WorkspaceGovernance:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class WorkspaceTokenMonth:
     workspace_id: str = ""
     period: str = ""
@@ -34,7 +34,7 @@ class WorkspaceTokenMonth:
     reserved_tokens: int = 0
 
 
-@dataclass
+@dataclass(slots=True)
 class ModelUsageReservation:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -48,14 +48,14 @@ class ModelUsageReservation:
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkspaceQuotaAlertPeriod:
     workspace_id: str
     metric: str
     period: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ModelMinuteUsage:
     model_id: str
     minute: int

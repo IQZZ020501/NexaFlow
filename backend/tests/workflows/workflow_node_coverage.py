@@ -10,6 +10,7 @@ Covers the baseline-missing lines of ``app/application/workflow_executor.py``,
 import asyncio
 import io
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -1942,7 +1943,7 @@ def test_executor_load_scope_branches() -> None:
 
         assert loaded.tool_snapshots == []
 
-        inconsistent = AgentRun(**{**run.__dict__, "tool_snapshots": [{}]})
+        inconsistent = replace(run, tool_snapshots=[{}])
         try:
             await scope(run=inconsistent)
         except WorkflowEngineError as exc:

@@ -2,7 +2,7 @@ import hashlib
 import json
 import secrets
 from collections.abc import AsyncIterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime, time, timedelta
 from itertools import islice
 from typing import Any, Literal
@@ -405,8 +405,12 @@ def external_run_to_response(run: AgentRun | dict[str, Any]) -> ExternalAgentRun
     Returns:
     	ExternalAgentRunResponse: The external run response, including status, result, progress, timestamps, feedback, and regeneration information.
     """
-    value = run if isinstance(run, dict) else vars(run)
     from app.domain.applications.admission import waiting_state
+
+    # Keep large snapshots, checkpoints and event histories shared.
+    value = run if isinstance(run, dict) else {
+        field.name: getattr(run, field.name) for field in fields(run)
+    }
     snapshot = value.get("application_snapshot")
     attachments = value.get("attachments")
     if attachments is None and isinstance(snapshot, dict):

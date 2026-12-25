@@ -126,7 +126,7 @@ class FakeSessionStore:
             raise ExecutionNotStarted("Run sandbox no longer exists.")
         return await self.acquire(settings, scope, timeout, **kwargs)
 
-    async def publish(self, record, *, scope=None, **values):
+    async def publish(self, record, *, scope=None, workspace_reset=False, **values):
         row = self.row(record)
         if row.holder != record.holder:
             raise ExecutionBusy("Lease lost")

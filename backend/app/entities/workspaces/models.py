@@ -7,7 +7,7 @@ WORKSPACE_MEMBER_ROLES = {"admin", "member"}
 WORKSPACE_ADMIN_ROLE = "admin"
 
 
-@dataclass
+@dataclass(slots=True)
 class Workspace:
     id: str = field(default_factory=new_id)
     name: str = ""
@@ -19,7 +19,7 @@ class Workspace:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class WorkspaceMembership:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""

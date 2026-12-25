@@ -9,7 +9,7 @@ def workflow_upload_expires_at() -> datetime:
     return utc_now() + timedelta(days=1)
 
 
-@dataclass
+@dataclass(slots=True)
 class WorkflowDefinition:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -22,7 +22,7 @@ class WorkflowDefinition:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class WorkflowVersion:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -39,7 +39,7 @@ class WorkflowVersion:
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class WorkflowRunDetail:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -64,7 +64,7 @@ class WorkflowRunDetail:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class WorkflowNodeExecution:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -84,7 +84,7 @@ class WorkflowNodeExecution:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class WorkflowUpload:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -100,7 +100,7 @@ class WorkflowUpload:
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class WorkflowUploadStorageCleanup:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""

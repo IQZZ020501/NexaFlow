@@ -4,7 +4,7 @@ from datetime import datetime
 from app.entities.defaults import new_id, utc_now
 
 
-@dataclass
+@dataclass(slots=True)
 class EmailDelivery:
     id: str = field(default_factory=new_id)
     kind: str = ""
@@ -24,7 +24,7 @@ class EmailDelivery:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class PasswordResetToken:
     id: str = field(default_factory=new_id)
     user_id: str = ""

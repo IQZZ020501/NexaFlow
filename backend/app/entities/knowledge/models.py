@@ -49,7 +49,7 @@ TASK_CANCELLING_STATUS = "cancelling"
 TASK_CANCELLED_STATUS = "cancelled"
 
 
-@dataclass
+@dataclass(slots=True)
 class KnowledgeBase:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -65,7 +65,7 @@ class KnowledgeBase:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class KnowledgeQueryUsage:
     id: str
     workspace_id: str
@@ -77,7 +77,7 @@ class KnowledgeQueryUsage:
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class KnowledgeAttachment:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -93,7 +93,7 @@ class KnowledgeAttachment:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class KnowledgeDocument:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -112,7 +112,7 @@ class KnowledgeDocument:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class KnowledgeAsset:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -130,7 +130,7 @@ class KnowledgeAsset:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class KnowledgeDocumentParentChunk:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -145,7 +145,7 @@ class KnowledgeDocumentParentChunk:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class KnowledgeDocumentChunk:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -167,7 +167,7 @@ class KnowledgeDocumentChunk:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class KnowledgeChunkAsset:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -179,7 +179,7 @@ class KnowledgeChunkAsset:
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class KnowledgeTask:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -202,7 +202,7 @@ class KnowledgeTask:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class KnowledgeEvaluationCase:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -213,7 +213,7 @@ class KnowledgeEvaluationCase:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class KnowledgeEvaluationExpectation:
     workspace_id: str = ""
     knowledge_base_id: str = ""
@@ -222,7 +222,7 @@ class KnowledgeEvaluationExpectation:
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class KnowledgeEvaluationResult:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -241,7 +241,7 @@ class KnowledgeEvaluationResult:
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class KnowledgeStorageCleanup:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -253,7 +253,7 @@ class KnowledgeStorageCleanup:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class KnowledgeDocumentCleanup(KnowledgeStorageCleanup):
     object_keys: list[str] = field(default_factory=list)
     vector_ids: list[str] = field(default_factory=list)

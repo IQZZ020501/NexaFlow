@@ -8,7 +8,7 @@ ANNOUNCEMENT_SEVERITIES = {"info", "warning", "critical"}
 ANNOUNCEMENT_STATUSES = {"draft", "published", "archived"}
 
 
-@dataclass
+@dataclass(slots=True)
 class Announcement:
     id: str = field(default_factory=new_id)
     scope_type: str = "global"
@@ -26,7 +26,7 @@ class Announcement:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class AnnouncementRead:
     announcement_id: str = ""
     user_id: str = ""

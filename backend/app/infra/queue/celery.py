@@ -12,7 +12,6 @@ from app.infra.config.settings import Settings
 from app.infra.observability.errors import log_error
 from app.infra.observability.logger import get_logger, setup_logging
 from app.infra.observability.telemetry import celery_task_span, inject_trace_headers
-from app.infra.runtime.event_loop import configure_windows_event_loop_policy
 from app.infra.runtime.timezone import configure_process_timezone
 
 logger = get_logger("celery")
@@ -142,7 +141,6 @@ def create_celery_app() -> Celery:
     settings = Settings.from_env(require_bootstrap=False)
     configure_process_timezone()
     setup_logging(level=settings.log_level)
-    configure_windows_event_loop_policy()
     app = Celery(
         "app",
         broker=settings.celery_broker_url,

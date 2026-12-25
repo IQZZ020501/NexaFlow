@@ -377,7 +377,6 @@ def test_audit_retention_policy_and_cleanup() -> None:
 
 
 def test_audit_and_system_log_search_escape_wildcards_and_cleanup_system_logs() -> None:
-    from datetime import datetime, timedelta, timezone
     from unittest.mock import AsyncMock, patch
 
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -395,7 +394,7 @@ def test_audit_and_system_log_search_escape_wildcards_and_cleanup_system_logs() 
             await conn.run_sync(SystemLog.__table__.create)
         session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
-        now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+        now = datetime(2026, 6, 1, tzinfo=UTC)
         old_time = now - timedelta(days=120)
         recent_time = now - timedelta(days=5)
 

@@ -5,7 +5,7 @@ from typing import Any
 from app.entities.defaults import new_id, utc_now
 
 
-@dataclass(kw_only=True)
+@dataclass(kw_only=True, slots=True)
 class RegisteredModel:
     workspace_id: str
     name: str

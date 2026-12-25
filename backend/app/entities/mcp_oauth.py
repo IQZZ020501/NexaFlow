@@ -4,7 +4,7 @@ from datetime import datetime
 from app.entities.defaults import new_id, utc_now
 
 
-@dataclass
+@dataclass(slots=True)
 class McpOAuthConnection:
     id: str = field(default_factory=new_id)
     server_id: str = ""
@@ -18,7 +18,7 @@ class McpOAuthConnection:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class McpOAuthAttempt:
     id: str = field(default_factory=new_id)
     connection_id: str = ""
@@ -32,7 +32,7 @@ class McpOAuthAttempt:
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class McpOAuthRevocation:
     id: str = field(default_factory=new_id)
     configuration: dict = field(default_factory=dict)

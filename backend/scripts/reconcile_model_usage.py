@@ -1,11 +1,11 @@
 """Inspect a reservation; apply only usage verified against the provider."""
 
 import argparse
-import asyncio
 
 from app.infra.config.settings import Settings
 from app.infra.db.repositories.governance import tokens
 from app.infra.db.session import configure_database, get_engine, get_session_factory
+from app.infra.runtime.event_loop import run_async
 
 
 async def run(args):
@@ -38,7 +38,7 @@ def main():
         parser.error(
             "--apply requires a nonnegative --actual-tokens verified against the provider"
         )
-    asyncio.run(run(args))
+    run_async(run(args))
 
 
 if __name__ == "__main__":
