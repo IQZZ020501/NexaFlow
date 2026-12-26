@@ -1,7 +1,6 @@
 /* @jsxImportSource react */
 import { afterEach, expect, test } from "bun:test"
 import {
-  act,
   cleanup,
   fireEvent,
   screen,
@@ -193,19 +192,15 @@ for (const kind of ["agent", "workflow"] as const) {
     renderHistory(kind, { running: true })
     await screen.findByRole("status", { name: "正在生成回答" })
     expect(screen.queryByLabelText("未读")).toBeNull()
-    await act(async () => {
-      fireEvent(document, new Event("visibilitychange"))
-    })
-    expect(screen.queryByRole("status", { name: "正在生成回答" })).toBeNull()
+    fireEvent(document, new Event("visibilitychange"))
+    await waitFor(() =>
+      expect(screen.queryByRole("status", { name: "正在生成回答" })).toBeNull()
+    )
     expect(row("汇总上月销量").getByLabelText("未读")).toBeTruthy()
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "汇总上月销量" }))
-    })
-    expect(screen.queryByLabelText("未读")).toBeNull()
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "最近一次讨论" }))
-    })
-    expect(screen.queryByLabelText("未读")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "汇总上月销量" }))
+    await waitFor(() => expect(screen.queryByLabelText("未读")).toBeNull())
+    fireEvent.click(screen.getByRole("button", { name: "最近一次讨论" }))
+    await waitFor(() => expect(screen.queryByLabelText("未读")).toBeNull())
   })
 
   test(`renames ${kind} chats in mobile history and moves a resolved approval out of pending`, async () => {
@@ -221,13 +216,13 @@ for (const kind of ["agent", "workflow"] as const) {
     await drawer.findByRole("button", { name: "营销月报" })
     expect(patches).toEqual([{ title: "营销月报" }])
     const pending = within(drawer.getByRole("region", { name: "需要处理" }))
-    await act(async () => {
-      fireEvent.click(pending.getByRole("button", { name: "发送报告" }))
+    fireEvent.click(pending.getByRole("button", { name: "发送报告" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    await waitFor(() => {
+      const remaining = within(screen.getByRole("region", { name: "需要处理" }))
+      expect(remaining.getByText("1")).toBeTruthy()
+      expect(remaining.queryByRole("button", { name: "发送报告" })).toBeNull()
     })
-    expect(screen.queryByRole("dialog")).toBeNull()
-    const remaining = within(screen.getByRole("region", { name: "需要处理" }))
-    expect(remaining.getByText("1")).toBeTruthy()
-    expect(remaining.queryByRole("button", { name: "发送报告" })).toBeNull()
     expect(
       screen
         .getByRole("button", { name: "发送报告" })
@@ -309,9 +304,10 @@ test("keeps a rename draft while a running chat moves into the attention group",
   await screen.findByRole("status", { name: "正在生成回答" })
   const { input, save } = await openRenameDialog()
   fireEvent.change(input, { target: { value: "营销月报" } })
-  await act(async () => {
-    fireEvent(document, new Event("visibilitychange"))
-  })
+  fireEvent(document, new Event("visibilitychange"))
+  await waitFor(() =>
+    expect(screen.queryByRole("status", { name: "正在生成回答" })).toBeNull()
+  )
   expect(screen.getByRole("textbox", { name: "对话名称" })).toBe(input)
   expect(input.value).toBe("营销月报")
   fireEvent.click(save)
