@@ -24,6 +24,7 @@ import {
   resetFetch,
   withFetch,
 } from "./helpers/dom"
+import { sseResponse } from "./helpers/run-stream"
 
 mockUseSession(makeSession())
 mockNextNavigation()
@@ -181,8 +182,8 @@ test("PublicWorkflowChat clears streamRef after tool approval so regeneration st
     if (url.includes("/stream")) {
       streamCount += 1
       const targetId = streamCount === 1 ? "run-1" : "run-2"
-      return new Response(
-        `${JSON.stringify({
+      return sseResponse([
+        {
           type: "complete",
           sequence: 2,
           run: {
@@ -194,8 +195,8 @@ test("PublicWorkflowChat clears streamRef after tool approval so regeneration st
             },
             tool_calls: [],
           },
-        })}\n`
-      )
+        },
+      ])
     }
     if (url.includes("/runs?")) {
       return jsonResponse({ items: [pending], total: 1 })

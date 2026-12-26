@@ -485,11 +485,15 @@ def main():
                             if response.is_closed
                             else response.status_code,
                         )
+                        require(
+                            response.headers["content-type"].startswith(
+                                "text/event-stream"
+                            ),
+                            "Expected a Run SSE stream",
+                        )
                         for line in response.iter_lines():
-                            if not line:
-                                continue
-                            event = json.loads(line)
-                            events.append(event["type"])
+                            if line.startswith("event:"):
+                                events.append(line.removeprefix("event:").strip())
                 require(
                     any(event in {"complete", "error"} for event in events),
                     "Stream ended without a terminal event",

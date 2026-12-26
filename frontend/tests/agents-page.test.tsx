@@ -39,6 +39,7 @@ import {
   mockUseSession,
   renderPage,
 } from "./helpers/dom"
+import { sseResponse, sseStreamResponse } from "./helpers/run-stream"
 
 /* ------------------------------------------------------------------ */
 /* Fixtures                                                           */
@@ -437,19 +438,6 @@ function fetchRouter(
     if (fallback) return fallback(url, init)
     throw new Error(`Unhandled ${method} ${u.pathname}`)
   }
-}
-
-function ndjson(events: unknown[]): Response {
-  const encoder = new TextEncoder()
-  const body = new ReadableStream({
-    start(controller) {
-      for (const event of events) {
-        controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`))
-      }
-      controller.close()
-    },
-  })
-  return new Response(body, { status: 200 })
 }
 
 let routes: FetchCase[] = []
@@ -3738,7 +3726,7 @@ describe("AgentsPage run flows", () => {
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-1/stream`,
           exact: false,
           respond: () =>
-            ndjson([
+            sseResponse([
               {
                 type: "process",
                 sequence: 1,
@@ -3810,7 +3798,8 @@ describe("AgentsPage run flows", () => {
         {
           method: "GET",
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-2/stream`,
-          respond: () => ndjson([{ type: "complete", sequence: 1, run: completed }]),
+          respond: () =>
+            sseResponse([{ type: "complete", sequence: 1, run: completed }]),
         },
       ],
     })
@@ -4328,7 +4317,7 @@ describe("AgentsPage run flows", () => {
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-1/stream`,
           exact: false,
           respond: () =>
-            ndjson([
+            sseResponse([
               {
                 type: "reasoning_delta",
                 sequence: 1,
@@ -4585,7 +4574,7 @@ describe("AgentsPage run flows", () => {
     )
     expect(approveBody ?? "").toBe("")
     completed.resolve(
-      ndjson([{ type: "complete", sequence: 5, run: resolvedRun }])
+      sseResponse([{ type: "complete", sequence: 5, run: resolvedRun }])
     )
     await screen.findByText("Query executed")
     expect(screen.queryByText("工具调用需要确认")).toBeNull()
@@ -4636,7 +4625,7 @@ describe("AgentsPage run flows", () => {
           method: "GET",
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-1/stream`,
           exact: false,
-          respond: () => new Response(new ReadableStream()),
+          respond: () => sseStreamResponse(new ReadableStream()),
         },
         {
           method: "POST",
@@ -4782,7 +4771,7 @@ describe("AgentsPage run flows", () => {
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-edited/stream`,
           exact: false,
           respond: () =>
-            ndjson([
+            sseResponse([
               {
                 type: "complete",
                 sequence: 1,
@@ -4843,7 +4832,7 @@ describe("AgentsPage run flows", () => {
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-1/stream`,
           exact: false,
           respond: () =>
-            ndjson([
+            sseResponse([
               { type: "run", sequence: 1, run: queuedRun },
               { type: "error", sequence: 2, run: failedRun },
             ]),
@@ -4899,7 +4888,7 @@ describe("AgentsPage run flows", () => {
             new Promise<Response>((resolve) => {
               emitStream = () =>
                 resolve(
-                  ndjson([
+                  sseResponse([
                     { type: "run", sequence: 1, run: queuedRun },
                     { type: "complete", sequence: 2, run: finishedRun },
                   ])
@@ -5109,7 +5098,7 @@ describe("AgentsPage run flows", () => {
           method: "GET",
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-1/stream`,
           exact: false,
-          respond: () => new Response(new ReadableStream()),
+          respond: () => sseStreamResponse(new ReadableStream()),
         },
         {
           method: "POST",
@@ -5176,7 +5165,7 @@ describe("AgentsPage run flows", () => {
           method: "GET",
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-1/stream`,
           exact: false,
-          respond: () => new Response(new ReadableStream()),
+          respond: () => sseStreamResponse(new ReadableStream()),
         },
         {
           method: "POST",
@@ -5265,7 +5254,7 @@ describe("AgentsPage run flows", () => {
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-1/stream`,
           exact: false,
           respond: () =>
-            ndjson([
+            sseResponse([
               {
                 type: "complete",
                 sequence: 1,
@@ -5308,7 +5297,7 @@ describe("AgentsPage run flows", () => {
             new Promise<Response>((resolve) => {
               emitObserved = () =>
                 resolve(
-                  ndjson([
+                  sseResponse([
                     {
                       type: "process",
                       sequence: 1,
@@ -5371,7 +5360,7 @@ describe("AgentsPage run flows", () => {
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-1/stream`,
           exact: false,
           respond: () =>
-            ndjson([
+            sseResponse([
               {
                 type: "approval_required",
                 sequence: 1,

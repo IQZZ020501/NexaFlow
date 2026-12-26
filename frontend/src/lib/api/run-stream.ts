@@ -1,4 +1,4 @@
-export type NdjsonCursorEvent = {
+export type RunCursorEvent = {
   type: string
   sequence?: number
   live_sequence?: string
@@ -10,12 +10,12 @@ type StreamResponseFactory = (
   signal?: AbortSignal
 ) => Promise<Response>
 
-type ObserveNdjsonStreamOptions = {
+type ObserveSseStreamOptions = {
   signal?: AbortSignal
   after?: number
   liveAfter?: string
   errorLabel: string
-  isTerminal?: (event: NdjsonCursorEvent) => boolean
+  isTerminal?: (event: RunCursorEvent) => boolean
 }
 
 const INITIAL_RECONNECT_DELAY_MS = 250
@@ -46,13 +46,13 @@ function waitForReconnect(delayMs: number, signal?: AbortSignal) {
 }
 
 /**
- * Consumes an NDJSON response stream and processes each parsed event.
+ * Consumes an SSE response stream and processes each parsed event.
  *
  * @param isTerminal - Determines whether an event marks the end of observation
  * @returns Whether a terminal event was received
  * @throws Error If the response has no body
  */
-async function consumeNdjsonStream<TEvent extends NdjsonCursorEvent>(
+async function consumeSseStream<TEvent extends RunCursorEvent>(
   response: Response,
   onEvent: (event: TEvent) => void,
   isTerminal: (event: TEvent) => boolean
@@ -63,34 +63,45 @@ async function consumeNdjsonStream<TEvent extends NdjsonCursorEvent>(
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ""
+  let skipLF = false
+  const data: string[] = []
   let terminal = false
 
-  const consumeLine = (line: string, tolerateIncomplete = false) => {
-    if (!line.trim()) return
-    let event: TEvent
-    try {
-      event = JSON.parse(line) as TEvent
-    } catch (error) {
-      if (tolerateIncomplete) return
-      throw error
+  const consumeLine = (line: string) => {
+    // The payload includes the event type and both Run cursors. Ignore
+    // comments and other SSE fields, including the display name in event:.
+    if (line.startsWith("data:")) {
+      data.push(line.slice(line[5] === " " ? 6 : 5))
+    } else if (line === "data") {
+      data.push("")
+    } else if (!line && data.length) {
+      const payload = data.join("\n")
+      data.length = 0
+      if (!payload) return
+      const event = JSON.parse(payload) as TEvent
+      onEvent(event)
+      terminal = isTerminal(event)
     }
-    terminal = terminal || isTerminal(event)
-    onEvent(event)
   }
 
   try {
     while (!terminal) {
       const { done, value } = await reader.read()
-      buffer += decoder.decode(value, { stream: !done })
-      const lines = buffer.split("\n")
+      // Only a blank line dispatches an event. Reconnect from the last
+      // handled cursors if the connection ends in the middle of a frame.
+      if (done) break
+      const chunk = decoder.decode(value, { stream: true })
+      if (!chunk) continue
+      // A CRLF pair can straddle reads but still counts as one line break.
+      buffer += skipLF && chunk.startsWith("\n") ? chunk.slice(1) : chunk
+      skipLF = chunk.endsWith("\r")
+      const lines = buffer.split(/\r\n|[\r\n]/)
       buffer = lines.pop() ?? ""
       for (const line of lines) {
         consumeLine(line)
         if (terminal) break
       }
-      if (done) break
     }
-    if (!terminal) consumeLine(buffer, true)
     return terminal
   } finally {
     await reader.cancel().catch(() => undefined)
@@ -99,7 +110,7 @@ async function consumeNdjsonStream<TEvent extends NdjsonCursorEvent>(
 }
 
 /**
- * Observes an NDJSON stream until a terminal event is received or observation is aborted.
+ * Observes an SSE stream until a terminal event is received or observation is aborted.
  *
  * Reconnects after caught stream-processing failures other than non-retryable HTTP responses,
  * resuming from the latest event cursors and increasing the delay between attempts up to five seconds.
@@ -108,7 +119,7 @@ async function consumeNdjsonStream<TEvent extends NdjsonCursorEvent>(
  * @param onEvent - Handles each event received from the stream.
  * @throws An error for non-retryable HTTP responses or the abort reason when observation is aborted.
  */
-export async function observeNdjsonStream<TEvent extends NdjsonCursorEvent>(
+export async function observeSseStream<TEvent extends RunCursorEvent>(
   getResponse: StreamResponseFactory,
   onEvent: (event: TEvent) => void,
   {
@@ -117,7 +128,7 @@ export async function observeNdjsonStream<TEvent extends NdjsonCursorEvent>(
     liveAfter = "0-0",
     errorLabel,
     isTerminal = (event) => event.type === "complete" || event.type === "error",
-  }: ObserveNdjsonStreamOptions
+  }: ObserveSseStreamOptions
 ) {
   let cursor = after
   let liveCursor = liveAfter
@@ -139,7 +150,7 @@ export async function observeNdjsonStream<TEvent extends NdjsonCursorEvent>(
         )
         continue
       }
-      const terminal = await consumeNdjsonStream(
+      const terminal = await consumeSseStream(
         response,
         (event: TEvent) => {
           onEvent(event)

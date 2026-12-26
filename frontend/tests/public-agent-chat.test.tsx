@@ -76,6 +76,7 @@ import {
   renderPage,
   type FetchHandler,
 } from "./helpers/dom"
+import { sseFrame, sseResponse, sseStreamResponse } from "./helpers/run-stream"
 
 const t = ((key: string) => key) as TFunction
 
@@ -262,15 +263,10 @@ const FULL_PROGRESS: ExternalAgentProgressEvent[] = [
   },
 ]
 
-function ndjsonResponse(events: unknown[]): Response {
-  const body = events.map((event) => `${JSON.stringify(event)}\n`).join("")
-  return new Response(body, { status: 200 })
-}
-
 // Finish the initial observer while the Run is still paused. The response
 // after the user's decision belongs to the resumed observer.
 function pausedApprovalResponse(id = "run-1") {
-  return ndjsonResponse([
+  return sseResponse([
     {
       type: "complete",
       sequence: 1,
@@ -413,7 +409,7 @@ function agentFetchHandler(routes: AgentFetchRoutes, requests: string[] = []) {
       streamCalls += 1
       return response
         ? response()
-        : ndjsonResponse([
+        : sseResponse([
             {
               type: "complete",
               sequence: 1,
@@ -741,17 +737,17 @@ describe("public agent API", () => {
       urls.push(url)
       streamCalls += 1
       if (streamCalls === 1) {
-        return new Response(
-          `${JSON.stringify({ type: "answer_delta", sequence: 9, delta: "part" })}\n`
-        )
+        return sseResponse([
+          { type: "answer_delta", sequence: 9, delta: "part" },
+        ])
       }
-      return new Response(
-        `${JSON.stringify({
+      return sseResponse([
+        {
           type: "complete",
           sequence: 10,
           run: run({ status: "succeeded", result: "done" }),
-        })}\n`
-      )
+        },
+      ])
     }
 
     const events: string[] = []
@@ -894,13 +890,13 @@ describe("public workflow API", () => {
         url,
         auth: new Headers(init?.headers).get("Authorization"),
       })
-      return new Response(
-        `${JSON.stringify({
+      return sseResponse([
+        {
           type: "complete",
           sequence: 1,
           run: workflowRun(),
-        })}\n`
-      )
+        },
+      ])
     }
 
     const events: string[] = []
@@ -934,7 +930,7 @@ describe("public workflow API", () => {
 // run-stream edge cases
 // ---------------------------------------------------------------------------
 
-describe("observeNdjsonStream edge cases", () => {
+describe("observeSseStream edge cases", () => {
   test("backs off retryable failures and completes", async () => {
     const delays: number[] = []
     globalThis.setTimeout = ((callback: () => void, delay?: number) => {
@@ -947,9 +943,9 @@ describe("observeNdjsonStream edge cases", () => {
       if (!url.includes("/stream")) return jsonResponse({})
       streamCalls += 1
       if (streamCalls < 3) return new Response("", { status: 503 })
-      return new Response(
-        `${JSON.stringify({ type: "complete", sequence: 1, run: workflowRun() })}\n`
-      )
+      return sseResponse([
+        { type: "complete", sequence: 1, run: workflowRun() },
+      ])
     }
 
     await observePublicWorkflowRun("wf-1", "token", "wf-run-1", () => {})
@@ -1012,7 +1008,7 @@ describe("observeNdjsonStream edge cases", () => {
     const controller = new AbortController()
     fetchHandler = () => {
       controller.abort()
-      return new Response(null, { status: 200 })
+      return sseStreamResponse(null)
     }
 
     await expect(
@@ -1026,11 +1022,11 @@ describe("observeNdjsonStream edge cases", () => {
     ).rejects.toThrow(/abort/i)
   })
 
-  test("rejects on an invalid JSON line", async () => {
+  test("rejects invalid JSON in an SSE data field", async () => {
     const controller = new AbortController()
     fetchHandler = () => {
       controller.abort()
-      return new Response("not-json\n", { status: 200 })
+      return sseStreamResponse("data: not-json\n\n")
     }
 
     await expect(
@@ -1044,27 +1040,26 @@ describe("observeNdjsonStream edge cases", () => {
     ).rejects.toThrow(/abort/i)
   })
 
-  test("tolerates a truncated final NDJSON line", async () => {
+  test("reconnects without dispatching a final SSE event missing its blank line", async () => {
     const urls: string[] = []
     const events: string[] = []
+    const complete = { type: "complete", sequence: 4, run: workflowRun() }
     let streamCalls = 0
     fetchHandler = (url) => {
       urls.push(url)
       streamCalls += 1
       if (streamCalls === 1) {
-        return new Response(
-          `${JSON.stringify({
+        return sseStreamResponse(
+          sseFrame({
             type: "answer_delta",
             sequence: 3,
             live_sequence: "1700000000000-0",
             node_id: "n1",
             delta: "部分",
-          })}\n{`
+          }) + sseFrame(complete).slice(0, -1)
         )
       }
-      return new Response(
-        `${JSON.stringify({ type: "complete", sequence: 4, run: workflowRun() })}\n`
-      )
+      return sseResponse([complete])
     }
 
     await observePublicWorkflowRun("wf-1", "token", "wf-run-1", (event) =>
@@ -1644,7 +1639,7 @@ test.each(["agent", "workflow"])(
     ).toBe(true)
     expect(requests.some((url) => url.endsWith("/cancel"))).toBe(false)
     expect(history.getByRole("button", { name: question })).toBeTruthy()
-    pending.resolve(ndjsonResponse([]))
+    pending.resolve(sseResponse([]))
   }
 )
 
@@ -1713,7 +1708,7 @@ test("discards a late background response after reopening a running chat", async
     refresh.resolve(jsonResponse({ items: [item] }))
   })
   expect(sidebar.getByRole("status", { name: "正在生成回答" })).toBeTruthy()
-  pending.resolve(ndjsonResponse([]))
+  pending.resolve(sseResponse([]))
 })
 
 describe("PublicWorkflowChat", () => {
@@ -2280,7 +2275,7 @@ describe("PublicAgentChat", () => {
         history: {
           items: [run({ status: "queued", result: "", waiting: { reason } })],
         },
-        streamResponses: [() => new Response(new ReadableStream())],
+        streamResponses: [() => sseStreamResponse(new ReadableStream())],
       })
       renderPage(
         <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
@@ -2328,7 +2323,7 @@ describe("PublicAgentChat", () => {
           }),
         ],
       },
-      streamResponses: [() => new Response(new ReadableStream())],
+      streamResponses: [() => sseStreamResponse(new ReadableStream())],
     })
     renderPage(
       <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
@@ -2355,7 +2350,7 @@ describe("PublicAgentChat", () => {
       },
       streamResponses: replies.map(
         (reply) => () =>
-          ndjsonResponse([{ type: "complete", sequence: 1, run: reply }])
+          sseResponse([{ type: "complete", sequence: 1, run: reply }])
       ),
     })
     fetchHandler = (url, init) => {
@@ -2407,7 +2402,7 @@ describe("PublicAgentChat", () => {
       },
       streamResponses: [
         () =>
-          ndjsonResponse([
+          sseResponse([
             {
               type: "complete",
               sequence: 1,
@@ -2475,12 +2470,12 @@ describe("PublicAgentChat", () => {
       {
         streamResponses: [
           () =>
-            new Response(
+            sseStreamResponse(
               new ReadableStream({
                 start(controller) {
                   for (const event of events)
                     controller.enqueue(
-                      new TextEncoder().encode(JSON.stringify(event) + "\n")
+                      new TextEncoder().encode(sseFrame(event))
                     )
                 },
               })
@@ -2642,7 +2637,7 @@ describe("PublicAgentChat", () => {
           history: { items: [run({ id: "existing-run", status, result: "" })] },
           streamResponses: [
             () =>
-              ndjsonResponse([
+              sseResponse([
                 {
                   type: "recovering",
                   run: run({
@@ -2789,7 +2784,7 @@ describe("PublicAgentChat", () => {
     fetchHandler = agentFetchHandler(
       {
         conversations: { items: [conversation("conv-1", "会议周报")] },
-        streamResponses: [() => new Response(new ReadableStream())],
+        streamResponses: [() => sseStreamResponse(new ReadableStream())],
         history: {
           items: [run({ status: "awaiting_approval", result: "" })],
           total: 1,
@@ -2840,9 +2835,7 @@ describe("PublicAgentChat", () => {
       const requests: string[] = []
       let controller!: ReadableStreamDefaultController<Uint8Array>
       const emit = (event: unknown) =>
-        controller.enqueue(
-          new TextEncoder().encode(`${JSON.stringify(event)}\n`)
-        )
+        controller.enqueue(new TextEncoder().encode(sseFrame(event)))
       const call = {
         ...TOOL_CALL,
         turn: 4,
@@ -2862,7 +2855,7 @@ describe("PublicAgentChat", () => {
           conversations: { items: [] },
           streamResponses: [
             () =>
-              new Response(
+              sseStreamResponse(
                 new ReadableStream<Uint8Array>({
                   start(value) {
                     controller = value
@@ -3215,7 +3208,7 @@ describe("PublicAgentChat", () => {
         })
       }
       if (url.includes("/runs/run-edited/stream")) {
-        return ndjsonResponse([
+        return sseResponse([
           {
             type: "complete",
             sequence: 1,
@@ -3437,7 +3430,7 @@ describe("PublicAgentChat", () => {
             }),
           ],
         },
-        streamResponses: [() => new Response(stream)],
+        streamResponses: [() => sseStreamResponse(stream)],
       })
       fetchHandler =
         kind === "agent"
@@ -3447,7 +3440,7 @@ describe("PublicAgentChat", () => {
                 return jsonResponse(workflowProfile())
               if (url.includes("/conversations"))
                 return jsonResponse({ items: [] })
-              if (url.includes("/stream")) return new Response(stream)
+              if (url.includes("/stream")) return sseStreamResponse(stream)
               const current = workflowRun({
                 status: "running",
                 outputs: { result: "First chunk" },
@@ -3489,12 +3482,12 @@ describe("PublicAgentChat", () => {
         const emit = (delta: string, sequence: string) =>
           controller.enqueue(
             encoder.encode(
-              `${JSON.stringify({
+              sseFrame({
                 type: "answer_delta",
                 delta,
                 stream_epoch: "w1",
                 live_sequence: sequence,
-              })}\n`
+              })
             )
           )
 
@@ -3551,7 +3544,7 @@ describe("PublicAgentChat", () => {
         },
         streamResponses: [
           () =>
-            ndjsonResponse([
+            sseResponse([
               {
                 type: "run",
                 sequence: 0,
@@ -3831,7 +3824,7 @@ describe("PublicAgentChat", () => {
       },
       streamResponses: [
         () =>
-          ndjsonResponse([
+          sseResponse([
             {
               type: "run",
               sequence: 0,
@@ -3882,7 +3875,7 @@ describe("PublicAgentChat", () => {
       conversations: { items: [conversation("conv-1", "第一个会话")] },
       streamResponses: [
         () =>
-          ndjsonResponse([
+          sseResponse([
             {
               type: "run",
               sequence: 0,
@@ -3911,7 +3904,7 @@ describe("PublicAgentChat", () => {
     fetchHandler = agentFetchHandler({
       streamResponses: [
         () =>
-          ndjsonResponse([
+          sseResponse([
             {
               type: "run",
               sequence: 0,
@@ -3956,7 +3949,7 @@ describe("PublicAgentChat", () => {
     fetchHandler = agentFetchHandler({
       streamResponses: [
         () =>
-          ndjsonResponse([
+          sseResponse([
             {
               type: "run",
               sequence: 0,
@@ -4000,7 +3993,7 @@ describe("PublicAgentChat", () => {
       fetchHandler = agentFetchHandler({
         streamResponses: [
           () =>
-            ndjsonResponse([
+            sseResponse([
               {
                 type: "run",
                 sequence: 0,
@@ -4159,7 +4152,7 @@ describe("PublicAgentChat", () => {
     ]
     fetchHandler = agentFetchHandler({
       history: { items: [run({ status: "awaiting_approval", result: "" })] },
-      streamResponses: [() => new Response(new ReadableStream())],
+      streamResponses: [() => sseStreamResponse(new ReadableStream())],
       toolCalls: () => jsonResponse([call]),
       cancelRun: () =>
         jsonResponse(run({ status: "cancelled", result: "", progress })),
@@ -4197,7 +4190,7 @@ describe("PublicAgentChat", () => {
               error: "Agent run was cancelled.",
             })
           ),
-        streamResponses: [() => new Response(null, { status: 200 })],
+        streamResponses: [() => sseStreamResponse(null)],
       },
       requests
     )
@@ -4249,7 +4242,7 @@ describe("PublicAgentChat", () => {
       },
       streamResponses: [
         () =>
-          new Response(
+          sseStreamResponse(
             new ReadableStream<Uint8Array>({
               start(controller) {
                 stream = controller
@@ -4275,7 +4268,7 @@ describe("PublicAgentChat", () => {
         progress,
       }),
     }
-    stream.enqueue(new TextEncoder().encode(`${JSON.stringify(event)}\n`))
+    stream.enqueue(new TextEncoder().encode(sseFrame(event)))
     stream.close()
     await screen.findByLabelText("发送问题")
     expect(
@@ -4417,7 +4410,7 @@ describe("PublicAgentChat", () => {
       null
     const encoder = new TextEncoder()
     const pushEvent = (event: object) =>
-      approvalStream?.enqueue(encoder.encode(`${JSON.stringify(event)}\n`))
+      approvalStream?.enqueue(encoder.encode(sseFrame(event)))
     fetchHandler = agentFetchHandler(
       {
         conversations: { items: [] },
@@ -4444,7 +4437,7 @@ describe("PublicAgentChat", () => {
           ),
         streamResponses: [
           () =>
-            new Response(
+            sseStreamResponse(
               new ReadableStream({
                 start(controller) {
                   approvalStream = controller
@@ -4546,22 +4539,21 @@ describe("PublicAgentChat", () => {
         jsonResponse(run({ id: "run-1", status: "running", result: "" }), 201),
       streamResponses: [
         () =>
-          new Response(
+          sseStreamResponse(
             new ReadableStream<Uint8Array>({
               start(controller) {
                 streamController = controller
                 controller.enqueue(
                   encoder.encode(
-                    `${JSON.stringify({
+                    sseFrame({
                       type: "approval_required",
                       call_id: "call-1",
                       reason: "需要确认",
-                    })}\n`
+                    })
                   )
                 )
               },
-            }),
-            { status: 200 }
+            })
           ),
       ],
       toolCalls: () => jsonResponse([TOOL_CALL]),
@@ -4633,14 +4625,14 @@ describe("PublicAgentChat", () => {
     const encoder = new TextEncoder()
     let controller!: ReadableStreamDefaultController<Uint8Array>
     const emit = (event: unknown) =>
-      controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`))
+      controller.enqueue(encoder.encode(sseFrame(event)))
     fetchHandler = agentFetchHandler({
       conversations: { items: [] },
       createRun: () =>
         jsonResponse(run({ status: "running", result: "" }), 201),
       streamResponses: [
         () =>
-          new Response(
+          sseStreamResponse(
             new ReadableStream<Uint8Array>({
               start(value) {
                 controller = value
@@ -4711,14 +4703,14 @@ describe("PublicAgentChat", () => {
     const encoder = new TextEncoder()
     let controller!: ReadableStreamDefaultController<Uint8Array>
     const emit = (event: unknown) =>
-      controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`))
+      controller.enqueue(encoder.encode(sseFrame(event)))
     fetchHandler = agentFetchHandler({
       conversations: { items: [] },
       createRun: () =>
         jsonResponse(run({ status: "running", result: "" }), 201),
       streamResponses: [
         () =>
-          new Response(
+          sseStreamResponse(
             new ReadableStream<Uint8Array>({
               start(value) {
                 controller = value
@@ -5137,7 +5129,7 @@ describe("PublicAgentChat", () => {
         }),
       streamResponses: [
         () =>
-          ndjsonResponse([
+          sseResponse([
             {
               type: "run",
               sequence: 0,
@@ -5154,7 +5146,7 @@ describe("PublicAgentChat", () => {
               run: run({ status: "awaiting_approval", result: "" }),
             },
           ]),
-        () => new Response(new ReadableStream()),
+        () => sseStreamResponse(new ReadableStream()),
       ],
       toolCalls: () => jsonResponse([TOOL_CALL]),
       resolveRun: () => jsonResponse({ detail: "拒绝失败" }, 500),
@@ -5224,7 +5216,7 @@ describe("PublicAgentChat", () => {
       streamResponses: [
         () => pausedApprovalResponse("run-paused"),
         () =>
-          ndjsonResponse([
+          sseResponse([
             {
               type: "run",
               sequence: 0,
@@ -5272,7 +5264,7 @@ describe("PublicAgentChat", () => {
       streamResponses: [
         () => pausedApprovalResponse("run-paused"),
         () =>
-          ndjsonResponse([
+          sseResponse([
             {
               type: "run",
               sequence: 0,
@@ -5436,7 +5428,7 @@ describe("PublicAgentChat", () => {
         },
         streamResponses: [
           () =>
-            ndjsonResponse([
+            sseResponse([
               {
                 type: "run",
                 sequence: 0,
@@ -5573,7 +5565,7 @@ describe("PublicAgentChat", () => {
           }),
         streamResponses: [
           () =>
-            ndjsonResponse([
+            sseResponse([
               {
                 type: "run",
                 sequence: 0,
@@ -5738,7 +5730,7 @@ test("restores delegated work and updates a single public progress row", async (
     },
     streamResponses: [
       () =>
-        new Response(
+        sseStreamResponse(
           new ReadableStream<Uint8Array>({
             start(next) {
               controller = next
@@ -5775,7 +5767,7 @@ test("restores delegated work and updates a single public progress row", async (
   }
   controller?.enqueue(
     new TextEncoder().encode(
-      JSON.stringify({ type: "progress", sequence: 12, event: completed }) + "\n"
+      sseFrame({ type: "progress", sequence: 12, event: completed })
     )
   )
   await screen.findByText("已结束 1/1")
@@ -5786,7 +5778,7 @@ test("restores delegated work and updates a single public progress row", async (
   const progress = (sequence: number, next: typeof event | typeof completed) =>
     controller?.enqueue(
       new TextEncoder().encode(
-        JSON.stringify({ type: "progress", sequence, event: next }) + "\n"
+        sseFrame({ type: "progress", sequence, event: next })
       )
     )
   progress(13, event)
@@ -5818,7 +5810,7 @@ for (const kind of ["agent", "workflow"] as const) {
             pending_form: null,
           }
     const stream = () =>
-      new Response(
+      sseStreamResponse(
         new ReadableStream<Uint8Array>({
           start(next) {
             controller = next
@@ -5857,7 +5849,12 @@ for (const kind of ["agent", "workflow"] as const) {
     await waitFor(() => expect(controller).toBeDefined())
     controller?.enqueue(
       new TextEncoder().encode(
-        `${JSON.stringify({ type: "waiting", sequence: 12, status: "queued", waiting: { reason: "model_capacity" } })}\n`
+        sseFrame({
+          type: "waiting",
+          sequence: 12,
+          status: "queued",
+          waiting: { reason: "model_capacity" },
+        })
       )
     )
     await screen.findByText("等待模型调用名额")

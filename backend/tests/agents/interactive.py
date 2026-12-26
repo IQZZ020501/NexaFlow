@@ -18,7 +18,13 @@ from tests.agents.agents import (
 )
 from tests.agents.configuration import assert_agent_configuration
 from tests.agents.skill_drafts import assert_skill_drafts
-from tests.support import activate_admin, auth_headers, create_active_user, test_client
+from tests.support import (
+    activate_admin,
+    auth_headers,
+    create_active_user,
+    run_stream_events,
+    test_client,
+)
 from tests.support import settings as test_settings
 
 from app.application.agents.runs.executor import run_durable_agent_run
@@ -617,7 +623,7 @@ def _questions(client, base, owner, stranger):
     assert saved.checkpoint["tool_call_count"] == 3
     replay = client.get(f"{url}/stream", headers=owner)
     replay.raise_for_status()
-    events = [json.loads(line) for line in replay.text.splitlines() if line.strip()]
+    events = run_stream_events(replay)
     assert [e["question"]["answer"] for e in events if e["type"] == "question"] == [
         None,
         "Customers",

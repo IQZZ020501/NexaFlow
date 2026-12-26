@@ -50,7 +50,7 @@ uv run python scripts/harness_load.py \
 - Console 和公开聊天读取历史后，继续观察原来的 queued/running/awaiting_approval Run。恢复观察不创建新 Run，也不执行新的工具调用。
 - 流层遇到过期 Worker 租约，发送 `recovering` 快照并继续观察；只有数据库已保存的成功、失败或取消状态才结束流。Beat 和既有租约机制负责恢复执行。
 - 审批 HTTP 响应可能晚于同一 Run 的完成事件。Console/公开聊天的快照合并拒绝把已保存终态降回运行中，避免最终回答被迟到的审批响应覆盖；持续审批流回归覆盖此竞态。
-- 持久过程携带事件 `sequence`、Worker `stream_epoch` 和已包含的 Redis `live_sequence`，快照与公开进度投影保留这些位置（公开 epoch 仍做哈希）。前端按过程版本合并，只追加水位之后的推理/参数增量；工具开始执行后输入固定，重连快照保留已显示的较新过程。NDJSON 每处理一条事件即提交恢复游标，读流异常不会退回旧位置。
+- 持久过程携带事件 `sequence`、Worker `stream_epoch` 和已包含的 Redis `live_sequence`，快照与公开进度投影保留这些位置（公开 epoch 仍做哈希）。前端按过程版本合并，只追加水位之后的推理/参数增量；工具开始执行后输入固定，重连快照保留已显示的较新过程。前端每处理一条完整的 SSE 事件即更新恢复游标。断线时丢弃未收到结束空行的事件，重连时通过 `after` 和 `live_after` 从上次处理完成的位置继续。
 - OpenAI 兼容与专用 DeepSeek 的 Chat Completions 历史保留供应商返回的 `reasoning_content`，包含工具结果后的下一轮请求；未返回该字段的消息不补造字段，Responses API 沿用其原生序列化。两轮回归覆盖真实 Agent 循环和流式/非流式 SDK 请求，使用模拟供应商。
 - Console 与公开聊天的创建及重新生成支持可选 `request_id`，长度 1–64，限 ASCII 字母、数字、`_`、`-`。同一 workspace、application、access_source、consumer 内，同键同内容返回原 Run；同键不同 goal/conversation/file IDs/approval mode 返回 `409`。不同重新生成来源也会产生冲突。
 - Agent 行锁串行化请求查询和写入，数据库唯一约束兜底。重放先于一次性上传解析、配额和派发；已完成 Run 也能重放。

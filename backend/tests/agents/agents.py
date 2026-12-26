@@ -23,6 +23,7 @@ from tests.support import (
     activate_user,
     auth_headers,
     create_active_user,
+    run_stream_events,
     test_client,
 )
 from tests.support import (
@@ -3798,10 +3799,8 @@ def assert_external_agent_access() -> None:
                 headers=auth_headers(member_token),
             )
             assert stream.status_code == 200, stream.text
-            assert stream.headers["content-type"].startswith("application/x-ndjson")
             progress_events = []
-            for line in stream.text.splitlines():
-                event = json.loads(line)
+            for event in run_stream_events(stream):
                 assert event["type"] in {
                     "waiting",
                     "run",

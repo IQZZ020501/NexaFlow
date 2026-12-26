@@ -4,12 +4,17 @@ Run from ``backend/`` with ``uv run python -m tests.workflows.workflows``.
 """
 
 import asyncio
-import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import tests.support
-from tests.support import activate_admin, activate_user, auth_headers, test_client
+from tests.support import (
+    activate_admin,
+    activate_user,
+    auth_headers,
+    run_stream_events,
+    test_client,
+)
 
 from app.domain.agents.runtime.tools import AgentToolResult
 from app.domain.applications.definitions import default_workflow_graph
@@ -1739,7 +1744,7 @@ def test_workflow_api_persists_iteration_retries_and_error_branch() -> None:
         assert latest["fallback"]["outputs"] == {"value": "Workflow HTTP request failed."}
         stream = client.get(f"{url}/stream", headers=headers)
         assert stream.status_code == 200 and "private upstream error" not in stream.text
-        events = [json.loads(line) for line in stream.text.splitlines()]
+        events = run_stream_events(stream)
         assert [
             event["status"] for event in events
             if event["type"] == "workflow_node" and event["node_id"] == "fetch"
@@ -1990,7 +1995,7 @@ def test_workflow_api_definition_publish_run_and_audit() -> None:
 
         events = client.get(f"{base}/runs/{run_id}/stream", headers=headers)
         assert events.status_code == 200, events.text
-        event_types = [json.loads(line)["type"] for line in events.text.splitlines()]
+        event_types = [event["type"] for event in run_stream_events(events)]
         assert event_types[0] == "run"
         assert "workflow_node" in event_types
         assert event_types[-1] == "complete"
@@ -2330,7 +2335,7 @@ def test_workflow_api_definition_publish_run_and_audit() -> None:
         )
         assert public_events.status_code == 200, public_events.text
         public_event_types = [
-            json.loads(line)["type"] for line in public_events.text.splitlines()
+            event["type"] for event in run_stream_events(public_events)
         ]
         assert "progress" in public_event_types
         assert public_event_types[-1] == "complete"

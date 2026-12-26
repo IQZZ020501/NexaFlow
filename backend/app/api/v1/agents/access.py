@@ -1,5 +1,3 @@
-import json
-from collections.abc import AsyncIterator
 from typing import Annotated
 
 from fastapi import (
@@ -16,6 +14,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_settings, require_password_changed
+from app.api.v1.run_stream import RUN_STREAM_RESPONSES, run_stream_response
 from app.application import memories
 from app.application.agents import (
     cancel_external_agent_run,
@@ -132,19 +131,6 @@ async def send_public_agent_session_input(
     await get_workspace_published_agent_context(db, agent_id, user)
     run = await get_external_agent_run(db, agent_id, run_id, "public", user.id)
     return await append_session_input(db, run, payload)
-
-
-async def _encode_events(events: AsyncIterator[dict]) -> AsyncIterator[bytes]:
-    async for event in events:
-        yield (json.dumps(event, ensure_ascii=False) + "\n").encode()
-
-
-def _stream_response(events: AsyncIterator[dict]) -> StreamingResponse:
-    return StreamingResponse(
-        _encode_events(events),
-        media_type="application/x-ndjson",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
 
 
 @public_router.get("/profile", response_model=PublicAgentProfileResponse)
@@ -387,7 +373,11 @@ async def cancel_public_agent_run(
     )
 
 
-@public_router.get("/runs/{run_id}/stream", response_class=StreamingResponse)
+@public_router.get(
+    "/runs/{run_id}/stream",
+    response_class=StreamingResponse,
+    responses=RUN_STREAM_RESPONSES,
+)
 async def stream_public_agent_run(
     agent_id: str,
     run_id: str,
@@ -405,12 +395,12 @@ async def stream_public_agent_run(
         live_after (str): Live event cursor in `partition-sequence` format.
     
     Returns:
-        StreamingResponse: A newline-delimited JSON event stream for the run.
+        StreamingResponse: A stream of named server-sent events for the run.
     """
     context = await get_workspace_published_agent_context(db, agent_id, user)
     run = await get_external_agent_run(db, agent_id, run_id, "public", user.id)
     await db.rollback()
-    return _stream_response(
+    return run_stream_response(
         stream_external_agent_run(
             db,
             context,

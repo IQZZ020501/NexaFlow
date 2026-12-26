@@ -12,7 +12,7 @@ import {
   request,
   type AccessToken,
 } from "@/lib/api-client"
-import { observeNdjsonStream } from "@/lib/api/run-stream"
+import { observeSseStream } from "@/lib/api/run-stream"
 import type {
   AgentApprovalMode,
   AgentQuestion,
@@ -526,7 +526,7 @@ export function observePublicAgentRun(
   after = 0,
   liveAfter = "0-0"
 ) {
-  return observeNdjsonStream<PublicAgentRunStreamEvent>(
+  return observeSseStream<PublicAgentRunStreamEvent>(
     (cursor, liveCursor, streamSignal) =>
       fetchApi(
         publicAgentPath(
@@ -535,6 +535,7 @@ export function observePublicAgentRun(
         ),
         {
           token,
+          headers: { Accept: "text/event-stream" },
           signal: streamSignal,
         }
       ),

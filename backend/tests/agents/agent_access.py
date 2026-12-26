@@ -33,6 +33,7 @@ from tests.support import (
     activate_user,
     auth_headers,
     create_active_user,
+    run_stream_events,
     test_client,
 )
 from tests.support import (
@@ -1459,8 +1460,8 @@ async def assert_direct_endpoint_calls(
         )
         chunks = [chunk async for chunk in stream.body_iterator]
         assert chunks
-        assert any(b'"type": "run"' in chunk for chunk in chunks)
-        assert any(b'"type": "complete"' in chunk for chunk in chunks)
+        assert any(chunk.startswith(b"event: run\n") for chunk in chunks)
+        assert any(chunk.startswith(b"event: complete\n") for chunk in chunks)
 
         # 267: cancel a queued public run.
         cancel_run, _ = await agent_runs.prepare_agent_run(
@@ -1937,12 +1938,7 @@ def assert_http_external_access() -> None:
                 headers=auth_headers(admin_token),
             )
             assert public_stream.status_code == 200, public_stream.text
-            assert public_stream.headers["content-type"].startswith(
-                "application/x-ndjson"
-            )
-            stream_events = [
-                json.loads(line) for line in public_stream.text.splitlines()
-            ]
+            stream_events = run_stream_events(public_stream)
             assert stream_events
             assert stream_events[0]["type"] == "run"
             assert any(

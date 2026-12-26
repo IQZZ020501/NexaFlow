@@ -10,7 +10,7 @@ import {
   request,
   type AccessToken,
 } from "@/lib/api-client"
-import { observeNdjsonStream } from "@/lib/api/run-stream"
+import { observeSseStream } from "@/lib/api/run-stream"
 import type { AgentInteractionConfig, AgentToolCall } from "@/lib/api/agents"
 import type { WorkflowNodeType, WorkflowPendingForm } from "@/lib/api/workflows"
 
@@ -362,7 +362,7 @@ export function observePublicWorkflowRun(
   onEvent: (event: PublicWorkflowRunStreamEvent) => void,
   signal?: AbortSignal
 ) {
-  return observeNdjsonStream<PublicWorkflowRunStreamEvent>(
+  return observeSseStream<PublicWorkflowRunStreamEvent>(
     (cursor, liveCursor, streamSignal) =>
       fetchApi(
         path(
@@ -371,6 +371,7 @@ export function observePublicWorkflowRun(
         ),
         {
           token,
+          headers: { Accept: "text/event-stream" },
           signal: streamSignal,
         }
       ),

@@ -7,7 +7,8 @@ import type {
   ExternalAgentRun,
   PublicAgentRunStreamEvent,
 } from "@/lib/api/public-agents"
-import { observeNdjsonStream } from "@/lib/api/run-stream"
+import { observeSseStream } from "@/lib/api/run-stream"
+import { sseFrame, sseResponse, sseStreamResponse } from "./helpers/run-stream"
 
 type ProcessEvent = Record<string, unknown>
 
@@ -286,24 +287,53 @@ test("public answer reasoning stays authoritative during a history replay", () =
   expect(h.events()).toEqual([answer])
 })
 
+test("decodes SSE across UTF-8 and CRLF boundaries and ignores keep-alives", async () => {
+  const received: unknown[] = []
+  const bytes = new TextEncoder().encode(
+    ": ping\r\n\r\nevent: answer_delta\r\n" +
+      'data: {"type":"answer_delta",\r\ndata:"delta":"你好🌏"}\r\n\r\n' +
+      'event: complete\rdata: {"type":"complete"}\r\r'
+  )
+  let requests = 0
+  await observeSseStream(
+    async () => {
+      if (++requests > 1) return new Response(null, { status: 400 })
+      return sseStreamResponse(
+        new ReadableStream({
+          start(controller) {
+            for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+            controller.close()
+          },
+        })
+      )
+    },
+    (event) => received.push(event),
+    { errorLabel: "SSE test" }
+  )
+  expect(received).toEqual([
+    { type: "answer_delta", delta: "你好🌏" },
+    { type: "complete" },
+  ])
+})
+
 test("resumes both cursors after reader.read throws mid-stream", async () => {
   const requests: { cursor: number; liveCursor: string }[] = []
   const received: string[] = []
   const encoder = new TextEncoder()
-  await observeNdjsonStream(
+  await observeSseStream(
     async (cursor, liveCursor) => {
       requests.push({ cursor, liveCursor })
-      if (requests.length > 1) return new Response('{"type":"complete"}\n')
+      if (requests.length > 1) return sseResponse([{ type: "complete" }])
       let read = false
-      return new Response(
+      return sseStreamResponse(
         new ReadableStream({
           pull(controller) {
             if (read) throw new TypeError("connection reset")
             read = true
             controller.enqueue(
               encoder.encode(
-                '{"type":"process","sequence":7}\n' +
-                  '{"type":"reasoning_delta","live_sequence":"1000-2"}\n'
+                sseFrame({ type: "process", sequence: 7 }) +
+                  sseFrame({ type: "reasoning_delta", live_sequence: "1000-2" })
               )
             )
           },
@@ -323,14 +353,14 @@ test("resumes both cursors after reader.read throws mid-stream", async () => {
 test("does not reconnect after a delivered terminal event when the body stays open", async () => {
   let requests = 0
   let cancelled = false
-  await observeNdjsonStream(
+  await observeSseStream(
     async () => {
       requests += 1
-      return new Response(
+      return sseStreamResponse(
         new ReadableStream({
           start(controller) {
             controller.enqueue(
-              new TextEncoder().encode('{"type":"complete"}\n')
+              new TextEncoder().encode(sseFrame({ type: "complete" }))
             )
           },
           cancel() {

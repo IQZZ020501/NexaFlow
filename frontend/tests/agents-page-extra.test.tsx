@@ -28,6 +28,7 @@ import {
   mockUseSession,
   renderPage,
 } from "./helpers/dom"
+import { sseResponse } from "./helpers/run-stream"
 
 /* ------------------------------------------------------------------ */
 /* Fixtures                                                           */
@@ -362,19 +363,6 @@ function fetchRouter(
     if (fallback) return fallback(url, init)
     throw new Error(`Unhandled ${method} ${u.pathname}`)
   }
-}
-
-function ndjson(events: unknown[]): Response {
-  const encoder = new TextEncoder()
-  const body = new ReadableStream({
-    start(controller) {
-      for (const event of events) {
-        controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`))
-      }
-      controller.close()
-    },
-  })
-  return new Response(body, { status: 200 })
 }
 
 let routes: FetchCase[] = []
@@ -883,7 +871,7 @@ describe("AgentsPage run regeneration", () => {
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-2/stream`,
           exact: false,
           respond: () =>
-            ndjson([
+            sseResponse([
               {
                 type: "complete",
                 sequence: 1,
@@ -947,7 +935,7 @@ describe("AgentsPage run regeneration", () => {
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-2/stream`,
           exact: false,
           respond: () =>
-            ndjson([
+            sseResponse([
               {
                 type: "error",
                 sequence: 1,
@@ -1280,7 +1268,7 @@ describe("AgentsPage stream approval tool-call loading", () => {
           respond: () => {
             streamCalls += 1
             return streamCalls === 1
-              ? ndjson([
+              ? sseResponse([
                   {
                     type: "approval_required",
                     sequence: 1,
@@ -1288,7 +1276,7 @@ describe("AgentsPage stream approval tool-call loading", () => {
                     reason: "tool needs approval",
                   },
                 ])
-              : ndjson([
+              : sseResponse([
                   {
                     type: "complete",
                     sequence: 2,
@@ -1341,7 +1329,7 @@ describe("AgentsPage stream approval tool-call loading", () => {
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-1/stream`,
           exact: false,
           respond: () =>
-            ndjson([
+            sseResponse([
               {
                 type: "approval_required",
                 sequence: 1,
@@ -1388,7 +1376,7 @@ describe("AgentsPage stream approval tool-call loading", () => {
           respond: () => {
             streamCalls += 1
             return streamCalls === 1
-              ? ndjson([
+              ? sseResponse([
                   {
                     type: "approval_required",
                     sequence: 1,
@@ -1396,7 +1384,7 @@ describe("AgentsPage stream approval tool-call loading", () => {
                     reason: "tool needs approval",
                   },
                 ])
-              : ndjson([
+              : sseResponse([
                   {
                     type: "complete",
                     sequence: 2,

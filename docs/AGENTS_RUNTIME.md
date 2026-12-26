@@ -83,7 +83,7 @@ api/v1/responses.py + chat_completions.py → application/chat_completions（应
 ### api/v1/agents/
 
 - `backend/app/api/v1/agents/routes.py` — 工作区 Agent 路由器：CRUD、权限授予/撤销、API 凭据管理、指令生成、附件上传、Run 提交/读取/取消/再生/反馈/审批/流式与重连、日志与会话监控。
-- `backend/app/api/v1/agents/access.py` — 站内公开应用资料、成员会话、Run 管理、NDJSON、工具审批和成员文档入口。
+- `backend/app/api/v1/agents/access.py` — 站内公开应用资料、成员会话、Run 管理、SSE、工具审批和成员文档入口。
 
 ### 共享运行时、任务入口与持久化（Agent/Workflow/测试共用）
 
@@ -185,7 +185,7 @@ Agent feature 测试并入 `backend/tests/agents/` 包，从 `backend/` 以 `uv 
 - 实际调用历史摘要或轮次间上下文压缩时，先发送持久化 `compaction` 过程事件，再按结果更新同一步骤；仅复用历史时不生成此事件。调试页与已发布聊天页显示「正在压缩历史对话」「历史对话已压缩」或「历史对话压缩未完成」，断线后随已有事件恢复。公开投影只提供状态与轮次，不包含历史正文、摘要或压缩提示词。
 - `model_usage` 累加 Agent loop 与摘要调用的实际供应商用量，并单列 compaction、cache read/create 与未上报调用数。系统不会为未返回 usage 的供应商猜测计费 token；服务端 prompt cache 的写法仍由各供应商 SDK 决定，不伪造跨供应商通用的 `cache_control`。
 - Run 创建时冻结整次执行时长、模型轮次和工具调用次数三项生效执行预算；`max_knowledge_calls`/`max_knowledge_rounds`/`max_model_tokens` 继续写入快照以兼容历史 Run，但自适应检索与 Agent 执行已不再用它们作为硬门禁。总截止时间只在第一次成功 claim 时写入，worker 重试、租约接管和 checkpoint 恢复不会刷新；控制台和公开 Agent 对话每次最多等待审批或回答 30 分钟，在期限内恢复时会把等待时间加回执行截止时间。每轮模型请求附带替换式状态，明确当前/总轮次、已用/总工具次数和实际截止时间余量；接近收尾时提示保存与验证，最后一轮与工具次数耗尽分别说明原因，避免把轮次耗尽说成工具次数用完。该反馈复用已有计数和截止时间，不重置预算。每次工具调用仍有独立硬超时。调用超时或结果不确定时，Agent 结束本轮并标记失败，不把这次调用交回模型重试。达到最后一轮时不再向模型暴露工具。工具预算耗尽时，所有能力一致撤下工具 schema，允许模型用已有结果完成答案；超预算批次在执行前整批拒绝并返回失败工具结果，随后撤下工具让模型用已有信息收尾，而不是令整个 Run 失败。模型供应商的上下文窗口和单次输出限制仍然生效。
-- HTTP 只提交/观察 Run；Celery Agent worker（`backend/scripts/worker.py --role=agents`，线程池中的所有 Run 共享进程内同一个事件循环；任务入口 `app/tasks/agents/jobs.py`，经 `app/bootstrap/runs.py` 派发到 `app/application/agents/runs/executor.py`）用数据库租约执行，节点 checkpoint、过程事件游标和工具账本均持久化。答案与推理 delta 不写 PostgreSQL，而是进入按 Run 隔离、限长并带 15 分钟 TTL 的 Redis Stream；API 把 Redis 增量与数据库事件合并为同一 NDJSON。客户端分别用 `after` 和 `live_after` 恢复持久与实时游标，终态数据库快照负责最终校正；Redis 不可用时自动降级为过程事件加完整终态答案。断开 NDJSON 不会取消 Run。
+- HTTP 只提交/观察 Run；Celery Agent worker（`backend/scripts/worker.py --role=agents`，线程池中的所有 Run 共享进程内同一个事件循环；任务入口 `app/tasks/agents/jobs.py`，经 `app/bootstrap/runs.py` 派发到 `app/application/agents/runs/executor.py`）用数据库租约执行，节点 checkpoint、过程事件游标和工具账本均持久化。答案与推理 delta 不写 PostgreSQL，而是进入按 Run 隔离、限长并带 15 分钟 TTL 的 Redis Stream；API 把 Redis 增量与数据库事件合并到同一条 SSE 连接。客户端分别用 `after` 和 `live_after` 恢复持久与实时游标，终态数据库快照负责最终校正；Redis 不可用时自动降级为过程事件加完整终态答案。断开 SSE 连接不会取消 Run。
 - Run 持久层按职责拆分：`agent_runs` 只保存身份、调用者、谱系、反馈和 trace；`agent_run_states` 保存状态、租约、总截止时间、checkpoint、结果与模型用量；`agent_run_snapshots` 保存创建时冻结的执行配置、预算字段（三项生效 + 三项兼容）、非敏感模型配置指纹和知识资源信息；`agent_run_events` 只追加事件。版本化 Run 若检测到模型端点、凭据版本或请求参数漂移，以及知识权限被撤销，会在执行前失败关闭。所有 Agent/Workflow/测试工具执行统一写入 `tool_invocations`，不再维护第二套工具调用账本。
 - 发布前真实质量门禁使用 `backend/scripts/agent_eval.py` 调用现有工作区 Run API，按答案、工具、来源数量、token、模型调用数和延迟断言；数据集与运行说明见 `docs/AGENT_EVALUATION.md`。报告不保存问题、答案、证据正文或令牌。
 - Agent 草稿保存稳定的 `ToolRef(tool_id, version_id)`；发布版本和 Run 再冻结完整 ToolSnapshot。Tool/Source 禁用、授权撤销、成员失效或策略漂移会在 dispatch 前 fail closed，不静默换到新版本。

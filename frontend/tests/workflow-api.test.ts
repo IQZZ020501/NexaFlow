@@ -12,6 +12,7 @@ import {
   createPublicWorkflowRun,
   getWorkflowApiDocumentation,
 } from "../src/lib/api/public-workflows"
+import { sseResponse } from "./helpers/run-stream"
 
 const originalFetch = globalThis.fetch
 const originalSetTimeout = globalThis.setTimeout
@@ -20,20 +21,6 @@ afterEach(() => {
   globalThis.fetch = originalFetch
   globalThis.setTimeout = originalSetTimeout
 })
-
-function ndjsonResponse(events: object[]) {
-  const encoder = new TextEncoder()
-  return new Response(
-    new ReadableStream({
-      start(controller) {
-        for (const event of events) {
-          controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`))
-        }
-        controller.close()
-      },
-    })
-  )
-}
 
 describe("workflow API", () => {
   test("submits a decision for the exact node-prefixed invocation", async () => {
@@ -77,7 +64,7 @@ describe("workflow API", () => {
         return 1
       }) as typeof setTimeout
       globalThis.fetch = (async () =>
-        ndjsonResponse([
+        sseResponse([
           {
             type: ++calls === 1 ? type : "complete",
             sequence: calls,
@@ -345,7 +332,7 @@ describe("workflow API", () => {
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       urls.push(String(input))
       return urls.length === 1
-        ? ndjsonResponse([
+        ? sseResponse([
             {
               type: "answer_delta",
               live_sequence: "1700000000000-0",
@@ -354,7 +341,7 @@ describe("workflow API", () => {
               delta: "# 标题",
             },
           ])
-        : ndjsonResponse([{ type: "complete", sequence: 3, run: {} }])
+        : sseResponse([{ type: "complete", sequence: 3, run: {} }])
     }) as typeof fetch
 
     await observeWorkflowRun("token", "ws-1", "workflow-1", "run-1", (event) =>

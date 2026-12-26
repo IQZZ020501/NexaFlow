@@ -1,5 +1,3 @@
-import json
-from collections.abc import AsyncIterator
 from enum import IntEnum
 from typing import Annotated
 
@@ -18,6 +16,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import WorkspaceContext, get_settings, get_workspace_context_from_path
+from app.api.v1.run_stream import RUN_STREAM_RESPONSES, run_stream_response
 from app.application.agents import (
     cancel_agent_run,
     create_agent,
@@ -768,7 +767,11 @@ async def list_workspace_agent_run_tool_calls(
     )
 
 
-@router.post("/{agent_id}/runs/stream", response_class=StreamingResponse)
+@router.post(
+    "/{agent_id}/runs/stream",
+    response_class=StreamingResponse,
+    responses=RUN_STREAM_RESPONSES,
+)
 async def stream_workspace_agent_run(
     agent_id: str,
     payload: AgentRunCreateRequest,
@@ -808,8 +811,8 @@ async def stream_workspace_agent_run(
     )
     await db.rollback()
 
-    async def encode_events() -> AsyncIterator[bytes]:
-        async for event in stream_agent_run(
+    return run_stream_response(
+        stream_agent_run(
             db,
             run,
             model,
@@ -817,19 +820,14 @@ async def stream_workspace_agent_run(
             context.membership_role,
             settings,
             persist=True,
-        ):
-            yield (json.dumps(event, ensure_ascii=False) + "\n").encode()
-
-    return StreamingResponse(
-        encode_events(),
-        media_type="application/x-ndjson",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
     )
 
 
 @router.get(
     "/{agent_id}/runs/{run_id}/stream",
     response_class=StreamingResponse,
+    responses=RUN_STREAM_RESPONSES,
 )
 async def reconnect_workspace_agent_run(
     agent_id: str,
@@ -850,8 +848,8 @@ async def reconnect_workspace_agent_run(
     )
     await db.rollback()
 
-    async def encode_events() -> AsyncIterator[bytes]:
-        async for event in stream_agent_run(
+    return run_stream_response(
+        stream_agent_run(
             db,
             run,
             None,
@@ -860,13 +858,7 @@ async def reconnect_workspace_agent_run(
             settings,
             after=after,
             live_after=live_after,
-        ):
-            yield (json.dumps(event, ensure_ascii=False) + "\n").encode()
-
-    return StreamingResponse(
-        encode_events(),
-        media_type="application/x-ndjson",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
     )
 
 

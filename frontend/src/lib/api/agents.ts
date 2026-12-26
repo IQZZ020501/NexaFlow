@@ -9,7 +9,7 @@ import {
   requestBlob,
   type AccessToken,
 } from "@/lib/api-client"
-import { observeNdjsonStream } from "@/lib/api/run-stream"
+import { observeSseStream } from "@/lib/api/run-stream"
 import type { User } from "@/lib/api/auth"
 import type { ToolRef } from "@/lib/api/tools"
 import type { IntegrationProvider } from "@/lib/api/integrations"
@@ -917,7 +917,7 @@ export async function observeAgentRun(
   after = 0,
   liveAfter = "0-0"
 ) {
-  return observeNdjsonStream<AgentRunStreamEvent>(
+  return observeSseStream<AgentRunStreamEvent>(
     (cursor, liveCursor, streamSignal) =>
       fetchApi(
         agentsPath(

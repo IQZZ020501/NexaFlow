@@ -19,6 +19,7 @@ import {
   uploadPublicAgentFiles,
 } from "@/lib/api/public-agents"
 import { jsonResponse, resetFetch, withFetch } from "./helpers/dom"
+import { sseResponse } from "./helpers/run-stream"
 
 const originalSetTimeout = globalThis.setTimeout
 const originalRandomUUID = Object.getOwnPropertyDescriptor(crypto, "randomUUID")
@@ -57,20 +58,6 @@ function capture(): CapturedRequest[] {
     return jsonResponse({})
   })
   return requests
-}
-
-function ndjsonResponse(events: object[]) {
-  const encoder = new TextEncoder()
-  return new Response(
-    new ReadableStream({
-      start(controller) {
-        for (const event of events) {
-          controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`))
-        }
-        controller.close()
-      },
-    })
-  )
 }
 
 const interactionConfig = {
@@ -368,7 +355,7 @@ describe("public agent API", () => {
     }) as typeof setTimeout
     withFetch((url) => {
       urls.push(url)
-      return ndjsonResponse([
+      return sseResponse([
         {
           type: "answer_delta",
           live_sequence: "1700000000000-0",
@@ -410,7 +397,7 @@ describe("public agent API", () => {
         urls.push(url)
         return init?.method === "POST"
           ? jsonResponse(run(status))
-          : ndjsonResponse(streamEvents)
+          : sseResponse(streamEvents)
       })
       return urls
     }
