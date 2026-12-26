@@ -33,8 +33,7 @@ ACTIVE_STATUS = "active"
 DISABLED_STATUS = "disabled"
 STATUSES = {ACTIVE_STATUS, DISABLED_STATUS}
 PROVIDER_TYPES = SUPPORTED_PROVIDER_TYPES
-SPEECH_TYPES = {"STT", "STT_REALTIME"}
-MODEL_TYPES = {"LLM", "VISION", "EMBEDDING", "RERANKER", "IMAGE", *SPEECH_TYPES}
+MODEL_TYPES = {"LLM", "VISION", "EMBEDDING", "RERANKER", "IMAGE", "STT"}
 RESERVED_MODEL_REQUEST_PARAMS = {
     "anthropic_api_key",
     "anthropic_api_url",
@@ -279,17 +278,10 @@ def validate_provider_support(entry: dict[str, Any], model_type: str) -> None:
 
 
 def model_credential_entry(entry: dict[str, Any], model_type: str | None) -> dict[str, Any]:
-    if model_type not in SPEECH_TYPES:
+    if model_type != "STT":
         return entry
     validate_provider_support(entry, model_type)
     provider = entry["provider"]
-    if provider in {"model_xf_provider", "model_tencent_cloud_provider"}:
-        tencent = provider == "model_tencent_cloud_provider"
-        return {**entry, "credential_fields": [
-            {"field": "app_id", "label": "AppID", "input_type": "TextInput"},
-            {"field": "api_key", "label": "SecretId" if tencent else "API Key", "input_type": "PasswordInput"},
-            {"field": "api_secret", "label": "SecretKey" if tencent else "API Secret", "input_type": "PasswordInput"},
-        ]}
     if provider == "model_volcanic_engine_provider":
         return {**entry, "default_api_base": "https://openspeech.bytedance.com"}
     if provider == "model_wenxin_provider":
@@ -495,8 +487,6 @@ def _model_test_error(exc: Exception) -> HTTPException:
     elif isinstance(exc, ModelProviderError):
         reason = {
             "Unsupported speech model.": "unsupported speech model",
-            "Unsupported realtime speech model.": "unsupported speech model",
-            "Invalid realtime ASR configuration.": "invalid speech configuration",
             "Model request failed.": "connection failed",
             "Speech service unavailable.": "connection failed",
             "Model response was invalid.": "invalid response",
@@ -546,9 +536,9 @@ async def test_registered_model(
 ) -> dict[str, bool]:
     try:
         async with asyncio.timeout(timeout_seconds):
-            if model_type in SPEECH_TYPES:
+            if model_type == "STT":
                 await test_speech_connection(
-                    provider, model_name, model_type, credentials, timeout=min(timeout_seconds, 60)
+                    provider, model_name, credentials, timeout=min(timeout_seconds, 60)
                 )
                 return {}
             return await asyncio.to_thread(

@@ -1,5 +1,4 @@
-// Capture mono PCM16 at the speech provider's sample rate, including the tail
-// when the user stops between two complete network frames.
+// Capture mono PCM16 locally and flush the final partial frame on stop.
 class AgentMicrophone extends AudioWorkletProcessor {
   constructor({ processorOptions: { rate, frameMs } }) {
     super()

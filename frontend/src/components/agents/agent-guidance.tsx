@@ -3,6 +3,8 @@
 import * as React from "react"
 import {
   AudioLinesIcon,
+  CheckIcon,
+  ChevronDownIcon,
   LoaderCircleIcon,
   MessageSquareTextIcon,
   PlusIcon,
@@ -10,12 +12,20 @@ import {
   WandSparklesIcon,
 } from "lucide-react"
 
-import { FilterDropdown } from "@/components/app/filter-dropdown"
-import type { RegisteredModel } from "@/lib/api/llm"
+import { LazyModelIcon } from "@/components/llm/lazy-model-icon"
+import { ModelScopeLabel } from "@/components/llm/model-scope-label"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { useLanguage } from "@/contexts/language-provider"
 import type { AgentInteractionConfig } from "@/lib/api/agents"
+import type { RegisteredModel } from "@/lib/api/llm"
 
 import { AgentSettingsSection } from "./agent-settings-section"
 
@@ -38,7 +48,7 @@ export function AgentGuidanceFields({
 }: {
   models?: Pick<
     RegisteredModel,
-    "id" | "model_type" | "status" | "name" | "visibility"
+    "id" | "model_type" | "model_name" | "status" | "name" | "visibility"
   >[]
   value: AgentInteractionConfig
   onChange: (value: AgentInteractionConfig) => void
@@ -59,15 +69,23 @@ export function AgentGuidanceFields({
   const tasks = value.quick_tasks ?? []
   const active = editing === null ? undefined : tasks[editing]
   const full = tasks.length >= TASK_LIMIT
+  const speechId = React.useId()
   const available = models.filter(
-    (model) =>
-      model.status === "active" &&
-      ["STT", "STT_REALTIME"].includes(model.model_type)
+    (model) => model.status === "active" && model.model_type === "STT"
   )
   const selected = available.find((model) => model.id === value.stt_model_id)
   const unavailable = Boolean(value.stt_model_id && !selected)
-  const modeLabel = (modelType: string) =>
-    t(modelType === "STT_REALTIME" ? "实时转写" : "录完转写")
+  const speechLabel =
+    selected?.name ?? t(unavailable ? "语音模型不可用" : "未开启")
+
+  function selectSpeechModel(id?: string) {
+    onChange({
+      ...value,
+      tts_type: "NONE",
+      stt_model_id: id,
+      stt_type: id ? "RECORDING" : "NONE",
+    })
+  }
 
   function updateTask(task: QuickTask) {
     onChange({
@@ -247,65 +265,101 @@ export function AgentGuidanceFields({
       </AgentSettingsSection>
       <AgentSettingsSection
         title={t("语音交互")}
-        summary={
-          selected
-            ? modeLabel(selected.model_type) + " · " + selected.name
-            : t(unavailable ? "语音模型不可用" : "未开启")
-        }
+        summary={speechLabel}
         icon={
           <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-rose-500/10 text-rose-700 dark:text-rose-400">
-            <AudioLinesIcon className="size-4" />
+            <AudioLinesIcon className="size-4" aria-hidden="true" />
           </span>
         }
       >
-        <div className="grid min-w-0 gap-2">
-          <span className="text-sm font-medium">{t("语音转文字")}</span>
-          <FilterDropdown
-            ariaLabel={t("语音模型")}
-            disabled={disabled || (!available.length && !unavailable)}
-            className="h-9 min-w-0"
-            modal={false}
-            value={value.stt_model_id ?? ""}
-            options={[
-              { value: "", label: t("未开启") },
-              ...(unavailable
-                ? [{ value: value.stt_model_id!, label: t("语音模型不可用") }]
-                : []),
-              ...available.map((model) => ({
-                value: model.id,
-                label: modeLabel(model.model_type) + " · " + model.name,
-              })),
-            ]}
-            onChange={(id) => {
-              const model = available.find((item) => item.id === id)
-              if (id && !model) return
-              onChange({
-                ...value,
-                tts_type: "NONE",
-                stt_model_id: model?.id,
-                stt_type: !model
-                  ? "NONE"
-                  : model.model_type === "STT_REALTIME"
-                    ? "REALTIME"
-                    : "RECORDING",
-              })
-            }}
-          />
-          <p className="text-xs leading-5 text-muted-foreground">
+        <Field className="@container min-w-0 gap-1.5 py-1">
+          <div className="grid min-w-0 grid-cols-1 items-center gap-x-3 gap-y-2 @xs:grid-cols-[1fr_min(58%,16rem)]">
+            <FieldLabel htmlFor={speechId}>{t("语音转文字")}</FieldLabel>
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  id={speechId}
+                  type="button"
+                  variant="outline"
+                  aria-label={t("语音模型")}
+                  aria-describedby={`${speechId}-value ${speechId}-hint`}
+                  title={speechLabel}
+                  disabled={disabled || (!available.length && !unavailable)}
+                  className="w-full min-w-0 gap-2 font-normal"
+                >
+                  {selected && (
+                    <LazyModelIcon
+                      model={selected.model_name}
+                      size={16}
+                      className="shrink-0"
+                    />
+                  )}
+                  <span
+                    id={`${speechId}-value`}
+                    className="min-w-0 flex-1 truncate text-left"
+                  >
+                    {speechLabel}
+                  </span>
+                  <ChevronDownIcon
+                    data-icon="inline-end"
+                    className="text-muted-foreground"
+                  />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                className="max-h-[min(18rem,var(--radix-dropdown-menu-content-available-height))] w-(--radix-dropdown-menu-trigger-width) min-w-0"
+              >
+                <DropdownMenuItem
+                  className="justify-between"
+                  aria-current={!value.stt_model_id}
+                  onSelect={() => selectSpeechModel()}
+                >
+                  {t("未开启")}
+                  {!value.stt_model_id && (
+                    <CheckIcon className="text-primary" />
+                  )}
+                </DropdownMenuItem>
+                {available.map((model) => (
+                  <DropdownMenuItem
+                    key={model.id}
+                    title={model.name}
+                    aria-current={model.id === selected?.id}
+                    onSelect={() => selectSpeechModel(model.id)}
+                  >
+                    <LazyModelIcon
+                      model={model.model_name}
+                      size={16}
+                      className="shrink-0"
+                    />
+                    <span className="grid min-w-0 flex-1 gap-0.5">
+                      <span className="wrap-anywhere">{model.name}</span>
+                      <ModelScopeLabel visibility={model.visibility} />
+                    </span>
+                    {model.id === selected?.id && (
+                      <CheckIcon className="text-primary" />
+                    )}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+          <FieldDescription
+            id={`${speechId}-hint`}
+            className="text-xs leading-5"
+          >
             {unavailable
               ? t("语音模型不可用，请检查配置或权限。")
               : !available.length
                 ? t("请先在模型管理中添加语音转文字模型。")
-                : t(
-                    "实时转写会边说边显示文字，录完转写会在结束录音后上传。每次最多 60 秒。"
-                  )}
-          </p>
-          {selected?.visibility === "personal" && (
-            <p className="text-xs text-amber-700 dark:text-amber-400">
-              {t("发布到工作空间前，请改用共享语音模型。")}
-            </p>
-          )}
-        </div>
+                : t("停止录音后上传并转写，每次最多 60 秒。")}
+            {selected?.visibility === "personal" && (
+              <span className="block text-amber-700 dark:text-amber-400">
+                {t("发布到工作空间前，请改用共享语音模型。")}
+              </span>
+            )}
+          </FieldDescription>
+        </Field>
       </AgentSettingsSection>
     </>
   )

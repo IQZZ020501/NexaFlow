@@ -49,7 +49,6 @@ dependencies = [
     "prometheus-client>=0.22,<1",
     "pypdfium2>=5.15.2,<6",
     "pillow>=13.0.0,<14",
-    "websockets>=15,<18",
 ]
 
 [tool.uv.sources]

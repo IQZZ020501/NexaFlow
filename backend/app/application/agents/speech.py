@@ -29,9 +29,6 @@ class AgentSpeech:
         except ModelProviderError:
             raise HTTPException(502, "Speech transcription failed.") from None
 
-    def live(self):
-        return speech.live_transcription(self.model, self.settings)
-
 
 async def prepare_agent_speech(
     db: AsyncSession,
@@ -39,8 +36,6 @@ async def prepare_agent_speech(
     user: User,
     agent_id: str,
     workspace_id: str | None,
-    *,
-    realtime: bool,
 ) -> AgentSpeech:
     owner = user.id
     if workspace_id is not None:
@@ -58,8 +53,6 @@ async def prepare_agent_speech(
         config = context.publication.interaction_config
         if agent.publication_scope != "private":
             owner = None
-    if config.get("stt_type") != ("REALTIME" if realtime else "RECORDING"):
-        raise HTTPException(422, "Speech recognition model unavailable.")
     model = await get_agent_stt_model(db, agent.workspace_id, config, user_id=owner)
     # Release the database connection before waiting for audio or a remote service.
     await db.rollback()

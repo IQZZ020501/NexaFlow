@@ -48,7 +48,7 @@ class AgentPublication:
 
 
 def normalized_interaction_config(value: dict[str, Any]) -> dict[str, Any]:
-    return AgentInteractionConfig.model_validate(value).model_dump(mode="json")
+    return AgentInteractionConfig.from_saved(value).model_dump(mode="json")
 
 
 def build_agent_configuration_snapshot(agent: Agent) -> dict[str, Any]:

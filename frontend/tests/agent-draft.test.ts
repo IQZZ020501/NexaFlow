@@ -166,6 +166,24 @@ describe("Agent form state", () => {
     ).toBe(changed.prologue)
   })
 
+  test("keeps a speech model binding only when recording is enabled", () => {
+    const recording = {
+      ...form.interactionConfig,
+      stt_type: "RECORDING" as const,
+      stt_model_id: "recording-model",
+    }
+    expect(normalizeInteractionConfigForAppType(recording, "agent")).toMatchObject({
+      stt_type: "RECORDING",
+      stt_model_id: recording.stt_model_id,
+    })
+    const disabled = normalizeInteractionConfigForAppType(
+      { ...recording, stt_type: "NONE" },
+      "agent"
+    )
+    expect(disabled.stt_type).toBe("NONE")
+    expect(disabled.stt_model_id).toBeUndefined()
+  })
+
   test("accepts common source files as Agent attachments", () => {
     const accepted = acceptedUploadExtensions(["document"])
     expect(accepted).toContain(".py")

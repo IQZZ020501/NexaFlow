@@ -8,6 +8,7 @@ import { useLanguage } from "@/contexts/language-provider"
 import {
   captureSpeech,
   microphoneSupported,
+  type CaptureStatus,
   type SpeechTarget,
 } from "@/lib/agent-speech"
 
@@ -35,13 +36,10 @@ export function AgentSpeechInput({
     microphoneSupported,
     serverSupported
   )
-  const [status, setStatus] = React.useState<
-    "idle" | "connecting" | "listening" | "stopping" | "recorded"
-  >("idle")
+  const [status, setStatus] = React.useState<"idle" | CaptureStatus>("idle")
   const [showPermissionHelp, setShowPermissionHelp] = React.useState(false)
   const session = React.useRef<ReturnType<typeof captureSpeech> | null>(null)
   const wave = React.useRef<HTMLSpanElement>(null)
-  const expected = React.useRef(value)
 
   function reset() {
     session.current?.cancel()
@@ -51,29 +49,23 @@ export function AgentSpeechInput({
 
   React.useLayoutEffect(() => () => session.current?.cancel(), [])
   React.useLayoutEffect(() => {
-    if (session.current && (disabled || expected.current !== value)) reset()
+    if (session.current) reset()
   }, [value, disabled])
 
   function toggle() {
     if (session.current) return session.current.stop()
     setShowPermissionHelp(false)
-    const initial = value
-    expected.current = value
-    setStatus("connecting")
+    setStatus("starting")
     session.current = captureSpeech(target, {
       status: setStatus,
       level(rms) {
         wave.current?.style.setProperty("--speech-level", String(rms))
       },
       transcript(text) {
-        const space = initial && text && !/\s$/.test(initial) ? " " : ""
-        const draft = initial + space + text
-        expected.current = draft.slice(0, 4000)
-        onChange(expected.current)
-        if (draft.length >= 4000) {
-          reset()
-          onError(t("已达到输入字数上限。"))
-        }
+        const space = value && !/\s$/.test(value) ? " " : ""
+        const draft = value + space + text
+        onChange(draft.slice(0, 4000))
+        if (draft.length >= 4000) onError(t("已达到输入字数上限。"))
       },
       end(error) {
         session.current = null
@@ -85,12 +77,12 @@ export function AgentSpeechInput({
   }
 
   const idle = status === "idle"
-  const busy = status === "connecting" || status === "stopping"
+  const busy = status === "starting" || status === "stopping"
   const label = t(
     idle
       ? "开始语音输入"
-      : status === "connecting"
-        ? "正在连接语音模型"
+      : status === "starting"
+        ? "正在开启麦克风"
         : status === "stopping"
           ? "正在完成转写"
           : status === "recorded"
@@ -143,7 +135,7 @@ export function AgentSpeechInput({
       {!idle && (
         <span>
           {t(
-            status === "connecting"
+            status === "starting"
               ? "取消"
               : status === "stopping"
                 ? "转写中"

@@ -24,6 +24,8 @@ from app.infra.security.application_file import (
     unpack_application_file,
 )
 
+_RETIRED_SPEECH = {"stt_type": "REALTIME", "stt_model_id": "old-speech-model"}
+
 
 async def _check_run(identity, period, username):
     async with get_session_factory()() as db:
@@ -51,7 +53,7 @@ def _legacy_publication():
     agent = Agent(published=True, interaction_config=old)
     config = build_agent_configuration_snapshot(agent)
     assert not old.keys() & config["interaction_config"].keys()
-    config["interaction_config"].update(old)
+    config["interaction_config"].update(old, **_RETIRED_SPEECH)
     resources = build_agent_resource_snapshot([], [])
     version = AgentPublicationVersion(
         agent_id=agent.id,
@@ -60,10 +62,18 @@ def _legacy_publication():
         configuration_hash=agent_publication_hash(config, resources),
     )
     assert not _agent_has_unpublished_changes(agent, [], version, [])
+    agent.interaction_config = {
+        **old,
+        "stt_type": "RECORDING",
+        "stt_model_id": "new-speech-model",
+    }
+    assert _agent_has_unpublished_changes(agent, [], version, [])
+    agent.interaction_config = old
     agent.instructions = "New request"
     assert _agent_has_unpublished_changes(agent, [], version, [])
     publication = agent_publication_from_version(version)
     assert not old.keys() & publication.interaction_config.keys()
+    assert not _RETIRED_SPEECH.keys() & publication.interaction_config.keys()
     assert asyncio.run(resolve_instructions(None, "Task", old, "", None)) == "Task"
     assert agent_publication_hash(config, resources) == version.configuration_hash
 
@@ -88,6 +98,8 @@ def assert_agent_configuration(client, workspace, owner, member, model_id):
         "interaction_config": config,
     }
     for rejected in (
+        {"interaction_config": _RETIRED_SPEECH},
+        {"interaction_config": {"stt_type": "RECORDING"}},
         {
             "interaction_config": {
                 "variables": [{"name": "username", "value": "invalid"}]
@@ -152,7 +164,8 @@ def assert_agent_configuration(client, workspace, owner, member, model_id):
     document = json.loads(unpack_application_file(exported.content))
     assert "reference_uploads" not in document["application"]
     assert "reference_files" not in document["application"]["interaction_config"]
-    # A legacy export should import the draft without restoring its bundled files.
+    # Ignore retired bindings and files without losing the rest of the draft.
+    document["application"]["interaction_config"].update(_RETIRED_SPEECH)
     document["application"]["reference_uploads"] = [
         {"name": "old.md", "kind": "reference", "data": "b2xk"}
     ]
@@ -169,5 +182,6 @@ def assert_agent_configuration(client, workspace, owner, member, model_id):
         assert response.status_code == 201, response.text
         draft = response.json()
         assert "reference_files" not in draft["interaction_config"]
+        assert not _RETIRED_SPEECH.keys() & draft["interaction_config"].keys()
         assert not draft["published"] and draft["id"] != agent["id"]
         asyncio.run(_check_run(start(f"{apps}/{draft['id']}", owner), new, "admin"))

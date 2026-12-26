@@ -3,10 +3,19 @@ import { afterEach, expect, test } from "bun:test"
 import { act } from "@testing-library/react"
 
 import { AgentSpeechInput } from "@/components/agents/agent-speech-input"
-import { cleanup, fireEvent, renderPage, screen } from "./helpers/dom"
+import {
+  cleanup,
+  fireEvent,
+  jsonResponse,
+  renderPage,
+  resetFetch,
+  screen,
+  withFetch,
+} from "./helpers/dom"
 
 afterEach(() => {
   cleanup()
+  resetFetch()
   for (const key of ["isSecureContext", "AudioContext", "AudioWorkletNode"]) {
     Reflect.deleteProperty(window, key)
   }
@@ -17,6 +26,7 @@ function renderSpeechInput(
   getUserMedia = async () => ({ getTracks: () => [] }),
   onError: (message: string) => void = () => {}
 ) {
+  const drafts: string[] = []
   const port = {
     onmessage: null as ((event: { data: ArrayBuffer | "end" }) => void) | null,
     postMessage() {},
@@ -42,25 +52,24 @@ function renderSpeechInput(
   renderPage(
     <AgentSpeechInput
       target={{
-        mode: "RECORDING",
         agentId: "agent",
         conversation: "chat",
         token: "test",
       }}
-      value=""
-      onChange={() => {}}
+      value="Draft"
+      onChange={(text) => drafts.push(text)}
       onError={onError}
       disabled={false}
     />
   )
-  return port
+  return { port, drafts }
 }
 
 async function startRecording() {
-  const port = renderSpeechInput()
+  const { port, drafts } = renderSpeechInput()
   fireEvent.click(screen.getByRole("button", { name: "开始语音输入" }))
   const stop = await screen.findByRole("button", { name: "停止语音输入" })
-  return { stop, port }
+  return { stop, port, drafts }
 }
 
 test("denied microphone access shows instructions until dismissed and allows retry", async () => {
@@ -127,11 +136,67 @@ test("the listening wave follows microphone levels and disappears on stop", asyn
   expect(wave?.isConnected).toBe(false)
 })
 
-test("the wave stops when the recording reaches its time limit", async () => {
-  const { stop, port } = await startRecording()
+test("uploads the complete recording once on stop and appends only the final text", async () => {
+  const requests: { url: string; init: RequestInit }[] = []
+  withFetch((url, init = {}) => {
+    requests.push({ url, init })
+    return jsonResponse({ text: " words " })
+  })
+  const { stop, port, drafts } = await startRecording()
+  port.onmessage?.({ data: new Int16Array(1920).buffer })
+  expect(requests).toHaveLength(0)
+  expect(drafts).toEqual([])
+  fireEvent.click(stop)
+  expect(requests).toHaveLength(0)
+  await act(async () => {
+    port.onmessage?.({ data: new Int16Array(100).buffer })
+    port.onmessage?.({ data: "end" })
+  })
+  expect(requests).toHaveLength(1)
+  const { url, init } = requests[0]
+  expect(url).toEndWith("/api/v1/public/agents/agent/speech")
+  expect(init.method).toBe("POST")
+  expect(new Headers(init.headers).get("Content-Type")).toBe(
+    "application/octet-stream"
+  )
+  expect((init.body as Blob).size).toBe(4040)
+  expect(drafts).toEqual(["Draft words"])
+  expect(screen.getByRole("button", { name: "开始语音输入" })).toBeTruthy()
+})
+
+test("the time limit stops the wave and waits for confirmation before uploading", async () => {
+  const requests: string[] = []
+  withFetch((url) => {
+    requests.push(url)
+    return jsonResponse({ text: "confirmed" })
+  })
+  const { stop, port, drafts } = await startRecording()
   port.onmessage?.({ data: new Int16Array(1920).buffer })
   act(() => port.onmessage?.({ data: "end" }))
-  expect(screen.getByRole("button", { name: "确认转写" })).toBeTruthy()
+  expect(requests).toHaveLength(0)
   expect(stop.querySelector(".bui-speech-wave")).toBeNull()
   expect(port.onmessage).toBeNull()
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "确认转写" }))
+  })
+  expect(requests).toHaveLength(1)
+  expect(drafts).toEqual(["Draft confirmed"])
+})
+
+test("closing a draft aborts a pending upload and discards late results", async () => {
+  const pending = Promise.withResolvers<Response>()
+  let signal: AbortSignal | null | undefined
+  withFetch((_url, init) => {
+    signal = init?.signal
+    return pending.promise
+  })
+  const { stop, port, drafts } = await startRecording()
+  port.onmessage?.({ data: new Int16Array(1920).buffer })
+  fireEvent.click(stop)
+  act(() => port.onmessage?.({ data: "end" }))
+  expect(signal?.aborted).toBe(false)
+  cleanup()
+  expect(signal?.aborted).toBe(true)
+  await act(async () => pending.resolve(jsonResponse({ text: "late" })))
+  expect(drafts).toEqual([])
 })

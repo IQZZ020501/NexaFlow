@@ -2202,9 +2202,8 @@ export function PublicAgentChat({
                   modelName={profile.model_name}
                   isEmptyConversation={isEmptyConversation}
                   speech={
-                    token && (profile.interaction_config.stt_type === "REALTIME" ||
-                    profile.interaction_config.stt_type === "RECORDING")
-                      ? {token, agentId, mode: profile.interaction_config.stt_type, conversation: activeConversationId ?? ""}
+                    token && profile.interaction_config.stt_type === "RECORDING"
+                      ? {token, agentId, conversation: activeConversationId ?? ""}
                       : undefined
                   }
                   composerApiRef={composerApiRef}

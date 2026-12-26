@@ -68,7 +68,7 @@ class AgentChatConfig(BaseModel):
     tts_type: Literal["NONE", "BROWSER"] = "BROWSER"
     # Keep the default out of serialized legacy profiles so adding this
     # optional browser capability does not rewrite every existing snapshot.
-    stt_type: Literal["NONE", "BROWSER", "RECORDING", "REALTIME"] = Field(
+    stt_type: Literal["NONE", "BROWSER", "RECORDING"] = Field(
         default="NONE",
         exclude_if=lambda value: value == "NONE",
     )
@@ -101,6 +101,14 @@ class AgentInteractionConfig(AgentChatConfig):
         default_factory=list, max_length=12, exclude_if=lambda v: not v
     )
 
+    @classmethod
+    def from_saved(cls, value: object) -> "AgentInteractionConfig":
+        # Only old snapshots and portable drafts can contain a retired binding.
+        # Normal create/update requests still reject unsupported speech types.
+        if isinstance(value, dict) and value.get("stt_type") == "REALTIME":
+            value = {k: v for k, v in value.items() if k not in {"stt_type", "stt_model_id"}}
+        return cls.model_validate(value)
+
     @field_validator("variables")
     @classmethod
     def unique_variables(cls, variables: list[PromptVariable]) -> list[PromptVariable]:
@@ -118,9 +126,9 @@ def validate_agent_interaction_config(
     value: AgentInteractionConfig,
     app_type: AppType,
 ) -> AgentInteractionConfig:
-    uses_model = value.stt_type in {"REALTIME", "RECORDING"}
+    uses_model = value.stt_type == "RECORDING"
     if uses_model != bool(value.stt_model_id) or (uses_model and app_type != "agent"):
-        raise ValueError("Select a speech recognition model for this mode.")
+        raise ValueError("Select a speech recognition model for recording.")
     if app_type == "agent":
         value.tts_type = "NONE"
         if value.stt_type == "BROWSER":

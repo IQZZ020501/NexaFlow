@@ -417,13 +417,19 @@ def _agent_has_unpublished_changes(
     configuration = build_agent_configuration_snapshot(agent)
     # Retired options count only toward the original publication's hash.
     published = version.configuration_snapshot.get("interaction_config", {})
-    if agent.app_type == "agent" and not published.get("stt_model_id"):
-        for key in ("tts_type", "stt_type"):
-            if published.get(key) == "BROWSER" and not configuration["interaction_config"].get("stt_model_id"):
-                configuration["interaction_config"][key] = published[key]
+    draft = configuration["interaction_config"]
+    if agent.app_type == "agent" and not draft.get("stt_model_id"):
+        if published.get("stt_type") == "REALTIME":
+            for key in ("stt_type", "stt_model_id"):
+                if key in published:
+                    draft[key] = published[key]
+        elif not published.get("stt_model_id"):
+            for key in ("tts_type", "stt_type"):
+                if published.get(key) == "BROWSER":
+                    draft[key] = published[key]
     for key in ("output_format", "output_style", "reference_files"):
         if key in published:
-            configuration["interaction_config"][key] = published[key]
+            draft[key] = published[key]
     resources = build_agent_resource_snapshot(
         knowledge_base_ids,
         configurable_agent_tools(agent.workspace_id, tools),

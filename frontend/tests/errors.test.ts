@@ -16,7 +16,7 @@ describe("API error localization", () => {
     ["Model test failed with provider status 404.", "模型名称", "模型名稱", "model name"],
     ["Model test failed with provider status 429: insufficient quota.", "额度", "額度", "quota"],
     ["Model test failed with provider status 503.", "暂时", "暫時", "temporarily"],
-    ["Model test request failed: unsupported speech model.", "转写模式", "轉寫模式", "transcription mode"],
+    ["Model test request failed: unsupported speech model.", "语音模型", "語音模型", "speech model"],
     ["Model test request failed: invalid response.", "响应", "回應", "response"],
     ["Speech provider rejected the request (code 10105).", "错误码 10105", "錯誤碼 10105", "code 10105"],
   ] as const)("localizes model connection diagnostics for %s", (detail, hans, hant, english) => {

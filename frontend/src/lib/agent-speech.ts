@@ -1,15 +1,14 @@
-import { apiUrl, fetchApi, type AccessToken } from "@/lib/api-client"
+import { fetchApi, type AccessToken } from "@/lib/api-client"
 import type { TranslationKey } from "@/i18n"
 
 export type SpeechTarget = {
-  mode: "REALTIME" | "RECORDING"
   token: AccessToken
   workspaceId?: string
   agentId: string
   conversation: string
 }
 
-type CaptureStatus = "connecting" | "listening" | "recorded" | "stopping"
+export type CaptureStatus = "starting" | "listening" | "recorded" | "stopping"
 type CaptureError = TranslationKey | "microphone-denied"
 type Callbacks = {
   status: (status: CaptureStatus) => void
@@ -18,6 +17,8 @@ type Callbacks = {
   end: (error?: CaptureError) => void
 }
 
+const rate = 16000
+const microphoneFailed = "无法使用麦克风，请检查设备是否连接或被占用。"
 const unavailable = "语音模型不可用，请检查配置或权限。"
 const failed = "语音识别失败，请重试。"
 
@@ -38,9 +39,9 @@ export function microphoneSupported() {
   )
 }
 
-/** Owns the microphone, socket and request for exactly one draft. */
+/** Owns the microphone and recording upload for exactly one draft. */
 export function captureSpeech(target: SpeechTarget, callbacks: Callbacks) {
-  const { mode, token, workspaceId, agentId } = target
+  const { token, workspaceId, agentId } = target
   const host = workspaceId
     ? "/workspaces/" + encodeURIComponent(workspaceId)
     : "/public"
@@ -49,15 +50,12 @@ export function captureSpeech(target: SpeechTarget, callbacks: Callbacks) {
   const controller = new AbortController()
   const { signal } = controller
   const chunks: ArrayBuffer[] = []
-  let status: CaptureStatus = "connecting"
-  let socket: WebSocket | undefined
+  let status: CaptureStatus = "starting"
   let mic: MediaStream | undefined
   let audio: AudioContext | undefined
   let node: AudioWorkletNode | undefined
-  let transcript = ""
   let timer: number
   let bytes = 0
-  let rate = 16000
 
   function setStatus(next: CaptureStatus) {
     status = next
@@ -83,7 +81,6 @@ export function captureSpeech(target: SpeechTarget, callbacks: Callbacks) {
     controller.abort()
     window.clearTimeout(timer)
     releaseMic()
-    socket?.close()
     chunks.length = 0
   }
 
@@ -96,14 +93,9 @@ export function captureSpeech(target: SpeechTarget, callbacks: Callbacks) {
   function deadline(ms: number) {
     window.clearTimeout(timer)
     timer = window.setTimeout(
-      () => end(status === "connecting" ? unavailable : failed),
+      () => end(status === "starting" ? microphoneFailed : failed),
       ms
     )
-  }
-
-  function show(text: string) {
-    transcript = text.trim()
-    callbacks.transcript(transcript)
   }
 
   async function submitRecording() {
@@ -126,8 +118,10 @@ export function captureSpeech(target: SpeechTarget, callbacks: Callbacks) {
       const result = await response.json()
       if (signal.aborted) return
       if (typeof result.text !== "string") return end(failed)
-      show(result.text)
-      end(transcript ? undefined : "未检测到语音，请重试。")
+      const text = result.text.trim()
+      if (!text) return end("未检测到语音，请重试。")
+      callbacks.transcript(text)
+      end()
     } catch {
       end(failed)
     }
@@ -138,38 +132,26 @@ export function captureSpeech(target: SpeechTarget, callbacks: Callbacks) {
     if (data === "end") {
       releaseMic()
       if (bytes < rate / 5) return end("未检测到语音，请重试。")
-      if (mode === "RECORDING") {
-        // The time limit must never trigger an upload without a click.
-        if (status === "stopping") void submitRecording()
-        else {
-          window.clearTimeout(timer)
-          setStatus("recorded")
-        }
-      } else if (socket?.readyState === WebSocket.OPEN) {
-        setStatus("stopping")
-        deadline(18000)
-        socket.send("finish")
-      } else end(failed)
+      // The time limit must never trigger an upload without a click.
+      if (status === "stopping") void submitRecording()
+      else {
+        window.clearTimeout(timer)
+        setStatus("recorded")
+      }
       return
     }
     if (status === "listening") callbacks.level(frameLevel(data))
     bytes += data.byteLength
-    if (mode === "RECORDING") chunks.push(data)
-    else if (
-      socket?.readyState === WebSocket.OPEN &&
-      socket.bufferedAmount < rate * 4
-    )
-      socket.send(data)
-    else end(transcript ? "实时转写中断，已保留识别结果。" : failed)
+    chunks.push(data)
   }
 
-  function listen(frameMs: number) {
+  function listen() {
     if (!audio || !mic || signal.aborted || node) return
     if (audio.sampleRate < rate) return end("当前浏览器不支持语音转文字")
     node = new AudioWorkletNode(audio, "agent-microphone", {
       channelCount: 1,
       channelCountMode: "explicit",
-      processorOptions: { rate, frameMs },
+      processorOptions: { rate, frameMs: 120 },
     })
     node.port.onmessage = onFrame
     node.onprocessorerror = () => end(failed)
@@ -178,43 +160,6 @@ export function captureSpeech(target: SpeechTarget, callbacks: Callbacks) {
     node.connect(audio.destination)
     deadline(66000)
     setStatus("listening")
-  }
-
-  function connect() {
-    const url = new URL(apiUrl(path + "/live"), window.location.href)
-    url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
-    const ws = new WebSocket(url)
-    socket = ws
-    ws.onopen = () => {
-      if (!signal.aborted)
-        ws.send(typeof token === "function" ? token() : token)
-    }
-    ws.onmessage = ({ data }) => {
-      if (signal.aborted) return
-      try {
-        const message = JSON.parse(data)
-        if (
-          message.type === "ready" &&
-          status === "connecting" &&
-          [16000, 24000].includes(message.rate) &&
-          [40, 120].includes(message.frame_ms)
-        ) {
-          rate = message.rate
-          listen(message.frame_ms)
-        } else if (
-          message.type === "transcript" &&
-          typeof message.text === "string"
-        ) {
-          show(message.text)
-        } else if (message.type === "done") {
-          end(transcript ? undefined : "未检测到语音，请重试。")
-        } else end(failed)
-      } catch {
-        end(failed)
-      }
-    }
-    ws.onclose = () =>
-      end(transcript ? "实时转写中断，已保留识别结果。" : unavailable)
   }
 
   async function start() {
@@ -230,13 +175,12 @@ export function captureSpeech(target: SpeechTarget, callbacks: Callbacks) {
       for (const track of mic.getTracks()) track.onended = () => end(failed)
       await audio.audioWorklet.addModule("/agent-microphone.js")
       if (signal.aborted) return
-      if (mode === "REALTIME") connect()
-      else listen(120)
+      listen()
     } catch (error) {
       end(
         error instanceof Error && error.name === "NotAllowedError"
           ? "microphone-denied"
-          : "无法使用麦克风，请检查设备是否连接或被占用。"
+          : microphoneFailed
       )
     }
   }
@@ -245,7 +189,7 @@ export function captureSpeech(target: SpeechTarget, callbacks: Callbacks) {
   return {
     cancel,
     stop() {
-      if (status === "connecting") return end()
+      if (status === "starting") return end()
       if (status === "recorded") return void submitRecording()
       if (status !== "listening") return
       setStatus("stopping")

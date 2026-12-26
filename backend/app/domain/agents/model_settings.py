@@ -79,24 +79,21 @@ async def get_agent_stt_model(
     user_id: str | None,
     for_binding: bool = False,
 ) -> RegisteredModel:
-    expected = {"REALTIME": "STT_REALTIME", "RECORDING": "STT"}.get(
-        config.get("stt_type", "")
-    )
     model_id = config.get("stt_model_id")
     model = (
         await model_repository.get_registered_model_by_id(
             db, model_id, for_binding=for_binding
         )
-        if expected and model_id
+        if config.get("stt_type") == "RECORDING" and model_id
         else None
     )
     if (
         model is None
         or model.workspace_id != workspace_id
-        or model.model_type != expected
+        or model.model_type != "STT"
         or model.status != "active"
         or not can_use_model(model, user_id)
-        or not supports_speech_model(model.provider, model.model_name, expected)
+        or not supports_speech_model(model.provider, model.model_name)
     ):
         raise HTTPException(422, "Speech recognition model unavailable.")
     return model

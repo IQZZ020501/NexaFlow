@@ -438,6 +438,7 @@ describe("LlmPage", () => {
     fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
     const dialog = within(await screen.findByRole("dialog"))
     await dialog.findByPlaceholderText("留空则保留当前凭据")
+    expect(dialog.getByText("语音转文字")).toBeTruthy()
     fireEvent.pointerDown(dialog.getByLabelText("供应商"), { button: 0 })
     fireEvent.click(await screen.findByRole("menuitem", { name: "OpenAI" }))
     const key = await dialog.findByLabelText("API Key")
@@ -459,6 +460,45 @@ describe("LlmPage", () => {
         credential: { api_key: "replacement-key" },
       }),
     ])
+  })
+
+  test("lets a disabled speech model switch away from an unsupported provider", async () => {
+    const previousFetch = globalThis.fetch
+    const speech = model({
+      model_type: "STT",
+      status: "disabled",
+      provider: "model_xf_provider",
+    })
+    const requests: string[] = []
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(String(input), "https://nexaflow.example")
+      if (url.pathname.endsWith("/models")) return jsonResponse([speech])
+      if (url.pathname.endsWith("/model-providers")) {
+        return jsonResponse([
+          { provider: speech.provider, name: "XF", model_types: ["LLM"] },
+          { provider: "model_openai_provider", name: "OpenAI", model_types: ["LLM", "STT"] },
+        ])
+      }
+      if (url.searchParams.has("provider")) {
+        requests.push(url.search)
+        if (url.pathname.endsWith("/credential-form")) {
+          return jsonResponse([{ field: "api_key", input_type: "PasswordInput" }])
+        }
+      }
+      return previousFetch(input, init)
+    }) as typeof fetch
+    renderPage(<LlmPage />)
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(requests).toEqual([])
+    expect(dialog.getByText("此供应商不支持录音转写，请更换供应商。")).toBeTruthy()
+    expect((dialog.getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.pointerDown(dialog.getByLabelText("供应商"), { button: 0 })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "OpenAI" }))
+    await dialog.findByLabelText("API Key")
+    expect(dialog.getByText("语音转文字")).toBeTruthy()
+    expect(requests).toHaveLength(2)
+    expect(requests.every((url) => url.includes("provider=model_openai_provider"))).toBe(true)
   })
 
   test("shows a failed connection test only inside the new model dialog", async () => {
@@ -496,9 +536,9 @@ describe("LlmPage", () => {
     expect(notify).not.toHaveBeenCalled()
   })
 
-  test.each(["STT", "STT_REALTIME"])("shows a failed %s test and lets the user correct the credentials", async (model_type) => {
+  test("shows a failed STT test and lets the user correct the credentials", async () => {
     const previousFetch = globalThis.fetch
-    const speech = model({ model_type, model_name: "speech" })
+    const speech = model({ model_type: "STT", model_name: "speech" })
     const notify = mock(() => undefined)
     session.notify = notify
     let finish!: (response: Response) => void

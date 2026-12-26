@@ -257,20 +257,15 @@ def test_browser_speech_input_config_is_optional_and_round_trips() -> None:
         raise AssertionError("An unsupported speech input mode was accepted.")
 
 
-def test_speech_provider_modes_match_model_names_and_token_plan() -> None:
+def test_recording_models_and_token_plan() -> None:
     from app.adapters.llm.providers.speech import supports_speech_model
     from app.adapters.llm.speech_recording import _request
 
     assert supports_speech_model(
-        "aliyun_bai_lian_model_provider", "qwen-audio-3.0-asr-flash", "STT"
+        "aliyun_bai_lian_model_provider", "qwen-audio-3.0-asr-flash"
     )
     assert not supports_speech_model(
-        "aliyun_bai_lian_model_provider", "qwen-audio-3.0-asr-flash", "STT_REALTIME"
-    )
-    assert supports_speech_model(
-        "aliyun_bai_lian_model_provider",
-        "qwen3-asr-flash-realtime",
-        "STT_REALTIME",
+        "aliyun_bai_lian_model_provider", "unsupported-model"
     )
     url, options = _request(
         "aliyun_bai_lian_model_provider",
@@ -5339,7 +5334,7 @@ def main() -> None:
     test_tool_ref_requires_stable_ids()
     test_agent_publication_snapshot_is_canonical_and_tool_versioned()
     test_browser_speech_input_config_is_optional_and_round_trips()
-    test_speech_provider_modes_match_model_names_and_token_plan()
+    test_recording_models_and_token_plan()
     test_agent_runtime_snapshots_are_versioned_and_fail_closed()
     test_agent_tool_binding_requires_current_available_policy()
     test_console_tool_access_also_allows_public_chat_but_not_api()

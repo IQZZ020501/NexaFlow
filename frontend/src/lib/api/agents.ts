@@ -28,7 +28,7 @@ export type AgentInteractionConfig = {
   behavior_rules?: string
   prologue: string
   tts_type: "NONE" | "BROWSER"
-  stt_type?: "NONE" | "BROWSER" | "REALTIME" | "RECORDING"
+  stt_type?: "NONE" | "BROWSER" | "RECORDING"
   stt_model_id?: string
   file_upload: boolean
   file_upload_setting: {
@@ -459,7 +459,7 @@ export function createAgent(
 }
 
 export type ApplicationResource = {
-  kind: "knowledge_base" | "tool" | "skill" | "agent" | "llm" | "reranker" | "stt" | "stt_realtime"
+  kind: "knowledge_base" | "tool" | "skill" | "agent" | "llm" | "reranker" | "stt"
   id: string
   version_id: string | null
   label: string | null
@@ -926,6 +926,7 @@ export async function observeAgentRun(
         ),
         {
           token,
+          headers: { Accept: "text/event-stream" },
           signal: streamSignal,
         }
       ),

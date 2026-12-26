@@ -98,19 +98,12 @@ const MODEL_TYPE_LABELS: Record<string, TranslationKey> = {
   EMBEDDING: "向量模型",
   RERANKER: "重排模型",
   IMAGE: "生图模型",
-  STT: "语音转文字 · 录完转写",
-  STT_REALTIME: "语音转文字 · 实时转写",
-}
-
-function isSpeechModel(type: string) {
-  return type === "STT" || type === "STT_REALTIME"
+  STT: "语音转文字",
 }
 
 const CREDENTIAL_FIELD_LABELS: Record<string, TranslationKey> = {
   api_base: "API URL",
   api_key: "API Key",
-  app_id: "AppID",
-  api_secret: "API Secret",
   api_version: "API Version",
   azure_endpoint: "API URL",
   region_name: "AWS Region",
@@ -424,12 +417,17 @@ export function LlmPage() {
       const requestId = ++credentialRequestId.current
       if (!provider || !token) {
         setCredentialFields([])
+        setIsCredentialFieldsLoading(false)
         return
       }
 
       setIsCredentialFieldsLoading(true)
       try {
-        const fields = await getModelProviderForm(token, provider, modelType && isSpeechModel(modelType) ? modelType : undefined)
+        const fields = await getModelProviderForm(
+          token,
+          provider,
+          modelType === "STT" ? modelType : undefined
+        )
         if (requestId !== credentialRequestId.current) {
           return
         }
@@ -568,7 +566,13 @@ export function LlmPage() {
     void loadCredentialFields(nextForm.provider, {}, nextForm.model_type)
   }
 
-  function openEditModel(model: RegisteredModel) {
+  function openEditModel(model: RegisteredModel, provider?: ModelProviderCatalog) {
+    // Disabled models can outlive a provider's support for speech input.
+    const needsProvider =
+      model.status === "disabled" &&
+      model.model_type === "STT" &&
+      provider?.model_types.includes("STT") === false
+    const providerCode = needsProvider ? "" : model.provider
     setModelForm({
       id: model.id,
       visibility: model.visibility,
@@ -588,8 +592,8 @@ export function LlmPage() {
     setCredentialFields([])
     setIsProviderPickerOpen(false)
     setIsDialogOpen(true)
-    void loadBaseModels(model.provider, model.model_type)
-    void loadCredentialFields(model.provider, model.credential, model.model_type)
+    void loadBaseModels(providerCode, model.model_type)
+    void loadCredentialFields(providerCode, model.credential, model.model_type)
   }
 
   function selectProvider(providerCode: string) {
@@ -626,7 +630,7 @@ export function LlmPage() {
     if (modelType === modelForm.model_type) return
     setSaveError(null)
     const providerCode = modelForm.provider
-    const speechChanged = isSpeechModel(modelType) !== isSpeechModel(modelForm.model_type)
+    const speechChanged = modelType === "STT" || modelForm.model_type === "STT"
     if (speechChanged) {
       setCredentialFields([])
       void loadCredentialFields(providerCode, {}, modelType)
@@ -1017,7 +1021,7 @@ export function LlmPage() {
                               label={t("编辑")}
                               onClick={(event) => {
                                 event.stopPropagation()
-                                openEditModel(model)
+                                openEditModel(model, provider)
                               }}
                             >
                               <PencilIcon className="size-4" />
@@ -1369,7 +1373,7 @@ function ModelDialog({
         <DialogHeader>
           <DialogTitle>{t(isEditing ? "编辑模型" : "接入模型")}</DialogTitle>
           <DialogDescription>
-            {isSpeechModel(form.model_type)
+            {form.model_type === "STT"
               ? t("保存前会发送一小段静音测试转写，供应商可能计费。无需使用麦克风。")
               : form.model_type === "IMAGE"
               ? t(
@@ -1609,14 +1613,13 @@ function ModelDialog({
               <FieldDescription>
                 {isBaseModelsLoading
                   ? t("正在加载基础模型...")
-                  : isSpeechModel(form.model_type)
-                    ? t(form.provider === "model_azure_provider" ? "填写语音识别模型的部署名称。"
+                  : form.model_type === "STT"
+                    ? t(selectedProvider?.model_types.includes("STT") === false
+                      ? "此供应商不支持录音转写，请更换供应商。"
+                      : form.provider === "model_azure_provider" ? "填写语音识别模型的部署名称。"
                       : form.provider === "model_volcanic_engine_provider" ? "填写已开通的语音资源 ID，使用新版语音控制台的 API Key。"
                       : form.provider === "model_wenxin_provider" ? "填写短语音识别的 dev_pid 和语音服务的 API Key。"
-                      : form.provider === "model_xf_provider" ? "填写语音听写的语言代码和应用凭据。"
-                      : form.provider === "model_tencent_cloud_provider" ? "填写 16 kHz 识别引擎和腾讯云语音识别凭据。"
                       : form.provider === "aliyun_bai_lian_model_provider" ? "选择通义千问语音识别模型，API URL 请使用对应地域的兼容地址。"
-                      : form.model_type === "STT_REALTIME" ? "需要支持 OpenAI Realtime 转写协议和实时增量输出。"
                       : "需要支持 OpenAI 兼容的音频转写接口。")
                     : t("可以从列表选择，也可以直接输入未列出的模型名。")}
               </FieldDescription>
@@ -1665,9 +1668,7 @@ function ModelDialog({
                 return (
                   <Field key={field.field}>
                     <FieldLabel htmlFor={`credential-${field.field}`}>
-                      {t(form.model_type === "STT_REALTIME" && form.provider === "model_tencent_cloud_provider"
-                        ? field.field === "api_key" ? "SecretId" : field.field === "api_secret" ? "SecretKey" : labelKey
-                        : labelKey)}
+                      {t(labelKey)}
                     </FieldLabel>
                     <Input
                       id={`credential-${field.field}`}
@@ -1803,7 +1804,7 @@ function ModelDialog({
             >
               {t("取消")}
             </Button>
-            <Button type="submit" disabled={isSaving || isCredentialFieldsLoading || (isSpeechModel(form.model_type) && !credentialFields.length)} aria-busy={isSaving}>
+            <Button type="submit" disabled={isSaving || isCredentialFieldsLoading || (form.model_type === "STT" && !credentialFields.length)} aria-busy={isSaving}>
               {isSaving ? (
                 <LoaderCircleIcon
                   aria-hidden="true"

@@ -845,9 +845,8 @@ export function AgentDetailWorkspace({
                         composerApiRef={composer}
                         speech={
                           form.interactionConfig.stt_model_id &&
-                          (form.interactionConfig.stt_type === "REALTIME" ||
-                           form.interactionConfig.stt_type === "RECORDING")
-                            ? {token, workspaceId, agentId: agent.id, mode: form.interactionConfig.stt_type, conversation: runs[0]?.conversation_id ?? ""}
+                          form.interactionConfig.stt_type === "RECORDING"
+                            ? {token, workspaceId, agentId: agent.id, conversation: runs[0]?.conversation_id ?? ""}
                             : undefined
                         }
                         files={files}

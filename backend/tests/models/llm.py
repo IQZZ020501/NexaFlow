@@ -77,6 +77,7 @@ class ModelTestHandler(BaseHTTPRequestHandler):
     calls: ClassVar[list[dict]] = []
     fail_next: ClassVar[bool] = False
     reject_stream_usage: ClassVar[bool] = False
+    recording = b"\x01\x00" * 1600
 
     def do_POST(self) -> None:
         length = int(self.headers.get("content-length", "0"))
@@ -182,7 +183,8 @@ class ModelTestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         if self.path == "/v1/audio/transcriptions":
-            self.wfile.write(b'{"text":""}')
+            text = "recorded text" if self.recording in raw else ""
+            self.wfile.write(json.dumps({"text": text}).encode())
         elif self.path == "/v1/embeddings":
             inputs = body.get("input", [])
             input_count = len(inputs) if isinstance(inputs, list) else 1
@@ -500,6 +502,12 @@ def assert_provider_catalog_contract() -> None:
         }
         for entry in PROVIDER_CATALOG
     }
+    assert {
+        kind for models in models_by_provider.values() for kind in models if kind.startswith("STT")
+    } == {"STT"}
+    assert "whisper-1" in models_by_provider["model_openai_provider"]["STT"]
+    assert "STT" not in models_by_provider["model_tencent_cloud_provider"]
+    assert "STT" not in models_by_provider["model_xf_provider"]
     assert "gpt-6-astra" in models_by_provider["model_openai_provider"]["LLM"]
     assert "claude-fable-5-1" in models_by_provider["model_anthropic_provider"]["LLM"]
     assert "gemini-3.7-flash" in models_by_provider["model_gemini_provider"]["LLM"]
@@ -527,18 +535,20 @@ def test_edit_models_bound_to_agent() -> None:
         main = client.post(models, headers=headers, json=model_payload(base_url))
         main.raise_for_status()
         main_id = main.json()["id"]
-        speech = client.post(
-            models,
-            headers=headers,
-            json={
-                **model_payload(f"{base_url}/v1"),
-                "name": "Speech",
-                "provider": "model_custom_provider",
-                "provider_type": "openai_compatible",
-                "model_type": "STT",
-                "model_name": "recording",
-            },
+        recording_model = {
+            **model_payload(f"{base_url}/v1"),
+            "name": "Speech",
+            "provider": "model_custom_provider",
+            "provider_type": "openai_compatible",
+            "model_type": "STT",
+            "model_name": "recording",
+        }
+        unsupported = client.post(
+            models, headers=headers, json={**recording_model, "provider": "model_xf_provider"}
         )
+        assert unsupported.status_code == 422, unsupported.text
+        assert unsupported.json()["detail"] == "Model type is not supported by this provider."
+        speech = client.post(models, headers=headers, json=recording_model)
         speech.raise_for_status()
         assert ModelTestHandler.calls[-1]["path"] == "/v1/audio/transcriptions"
         assert ModelTestHandler.calls[-1]["body"]["multipart_bytes"] > 32000
@@ -609,8 +619,19 @@ def test_edit_models_bound_to_agent() -> None:
         assert ModelTestHandler.calls[-1]["authorization"] == "Bearer wrong-key-9999"
         unchanged = next(m for m in client.get(models, headers=headers).json() if m["id"] == speech_id)
         assert unchanged["credential"]["api_key"] == "****1234"
+        for url in (agent_url, f"/api/v1/public/agents/{agent.json()['id']}"):
+            count = len(ModelTestHandler.calls)
+            transcribed = client.post(
+                f"{url}/speech",
+                headers={**headers, "Content-Type": "application/octet-stream"},
+                content=ModelTestHandler.recording,
+            )
+            assert transcribed.status_code == 200, transcribed.text
+            assert transcribed.json() == {"text": "recorded text"}
+            assert len(ModelTestHandler.calls) == count + 1
+            assert ModelTestHandler.calls[-1]["authorization"] == "Bearer speech-key-1234"
         conflict = client.patch(
-            speech_url, headers=headers, json={"model_type": "STT_REALTIME"}
+            speech_url, headers=headers, json={"model_type": "LLM"}
         )
         assert conflict.status_code == 409, conflict.text
         assert conflict.json()["detail"] == "Cannot change the type of a model in use."

@@ -13,7 +13,6 @@ import httpx
 from app.adapters.llm.network import public_async_client
 from app.adapters.llm.providers.speech import supports_speech_model
 from app.adapters.llm.runtime import _registered_model_credentials
-from app.adapters.llm.speech_protocols import speech_rejection
 from app.entities.models import RegisteredModel
 from app.infra.config.settings import Settings
 from app.ports.llm import (
@@ -22,6 +21,7 @@ from app.ports.llm import (
     ModelProviderStatusError,
     ModelProviderTimeoutError,
 )
+from app.ports.speech import SpeechRejected
 
 
 def _wave(pcm: bytes) -> bytes:
@@ -35,7 +35,7 @@ def _wave(pcm: bytes) -> bytes:
 
 
 def _request(provider: str, name: str, credentials: dict[str, str], pcm: bytes):
-    if not supports_speech_model(provider, name, "STT"):
+    if not supports_speech_model(provider, name):
         raise ModelProviderError("Unsupported speech model.")
     key = credentials.get("api_key")
     headers = {"Authorization": f"Bearer {key}"} if key else {}
@@ -178,7 +178,7 @@ async def _transcribe(
                 )
             code = response.headers.get("X-Api-Status-Code")
             if code and code != "20000000":
-                raise speech_rejection({}, code)
+                raise SpeechRejected(code)
             payload = json.loads(data)
             if not isinstance(payload, dict):
                 raise ValueError("Invalid transcript.")
@@ -187,7 +187,13 @@ async def _transcribe(
                 or payload.get("err_no", 0) != 0
                 or payload.get("code") not in (None, 0, "0", 200, "200", "Success")
             ):
-                raise speech_rejection(payload)
+                error = payload.get("error")
+                source = error if isinstance(error, dict) else payload
+                message = source.get("message") or source.get("err_msg") or error
+                raise SpeechRejected(
+                    source.get("code") or source.get("err_no"),
+                    message[:4096] if isinstance(message, str) else "",
+                )
             return _text(provider, payload)
     except (TimeoutError, httpx.TimeoutException):
         raise ModelProviderTimeoutError("Model request timed out.") from None

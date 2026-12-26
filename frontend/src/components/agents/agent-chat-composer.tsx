@@ -228,7 +228,7 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
             <div className="flex shrink-0">
               <AgentSpeechInput
                 target={props.speech}
-                key={[props.speech.agentId, props.speech.conversation, props.speech.mode, captureId].join(":")}
+                key={[props.speech.agentId, props.speech.conversation, captureId].join(":")}
                 value={question}
                 onChange={setQuestion}
                 onError={(message) => notify("error", message)}

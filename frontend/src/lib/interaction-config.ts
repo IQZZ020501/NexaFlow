@@ -65,12 +65,14 @@ export function normalizeInteractionConfigForAppType(
   appType: AppType
 ): AgentInteractionConfig {
   if (appType === "agent") {
+    const speechModelId =
+      config.stt_type === "RECORDING" ? config.stt_model_id : undefined
     return {
       ...config,
       prologue: "",
       tts_type: "NONE",
-      stt_type: config.stt_model_id && (config.stt_type === "RECORDING" || config.stt_type === "REALTIME")
-        ? config.stt_type : "NONE",
+      stt_type: speechModelId ? "RECORDING" : "NONE",
+      stt_model_id: speechModelId,
       quick_tasks: config.quick_tasks?.map(({ title, prompt }) => ({
         title: title.trim(),
         prompt: prompt.trim(),

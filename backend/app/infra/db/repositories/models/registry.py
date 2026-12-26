@@ -123,7 +123,14 @@ async def find_registered_model_id_by_name(
 async def agent_setting_model_in_use(db: AsyncSession, model: RegisteredModel) -> bool:
     # JSON references have no foreign key. Serialize deletion against the shared
     # model lock taken when binding a model, then check the active versions.
-    key = "subagent_model_id" if model.model_type == "LLM" else "stt_model_id"
+    def bound(config):
+        if model.model_type == "LLM":
+            return config["subagent_model_id"].as_string() == model.id
+        return and_(
+            config["stt_type"].as_string() == "RECORDING",
+            config["stt_model_id"].as_string() == model.id,
+        )
+
     await db.scalar(
         select(ModelRow.id).where(ModelRow.id == model.id).with_for_update()
     )
@@ -136,13 +143,10 @@ async def agent_setting_model_in_use(db: AsyncSession, model: RegisteredModel) -
         .where(
             Agent.workspace_id == model.workspace_id,
             or_(
-                Agent.interaction_config[key].as_string() == model.id,
+                bound(Agent.interaction_config),
                 and_(
                     Agent.published,
-                    AgentPublicationVersion.configuration_snapshot[
-                        "interaction_config"
-                    ][key].as_string()
-                    == model.id,
+                    bound(AgentPublicationVersion.configuration_snapshot["interaction_config"]),
                 ),
             ),
         )

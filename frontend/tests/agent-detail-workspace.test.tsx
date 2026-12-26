@@ -856,7 +856,7 @@ describe("AgentDetailWorkspace preview", () => {
     const configured = makeAgent({
       interaction_config: {
         ...agent.interaction_config,
-        stt_type: "REALTIME",
+        stt_type: "RECORDING",
         stt_model_id: "speech-model",
         prologue: "Upload a file to get started.",
         quick_tasks: [task],

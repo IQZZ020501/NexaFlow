@@ -22,44 +22,20 @@ RECORDING_MODELS = {
     "model_local_provider": [],
     "model_custom_provider": [],
 }
-REALTIME_MODELS = {
-    "model_openai_provider": ["gpt-live-transcribe"],
-    "aliyun_bai_lian_model_provider": [
-        "qwen3-asr-flash-realtime",
-    ],
-    "model_volcanic_engine_provider": [
-        "volc.seedasr.sauc.duration",
-        "volc.bigasr.sauc.duration",
-        "volc.seedasr.sauc.concurrent",
-        "volc.bigasr.sauc.concurrent",
-    ],
-    "model_tencent_cloud_provider": ["16k_zh", "16k_en"],
-    "model_xf_provider": ["zh_cn", "en_us"],
-    "model_local_provider": [],
-    "model_custom_provider": [],
-}
 
 
-def supports_speech_model(provider: str, model_name: str, model_type: str) -> bool:
-    """Return whether a registered speech model matches its transport mode.
+def supports_speech_model(provider: str, model_name: str) -> bool:
+    """Return whether the provider can transcribe recordings with this model.
 
     Providers with an empty list use deployment-defined model names. Their
     credentials and provider adapter still decide whether the request works.
     """
-    models = (
-        RECORDING_MODELS if model_type == "STT" else REALTIME_MODELS
-        if model_type == "STT_REALTIME"
-        else {}
-    ).get(provider)
+    models = RECORDING_MODELS.get(provider)
     return models is not None and (not models or model_name in models)
 
 
 def speech_models(provider: str) -> dict[str, list[dict[str, str]]]:
-    return {
-        kind: [{"name": name, "model_type": kind} for name in providers[provider]]
-        for kind, providers in (
-            ("STT", RECORDING_MODELS),
-            ("STT_REALTIME", REALTIME_MODELS),
-        )
-        if provider in providers
-    }
+    models = RECORDING_MODELS.get(provider)
+    if models is None:
+        return {}
+    return {"STT": [{"name": name, "model_type": "STT"} for name in models]}

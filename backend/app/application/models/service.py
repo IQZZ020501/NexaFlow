@@ -14,7 +14,6 @@ from app.adapters.llm.credentials import legacy_credential_config
 from app.adapters.llm.providers import PROVIDER_CATALOG
 from app.application.models.registry import (
     ACTIVE_STATUS,
-    SPEECH_TYPES,
     apply_model_credentials,
     credential_fields,
     member_connection_credentials,
@@ -139,8 +138,7 @@ def list_model_types(provider: str) -> list[ModelTypeOptionResponse]:
         "EMBEDDING": "Embedding",
         "RERANKER": "Rerank",
         "IMAGE": "Image generation",
-        "STT": "Recorded speech to text",
-        "STT_REALTIME": "Realtime speech to text",
+        "STT": "Speech to text",
     }
     return [
         ModelTypeOptionResponse(key=labels[item], value=item)
@@ -158,7 +156,8 @@ def list_base_models(provider: str, model_type: str) -> list[BaseModelOptionResp
 def get_model_credential_form(
     provider: str, model_type: str | None = None,
 ) -> list[ModelCredentialFieldResponse]:
-    entry = model_credential_entry(provider_catalog_entry(provider), model_type)
+    normalized_type = normalize_model_type(model_type) if model_type else None
+    entry = model_credential_entry(provider_catalog_entry(provider), normalized_type)
     return [ModelCredentialFieldResponse(**field) for field in credential_fields(entry)]
 
 
@@ -430,9 +429,7 @@ async def update_registered_model(
         and model_name == model.model_name
     ):
         image_inputs = image_input_override(model)
-    if model_type != model.model_type and (
-        model_type in SPEECH_TYPES or model.model_type in SPEECH_TYPES
-    ):
+    if model_type != model.model_type and "STT" in (model_type, model.model_type):
         if await model_repository.agent_setting_model_in_use(db, model):
             raise HTTPException(
                 status.HTTP_409_CONFLICT, "Cannot change the type of a model in use."
@@ -546,7 +543,7 @@ async def delete_registered_model(
     workspace_role: str | None = None,
 ) -> None:
     require_model_management(model, actor.id, workspace_role)
-    if model.model_type in {"LLM", *SPEECH_TYPES} and await model_repository.agent_setting_model_in_use(
+    if model.model_type in {"LLM", "STT"} and await model_repository.agent_setting_model_in_use(
         db, model
     ):
         raise HTTPException(status.HTTP_409_CONFLICT, "Model is in use.")

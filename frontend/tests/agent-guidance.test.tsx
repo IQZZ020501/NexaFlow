@@ -247,16 +247,19 @@ test("read-only settings prevent changes and generation", () => {
   expect(button("语音模型").disabled).toBe(true)
 })
 
-test("selects a speech mode only through an active speech model", async () => {
+test("binds an active speech model for transcription after recording", async () => {
   const change = mock(() => undefined)
-  const common = { visibility: "workspace" as const, status: "active" }
+  const common = {
+    visibility: "workspace" as const,
+    status: "active",
+    model_name: "whisper-1",
+  }
   renderPage(
     <AgentGuidanceFields
       value={defaultInteractionConfig()}
       onChange={change}
       models={[
         { ...common, id: "one", name: "One", model_type: "STT" },
-        { ...common, id: "two", name: "Two", model_type: "STT_REALTIME" },
         {
           ...common,
           id: "off",
@@ -269,20 +272,82 @@ test("selects a speech mode only through an active speech model", async () => {
     />
   )
   fireEvent.click(button(/语音交互/))
-  for (const [label, id, mode] of [
-    ["录完转写 · One", "one", "RECORDING"],
-    ["实时转写 · Two", "two", "REALTIME"],
-  ]) {
-    fireEvent.pointerDown(button("语音模型"))
-    const option = await screen.findByRole("menuitem", { name: label })
-    expect(screen.queryByText(/Disabled|Other/)).toBeNull()
-    fireEvent.click(option)
-    expect(change).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        stt_model_id: id,
-        stt_type: mode,
-        tts_type: "NONE",
-      })
-    )
-  }
+  expect(button("语音模型").textContent).toBe("未开启")
+  fireEvent.pointerDown(button("语音模型"))
+  const option = await screen.findByRole("menuitem", {
+    name: /One.*工作空间共享/,
+  })
+  expect(screen.queryByText(/Disabled|Other/)).toBeNull()
+  fireEvent.click(option)
+  expect(change).toHaveBeenCalledWith(
+    expect.objectContaining({
+      stt_model_id: "one",
+      stt_type: "RECORDING",
+      tts_type: "NONE",
+    })
+  )
+})
+
+test("summarizes the speech model when collapsed and distinguishes scopes when expanded", async () => {
+  const name = "qwen-audio-3.0-asr-flash"
+  const model = { model_name: name, name, status: "active", model_type: "STT" }
+  const change = mock(() => undefined)
+  renderPage(
+    <AgentGuidanceFields
+      value={{
+        ...defaultInteractionConfig(),
+        stt_type: "RECORDING",
+        stt_model_id: "mine",
+      }}
+      onChange={change}
+      models={[
+        { ...model, id: "mine", visibility: "personal" },
+        { ...model, id: "shared", visibility: "workspace" },
+      ]}
+    />
+  )
+  const section = button(/语音交互/)
+  expect(section.getAttribute("aria-expanded")).toBe("false")
+  expect(section.textContent).toContain(name)
+  expect(screen.queryByRole("button", { name: "语音模型" })).toBeNull()
+  fireEvent.click(section)
+  expect(section.getAttribute("aria-expanded")).toBe("true")
+  expect(screen.getByText("语音转文字")).toBeTruthy()
+  const trigger = button("语音模型")
+  expect(trigger.title).toBe(name)
+  expect(
+    screen.getByText("发布到工作空间前，请改用共享语音模型。")
+  ).toBeTruthy()
+  fireEvent.keyDown(trigger, { key: "ArrowDown" })
+  const mine = await screen.findByRole("menuitem", { name: /qwen.*仅自己/ })
+  expect(mine.getAttribute("aria-current")).toBe("true")
+  fireEvent.click(screen.getByRole("menuitem", { name: /qwen.*工作空间共享/ }))
+  expect(change).toHaveBeenCalledWith(
+    expect.objectContaining({ stt_model_id: "shared", stt_type: "RECORDING" })
+  )
+  fireEvent.click(section)
+  expect(screen.queryByRole("button", { name: "语音模型" })).toBeNull()
+  expect(change).toHaveBeenCalledTimes(1)
+})
+
+test("lets the user clear an unavailable speech model", async () => {
+  const change = mock(() => undefined)
+  renderPage(
+    <AgentGuidanceFields
+      value={{
+        ...defaultInteractionConfig(),
+        stt_type: "RECORDING",
+        stt_model_id: "gone",
+      }}
+      onChange={change}
+    />
+  )
+  fireEvent.click(button(/语音交互/))
+  expect(button("语音模型").textContent).toBe("语音模型不可用")
+  expect(screen.getByText("语音模型不可用，请检查配置或权限。")).toBeTruthy()
+  fireEvent.pointerDown(button("语音模型"))
+  fireEvent.click(await screen.findByRole("menuitem", { name: "未开启" }))
+  expect(change).toHaveBeenCalledWith(
+    expect.objectContaining({ stt_model_id: undefined, stt_type: "NONE" })
+  )
 })
