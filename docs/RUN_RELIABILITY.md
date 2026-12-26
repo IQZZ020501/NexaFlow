@@ -8,14 +8,16 @@
 
 | 策略 | 默认值 | 高级环境覆盖 |
 | --- | --- | --- |
-| 全局运行数 | 12 | `RUN_CONCURRENCY` |
-| 每工作空间运行数 | 4 | `RUN_WORKSPACE_CONCURRENCY` |
-| 每调用方运行数 | 2 | `RUN_CONSUMER_CONCURRENCY` |
+| 全局运行数 | 24 | `RUN_CONCURRENCY` |
+| 每工作空间运行数 | 12 | `RUN_WORKSPACE_CONCURRENCY` |
+| 每调用方运行数 | 4 | `RUN_CONSUMER_CONCURRENCY` |
 | 全局待完成任务容量 | 1000 | `RUN_QUEUE_SIZE` |
 | 每工作空间待完成任务容量 | 100 | `RUN_WORKSPACE_QUEUE_SIZE` |
 | 每次连续资源等待上限 | 300 秒 | `RUN_QUEUE_WAIT_SECONDS` |
-| 每注册模型请求并发 | 8 | `MODEL_CONCURRENCY` |
-| 全局模型请求并发 | 12 | `MODEL_GLOBAL_CONCURRENCY` |
+| 每注册模型请求并发 | 16 | `MODEL_CONCURRENCY` |
+| 全局模型请求并发 | 24 | `MODEL_GLOBAL_CONCURRENCY` |
+| 公开/API 单应用频率上限 | 300 次/分钟 | `AGENT_EXTERNAL_AGENT_RUNS_PER_MINUTE` |
+| 公开/API 单调用方频率上限 | 30 次/分钟 | `AGENT_EXTERNAL_CONSUMER_RUNS_PER_MINUTE` |
 
 容量按所有非终态 Run 计算，包括运行、审批、表单和子任务等待，以便恢复或重新排队时仍有预留位置。调用方按工作空间、访问来源和 consumer 身份隔离。模型额度覆盖注册 LLM 的请求，包括工具后续调用、上下文压缩等；Embedding、Reranker、Vision、生图和 Sandbox 仍使用各自的治理机制。
 

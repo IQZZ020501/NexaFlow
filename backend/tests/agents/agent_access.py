@@ -739,7 +739,9 @@ async def assert_rate_limit_module() -> None:
             pass
 
         # 72: agent window exceeded → AgentRateLimitExceeded with retry-after.
-        rate_limit_module._rate_limit_redis = lambda _url: FakeRedis([101, 1, 30, 30])
+        rate_limit_module._rate_limit_redis = lambda _url: FakeRedis(
+            [settings.agent_external_agent_runs_per_minute + 1, 1, 30, 30]
+        )
         try:
             await enforce_external_agent_rate_limit(
                 settings, "agent-1", "public", "consumer-1"
@@ -749,7 +751,9 @@ async def assert_rate_limit_module() -> None:
             assert exc.retry_after == 30
 
         # Consumer window exceeded.
-        rate_limit_module._rate_limit_redis = lambda _url: FakeRedis([1, 11, 59, 5])
+        rate_limit_module._rate_limit_redis = lambda _url: FakeRedis(
+            [1, settings.agent_external_consumer_runs_per_minute + 1, 59, 5]
+        )
         try:
             await enforce_external_agent_rate_limit(
                 settings, "agent-1", "public", "consumer-1"

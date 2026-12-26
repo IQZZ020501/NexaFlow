@@ -7,14 +7,14 @@ from typing import Any
 
 @dataclass(frozen=True)
 class AdmissionLimits:
-    run_concurrency: int = 12
-    workspace_concurrency: int = 4
-    consumer_concurrency: int = 2
+    run_concurrency: int = 24
+    workspace_concurrency: int = 12
+    consumer_concurrency: int = 4
     queue_size: int = 1000
     workspace_queue_size: int = 100
     wait_seconds: float = 300
-    model_concurrency: int = 8
-    model_global_concurrency: int = 12
+    model_concurrency: int = 16
+    model_global_concurrency: int = 24
 
 
 class RunQueueFull(RuntimeError):
