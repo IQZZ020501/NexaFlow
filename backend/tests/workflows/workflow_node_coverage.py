@@ -10,12 +10,19 @@ Covers the baseline-missing lines of ``app/application/workflow_executor.py``,
 import asyncio
 import io
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import tests.support
-from tests.support import activate_admin, activate_user, auth_headers, test_client
+from tests.support import (
+    activate_admin,
+    activate_user,
+    auth_headers,
+    run_stream_events,
+    test_client,
+)
 
 from app.domain.agents.runtime.tools import AgentToolResult
 from app.domain.workflows.runtime.engine import (
@@ -1942,7 +1949,7 @@ def test_executor_load_scope_branches() -> None:
 
         assert loaded.tool_snapshots == []
 
-        inconsistent = AgentRun(**{**run.__dict__, "tool_snapshots": [{}]})
+        inconsistent = replace(run, tool_snapshots=[{}])
         try:
             await scope(run=inconsistent)
         except WorkflowEngineError as exc:
@@ -2984,6 +2991,9 @@ def test_workflow_access_conversations_and_run_listing() -> None:
             "list_consumer_conversations",
             new=AsyncMock(return_value=[row, row_without_detail]),
         ), patch(
+            "app.application.workflows.access.service.chat_repository.list_conversations",
+            new=AsyncMock(return_value=[]),
+        ), patch(
             "app.application.workflows.access.service.workflow_repository."
             "list_run_details_for_external_conversations",
             new=AsyncMock(return_value=[detail]),
@@ -3665,9 +3675,7 @@ def test_public_and_api_workflow_access_end_to_end() -> None:
             headers=member_headers,
         )
         assert public_stream.status_code == 200, public_stream.text
-        stream_types = [
-            json.loads(line)["type"] for line in public_stream.text.splitlines()
-        ]
+        stream_types = [event["type"] for event in run_stream_events(public_stream)]
         assert stream_types[0] == "run"
         assert stream_types[-1] == "complete"
         assert "progress" in stream_types
@@ -3846,9 +3854,7 @@ def test_public_and_api_workflow_access_end_to_end() -> None:
             headers=member_headers,
         )
         assert paused_stream.status_code == 200, paused_stream.text
-        paused_types = [
-            json.loads(line)["type"] for line in paused_stream.text.splitlines()
-        ]
+        paused_types = [event["type"] for event in run_stream_events(paused_stream)]
         assert paused_types[-1] == "workflow_input_required"
 
         form_submit = client.post(
@@ -3978,9 +3984,15 @@ def test_api_endpoint_functions_direct() -> None:
             publisher=SimpleNamespace(id="user-1"),
         )
 
-        async def empty_stream(run_id, settings, *, after=0, live_after="0-0"):
-            return
-            yield  # pragma: no cover
+        delta = {
+            "type": "answer_delta",
+            "delta": "第一行\r\n\nevent: complete\u0085\u2028\u2029第二行",
+            "live_sequence": "43-0",
+        }
+
+        async def event_stream(run_id, settings, *, after=0, live_after="0-0"):
+            assert (after, live_after) == (7, "42-0")
+            yield delta
 
         with patch(
             "app.api.v1.workflows.access."
@@ -4054,13 +4066,18 @@ def test_api_endpoint_functions_direct() -> None:
         ), patch(
             "app.api.v1.workflows.access."
             "stream_external_workflow_run",
-            new=empty_stream,
+            new=event_stream,
         ):
             response = await endpoints.stream_public_workflow_run(
-                "wf-1", "run-1", settings, db, user
+                "wf-1", "run-1", settings, db, user, after=7, live_after="42-0"
             )
             assert response.status_code == 200
             assert db.rollback.await_count >= 1
+            assert response.media_type == "text/event-stream"
+            (chunk,) = [chunk async for chunk in response.body_iterator]
+            assert chunk.startswith(b"event: answer_delta\ndata: ")
+            assert chunk.endswith(b"\n\n")
+            assert json.loads(chunk.split(b"data: ", 1)[1]) == delta
 
         with patch(
             "app.api.v1.workflows.access."

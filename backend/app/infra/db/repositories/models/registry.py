@@ -1,6 +1,7 @@
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.agents.models import Agent, AgentPublicationVersion
 from app.domain.models.registered import RegisteredModel as ModelRow
 from app.entities.defaults import utc_now
 from app.entities.models import RegisteredModel
@@ -54,9 +55,31 @@ async def list_registered_models(
 async def get_registered_model_by_id(
     db: AsyncSession,
     model_id: str,
+    *,
+    for_binding: bool = False,
 ) -> RegisteredModel | None:
-    row = await db.get(ModelRow, model_id)
+    row = await db.get(
+        ModelRow, model_id, with_for_update={"read": True} if for_binding else None
+    )
     return to_entity(RegisteredModel, row) if row is not None else None
+
+
+async def get_visible_llm_name(
+    db: AsyncSession,
+    workspace_id: str,
+    model_id: str,
+    *,
+    user_id: str | None = None,
+) -> str | None:
+    return await db.scalar(
+        select(ModelRow.name).where(
+            ModelRow.workspace_id == workspace_id,
+            ModelRow.id == model_id,
+            ModelRow.model_type == "LLM",
+            ModelRow.status == "active",
+            visible_models(user_id),
+        )
+    )
 
 
 async def list_active_image_models(
@@ -95,6 +118,40 @@ async def find_registered_model_id_by_name(
     if excluded_model_id is not None:
         query = query.where(ModelRow.id != excluded_model_id)
     return await db.scalar(query)
+
+
+async def agent_setting_model_in_use(db: AsyncSession, model: RegisteredModel) -> bool:
+    # JSON references have no foreign key. Serialize deletion against the shared
+    # model lock taken when binding a model, then check the active versions.
+    def bound(config):
+        if model.model_type == "LLM":
+            return config["subagent_model_id"].as_string() == model.id
+        return and_(
+            config["stt_type"].as_string() == "RECORDING",
+            config["stt_model_id"].as_string() == model.id,
+        )
+
+    await db.scalar(
+        select(ModelRow.id).where(ModelRow.id == model.id).with_for_update()
+    )
+    linked = (
+        select(Agent.id)
+        .outerjoin(
+            AgentPublicationVersion,
+            Agent.current_published_version_id == AgentPublicationVersion.id,
+        )
+        .where(
+            Agent.workspace_id == model.workspace_id,
+            or_(
+                bound(Agent.interaction_config),
+                and_(
+                    Agent.published,
+                    bound(AgentPublicationVersion.configuration_snapshot["interaction_config"]),
+                ),
+            ),
+        )
+    )
+    return bool(await db.scalar(select(linked.exists())))
 
 
 async def delete_registered_model_by_id(db: AsyncSession, model_id: str) -> None:

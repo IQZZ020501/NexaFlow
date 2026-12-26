@@ -1,6 +1,89 @@
 import type { TranslationKey } from "./zh-hans"
 
 export const en = {
+  "温度 (0–1)": "Temperature (0–1)",
+  "跟随模型": "Model default",
+  "最大输出 Token 数": "Maximum output tokens",
+  "推理强度": "Reasoning effort",
+  "低": "Low",
+  "中": "Medium",
+  "高": "High",
+  "留空使用模型默认值。输出上限受模型配置限制，推理强度需要上游模型支持。": "Leave blank for model defaults. Model output limits still apply. Reasoning effort requires provider support.",
+  "应用参数": "Apply",
+  "高级设置": "Advanced settings",
+  "多模型协作与行为限制": "Model collaboration and behavior rules",
+  "内置变量": "Built-in variables",
+  "自定义变量": "Custom variables",
+  "管理自定义变量": "Manage custom variables",
+  "当前时间（北京时间）": "Current time (Beijing time)",
+  "登录用户名": "Signed-in username",
+  "工作空间名称": "Workspace name",
+  "输入 {{ 可插入变量，运行时会自动替换为实际值。": "Type {{ to insert a variable. Its value is filled in when the Agent runs.",
+  "在系统提示词或行为限制中引用后才会生效。请勿填入密钥。": "Variables only take effect when used in the system prompt or behavior rules. Never enter secrets.",
+  "插入后将超过 8000 个字符，请先缩短提示词。": "Adding this variable would exceed the 8,000-character limit. Shorten the prompt first.",
+  "添加变量": "Add variable",
+  "变量名": "Name",
+  "移除变量 {value}": "Remove variable {value}",
+  "子代理模型": "Subagent model",
+  "跟随主模型": "Use primary model",
+  "个人子代理模型不能发布到工作空间。": "Choose a shared subagent model to publish to the workspace.",
+  "仅限控制台和工作空间聊天，另选模型时使用其默认参数。": "Only in console and workspace chats. A different model uses its own defaults.",
+  "行为限制": "Behavior rules",
+  "例如，缺少数据时先询问，不要自行估算。": "For example, ask for missing data instead of estimating it.",
+  "规则会加入系统提示词，不能替代权限控制。": "Rules are added to the system prompt. They do not replace access controls.",
+  "请填写变量值。变量名以英文字母开头，仅含字母、数字和下划线，且不能重名。": "Enter a value and a unique variable name starting with a letter. Use English letters, digits and underscores.",
+  "能力配置": "Capabilities",
+  "交互配置": "Interaction",
+  "此模型不支持调整温度。": "This model does not support temperature overrides.",
+  "此模型提供商不支持推理强度。": "This provider does not support reasoning effort.",
+  "提示词替换变量后过长，请缩短内容。": "Shorten the prompt or variable values.",
+  "对话引导": "Conversation starters",
+  "请填写引导问题，或移除空的问题。": "Fill in each starter question or remove empty ones.",
+  "引导问题生成失败，请稍后重试。": "Could not generate starter questions. Try again later.",
+  "{value} 个引导问题": "Starter questions ({value})",
+  "今天想做点什么？": "What’s on your mind today?",
+  "我们从哪里开始？": "Where shall we start?",
+  "有什么新想法？": "Any new ideas?",
+  "今天想聊点什么？": "What shall we talk about?",
+  "需要我搭把手吗？": "Need a hand?",
+  "想一起解决什么问题？": "What should we tackle together?",
+  "问题 {value}": "Question {value}",
+  "编辑问题「{name}」": "Edit question “{name}”",
+  "引导问题": "Starter question",
+  "例如，帮我总结这份文件的要点。": "For example, summarize the key points in this file.",
+  "自定义按钮文字": "Customize button text",
+  "按钮文字": "Button text",
+  "默认显示问题内容": "Use the question by default",
+  "删除问题": "Remove question",
+  "添加问题": "Add question",
+  "AI 生成问题": "Suggest questions with AI",
+  "正在生成问题": "Generating questions",
+  "最多添加 4 个问题。用户点击后可编辑再发送。": "Add up to 4 questions. People can edit a question before sending it.",
+  "语音交互": "Voice",
+  "保存为技能": "Save as skill",
+  "生成技能草稿": "Generate skill draft",
+  "正在生成技能草稿": "Generating skill draft",
+  "技能草稿生成失败，请稍后重试。": "Could not generate a skill draft. Try again later.",
+  "请检查并移除隐私信息和不适用的指令。草稿仅本人可见，可在工具页继续编辑和发布。": "Review the draft and remove private details or unsuitable instructions. Only you can see it. You can edit and publish it later in Tools.",
+  "将使用本轮模型提炼截至此处最多 5 轮成功问答的文本片段。不会附带文件或工具记录。生成后可检查和修改，再决定是否保存。": "The model used for this reply will summarize excerpts from up to five successful exchanges ending here. Files and tool logs are excluded. You can review and edit the draft before saving.",
+  "语音模型不可用": "Speech model unavailable",
+  "语音模型": "Speech model",
+  "语音模型不可用，请检查配置或权限。": "Speech model unavailable. Check its configuration or permissions.",
+  "请先在模型管理中添加语音转文字模型。": "Add a speech-to-text model in Model Management first.",
+  "停止录音后上传并转写，每次最多 60 秒。": "Recordings are uploaded and transcribed after you stop. Each recording is limited to 60 seconds.",
+  "此供应商不支持录音转写，请更换供应商。": "Choose a different provider that supports transcribing recordings.",
+  "发布到工作空间前，请改用共享语音模型。": "Use a shared speech model before publishing to the workspace.",
+  "保存前会发送一小段静音测试转写，供应商可能计费。无需使用麦克风。": "A short silent clip tests transcription before saving. Your provider may charge for the test. No microphone is used.",
+  "填写语音识别模型的部署名称。": "Enter the speech recognition deployment name.",
+  "填写已开通的语音资源 ID，使用新版语音控制台的 API Key。": "Enter an enabled speech resource ID and the API key from the new speech console.",
+  "填写短语音识别的 dev_pid 和语音服务的 API Key。": "Enter the short-audio recognition dev_pid and speech service API key.",
+  "选择通义千问语音识别模型，API URL 请使用对应地域的兼容地址。": "Choose a Qwen speech recognition model and use the compatible API URL for its region.",
+  "需要支持 OpenAI 兼容的音频转写接口。": "Requires an OpenAI-compatible audio transcription endpoint.",
+  "正在开启麦克风": "Starting microphone",
+  "正在完成转写": "Finishing transcription",
+  "已达到输入字数上限。": "Input character limit reached.",
+  "确认转写": "Transcribe",
+  "转写中": "Transcribing",
   "需重新向量化": "Re-embedding required",
   "向量模型已变更，{count} 个文档需重新向量化": "Embedding model changed. Re-embed {count} documents.",
   "识别 PDF 扫描页": "Recognize scanned PDF pages",
@@ -288,8 +371,8 @@ export const en = {
   邮箱已绑定: "Mailbox connected",
   "绑定成功后，需重新勾选邮箱并保存 Agent，再重新创建相关自动化。":
     "After reconnecting, select the mailbox again, save your Agent, and recreate its mailbox automations.",
-  "绑定邮箱的 Agent 仅限本人使用，不能发布。保存 Agent 后，即可在自动化中设置每日任务。":
-    "Agents with a mailbox are private and cannot be published. After saving your Agent, schedule a daily task in Automations.",
+  "绑定邮箱的 Agent 只能私有发布。保存后也可直接在自动化中设置定时任务。":
+    "Agents with a mailbox can only be published privately. You can also schedule a saved draft in Automations.",
   邮箱地址: "Email address",
   "收信 imap.{domain}:993 · 发信 smtp.{domain}:465，均使用 SSL/TLS。":
     "Incoming imap.{domain}:993 · Outgoing smtp.{domain}:465. Both use SSL/TLS.",
@@ -761,6 +844,20 @@ export const en = {
     "Authorization for a bound Skill has expired. Update the configuration.",
   "检索模型测试失败，模型服务返回状态码 {value}":
     "The retrieval model test failed with provider status {value}",
+  "认证失败，请检查供应商的访问凭据。": "Authentication failed. Check your provider credentials.",
+  "当前账号没有调用此模型的权限。": "Your account lacks permission to use this model.",
+  "找不到模型或接口，请检查模型名称和 API URL。": "Model or endpoint not found. Check the model name and API URL.",
+  "供应商账户的余额或额度不足。": "Your provider account has insufficient funds or quota.",
+  "供应商限制了调用频率，请稍后重试。": "The provider rate limit was reached. Try again later.",
+  "无法连接模型服务，请检查 API URL 和网络。": "Cannot connect to the model service. Check the API URL and network.",
+  "请检查供应商是否支持该语音模型。": "Check whether the provider supports this speech model.",
+  "模型响应格式不正确，请检查接口和模型类型。": "Invalid model response. Check the endpoint and model type.",
+  "模型响应超出测试限制，请检查接口和模型参数。": "The response exceeded the test limits. Check the endpoint and model parameters.",
+  "供应商拒绝了请求，请检查模型和请求参数。": "The provider rejected the request. Check the model and request parameters.",
+  "语音服务拒绝了转写请求，请核对凭据和模型权限。": "The speech service rejected the request. Check credentials and model access.",
+  "模型服务暂时不可用，请稍后重试。": "The model service is temporarily unavailable. Try again later.",
+  "模型测试失败（HTTP {value}）\n{reason}": "Model test failed (HTTP {value})\n{reason}",
+  "模型测试失败。{reason}": "Model test failed. {reason}",
   操作失败: "Operation failed",
   "相似度必须是 0 到 1 之间的数字":
     "Similarity must be a number between 0 and 1",
@@ -1780,8 +1877,6 @@ export const en = {
   选择的工具展示在这里: "Selected tools appear here",
   "此 Agent 仍绑定旧版 MCP 工具；旧绑定不会继续写入，请重新选择需要保留的工具。":
     "This Agent still has legacy MCP tool bindings. They will no longer be saved; reselect any tools you want to keep.",
-  "直接提问，Agent 会按需使用已配置的知识库和工具。":
-    "Ask directly and the Agent will use its configured knowledge bases and tools as needed.",
   "配置工作流的默认模型；知识库、工具和 Agent 由节点选择。":
     "Configure the default Workflow model. Knowledge bases, tools, and Agents are selected on nodes.",
   添加成员: "Add member",
@@ -1943,6 +2038,8 @@ export const en = {
   更新时间: "Updated at",
   未配置: "Not configured",
   模型已删除: "Model deleted",
+  模型已重命名: "Model renamed",
+  "仅修改名称不会发起模型测试。": "Changing only the display name skips the model test.",
   "模型测试通过，模型已更新": "Model test passed, model updated",
   "模型测试通过，模型已添加": "Model test passed, model added",
   "正在加载基础模型...": "Loading base models...",
@@ -2160,6 +2257,33 @@ export const en = {
   调用成功: "Succeeded",
   调用失败: "Failed",
   发布: "Publish",
+  发布到工作空间: "Workspace",
+  对话页: "Chat page",
+  私有: "Private",
+  发布设置: "Publishing settings",
+  发布范围: "Publishing scope",
+  确认发布: "Publish",
+  "改为私有后，其他成员将无法使用此 Agent，API 和网站嵌入也将停用。":
+    "Making this Agent private will remove access for other members and disable API access and website embeds.",
+  "发布到工作空间后，仍然有效的 API Key 和之前启用的网站嵌入将恢复使用。":
+    "Publishing to the workspace will restore access through existing valid API keys and previously enabled website embeds.",
+  "Agent 的发布范围已变更，此自动化暂时无法执行。":
+    "This automation cannot run because the Agent’s publishing scope has changed.",
+  "选择谁可以使用已发布的 Agent。":
+    "Select who can use this Agent after publication.",
+  "仅你本人登录后可使用。支持定时任务，不支持 API、网站嵌入或 Webhook。":
+    "Only you can use this Agent after signing in. You can schedule tasks, but API access, website embeds and webhooks are unavailable.",
+  "当前工作空间的所有成员登录后均可使用。":
+    "All members of this workspace can use the Agent after signing in.",
+  "仅工作空间管理员可发布到工作空间。":
+    "Only workspace administrators can publish to the workspace.",
+  "仅创建者本人登录后可使用此 Agent。":
+    "Only the creator can use this Agent after signing in.",
+  "私有 Agent 不支持外部访问。":
+    "Private Agents do not allow external access.",
+  "私有 Agent 仅可由本人设置定时任务，不支持 Webhook。":
+    "Only the owner can schedule a private Agent. Webhooks are unavailable.",
+  "{name}（私有）": "{name} (private)",
   重新发布: "Republish",
   取消发布: "Unpublish",
   已发布: "Published",
@@ -2423,7 +2547,9 @@ export const en = {
   "仅工作空间管理员可管理 API Key。":
     "Only workspace admins can manage API keys.",
   "例如：生产服务": "Example: Production service",
-  "公开 Agent": "Public Agent",
+  "Agent 对话": "Agent chat",
+  "无法打开 Agent 对话": "Unable to open Agent chat",
+  "请在发布 Agent 时设置发布范围。": "Set who can use the Agent when publishing it.",
   公开对话: "Public conversation",
   公开访问: "Public access",
   "公开访问与 API": "Public access and API",
@@ -2481,6 +2607,13 @@ export const en = {
     "Create, rotate, or revoke credentials used for API access.",
   匿名用户: "Anonymous user",
   历史记录: "History",
+  需要处理: "Needs attention",
+  置顶对话: "Pin chat",
+  取消置顶: "Unpin chat",
+  重命名对话: "Rename chat",
+  对话名称: "Chat name",
+  "只更改对话名称，保留原始提问和回答。":
+    "Only the chat name changes. Your original questions and replies are preserved.",
   搜索历史记录: "Search history",
   暂无匹配的历史记录: "No matching history",
   删除对话: "Delete conversation",
@@ -2523,8 +2656,8 @@ export const en = {
   回答来源: "Answer sources",
   "回答来源（{count}）": "Answer sources ({count})",
   "片段 {value}": "Segment {value}",
-  "查看公开访问、API 和控制台产生的运行记录。":
-    "Review runs from public access, API, and the console.",
+  "查看来自对话页、API、控制台和自动化的运行记录。":
+    "View runs from the chat page, API, console and automations.",
   每日运行趋势: "Daily run trend",
   活跃用户: "Active users",
   监控统计: "Monitoring",
@@ -2539,8 +2672,6 @@ export const en = {
     "Copy and store it now. It cannot be viewed again after closing.",
   请输入问题: "Enter a question",
   轮换: "Rotate",
-  "输入问题，Agent 会为你生成回答。":
-    "Ask a question and the Agent will generate an answer.",
   "过去 30 天": "Last 30 days",
   "过去 7 天": "Last 7 days",
   "过去 90 天": "Last 90 days",
@@ -2596,8 +2727,20 @@ export const en = {
   "确认执行工具？输入 yes 批准，其他输入均拒绝。":
     "Run this tool? Type yes to approve. Any other input denies the request.",
   "Chat Completions": "Chat Completions",
-  "适用于只支持 Chat Completions 的文本客户端。需要表单或审批的应用请使用 Responses API。":
-    "For text clients that only support Chat Completions. Use the Responses API for apps that need forms or approvals.",
+  长期记忆: "Long-term memory",
+  "Chat Completions 支持后台任务、查询、取消、审批和表单续跑。":
+    "Chat Completions supports background tasks, retrieval, cancellation, approvals, and forms.",
+  "Chat 后台与交互": "Chat tasks and interactions",
+  "使用 background 开启后台任务，或使用 interactive 同步等待交互。遇到 tool_calls 时，确认后用上一轮 ID 回传结果。":
+    "Use background for asynchronous tasks or interactive to wait for an interaction. When you receive tool_calls, collect the decision and send the result with the previous completion ID.",
+  文件与图片: "Files and images",
+  "在最后一条用户消息中附上文本和 Base64 文件。最多 10 个，单个 5 MiB，合计 20 MiB。图片需要共享视觉模型，工作流需启用对应上传类型。":
+    "Include text and Base64 files in the last user message. Send up to 10 files, 5 MiB each and 20 MiB total. Images require a shared vision model. Workflows must enable the relevant upload types.",
+  "记忆默认关闭，按密钥和用户隔离。请由服务端设置 user，查询、取消和清空时用 X-NexaFlow-User 传入同一标识。仅在用户明确要求时异步更新。":
+    "Memory is off by default and scoped to the key and user. Set user on your server. Pass the same ID in X-NexaFlow-User to retrieve, cancel, or clear. Updates run asynchronously only on explicit request.",
+  "请记住，我偏好分点回答。": "Please remember that I prefer bullet points.",
+  "清空此用户的长期记忆？输入 yes 确认。":
+    "Clear this user's long-term memory? Type yes to confirm.",
   请求头: "Request header",
   安全提示: "Security",
   "请勿在浏览器前端代码或公开仓库中暴露 API Key。":
@@ -2852,7 +2995,21 @@ export const en = {
   开始语音输入: "Start voice input",
   停止语音输入: "Stop voice input",
   当前浏览器不支持语音转文字: "Speech to text is not supported in this browser",
-  "请允许麦克风权限后重试。": "Allow microphone access and try again.",
+  如何开启麦克风权限: "How to enable microphone access",
+  "点击地址栏左侧的滑杆或锁形图标，打开网站设置。":
+    "Click the sliders or lock icon to the left of the address bar to open site settings.",
+  "将本站的「麦克风」设为「允许」。": "Set Microphone to Allow for this site.",
+  "再点一次麦克风，若弹出授权请求，选择「允许」。":
+    "Click the microphone again and choose Allow if prompted.",
+  "找不到麦克风选项或已允许仍无法录音？请先保存更改、复制草稿，再刷新本页重试。":
+    "If Microphone is missing or already allowed, save your changes and copy your draft, then reload this page and try again.",
+  "查看 Safari 和系统权限设置": "Safari and system settings",
+  "在 Mac 上，打开「Safari 浏览器 → 设置 → 网站 → 麦克风」，为本站选择「允许」。":
+    "In Safari on Mac, open Safari → Settings → Websites → Microphone and choose Allow for this site.",
+  "在 macOS 的「系统设置 → 隐私与安全性 → 麦克风」中，开启当前浏览器的权限。":
+    "On macOS, open System Settings → Privacy & Security → Microphone and turn on access for your browser.",
+  "在 Windows 11 的「设置 → 隐私和安全性 → 麦克风」中，开启「麦克风访问权限」和「允许桌面应用访问麦克风」。":
+    "On Windows 11, open Settings → Privacy & security → Microphone. Turn on Microphone access and Let desktop apps access your microphone.",
   "无法使用麦克风，请检查设备是否连接或被占用。":
     "Microphone unavailable. Check that it is connected and not in use.",
   "当前浏览器的语音识别服务不可用，请重试或尝试使用 Chrome。":
@@ -3337,8 +3494,8 @@ export const en = {
     "Available to all members and managed by administrators.",
   "使用范围创建后不可更改，如需其他范围请重新接入。":
     "The scope is fixed after creation. Add a separate model to use another scope.",
-  "保存在当前工作空间，仅你可用；共享或发布应用请使用工作空间共享模型。":
-    "Saved in this workspace for your use only. Use workspace-shared models for shared or published apps.",
+  "保存在当前工作空间，仅你可用。共享应用或发布到工作空间时，请使用工作空间共享模型。":
+    "Saved in this workspace for your use only. Use a workspace-shared model when sharing an app or publishing it to the workspace.",
   "向当前工作空间的所有成员开放模型调用，API Key 始终加密保存。":
     "All members of this workspace can use the model. API keys are always stored encrypted.",
   无权管理此模型: "You do not have permission to manage this model",
@@ -3384,8 +3541,8 @@ export const en = {
   "管理定时触发与 Webhook 事件驱动的后台运行任务。":
     "Manage scheduled and webhook-triggered background runs for published applications.",
   暂无自动化: "No automations yet",
-  "为已发布的应用创建定时或 Webhook 任务，也可以为自己的邮箱 Agent 设置定时任务。":
-    "Create scheduled or webhook tasks for published apps, or schedule your personal mailbox Agent.",
+  "为已发布的应用或自己的邮箱 Agent 设置定时任务。发布到工作空间的应用还支持 Webhook。":
+    "Schedule a published app or your mailbox Agent. Apps published to the workspace also support webhooks.",
   目标应用: "Target app",
   "个人邮箱任务使用创建时的 Agent 快照，仅本人可用。发送邮件或更改邮箱内容需逐次确认。":
     "Only you can run this task. It uses a snapshot of your Agent taken at creation. Each send or change to your mailbox requires your approval.",
@@ -3395,8 +3552,8 @@ export const en = {
     "Personal mailbox automations do not support webhooks.",
   "个人邮箱自动化不能更换快照，请重新创建自动化。":
     "Personal mailbox automations cannot switch versions. Create a new automation.",
-  "绑定个人邮箱的 Agent 仅限本人使用，无法发布。可直接在自动化中选择该草稿。":
-    "Agents connected to personal mailboxes are private and cannot be published. Select the draft directly in Automations.",
+  "绑定个人邮箱的 Agent 只能私有发布。":
+    "Agents with a personal mailbox can only be published privately.",
   选择目标应用: "Select target app",
   绑定版本: "Pinned version",
   "可选择已发布的应用，或已绑定个人邮箱的自有 Agent 草稿。":
@@ -3595,6 +3752,8 @@ export const en = {
   "模型连接测试失败，请检查配置后重试":
     "Model connection test failed. Check the configuration and try again.",
   "模型正在使用中，无法删除": "The model is in use and cannot be deleted",
+  "应用正在使用此模型。请保留原类型，可以更换基础模型或密钥。":
+    "An app uses this model. Keep its type and change the base model or API key instead.",
   "所选模型已停用，请重新选择":
     "The selected model is disabled. Choose another model.",
   请选择对话类型的模型: "Select a chat model",

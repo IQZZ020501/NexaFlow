@@ -37,6 +37,7 @@ from app.application.workflows.definitions.service import (
 )
 from app.application.workspaces.service import build_workspace_context
 from app.domain.agents.access.permissions import (
+    can_run_private_publication,
     require_agent_view,
     require_mailbox_access,
 )
@@ -84,6 +85,7 @@ from app.infra.security.agent_rate_limit import (
 )
 from app.infra.security.keyring import application_secret_key
 from app.infra.security.secrets import decrypt_secret, encrypt_secret
+from app.schemas.agents.contracts import PublicationScope
 from app.schemas.automations import (
     AutomationArtifactLinkResponse,
     AutomationCreateRequest,
@@ -161,7 +163,8 @@ def _automation_to_response(
     automation: Automation,
     *,
     target_app_name: str,
-    is_personal_mailbox: bool,
+    publication_scope: PublicationScope | None,
+    live_scope: str,
     latest: tuple[AutomationExecution, str | None, bool] | None = None,
 ) -> AutomationResponse:
     latest_execution = None
@@ -177,7 +180,9 @@ def _automation_to_response(
         description=automation.description,
         target_app_id=automation.target_app_id,
         target_app_name=target_app_name,
-        is_personal_mailbox=is_personal_mailbox,
+        is_personal_mailbox=publication_scope is None,
+        publication_scope=publication_scope,
+        publication_scope_changed=publication_scope is not None and publication_scope != live_scope,
         target_app_type=automation.target_app_type,  # type: ignore[arg-type]
         publication_version_id=automation.publication_version_id,
         workflow_version_id=automation.workflow_version_id,
@@ -224,6 +229,23 @@ async def _load_owned_automation(
     if automation is None or automation.owner_user_id != actor.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Automation not found.")
     return automation
+
+
+def _require_publication_scope(
+    agent: Agent, version: AgentPublicationVersion, actor: User
+) -> None:
+    """A pinned version may outlive a republish, but cannot change audience."""
+    scope = version.resource_snapshot.get("publication_scope", "workspace")
+    if agent.publication_scope == scope == "workspace":
+        return
+    if not can_run_private_publication(
+        agent,
+        version,
+        access_source="automation",
+        execution_user_id=version.published_by_user_id,
+        consumer_id=actor.id,
+    ):
+        raise HTTPException(404, "Published agent version not found.")
 
 
 async def _resolve_target_binding(
@@ -285,8 +307,13 @@ async def _resolve_target_binding(
                 status.HTTP_409_CONFLICT,
                 "Published agent version is missing.",
             )
+        private_publication = agent.publication_scope == "private"
         pub_version = await agent_repository.get_agent_publication_version(
-            db, workspace_id, selected_version_id, include_personal_mailbox=resume
+            db,
+            workspace_id,
+            selected_version_id,
+            include_personal_mailbox=resume,
+            include_private=private_publication and actor.id == agent.created_by_user_id,
         )
         if pub_version is None or pub_version.agent_id != agent.id:
             raise HTTPException(
@@ -300,9 +327,13 @@ async def _resolve_target_binding(
                 raise HTTPException(404, "Published agent version not found.")
         elif not published:
             raise HTTPException(409, "Target application has been unpublished.")
+        else:
+            _require_publication_scope(agent, pub_version, actor)
         try:
             publication = agent_publication_from_version(
-                pub_version, personal_mailbox=private_binding
+                pub_version,
+                personal_mailbox=private_binding,
+                allow_private=private_publication and not private_binding,
             )
         except ValueError as exc:
             raise HTTPException(
@@ -329,7 +360,7 @@ async def _resolve_target_binding(
             db,
             workspace_id,
             publication.model_id,
-            user_id=actor.id if private_binding else None,
+            user_id=actor.id if private_binding or private_publication else None,
         )
         return agent, pub_version, None, pub_version.version_number
 
@@ -416,13 +447,16 @@ async def create_automation(
         publication_version_id=payload.publication_version_id,
         workflow_version_id=payload.workflow_version_id,
     )
-    private = bool(version and version.resource_snapshot.get("personal_mailbox") is True)
+    personal_mailbox = bool(version and version.resource_snapshot.get("personal_mailbox") is True)
+    private_publication = bool(version and version.resource_snapshot.get("publication_scope") == "private")
     if expected_mailbox_hash and (
-        not private or not version or version.configuration_hash != expected_mailbox_hash
+        not personal_mailbox or not version or version.configuration_hash != expected_mailbox_hash
     ):
         raise HTTPException(409, "Mailbox connection has changed.")
-    if private and payload.trigger_type == "webhook":
+    if personal_mailbox and payload.trigger_type == "webhook":
         raise HTTPException(422, "Personal mailbox automations do not support webhooks.")
+    if private_publication and payload.trigger_type == "webhook":
+        raise HTTPException(422, "Private Agent automations do not support webhooks.")
     trigger_config, input_config = _normalize_configs(
         trigger_type=payload.trigger_type,
         raw_trigger_config=payload.trigger_config,
@@ -454,7 +488,7 @@ async def create_automation(
         webhook_secret_hint = _secret_hint(webhook_secret)
         webhook_secret_updated_at = now
 
-    if private and version:
+    if personal_mailbox and version:
         await agent_repository.create_agent_publication_version(db, version)
     automation = Automation(
         workspace_id=workspace_id,
@@ -500,7 +534,10 @@ async def create_automation(
     if commit:
         await db.commit()
     base = _automation_to_response(
-        automation, target_app_name=agent.name, is_personal_mailbox=private
+        automation,
+        target_app_name=agent.name,
+        publication_scope=None if personal_mailbox else agent.publication_scope,
+        live_scope=agent.publication_scope,
     )
     return AutomationCreateResponse(
         **base.model_dump(),
@@ -534,15 +571,16 @@ async def list_automations(
         db, [item.target_app_id for item in items]
     )
 
-    private_ids = await agent_repository.personal_mailbox_version_ids(
-        db, workspace_id, [item.publication_version_id for item in items if item.publication_version_id]
-    )
+    version_ids = [item.publication_version_id for item in items if item.publication_version_id]
+    scopes = await agent_repository.list_agent_version_scopes(db, workspace_id, version_ids)
     responses: list[AutomationResponse] = []
     for item in items:
+        pinned, current = scopes.get(item.publication_version_id or "", ("workspace", "workspace"))
         responses.append(
             _automation_to_response(
                 item,
-                is_personal_mailbox=item.publication_version_id in private_ids,
+                publication_scope=pinned,
+                live_scope=current,
                 target_app_name=app_names.get(item.target_app_id, item.target_app_id),
                 latest=latest_map.get(item.id),
             )
@@ -555,13 +593,15 @@ async def list_automations(
     )
 
 
-async def _is_personal_mailbox(db: AsyncSession, automation: Automation) -> bool:
-    return bool(
-        automation.publication_version_id
-        and await agent_repository.personal_mailbox_version_ids(
-            db, automation.workspace_id, [automation.publication_version_id]
-        )
+async def _binding_scope(
+    db: AsyncSession, automation: Automation
+) -> tuple[PublicationScope | None, str]:
+    if not automation.publication_version_id:
+        return "workspace", "workspace"
+    scopes = await agent_repository.list_agent_version_scopes(
+        db, automation.workspace_id, [automation.publication_version_id]
     )
+    return scopes.get(automation.publication_version_id, ("workspace", "workspace"))
 
 
 async def get_automation_detail(
@@ -577,9 +617,11 @@ async def get_automation_detail(
         workspace_id,
         [automation.id],
     )
+    pinned, current = await _binding_scope(db, automation)
     return _automation_to_response(
         automation,
-        is_personal_mailbox=await _is_personal_mailbox(db, automation),
+        publication_scope=pinned,
+        live_scope=current,
         target_app_name=agent.name if agent is not None else automation.target_app_id,
         latest=latest_map.get(automation.id),
     )
@@ -619,14 +661,19 @@ async def update_automation(
         payload.publication_version_id is not None
         or payload.workflow_version_id is not None
     )
-    if (
-        change_version or payload.trigger_type == "webhook"
-    ) and await _is_personal_mailbox(db, automation):
-        if payload.trigger_type == "webhook":
-            raise HTTPException(
-                422, "Personal mailbox automations do not support webhooks."
-            )
-        raise HTTPException(422, "Personal mailbox automations cannot switch versions.")
+    next_trigger_type = payload.trigger_type or automation.trigger_type
+    if change_version or payload.trigger_type == "webhook":
+        pinned, current = await _binding_scope(db, automation)
+        if pinned is None:
+            if payload.trigger_type == "webhook":
+                raise HTTPException(
+                    422, "Personal mailbox automations do not support webhooks."
+                )
+            raise HTTPException(422, "Personal mailbox automations cannot switch versions.")
+        if next_trigger_type == "webhook" and (
+            current == "private" or (not change_version and pinned == "private")
+        ):
+            raise HTTPException(422, "Private Agent automations do not support webhooks.")
     if change_version:
         _, version, wf_ver_id, version_number = await _resolve_target_binding(
             db,
@@ -646,7 +693,6 @@ async def update_automation(
             automation.target_version_number = version_number
             revision_bumped = True
 
-    next_trigger_type = payload.trigger_type or automation.trigger_type
     next_trigger_config = (
         payload.trigger_config
         if payload.trigger_config is not None
@@ -874,6 +920,14 @@ async def resume_automation(
     return await get_automation_detail(db, workspace_id, automation_id, actor)
 
 
+async def _require_webhook_target(db: AsyncSession, automation: Automation) -> None:
+    """An existing workspace webhook stops accepting events on a private release."""
+    if automation.target_app_type == "agent":
+        agent = await agent_repository.get_agent_by_id(db, automation.target_app_id)
+        if agent is None or agent.publication_scope == "private":
+            raise HTTPException(404, "Webhook hook not found.")
+
+
 async def rotate_automation_webhook_secret(
     db: AsyncSession,
     workspace_id: str,
@@ -889,6 +943,7 @@ async def rotate_automation_webhook_secret(
             status.HTTP_409_CONFLICT,
             "Secret rotation is only supported for webhook automations.",
         )
+    await _require_webhook_target(db, automation)
     now = utc_now()
     raw_secret = generate_webhook_secret()
     automation.webhook_secret_ciphertext = encrypt_secret(
@@ -976,6 +1031,7 @@ async def _prepare_run_for_execution(
             automation.workspace_id,
             automation.publication_version_id or "",
             include_personal_mailbox=True,
+            include_private=agent.publication_scope == "private" and owner.id == agent.created_by_user_id,
         )
         if automation.target_app_type == "agent"
         else None
@@ -992,6 +1048,10 @@ async def _prepare_run_for_execution(
             status.HTTP_409_CONFLICT,
             "Target application has been unpublished.",
         )
+    elif version is not None:
+        _require_publication_scope(agent, version, owner)
+        if agent.publication_scope == "private" and execution.trigger_source == "webhook":
+            raise HTTPException(422, "Private Agent automations do not support webhooks.")
 
     goal, extra_inputs = extract_run_goal_and_extra_inputs(execution.frozen_input or {})
     if automation.target_app_type == "agent":
@@ -1436,6 +1496,7 @@ async def receive_webhook_trigger(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Webhook hook not found.")
     if automation.webhook_secret_ciphertext != pre_lock_secret_ciphertext:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid webhook signature.")
+    await _require_webhook_target(db, automation)
 
     try:
         parsed_body = json.loads(

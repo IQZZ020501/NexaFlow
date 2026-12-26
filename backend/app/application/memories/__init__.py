@@ -5,6 +5,7 @@ from app.application.memories.interests import (
     write_interest,
 )
 from app.application.memories.service import (
+    clear_api_memories,
     clear_memories,
     delete_memory,
     freeze_memory_policy,
@@ -17,6 +18,7 @@ from app.application.memories.service import (
 )
 
 __all__ = [
+    "clear_api_memories",
     "clear_memories",
     "decide_public_interest",
     "delete_interest",

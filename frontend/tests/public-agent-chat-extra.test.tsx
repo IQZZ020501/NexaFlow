@@ -37,6 +37,7 @@ import {
   renderPage,
   type FetchHandler,
 } from "./helpers/dom"
+import { sseFrame, sseResponse, sseStreamResponse } from "./helpers/run-stream"
 
 /* ------------------------------------------------------------------ */
 /* Fixtures                                                           */
@@ -97,11 +98,6 @@ const TOOL_CALL: AgentToolCall = {
   approved_at: null,
   started_at: null,
   finished_at: null,
-}
-
-function ndjsonResponse(events: unknown[]): Response {
-  const body = events.map((event) => `${JSON.stringify(event)}\n`).join("")
-  return new Response(body, { status: 200 })
 }
 
 /* ------------------------------------------------------------------ */
@@ -167,7 +163,7 @@ function agentFetchHandler(routes: AgentFetchRoutes, requests: string[] = []) {
       streamCalls += 1
       return response
         ? response()
-        : ndjsonResponse([
+        : sseResponse([
             {
               type: "complete",
               sequence: 1,
@@ -404,7 +400,7 @@ describe("public streaming stability", () => {
     fetchHandler = agentFetchHandler({
       history: { items: [run({ status: "awaiting_approval", result: "" })] },
       conversations: { items: [conversation("conv-1", "Approval test")] },
-      streamResponses: [() => new Response(stream)],
+      streamResponses: [() => sseStreamResponse(stream)],
       toolCalls: () => jsonResponse([TOOL_CALL]),
       resolveRun: () => {
         resolving = true
@@ -419,12 +415,12 @@ describe("public streaming stability", () => {
       await waitFor(() => expect(resolving).toBe(true))
       controller.enqueue(
         encoder.encode(
-          JSON.stringify({
+          sseFrame({
             type: "answer_delta",
             delta: "Live streamed answer",
             stream_epoch: "worker-1",
             live_sequence: "1000-1",
-          }) + "\n"
+          })
         )
       )
       const paragraph = await screen.findByText("Live streamed answer")
@@ -440,12 +436,12 @@ describe("public streaming stability", () => {
       )
       controller.enqueue(
         encoder.encode(
-          JSON.stringify({
+          sseFrame({
             type: "answer_delta",
             delta: " continues",
             stream_epoch: "worker-1",
             live_sequence: "1000-2",
-          }) + "\n"
+          })
         )
       )
       expect(
@@ -518,7 +514,7 @@ describe("public streaming stability", () => {
       fetchHandler = agentFetchHandler({
         history: { items: [current] },
         conversations: { items: [conversation("conv-1", "Source test")] },
-        streamResponses: [() => new Response(stream)],
+        streamResponses: [() => sseStreamResponse(stream)],
       })
       const view = renderPage(
         <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
@@ -532,12 +528,12 @@ describe("public streaming stability", () => {
         for (let index = 1; index <= 5; index++) {
           controller.enqueue(
             encoder.encode(
-              JSON.stringify({
+              sseFrame({
                 type: "answer_delta",
                 delta: ` next${index}`,
                 stream_epoch: "worker-1",
                 live_sequence: `1000-${index}`,
-              }) + "\n"
+              })
             )
           )
           await waitFor(() =>
@@ -1021,7 +1017,7 @@ describe("PublicAgentChat regeneration", () => {
         },
         streamResponses: [
           () =>
-            ndjsonResponse([
+            sseResponse([
               {
                 type: "complete",
                 sequence: 1,
@@ -1082,7 +1078,7 @@ describe("PublicAgentChat regeneration", () => {
       },
       streamResponses: [
         () =>
-          ndjsonResponse([
+          sseResponse([
             {
               type: "error",
               sequence: 1,
@@ -1473,7 +1469,7 @@ describe("PublicAgentChat feedback", () => {
       },
       streamResponses: [
         () =>
-          ndjsonResponse([
+          sseResponse([
             {
               type: "complete",
               sequence: 1,

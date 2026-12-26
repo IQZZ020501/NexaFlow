@@ -127,7 +127,7 @@ MODULE_DEPENDENCIES = {
         "workflows",
         "workspaces",
     },
-    "chat_completions": {"agents", "runs", "workflows"},
+    "chat_completions": {"agents", "memories", "runs", "workflows"},
     "embeds": {"agents", "publications", "uploads", "workflows", "workspaces"},
     "email": set(),
     "governance": set(),

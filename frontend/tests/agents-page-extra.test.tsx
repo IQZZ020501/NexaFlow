@@ -28,6 +28,7 @@ import {
   mockUseSession,
   renderPage,
 } from "./helpers/dom"
+import { sseResponse } from "./helpers/run-stream"
 
 /* ------------------------------------------------------------------ */
 /* Fixtures                                                           */
@@ -362,19 +363,6 @@ function fetchRouter(
     if (fallback) return fallback(url, init)
     throw new Error(`Unhandled ${method} ${u.pathname}`)
   }
-}
-
-function ndjson(events: unknown[]): Response {
-  const encoder = new TextEncoder()
-  const body = new ReadableStream({
-    start(controller) {
-      for (const event of events) {
-        controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`))
-      }
-      controller.close()
-    },
-  })
-  return new Response(body, { status: 200 })
 }
 
 let routes: FetchCase[] = []
@@ -745,6 +733,7 @@ describe("AgentsPage list guards and publish edges", () => {
       ],
     })
     fireEvent.click(screen.getByText("发布"))
+    fireEvent.click(screen.getByText("确认发布"))
     await waitFor(() =>
       expect(notifyCalls.some((call) => call.message === "工作流已发布")).toBe(
         true
@@ -771,6 +760,7 @@ describe("AgentsPage list guards and publish edges", () => {
         },
       ],
     })
+    fireEvent.click(screen.getByText("发布设置"))
     fireEvent.click(screen.getByText("取消发布"))
     await waitFor(() =>
       expect(
@@ -881,7 +871,7 @@ describe("AgentsPage run regeneration", () => {
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-2/stream`,
           exact: false,
           respond: () =>
-            ndjson([
+            sseResponse([
               {
                 type: "complete",
                 sequence: 1,
@@ -945,7 +935,7 @@ describe("AgentsPage run regeneration", () => {
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-2/stream`,
           exact: false,
           respond: () =>
-            ndjson([
+            sseResponse([
               {
                 type: "error",
                 sequence: 1,
@@ -1046,9 +1036,7 @@ describe("AgentsPage run regeneration", () => {
     const article = screen.getByText("Original answer").closest("article")!
     fireEvent.click(within(article).getByRole("button", { name: "重新生成" }))
     fireEvent.click(screen.getByLabelText("新建对话"))
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     resolveRegenerate!(jsonResponse({ detail: "late regenerate boom" }, 500))
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(notifyCalls.some((call) => call.kind === "error")).toBe(false)
@@ -1207,9 +1195,7 @@ describe("AgentsPage run feedback", () => {
     const article = screen.getByText("Original answer").closest("article")!
     fireEvent.click(within(article).getByRole("button", { name: "点赞" }))
     fireEvent.click(screen.getByLabelText("新建对话"))
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     resolveFeedback!(jsonResponse({ detail: "late feedback boom" }, 500))
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(notifyCalls.some((call) => call.kind === "error")).toBe(false)
@@ -1282,7 +1268,7 @@ describe("AgentsPage stream approval tool-call loading", () => {
           respond: () => {
             streamCalls += 1
             return streamCalls === 1
-              ? ndjson([
+              ? sseResponse([
                   {
                     type: "approval_required",
                     sequence: 1,
@@ -1290,7 +1276,7 @@ describe("AgentsPage stream approval tool-call loading", () => {
                     reason: "tool needs approval",
                   },
                 ])
-              : ndjson([
+              : sseResponse([
                   {
                     type: "complete",
                     sequence: 2,
@@ -1343,7 +1329,7 @@ describe("AgentsPage stream approval tool-call loading", () => {
           pathname: `/api/v1/workspaces/${WS}/agents/agent-1/runs/run-1/stream`,
           exact: false,
           respond: () =>
-            ndjson([
+            sseResponse([
               {
                 type: "approval_required",
                 sequence: 1,
@@ -1356,9 +1342,7 @@ describe("AgentsPage stream approval tool-call loading", () => {
     })
     await waitFor(() => expect(toolCallsStarted).toBe(true))
     fireEvent.click(screen.getByLabelText("新建对话"))
-    await waitFor(() =>
-      expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
-    )
+    await screen.findByRole("form", { name: "开始和 Agent 对话" })
     resolveCalls!(jsonResponse({ detail: "late boom" }, 500))
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(notifyCalls.some((call) => call.kind === "error")).toBe(false)
@@ -1392,7 +1376,7 @@ describe("AgentsPage stream approval tool-call loading", () => {
           respond: () => {
             streamCalls += 1
             return streamCalls === 1
-              ? ndjson([
+              ? sseResponse([
                   {
                     type: "approval_required",
                     sequence: 1,
@@ -1400,7 +1384,7 @@ describe("AgentsPage stream approval tool-call loading", () => {
                     reason: "tool needs approval",
                   },
                 ])
-              : ndjson([
+              : sseResponse([
                   {
                     type: "complete",
                     sequence: 2,

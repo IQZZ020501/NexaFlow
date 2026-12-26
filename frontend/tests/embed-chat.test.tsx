@@ -110,6 +110,28 @@ test("refuses top-level and unapproved frames before issuing a token", async () 
   expect(requests[0][0]).toContain("/policy?")
 })
 
+test.each(["agent", "workflow"] as const)(
+  "uses a saved prologue only for workflows in an embedded %s chat",
+  async (app_type) => {
+    respond(() => jsonResponse({}), policy, {
+      ...session,
+      app_type,
+      profile: {
+        ...session.profile,
+        interaction_config: {
+          ...defaultInteractionConfig(),
+          prologue: "Legacy greeting",
+        },
+      },
+    })
+    mount()
+    const log = await screen.findByRole("log")
+    expect(log.textContent).toBe(
+      app_type === "workflow" ? "Legacy greeting" : session.profile.description
+    )
+  }
+)
+
 test("isolates anonymous credentials, sends turns, starts a new chat and resumes a visitor", async () => {
   const requests = respond(() =>
     jsonResponse({ ...run, id: crypto.randomUUID() })

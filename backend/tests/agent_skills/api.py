@@ -26,6 +26,7 @@ from app.application.tools.runtime.service import (
 )
 from app.domain.tools.catalog.service import (
     build_shell_tool,
+    build_skill_artifact_tool,
     build_skill_dependency_installer_tool,
 )
 from app.domain.tools.runtime import tool_snapshot_from_payload
@@ -52,6 +53,11 @@ async def assert_script_ledger(run_id, workspace_id, actor_id, version_id):
             tool_snapshot_from_payload(item)
             for item in run.tool_snapshots
             if item["function_name"] == "install_skill_dependencies"
+        )
+        creator = next(
+            tool_snapshot_from_payload(item)
+            for item in run.tool_snapshots
+            if item["function_name"] == "skill_creator"
         )
         assert await runs.claim_agent_run(
             db,
@@ -144,6 +150,15 @@ async def assert_script_ledger(run_id, workspace_id, actor_id, version_id):
             invocation = await queue_tool_invocation(db, snapshot, args, call_context)
             await db.commit()
             return invocation
+
+    guide = await queue(
+        {},
+        replace(context, invocation_id="creator", idempotency_key="creator:" + run_id),
+        snapshot=creator,
+    )
+    loaded = await execute_tool_invocation(guide.id, settings(), "creator-worker")
+    assert loaded.ok and loaded.data["skill"] == "skill-creator"
+    assert loaded.data["instructions"] == creator.execution_spec["instructions"]
 
     with patch(
         "app.application.agent_skills.scripts.build_execution_platform",
@@ -381,7 +396,12 @@ def test_agent_skill_lifecycle() -> None:
             workspace_id
         )
         bash, bash_version, _ = build_shell_tool(workspace_id)
-        implicit_tools = [(installer, installer_version), (bash, bash_version)]
+        creator, creator_version, _ = build_skill_artifact_tool(workspace_id, "skill-creator")
+        implicit_tools = [
+            (installer, installer_version),
+            (bash, bash_version),
+            (creator, creator_version),
+        ]
 
         async def bind_legacy_implicit_tools(agent_id: str):
             async with get_session_factory()() as db:
@@ -409,6 +429,7 @@ def test_agent_skill_lifecycle() -> None:
         )
         assert listed_agent.status_code == 200, listed_agent.text
         assert listed_agent.json()["tools"] == []
+        assert listed_agent.json()["tool_group_count"] == 0
         published_agent = client.patch(
             f"/api/v1/workspaces/{workspace_id}/agents/{agent.json()['id']}",
             headers=auth_headers(token),
@@ -476,17 +497,15 @@ def test_agent_skill_lifecycle() -> None:
             )
         assert plain_run.status_code == 201, plain_run.text
 
-        async def assert_no_implicit_tool_without_skill():
+        async def assert_default_tools_without_skill():
             async with get_session_factory()() as db:
                 run = await runs.get_agent_run_by_id(db, plain_run.json()["id"])
                 assert run is not None
-                assert [item["function_name"] for item in run.tool_snapshots] == ["bash"]
-                assert all(
-                    item["function_name"] != "install_skill_dependencies"
-                    for item in run.tool_snapshots
-                )
+                assert sorted(item["function_name"] for item in run.tool_snapshots) == [
+                    "bash", "skill_creator",
+                ]
 
-        asyncio.run(assert_no_implicit_tool_without_skill())
+        asyncio.run(assert_default_tools_without_skill())
 
         skill_url = f"/api/v1/workspaces/{workspace_id}/agent-skills/{skill['id']}"
         removed = client.delete(skill_url, headers=auth_headers(token))

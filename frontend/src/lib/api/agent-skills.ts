@@ -151,3 +151,23 @@ export async function listAllAgentSkills(token: AccessToken, workspaceId: string
   }
   throw new Error("The list exceeds the supported page limit.")
 }
+
+export type ConversationSkillDraft = {
+  workspace_id: string
+  name: string
+  description: string
+  instructions: string
+}
+
+export function previewConversationSkill(
+  token: AccessToken,
+  agentId: string,
+  runId: string,
+  workspaceId?: string
+) {
+  const scope = workspaceId ? `workspaces/${workspaceId}` : "public"
+  return request<ConversationSkillDraft>(
+    `/api/v1/${scope}/agents/${agentId}/runs/${runId}/skill-draft`,
+    { method: "POST", token }
+  )
+}

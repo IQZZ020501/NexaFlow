@@ -4,6 +4,13 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
+from app.schemas.openai_files import (
+    APIFilePart,
+    ResponseFile,
+    ResponseImage,
+    validate_files,
+)
+
 
 class InputText(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -15,13 +22,27 @@ class Message(BaseModel):
     model_config = ConfigDict(extra="forbid")
     type: Literal["message"] = "message"
     role: Literal["developer", "system", "user", "assistant"]
-    content: str | list[InputText] = Field(min_length=1, max_length=4000)
+    content: str | list[InputText | ResponseFile | ResponseImage] = Field(
+        min_length=1, max_length=4000
+    )
 
     @property
     def text(self) -> str:
         if isinstance(self.content, str):
             return self.content
-        return "".join(part.text for part in self.content)
+        return "".join(
+            part.text for part in self.content if isinstance(part, InputText)
+        )
+
+    @property
+    def files(self) -> list[APIFilePart]:
+        if isinstance(self.content, str):
+            return []
+        return [
+            part
+            for part in self.content
+            if isinstance(part, (ResponseFile, ResponseImage))
+        ]
 
 
 class FunctionResult(BaseModel):
@@ -40,6 +61,21 @@ class ResponseCreate(BaseModel):
     background: StrictBool = False
     store: Literal[True] = True
     instructions: str | None = Field(default=None, max_length=4000)
+    user: str | None = Field(default=None, max_length=256)
+    use_memory: StrictBool = False
+
+    @property
+    def files(self) -> list[APIFilePart]:
+        if isinstance(self.input, str) or not isinstance(self.input[-1], Message):
+            return []
+        return self.input[-1].files
+
+    @property
+    def memory_text(self) -> str | None:
+        if isinstance(self.input, str):
+            return self.input
+        last = self.input[-1]
+        return last.text if isinstance(last, Message) else None
 
     @property
     def result(self) -> FunctionResult | None:
@@ -65,6 +101,8 @@ class ResponseCreate(BaseModel):
     def validate_request(self) -> Self:
         if self.background and self.stream:
             raise ValueError("Choose background or streaming.")
+        if self.use_memory and not (self.user and self.user.strip()):
+            raise ValueError("Memory requires an external user.")
         if self.result is not None:
             if (
                 not self.previous_response_id
@@ -80,11 +118,23 @@ class ResponseCreate(BaseModel):
                 or not isinstance(last, Message)
                 or last.role != "user"
                 or any(
-                    not isinstance(item, Message) or not item.text.strip()
-                    for item in self.input
+                    not isinstance(item, Message)
+                    or not item.text.strip()
+                    or (i < len(self.input) - 1 and item.files)
+                    for i, item in enumerate(self.input)
                 )
             ):
-                raise ValueError("Provide text messages ending in a user message.")
+                raise ValueError("Attach files only to the final user message.")
+            validate_files(self.files)
+            if (
+                self.use_memory
+                and isinstance(last.content, list)
+                and any(
+                    isinstance(part, InputText) and part.type == "output_text"
+                    for part in last.content
+                )
+            ):
+                raise ValueError("Use input_text for a user's memory request.")
         elif not self.input.strip():
             raise ValueError("Provide non-empty input.")
         text = self.question

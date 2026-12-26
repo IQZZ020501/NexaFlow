@@ -21,12 +21,12 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { FileIcon } from "@/components/ui/file-icon"
 import { IconButton } from "@/components/ui/icon-button"
 import { useLanguage } from "@/contexts/language-provider"
 import type { PreviewArtifact } from "@/lib/agent-artifacts"
 import { cn } from "@/lib/utils"
 import { AgentArtifactPreviewContext } from "./agent-artifact-preview-context"
-import { ArtifactIcon } from "./artifact-icon"
 
 export function DownloadFile({ artifact }: { artifact: PreviewArtifact }) {
   const { t } = useLanguage()
@@ -100,10 +100,15 @@ export function ArtifactPreviewHeader({
     heading.current?.focus({ preventScroll: true })
   }, [])
   if (!preview?.selection) return null
-  const { artifact, files, expanded } = preview.selection
+  const { artifact, files, expanded, ownerId } = preview.selection
+  const project = ownerId?.startsWith("project:")
   const title = (
     <>
-      <ArtifactIcon format={artifact.format} className="size-6" />
+      <FileIcon
+        filename={artifact.filename}
+        project={project}
+        className="size-6"
+      />
       <span className="truncate">{artifact.filename}</span>
     </>
   )
@@ -139,7 +144,7 @@ export function ArtifactPreviewHeader({
                     aria-current={active}
                     onSelect={() => preview.selectFile(file)}
                   >
-                    <ArtifactIcon format={file.format} />
+                    <FileIcon filename={file.filename} project={project} />
                     <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                       {file.relativePath ?? file.filename}
                     </span>

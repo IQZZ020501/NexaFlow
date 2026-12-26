@@ -7,10 +7,16 @@ from fastapi import APIRouter, HTTPException
 from fastapi.sse import EventSourceResponse, format_sse_event
 
 from app.api.deps import AppSettingsDep, DbSessionDep
-from app.api.v1.openai_compat import ApplicationKey, OpenAIRoute, _error
+from app.api.v1.openai_compat import (
+    ApplicationKey,
+    ApplicationUser,
+    OpenAIRoute,
+    _error,
+)
 from app.application.chat_completions import (
     TextDelta,
     cancel_response,
+    clear_application_memories,
     observe_response,
     published_model,
     retrieve_response,
@@ -163,7 +169,9 @@ async def create_response(
     token: ApplicationKey,
 ) -> ApplicationResponse | EventSourceResponse:
     initial = await start_response(db, settings, token, payload)
-    events = observe_response(db, settings, token, initial, stream=payload.stream)
+    events = observe_response(
+        db, settings, token, initial, stream=payload.stream, user=payload.user
+    )
     if payload.stream:
         return EventSourceResponse(
             _stream(initial, events), headers={"X-Accel-Buffering": "no"}
@@ -176,16 +184,30 @@ async def create_response(
 
 @router.get("/responses/{response_id}")
 async def get_response(
-    response_id: str, db: DbSessionDep, token: ApplicationKey
+    response_id: str,
+    db: DbSessionDep,
+    token: ApplicationKey,
+    user: ApplicationUser = None,
 ) -> ApplicationResponse:
-    return await retrieve_response(db, token, response_id)
+    return await retrieve_response(db, token, response_id, user=user)
 
 
 @router.post("/responses/{response_id}/cancel")
 async def cancel_background_response(
-    response_id: str, db: DbSessionDep, token: ApplicationKey
+    response_id: str,
+    db: DbSessionDep,
+    token: ApplicationKey,
+    user: ApplicationUser = None,
 ) -> ApplicationResponse:
-    return await cancel_response(db, token, response_id)
+    return await cancel_response(db, token, response_id, user=user)
+
+
+@router.delete("/memories", status_code=204)
+async def clear_user_memories(
+    db: DbSessionDep, token: ApplicationKey, user: ApplicationUser
+) -> None:
+    """Forget the external user's long-term profile for this application key."""
+    await clear_application_memories(db, token, user)
 
 
 @router.get("/models")

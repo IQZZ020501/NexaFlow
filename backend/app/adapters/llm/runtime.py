@@ -172,7 +172,9 @@ def _provider_retry_after(exc: Exception) -> float | None:
 
 
 def _model_provider_error(exc: Exception) -> ModelProviderError:
-    log_error(logger, "LLM provider request failed.", exc)
+    # A registration test may receive credentials echoed in an SDK exception.
+    if active_probe.get() is None:
+        log_error(logger, "LLM provider request failed.", exc)
     current: BaseException | None = exc
     seen: set[int] = set()
     while current is not None and id(current) not in seen:
@@ -496,7 +498,8 @@ class OpenAICompatibleReranker:
                 "POST", url, json=payload, headers=headers
             ) as response:
                 if not 200 <= response.status_code < 300:
-                    raise ModelProviderStatusError(response.status_code)
+                    detail = response.read()[:4096].decode("utf-8", "replace") if active_probe.get() else ""
+                    raise ModelProviderStatusError(response.status_code, detail)
                 body = response.read()
         except (OSError, TimeoutError, httpx.HTTPError) as exc:
             raise _model_provider_error(exc) from exc
@@ -997,16 +1000,20 @@ def _test_model_connection(
                     [("human", "Hello")], **output_limit
                 )
                 has_usage = False
+                received = False
                 try:
                     for index, chunk in enumerate(stream):
                         budget.remaining_time()
                         if index >= MAX_PROBE_EVENTS:
                             raise ModelProviderError("Model probe returned too many events.")
+                        received = True
                         has_usage |= chunk.usage_metadata is not None
                 finally:
                     close = getattr(stream, "close", None)
                     if close:
                         close()
+                if not received:
+                    raise ModelProviderError("Model response was invalid.")
                 return has_usage
 
             try:
@@ -1026,9 +1033,11 @@ def _test_model_connection(
             provider_type, credentials, model_name, timeout=budget.remaining_time()
         ).embed_query("Hello")
     elif model_type == "RERANKER":
-        build_reranker(
+        results = build_reranker(
             provider_type, credentials, model_name, timeout=budget.remaining_time()
         ).rerank("Hello", ["Hello"])
+        if not results or not isinstance(results[0], dict) or results[0].get("index") != 0:
+            raise ModelProviderError("Model response was invalid.")
     else:
         raise ModelProviderError("Model type is not supported.")
     return {STREAM_USAGE_SUPPORTED_META_KEY: False}

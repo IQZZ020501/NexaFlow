@@ -495,44 +495,58 @@ export function KnowledgeEvaluation({
         </section>
 
         {canEdit && batch ? (
-          <section className="mt-4 rounded-lg border p-4">
+          <section className="@container mt-4 rounded-lg border p-4">
             <h2 className="text-sm font-semibold">{t("运行评测")}</h2>
-            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <div className="mt-3 grid grid-cols-2 items-end gap-3 text-sm font-medium @xl:grid-cols-[1.5fr_1fr_1fr_auto]">
+              <div className="col-span-2 grid min-w-0 gap-1 @xl:col-span-1">
+                {t("检索模式")}
+                <FilterDropdown
+                  ariaLabel={t("批量评测检索模式")}
+                  className="h-[var(--theme-control-large-height)] border-input px-3 shadow-xs dark:bg-input/30"
+                  value={searchMode}
+                  options={[
+                    { value: "blend", label: t("混合检索") },
+                    { value: "embedding", label: t("向量检索") },
+                    { value: "keywords", label: t("关键词检索") },
+                  ]}
+                  onChange={(value) => {
+                    setSearchMode(value as KnowledgeSearchMode)
+                    if (value === "keywords") setSimilarity(0.6)
+                  }}
+                />
+              </div>
+              <label className="grid min-w-0 gap-1">
+                {t("返回数量")}
+                <Input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={limit || ""}
+                  onChange={(event) => setLimit(Number(event.target.value))}
+                />
+              </label>
+              <label className="grid min-w-0 gap-1">
+                {t("相似度")}
+                <Input
+                  type="number"
+                  min={0}
+                  max={1}
+                  step="0.01"
+                  value={Number.isNaN(similarity) ? "" : similarity}
+                  disabled={searchMode === "keywords"}
+                  onChange={(event) => setSimilarity(event.target.valueAsNumber)}
+                />
+              </label>
               <Button
                 type="button"
+                size="lg"
+                className="col-span-2 @xl:col-span-1"
                 disabled={isSaving || !Number.isInteger(limit) || limit < 1 || limit > 20 || !(similarity >= 0 && similarity <= 1) || !selectedCaseIds.length || Boolean(activeTask && ["queued", "running"].includes(activeTask.status))}
                 onClick={() => void handleRun()}
               >
                 <PlayIcon data-icon="inline-start" />
                 {t("开始评测（{value} 条）", { value: selectedCaseIds.length })}
               </Button>
-              <div className="flex flex-wrap items-end gap-3 text-sm">
-                <div className="grid gap-1">
-                  {t("检索模式")}
-                  <FilterDropdown ariaLabel={t("批量评测检索模式")} value={searchMode}
-                    options={[
-                      { value: "blend", label: t("混合检索") },
-                      { value: "embedding", label: t("向量检索") },
-                      { value: "keywords", label: t("关键词检索") },
-                    ]}
-                    onChange={(value) => {
-                      setSearchMode(value as KnowledgeSearchMode)
-                      if (value === "keywords") setSimilarity(0.6)
-                    }}
-                  />
-                </div>
-                <label className="grid gap-1">
-                  {t("返回数量")}
-                  <Input type="number" className="w-24" min={1} max={20} value={limit || ""}
-                    onChange={(event) => setLimit(Number(event.target.value))} />
-                </label>
-                <label className="grid gap-1">
-                  {t("相似度")}
-                  <Input type="number" className="w-24" min={0} max={1} step="0.01" value={Number.isNaN(similarity) ? "" : similarity}
-                    disabled={searchMode === "keywords"}
-                    onChange={(event) => setSimilarity(event.target.valueAsNumber)} />
-                </label>
-              </div>
             </div>
             {activeTask ? (
               <p className="mt-3 text-sm text-muted-foreground" aria-live="polite">

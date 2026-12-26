@@ -1,12 +1,19 @@
 "use client"
 import { AgentChatTurn } from "./agent-chat-turn"
+import {
+  AgentConversationStarters,
+  AgentConversationWelcome,
+} from "./agent-conversation-starters"
 import { useAgentQuestions, type AnswerQuestion } from "./agent-questions"
 
 import * as React from "react"
 import { mergeRunWaiting, resumeRunFromEvent } from "@/lib/run-waiting"
 import { createUuid } from "@/lib/uuid"
 import { useAutoFollowScroll } from "@/lib/use-auto-follow-scroll"
-import { useConversationHistory } from "@/components/apps/conversation-activity"
+import {
+  useConversationHistory,
+  withActiveConversation,
+} from "@/components/apps/conversation-activity"
 import { PublicChatHistory as ConversationHistory } from "@/components/agents/public-chat-history"
 import {
   EditChatProjectDialog,
@@ -80,6 +87,7 @@ import {
   initializePublicAgent,
   deletePublicAgentConversation,
   listPublicAgentConversations,
+  updatePublicAgentConversation,
   listPublicAgentRuns,
   listPublicAgentRunToolCalls,
   observePublicAgentRun,
@@ -683,6 +691,7 @@ export function cancelPublicAgentStream(streamControllerRef: {
 const EMPTY_TOOL_CALLS: AgentToolCall[] = []
 
 const PublicRunTurn = React.memo(function PublicRunTurn({
+  agentId,
   run,
   toolCalls,
   resolvingCallId,
@@ -707,6 +716,7 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
   onSelectSuggestion,
   t,
 }: {
+  agentId: string
   run: ExternalAgentRun
   toolCalls: AgentToolCall[]
   resolvingCallId: string | null
@@ -747,6 +757,7 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
     projectUnavailable || isSending || isRunsLoading || hasAnyRegenerating
   return (
     <AgentChatTurn
+      agentId={agentId}
       run={run}
       segments={segments}
       inline={{
@@ -796,13 +807,20 @@ export function PublicAgentChat({
   const [activeConversationId, setActiveConversationId] = React.useState<
     string | null
   >(initialConversationId)
-  const { conversations, setConversations, rememberConversation } =
-    useConversationHistory(
-      agentId,
-      token,
-      activeConversationId,
-      listPublicAgentConversations
-    )
+  const {
+    conversations,
+    setConversations,
+    rememberConversation,
+    refreshConversations,
+    updateConversation,
+    markRead,
+  } = useConversationHistory(
+    agentId,
+    token,
+    activeConversationId,
+    listPublicAgentConversations,
+    updatePublicAgentConversation
+  )
   const artifactPreview = useAgentArtifactPreview(
     `${agentId}:${activeConversationId ?? ""}`
   )
@@ -945,14 +963,6 @@ export function PublicAgentChat({
   React.useEffect(() => {
     return () => streamControllerRef.current?.abort()
   }, [agentId])
-
-  const refreshConversations = React.useCallback(async () => {
-    const currentToken = tokenRef.current
-    if (!currentToken) return []
-    const response = await listPublicAgentConversations(agentId, currentToken)
-    setConversations(response.items)
-    return response.items
-  }, [agentId, setConversations])
 
   React.useEffect(() => {
     if (!isSessionRestored || !hasToken) return
@@ -1107,7 +1117,7 @@ export function PublicAgentChat({
                 activeRunIdRef.current = null
                 activePlaceholderIdRef.current = null
                 setIsSending(false)
-                if (current) void refreshConversations()
+                if (current) void refreshConversations().catch(() => undefined)
               })
           }
         }
@@ -1245,20 +1255,25 @@ export function PublicAgentChat({
     }
   }
 
-  function leaveConversation() {
-    const run = runs.find((item) => !isTerminalRunStatus(item.status)) ?? runs[0]
-    if (run && run.id !== activePlaceholderIdRef.current) {
-      rememberConversation({
-        conversation_id: run.conversation_id,
-        project_id: currentProjectId,
-        question: run.question,
-        result: run.result,
-        status: run.status,
-        run_count: runs.length,
-        created_at: run.created_at,
-        updated_at: run.updated_at,
-      })
+  function currentConversation(placeholderId?: string | null) {
+    const run =
+      runs.find((item) => !isTerminalRunStatus(item.status)) ?? runs[0]
+    if (!run || run.id === placeholderId) return
+    return {
+      conversation_id: run.conversation_id,
+      project_id: currentProjectId,
+      question: run.question,
+      result: run.result,
+      status: run.status,
+      run_count: runs.length,
+      created_at: run.created_at,
+      updated_at: run.updated_at,
     }
+  }
+
+  function leaveConversation() {
+    const current = currentConversation(activePlaceholderIdRef.current)
+    if (current) rememberConversation(current)
     cancelPublicAgentStream(streamControllerRef)
     activeRunIdRef.current = null
     activePlaceholderIdRef.current = null
@@ -1273,6 +1288,7 @@ export function PublicAgentChat({
       return
     }
     leaveConversation()
+    markRead(conversationId)
     setIsSending(false)
     setEditingRunId(null)
     setEditDraft("")
@@ -1384,7 +1400,10 @@ export function PublicAgentChat({
         createdAt: run.created_at,
       }))
       downloadConversationMarkdown(
-        conversation?.question || profile?.name || t("对话记录"),
+        conversation?.title ||
+          conversation?.question ||
+          profile?.name ||
+          t("对话记录"),
         messages
       )
     } catch (error) {
@@ -1882,7 +1901,8 @@ export function PublicAgentChat({
       askBatcher.flushNow()
       if (controller.signal.aborted) return
       if (!suggestedQuestion) setFiles([])
-      await refreshConversations()
+      // The completed answer is interactive even while history catches up.
+      void refreshConversations().catch(() => undefined)
     } catch (error) {
       askBatcher.flushNow()
       if (!controller.signal.aborted) {
@@ -1996,7 +2016,7 @@ export function PublicAgentChat({
             <CircleAlertIcon className="size-5" />
           </span>
           <h1 className="mt-4 text-lg font-semibold">
-            {t("无法打开公开对话")}
+            {t("无法打开 Agent 对话")}
           </h1>
           <p className="mt-2 text-sm text-muted-foreground">
             {fatalError ?? t("此 Agent 未发布或不可访问。")}
@@ -2009,9 +2029,16 @@ export function PublicAgentChat({
   const visibleRuns = [...runs].reverse()
   const latestRun = visibleRuns.at(-1)
   const isEmptyConversation = !isRunsLoading && visibleRuns.length === 0
+  const headerDescription = currentProject ? profile.name : profile.description
+  const compactHeader =
+    isEmptyConversation && !currentProjectId && !headerDescription
   const historyProps = {
     profile,
-    conversations,
+    conversations: withActiveConversation(
+      conversations,
+      activeConversationId,
+      currentConversation()
+    ),
     activeConversationId,
     onNew: () => startNewConversation(null),
     projects: projectData.projects,
@@ -2031,6 +2058,7 @@ export function PublicAgentChat({
     projectsError: projectData.error,
     onRetryProjects: projectData.retry,
     onSelect: selectConversation,
+    onUpdate: updateConversation,
     onDelete: handleDeleteConversation,
     deletingConversationId,
     onExport: handleExportConversation,
@@ -2051,7 +2079,9 @@ export function PublicAgentChat({
           <section
             className={`${hasArtifactPreview ? artifactPreview.companionClassName : "flex"} min-h-0 min-w-0 flex-1 flex-col`}
           >
-            <header className="flex min-h-16 shrink-0 items-center gap-2 border-b bg-background/95 px-3 pt-[env(safe-area-inset-top)] backdrop-blur sm:gap-3 sm:px-6">
+            <header
+              className={`flex min-h-16 shrink-0 items-center gap-2 border-b bg-background/95 px-3 pt-[env(safe-area-inset-top)] backdrop-blur sm:gap-3 sm:px-6 ${compactHeader ? "lg:sr-only" : ""}`}
+            >
               <Button
                 ref={historyButtonRef}
                 type="button"
@@ -2064,7 +2094,9 @@ export function PublicAgentChat({
               >
                 <MenuIcon />
               </Button>
-              <span className="hidden size-9 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground sm:flex">
+              <span
+                className={`hidden size-9 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground ${isEmptyConversation ? "sm:max-lg:flex" : "sm:flex"}`}
+              >
                 <BotIcon className="size-4" />
               </span>
               <div className="min-w-0 flex-1">
@@ -2072,9 +2104,7 @@ export function PublicAgentChat({
                   {currentProject?.name ?? profile.name}
                 </h1>
                 <p className="truncate text-xs text-muted-foreground">
-                  {currentProject
-                    ? profile.name
-                    : profile.description || t("公开对话")}
+                  {headerDescription || t("Agent 对话")}
                 </p>
               </div>
             </header>
@@ -2084,11 +2114,8 @@ export function PublicAgentChat({
             >
               <div
                 ref={scrollRef}
-                className={
-                  isEmptyConversation
-                    ? "mt-auto shrink-0"
-                    : "min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain"
-                }
+                hidden={isEmptyConversation}
+                className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain"
               >
                 <div
                   className={`mx-auto flex min-h-full w-full max-w-5xl flex-col px-3 py-4 2xl:max-w-6xl ${hasArtifactPreview ? "sm:px-4" : "sm:px-8 sm:py-8"}`}
@@ -2098,19 +2125,6 @@ export function PublicAgentChat({
                       <LoaderCircleIcon className="mr-2 size-4 animate-spin" />
                       {t("正在加载")}
                     </div>
-                  ) : visibleRuns.length === 0 ? (
-                    <div className="flex flex-1 flex-col items-center justify-center text-center">
-                      <span className="flex size-14 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
-                        <BotIcon className="size-6" />
-                      </span>
-                      <h2 className="mt-4 text-base font-semibold">
-                        {t("开始新对话")}
-                      </h2>
-                      <p className="mt-2 max-w-md text-sm leading-6 whitespace-pre-wrap text-muted-foreground">
-                        {profile.description ||
-                          t("输入问题，Agent 会为你生成回答。")}
-                      </p>
-                    </div>
                   ) : (
                     <div className="space-y-6 sm:space-y-8">
                       {visibleRuns.map((run, index) => {
@@ -2118,6 +2132,7 @@ export function PublicAgentChat({
                         return (
                           <PublicRunTurn
                             key={run.id}
+                            agentId={agentId}
                             run={run}
                             toolCalls={
                               isTerminalRunStatus(run.status)
@@ -2170,7 +2185,11 @@ export function PublicAgentChat({
               </div>
 
               <div
-                className={`shrink-0 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:p-4 sm:pb-[max(1rem,env(safe-area-inset-bottom))] ${isEmptyConversation ? "mb-auto" : "border-t bg-background"}`}
+                className={
+                  isEmptyConversation
+                    ? "my-auto shrink-0 px-4 pt-8 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-8"
+                    : "shrink-0 border-t bg-background p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:p-4 sm:pb-[max(1rem,env(safe-area-inset-bottom))]"
+                }
               >
                 {projectUnavailable ? (
                   <p
@@ -2192,8 +2211,16 @@ export function PublicAgentChat({
                     {sendError}
                   </p>
                 ) : null}
+                {isEmptyConversation && <AgentConversationWelcome />}
                 <AgentChatComposer
                   mode="public"
+                  modelName={profile.model_name}
+                  isEmptyConversation={isEmptyConversation}
+                  speech={
+                    token && profile.interaction_config.stt_type === "RECORDING"
+                      ? {token, agentId, conversation: activeConversationId ?? ""}
+                      : undefined
+                  }
                   composerApiRef={composerApiRef}
                   files={files}
                   setFiles={setFiles}
@@ -2210,6 +2237,16 @@ export function PublicAgentChat({
                   onCancelAsk={handleCancelAskCallback}
                   t={t}
                 />
+                {isEmptyConversation && (
+                  <AgentConversationStarters
+                    value={profile.interaction_config}
+                    disabled={projectUnavailable || isSending}
+                    onSelect={(prompt) => {
+                      setSendError(null)
+                      composerApiRef.current?.prefillDraft(prompt)
+                    }}
+                  />
+                )}
               </div>
             </div>
           </section>

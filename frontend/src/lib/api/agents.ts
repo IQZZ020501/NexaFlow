@@ -9,19 +9,27 @@ import {
   requestBlob,
   type AccessToken,
 } from "@/lib/api-client"
-import { observeNdjsonStream } from "@/lib/api/run-stream"
+import { observeSseStream } from "@/lib/api/run-stream"
 import type { User } from "@/lib/api/auth"
 import type { ToolRef } from "@/lib/api/tools"
 import type { IntegrationProvider } from "@/lib/api/integrations"
 import type { AgentSkillRef } from "@/lib/api/agent-skills"
 
 export type AppType = "agent" | "workflow"
+export type AgentPublicationScope = "private" | "workspace"
 
 export type AgentInteractionConfig = {
+  quick_tasks?: { title: string; prompt: string }[]
+  temperature?: number
+  reasoning_effort?: "low" | "medium" | "high"
+  max_tokens?: number
+  subagent_model_id?: string
+  variables?: { name: string; value: string }[]
+  behavior_rules?: string
   prologue: string
   tts_type: "NONE" | "BROWSER"
-  /** Optional for profiles created before browser speech input was added. */
-  stt_type?: "NONE" | "BROWSER"
+  stt_type?: "NONE" | "BROWSER" | "RECORDING"
+  stt_model_id?: string
   file_upload: boolean
   file_upload_setting: {
     file_upload_type: Array<"document" | "image" | "audio">
@@ -48,6 +56,7 @@ export type Agent = {
   mcp_tools?: AgentMcpToolRef[]
   status: "active" | "disabled"
   published: boolean
+  publication_scope?: AgentPublicationScope
   is_personal_mailbox?: boolean
   has_unpublished_changes: boolean
   published_by_user_id: string | null
@@ -84,6 +93,7 @@ export type AgentPayload = {
   instructions?: string
   status?: "active" | "disabled"
   published?: boolean
+  publication_scope?: AgentPublicationScope
 }
 
 export type AgentUpload = {
@@ -449,7 +459,7 @@ export function createAgent(
 }
 
 export type ApplicationResource = {
-  kind: "knowledge_base" | "tool" | "skill" | "agent" | "llm" | "reranker"
+  kind: "knowledge_base" | "tool" | "skill" | "agent" | "llm" | "reranker" | "stt"
   id: string
   version_id: string | null
   label: string | null
@@ -547,14 +557,15 @@ export function generateAgentInstructions(
   workspaceId: string,
   agentId: string,
   modelId: string,
-  content: string
+  content: string,
+  purpose?: "quick_tasks"
 ) {
   return request<{ instructions: string }>(
     agentsPath(workspaceId, `/${agentId}/generate-instructions`),
     {
       method: "POST",
       token,
-      body: JSON.stringify({ model_id: modelId, content }),
+      body: JSON.stringify({ model_id: modelId, content, purpose }),
     }
   )
 }
@@ -906,7 +917,7 @@ export async function observeAgentRun(
   after = 0,
   liveAfter = "0-0"
 ) {
-  return observeNdjsonStream<AgentRunStreamEvent>(
+  return observeSseStream<AgentRunStreamEvent>(
     (cursor, liveCursor, streamSignal) =>
       fetchApi(
         agentsPath(
@@ -915,6 +926,7 @@ export async function observeAgentRun(
         ),
         {
           token,
+          headers: { Accept: "text/event-stream" },
           signal: streamSignal,
         }
       ),

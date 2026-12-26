@@ -12,6 +12,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -58,7 +59,6 @@ class ProjectFileVersion(Base):
             "NOT deleted OR size_bytes = 0",
             name="ck_project_file_deleted_size",
         ),
-        Index("ix_project_file_versions_path", "project_id", "path", "revision"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -84,7 +84,7 @@ class ProjectRunState(Base):
     __tablename__ = "project_run_states"
 
     run_id: Mapped[str] = mapped_column(
-        ForeignKey("agent_runs.id", ondelete="CASCADE"), primary_key=True
+        String(64), ForeignKey("agent_runs.id", ondelete="CASCADE"), primary_key=True
     )
     project_id: Mapped[str] = mapped_column(
         ForeignKey("agent_projects.id", ondelete="CASCADE"), nullable=False
@@ -149,6 +149,10 @@ class ChatConversation(Base):
     conversation_id: Mapped[str] = mapped_column(String(36), nullable=False)
     project_id: Mapped[str | None] = mapped_column(
         ForeignKey("chat_projects.id", ondelete="SET NULL")
+    )
+    title: Mapped[str | None] = mapped_column(String(100))
+    pinned: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now

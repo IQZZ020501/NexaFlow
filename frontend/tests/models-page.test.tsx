@@ -1,5 +1,5 @@
 /* @jsxImportSource react */
-import { beforeEach, describe, expect, test } from "bun:test"
+import { beforeEach, describe, expect, mock, test } from "bun:test"
 
 import { LlmPage } from "@/components/llm/llm-page"
 import type { RegisteredModel } from "@/lib/api/llm"
@@ -401,6 +401,267 @@ describe("LlmPage", () => {
     expect(screen.getByRole("dialog", { name: "编辑模型" })).toBeTruthy()
     expect(alphaCheckbox.checked).toBe(true)
     expect(screen.getByText("已选择 1 项")).toBeTruthy()
+  })
+
+  test("keeps the model type and binding when switching to a compatible provider", async () => {
+    const previousFetch = globalThis.fetch
+    const speech = model({
+      model_type: "STT",
+      model_name: "recording",
+      credential: { api_key: "****1111" },
+    })
+    const writes: unknown[] = []
+    const forms: string[] = []
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(String(input), "https://nexaflow.example")
+      if (url.pathname.endsWith("/models")) return jsonResponse([speech])
+      if (url.pathname.endsWith("/model-providers")) {
+        return jsonResponse([
+          { provider: speech.provider, name: "Custom", model_types: ["LLM", "STT"] },
+          { provider: "model_openai_provider", name: "OpenAI", model_types: ["LLM", "STT"] },
+        ])
+      }
+      if (url.pathname.endsWith("/credential-form")) {
+        forms.push(url.search)
+        return jsonResponse([
+          { field: "api_key", input_type: "PasswordInput", required: true },
+        ])
+      }
+      if (url.pathname.endsWith("/models/model-alpha")) {
+        const payload = JSON.parse(String(init?.body))
+        writes.push({ method: init?.method, ...payload })
+        return jsonResponse(model(payload))
+      }
+      return previousFetch(input, init)
+    }) as typeof fetch
+    renderPage(<LlmPage />)
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
+    const dialog = within(await screen.findByRole("dialog"))
+    await dialog.findByPlaceholderText("留空则保留当前凭据")
+    expect(dialog.getByText("语音转文字")).toBeTruthy()
+    fireEvent.pointerDown(dialog.getByLabelText("供应商"), { button: 0 })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "OpenAI" }))
+    const key = await dialog.findByLabelText("API Key")
+    expect(forms.at(-1)).toBe("?provider=model_openai_provider&model_type=STT")
+    expect(dialog.queryByPlaceholderText("留空则保留当前凭据")).toBeNull()
+    fireEvent.change(key, { target: { value: "replacement-key" } })
+    fireEvent.change(dialog.getByRole("textbox", { name: "基础模型" }), {
+      target: { value: "whisper-1" },
+    })
+    fireEvent.click(dialog.getByRole("button", { name: "保存" }))
+    await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true))
+    expect(writes).toEqual([
+      expect.objectContaining({
+        method: "PATCH",
+        name: "Alpha",
+        model_type: "STT",
+        model_name: "whisper-1",
+        provider: "model_openai_provider",
+        credential: { api_key: "replacement-key" },
+      }),
+    ])
+  })
+
+  test("lets a disabled speech model switch away from an unsupported provider", async () => {
+    const previousFetch = globalThis.fetch
+    const speech = model({
+      model_type: "STT",
+      status: "disabled",
+      provider: "model_xf_provider",
+    })
+    const requests: string[] = []
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(String(input), "https://nexaflow.example")
+      if (url.pathname.endsWith("/models")) return jsonResponse([speech])
+      if (url.pathname.endsWith("/model-providers")) {
+        return jsonResponse([
+          { provider: speech.provider, name: "XF", model_types: ["LLM"] },
+          { provider: "model_openai_provider", name: "OpenAI", model_types: ["LLM", "STT"] },
+        ])
+      }
+      if (url.searchParams.has("provider")) {
+        requests.push(url.search)
+        if (url.pathname.endsWith("/credential-form")) {
+          return jsonResponse([{ field: "api_key", input_type: "PasswordInput" }])
+        }
+      }
+      return previousFetch(input, init)
+    }) as typeof fetch
+    renderPage(<LlmPage />)
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(requests).toEqual([])
+    expect(dialog.getByText("此供应商不支持录音转写，请更换供应商。")).toBeTruthy()
+    expect((dialog.getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.pointerDown(dialog.getByLabelText("供应商"), { button: 0 })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "OpenAI" }))
+    await dialog.findByLabelText("API Key")
+    expect(dialog.getByText("语音转文字")).toBeTruthy()
+    expect(requests).toHaveLength(2)
+    expect(requests.every((url) => url.includes("provider=model_openai_provider"))).toBe(true)
+  })
+
+  test("lets a disabled speech model from an unsupported provider be renamed without whitespace-only false positives", async () => {
+    const previousFetch = globalThis.fetch
+    const speech = model({
+      model_type: "STT",
+      status: "disabled",
+      provider: "model_xf_provider",
+    })
+    const notify = mock(() => undefined)
+    session.notify = notify
+    let submitted: unknown
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(String(input), "https://nexaflow.example")
+      if (url.pathname.endsWith("/models")) return jsonResponse([speech])
+      if (url.pathname.endsWith("/model-providers")) {
+        return jsonResponse([
+          { provider: speech.provider, name: "XF", model_types: ["LLM"] },
+        ])
+      }
+      if (init?.method === "PATCH") {
+        submitted = JSON.parse(String(init.body))
+        return jsonResponse({ ...speech, ...(submitted as Partial<RegisteredModel>) })
+      }
+      return previousFetch(input, init)
+    }) as typeof fetch
+
+    renderPage(<LlmPage />)
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
+    const dialog = within(await screen.findByRole("dialog"))
+    const nameInput = dialog.getByLabelText("名称")
+    const saveButton = dialog.getByRole("button", { name: "保存" }) as HTMLButtonElement
+
+    expect(saveButton.disabled).toBe(true)
+
+    fireEvent.change(nameInput, { target: { value: "Alpha " } })
+    expect(saveButton.disabled).toBe(true)
+    expect(dialog.queryByText("仅修改名称不会发起模型测试。")).toBeNull()
+
+    fireEvent.change(nameInput, { target: { value: "   " } })
+    expect(saveButton.disabled).toBe(true)
+
+    fireEvent.change(nameInput, { target: { value: "  Legacy XF  " } })
+    expect(saveButton.disabled).toBe(false)
+    expect(dialog.getByText("仅修改名称不会发起模型测试。")).toBeTruthy()
+
+    fireEvent.click(saveButton)
+    await screen.findByText("Legacy XF")
+    expect(submitted).toEqual({ name: "Legacy XF" })
+    expect(notify).toHaveBeenCalledWith("success", "模型已重命名")
+  })
+
+  test("shows a failed connection test only inside the new model dialog", async () => {
+    const notify = mock(() => undefined)
+    session.notify = notify
+    const previousFetch = globalThis.fetch
+    globalThis.fetch = (async (input, init) => {
+      if (init?.method === "POST" && String(input).endsWith("/models")) {
+        return jsonResponse(
+          { detail: "Model test request failed: connection failed." },
+          400
+        )
+      }
+      return previousFetch(input, init)
+    }) as typeof fetch
+
+    renderPage(<LlmPage />)
+    await screen.findByText("Alpha")
+    fireEvent.click(screen.getByRole("button", { name: "接入模型" }))
+    fireEvent.click(await screen.findByRole("button", { name: /Custom/ }))
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "接入模型" })
+    )
+    fireEvent.change(dialog.getByLabelText("名称"), {
+      target: { value: "Test" },
+    })
+    fireEvent.change(dialog.getByRole("textbox", { name: "基础模型" }), {
+      target: { value: "alpha-chat" },
+    })
+    fireEvent.click(dialog.getByRole("button", { name: "接入模型" }))
+
+    expect((await dialog.findByRole("alert")).textContent).toBe(
+      "模型测试失败。无法连接模型服务，请检查 API URL 和网络。"
+    )
+    expect(notify).not.toHaveBeenCalled()
+  })
+
+  test("renames a speech model without resubmitting its connection or claiming a test", async () => {
+    const previousFetch = globalThis.fetch
+    const speech = model({
+      model_type: "STT",
+      model_name: "qwen-audio-3.0-asr-flash",
+      credential: { api_base: "https://models.example.com/v1", api_key: "****1111" },
+    })
+    const notify = mock(() => undefined)
+    session.notify = notify
+    let submitted: unknown
+    let finish!: (response: Response) => void
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(String(input), "https://nexaflow.example")
+      if (url.pathname.endsWith("/models")) return jsonResponse([speech])
+      if (url.pathname.endsWith("/credential-form"))
+        return jsonResponse([
+          { field: "api_base", input_type: "TextInput", required: true },
+          { field: "api_key", input_type: "PasswordInput", required: true },
+        ])
+      if (init?.method === "PATCH") {
+        submitted = JSON.parse(String(init.body))
+        return new Promise<Response>((resolve) => { finish = resolve })
+      }
+      return previousFetch(input, init)
+    }) as typeof fetch
+
+    renderPage(<LlmPage />)
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
+    const dialog = within(await screen.findByRole("dialog"))
+    await dialog.findByPlaceholderText("留空则保留当前凭据")
+    fireEvent.change(dialog.getByLabelText("名称"), { target: { value: "Dictation" } })
+    fireEvent.click(dialog.getByRole("button", { name: "保存" }))
+    expect(submitted).toEqual({ name: "Dictation" })
+    expect(dialog.getByRole("button", { name: "保存中" })).toBeTruthy()
+    expect(dialog.queryByText(/正在测试模型连接|静音测试/)).toBeNull()
+    finish(jsonResponse({ ...speech, name: "Dictation" }))
+    await screen.findByText("Dictation")
+    expect(notify).toHaveBeenCalledWith("success", "模型已重命名")
+  })
+
+  test("shows a failed STT test and lets the user correct the credentials", async () => {
+    const previousFetch = globalThis.fetch
+    const speech = model({ model_type: "STT", model_name: "speech" })
+    const notify = mock(() => undefined)
+    session.notify = notify
+    let finish!: (response: Response) => void
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(String(input), "https://nexaflow.example")
+      if (url.pathname.endsWith("/models")) return jsonResponse([speech])
+      if (url.pathname.endsWith("/credential-form"))
+        return jsonResponse([{ field: "api_key", input_type: "PasswordInput", required: true }])
+      if (init?.method === "PATCH")
+        return new Promise<Response>((resolve) => { finish = resolve })
+      return previousFetch(input, init)
+    }) as typeof fetch
+
+    renderPage(<LlmPage />)
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
+    const dialog = within(await screen.findByRole("dialog"))
+    const key = (await dialog.findByLabelText("API Key")) as HTMLInputElement
+    fireEvent.change(dialog.getByLabelText("名称"), { target: { value: "Dictation" } })
+    fireEvent.change(key, { target: { value: "wrong" } })
+    fireEvent.click(dialog.getByRole("button", { name: "保存" }))
+    expect(dialog.getByRole("status").textContent).toContain("正在测试模型连接")
+    finish(jsonResponse({ detail: "Model test failed with provider status 401." }, 400))
+    const alert = await dialog.findByRole("alert")
+    expect(alert.textContent).toContain("401")
+    expect(alert.textContent).toContain("凭据")
+    expect(notify).not.toHaveBeenCalled()
+    expect(key.value).toBe("wrong")
+    fireEvent.change(key, { target: { value: "corrected" } })
+    expect(dialog.queryByRole("alert")).toBeNull()
+    fireEvent.click(dialog.getByRole("button", { name: "保存" }))
+    finish(jsonResponse(speech))
+    await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true))
+    expect(notify).toHaveBeenCalledWith("success", "模型测试通过，模型已更新")
   })
 
   test("saves image input overrides and restores automatic detection", async () => {

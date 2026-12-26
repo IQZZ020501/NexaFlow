@@ -1,8 +1,6 @@
 "use client"
 
 import {
-  CheckIcon,
-  ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   ClockIcon,
@@ -17,16 +15,10 @@ import {
   triggerSourceLabelKey,
 } from "@/components/automations/automation-badges"
 import {
-  SYSTEM_PAGE_SIZES,
+  PageSizeMenu,
   type SystemPageSize,
 } from "@/components/system/pagination-footer"
 import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
 import type { TFunction } from "@/i18n"
 import type {
   AutomationExecutionFilter,
@@ -152,7 +144,7 @@ export function AutomationExecutionList({
       <div
         key={`${filter}:${page}:${pageSize}`}
         aria-busy={loading}
-        className="min-h-0 flex-1 divide-y divide-border/50 overflow-y-auto overscroll-contain max-lg:max-h-[min(40svh,18rem)]"
+        className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain p-2 max-lg:max-h-[min(40svh,18rem)]"
       >
         {executions.length === 0 ? (
           <p className="px-4 py-10 text-center text-sm text-muted-foreground">
@@ -174,17 +166,11 @@ export function AutomationExecutionList({
                 aria-current={selected ? "true" : undefined}
                 onClick={() => onSelectExecution(item.id)}
                 className={cn(
-                  "relative flex w-full flex-col gap-1 px-3.5 py-2.5 text-left transition-colors hover:bg-muted/40",
-                  selected && "bg-primary/[0.06] hover:bg-primary/[0.08]"
+                  "flex w-full flex-col gap-1 rounded-lg px-2.5 py-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  selected ? "bg-muted" : "hover:bg-muted/50"
                 )}
               >
-                {selected ? (
-                  <span
-                    aria-hidden="true"
-                    className="absolute inset-y-1.5 left-0 w-0.5 rounded-r bg-primary"
-                  />
-                ) : null}
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2">
                     <span
                       className={executionStatusDotClass(
@@ -221,36 +207,13 @@ export function AutomationExecutionList({
       </div>
 
       {total > 0 || page > 1 ? (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t bg-muted/20 px-3 py-2 text-xs">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                className="gap-1.5"
-              >
-                <span>{t("每页 {value} 条", { value: pageSize })}</span>
-                <ChevronDownIcon className="size-3" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-32">
-              {SYSTEM_PAGE_SIZES.map((option) => (
-                <DropdownMenuItem
-                  key={option}
-                  className="justify-between"
-                  onSelect={() => onPageSizeChange(option)}
-                >
-                  {t("每页 {value} 条", { value: option })}
-                  {pageSize === option ? (
-                    <CheckIcon className="size-3.5 text-primary" />
-                  ) : null}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-t px-3 py-2 text-xs">
+          <PageSizeMenu
+            pageSize={pageSize}
+            onPageSizeChange={onPageSizeChange}
+          />
 
-          <div className="flex items-center gap-1.5">
+          <div className="ml-auto flex items-center gap-1.5">
             <Button
               type="button"
               variant="outline"

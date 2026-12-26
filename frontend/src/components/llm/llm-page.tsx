@@ -98,6 +98,7 @@ const MODEL_TYPE_LABELS: Record<string, TranslationKey> = {
   EMBEDDING: "向量模型",
   RERANKER: "重排模型",
   IMAGE: "生图模型",
+  STT: "语音转文字",
 }
 
 const CREDENTIAL_FIELD_LABELS: Record<string, TranslationKey> = {
@@ -199,6 +200,32 @@ const EMPTY_MODEL_FORM: ModelForm = {
   status: "active",
 }
 
+function isModelRename(
+  form: ModelForm,
+  model: RegisteredModel,
+  fields: ModelCredentialField[]
+) {
+  const trimmedName = form.name.trim()
+  return (
+    Boolean(trimmedName) &&
+    trimmedName !== model.name &&
+    form.provider === model.provider &&
+    form.provider_type === model.provider_type &&
+    form.model_type === model.model_type &&
+    form.model_name === model.model_name &&
+    form.status === model.status &&
+    form.image_inputs === (model.image_inputs ?? null) &&
+    form.rpm === String(model.rate_limits?.rpm ?? "") &&
+    form.tpm === String(model.rate_limits?.tpm ?? "") &&
+    form.request_params_json === JSON.stringify(model.request_params ?? {}, null, 2) &&
+    fields.every(({ field, input_type, default_value }) =>
+      input_type === "PasswordInput"
+        ? !form.credential[field]?.trim()
+        : form.credential[field] === (model.credential[field] ?? String(default_value ?? ""))
+    )
+  )
+}
+
 /**
  * Manages workspace-registered language models, including browsing, searching, creating, editing, and deleting models.
  */
@@ -242,6 +269,7 @@ export function LlmPage() {
   const [isCredentialFieldsLoading, setIsCredentialFieldsLoading] =
     React.useState(false)
   const [isSaving, setIsSaving] = React.useState(false)
+  const [saveError, setSaveError] = React.useState<string | null>(null)
   const [isDialogOpen, setIsDialogOpen] = React.useState(false)
   const [isProviderPickerOpen, setIsProviderPickerOpen] = React.useState(false)
   const credentialRequestId = React.useRef(0)
@@ -249,6 +277,8 @@ export function LlmPage() {
 
   const workspaceRole = getMembershipRole(me, selectedWorkspaceId)
   const canCreateShared = workspaceRole === "admin"
+  const editingModel = modelForm.id && models.find((model) => model.id === modelForm.id)
+  const renameOnly = !!editingModel && isModelRename(modelForm, editingModel, credentialFields)
 
   const reportError = React.useCallback(
     (error: unknown) => {
@@ -409,17 +439,23 @@ export function LlmPage() {
   const loadCredentialFields = React.useCallback(
     async (
       provider: string,
-      sourceCredential: Record<string, unknown> = {}
+      sourceCredential: Record<string, unknown> = {},
+      modelType?: string
     ) => {
       const requestId = ++credentialRequestId.current
       if (!provider || !token) {
         setCredentialFields([])
+        setIsCredentialFieldsLoading(false)
         return
       }
 
       setIsCredentialFieldsLoading(true)
       try {
-        const fields = await getModelProviderForm(token, provider)
+        const fields = await getModelProviderForm(
+          token,
+          provider,
+          modelType === "STT" ? modelType : undefined
+        )
         if (requestId !== credentialRequestId.current) {
           return
         }
@@ -555,10 +591,16 @@ export function LlmPage() {
     setIsProviderPickerOpen(false)
     setIsDialogOpen(true)
     void loadBaseModels(nextForm.provider, nextForm.model_type)
-    void loadCredentialFields(nextForm.provider)
+    void loadCredentialFields(nextForm.provider, {}, nextForm.model_type)
   }
 
-  function openEditModel(model: RegisteredModel) {
+  function openEditModel(model: RegisteredModel, provider?: ModelProviderCatalog) {
+    // Disabled models can outlive a provider's support for speech input.
+    const needsProvider =
+      model.status === "disabled" &&
+      model.model_type === "STT" &&
+      provider?.model_types.includes("STT") === false
+    const providerCode = needsProvider ? "" : model.provider
     setModelForm({
       id: model.id,
       visibility: model.visibility,
@@ -578,18 +620,23 @@ export function LlmPage() {
     setCredentialFields([])
     setIsProviderPickerOpen(false)
     setIsDialogOpen(true)
-    void loadBaseModels(model.provider, model.model_type)
-    void loadCredentialFields(model.provider, model.credential)
+    void loadBaseModels(providerCode, model.model_type)
+    void loadCredentialFields(providerCode, model.credential, model.model_type)
   }
 
   function selectProvider(providerCode: string) {
+    if (providerCode === modelForm.provider) return
+    setSaveError(null)
     const provider = providerCatalog.find(
       (item) => item.provider === providerCode
     )
-    const modelType = provider?.model_types[0] ?? "LLM"
+    const modelType =
+      modelForm.id && provider?.model_types.includes(modelForm.model_type)
+        ? modelForm.model_type
+        : provider?.model_types[0] ?? "LLM"
     setModelForm((current) => ({
       ...current,
-      name: "",
+      name: current.id ? current.name : "",
       provider: providerCode,
       provider_type: provider?.provider_type ?? "openai_compatible",
       model_type: modelType,
@@ -604,14 +651,22 @@ export function LlmPage() {
     }))
     setCredentialFields([])
     void loadBaseModels(providerCode, modelType)
-    void loadCredentialFields(providerCode)
+    void loadCredentialFields(providerCode, {}, modelType)
   }
 
   function selectModelType(modelType: string) {
+    if (modelType === modelForm.model_type) return
+    setSaveError(null)
     const providerCode = modelForm.provider
+    const speechChanged = modelType === "STT" || modelForm.model_type === "STT"
+    if (speechChanged) {
+      setCredentialFields([])
+      void loadCredentialFields(providerCode, {}, modelType)
+    }
     setModelForm((current) => ({
       ...current,
-      name: "",
+      ...(speechChanged ? { credential: {}, credential_hints: {} } : {}),
+      name: current.id ? current.name : "",
       model_type: modelType,
       model_name: "",
       image_inputs: null,
@@ -625,9 +680,10 @@ export function LlmPage() {
 
   async function handleModelSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!token || !selectedWorkspaceId) {
+    if (isSaving || !token || !selectedWorkspaceId) {
       return
     }
+    setSaveError(null)
 
     const credential = Object.fromEntries(
       credentialFields.flatMap((field) => {
@@ -675,7 +731,7 @@ export function LlmPage() {
           token,
           selectedWorkspaceId,
           modelForm.id,
-          payload
+          renameOnly ? { name: modelForm.name.trim() } : payload
         )
         setModels((current) =>
           current.map((item) => (item.id === model.id ? model : item))
@@ -683,7 +739,9 @@ export function LlmPage() {
         notify(
           "success",
           t(
-            modelForm.model_type === "IMAGE"
+            renameOnly
+              ? "模型已重命名"
+              : modelForm.model_type === "IMAGE"
               ? "生图模型已更新"
               : "模型测试通过，模型已更新"
           )
@@ -716,7 +774,7 @@ export function LlmPage() {
       setBaseModels([])
       setCredentialFields([])
     } catch (error) {
-      reportError(error)
+      setSaveError(getErrorMessage(error, t))
     } finally {
       setIsSaving(false)
     }
@@ -993,7 +1051,7 @@ export function LlmPage() {
                               label={t("编辑")}
                               onClick={(event) => {
                                 event.stopPropagation()
-                                openEditModel(model)
+                                openEditModel(model, provider)
                               }}
                             >
                               <PencilIcon className="size-4" />
@@ -1118,16 +1176,24 @@ export function LlmPage() {
 
       <ModelDialog
         form={modelForm}
+        renameOnly={renameOnly}
         providerCatalog={providerCatalog}
         baseModels={baseModels}
         credentialFields={credentialFields}
         canCreateShared={canCreateShared}
         open={isDialogOpen}
         isSaving={isSaving}
+        saveError={saveError}
         isBaseModelsLoading={isBaseModelsLoading}
         isCredentialFieldsLoading={isCredentialFieldsLoading}
-        onOpenChange={setIsDialogOpen}
-        onFormChange={setModelForm}
+        onOpenChange={(open) => {
+          setSaveError(null)
+          setIsDialogOpen(open)
+        }}
+        onFormChange={(form) => {
+          setSaveError(null)
+          setModelForm(form)
+        }}
         onProviderChange={selectProvider}
         onModelTypeChange={selectModelType}
         onSubmit={handleModelSubmit}
@@ -1290,12 +1356,14 @@ function ProviderIcon({
  */
 function ModelDialog({
   form,
+  renameOnly,
   canCreateShared,
   providerCatalog,
   baseModels,
   credentialFields,
   open,
   isSaving,
+  saveError,
   isBaseModelsLoading,
   isCredentialFieldsLoading,
   onOpenChange,
@@ -1305,12 +1373,14 @@ function ModelDialog({
   onSubmit,
 }: {
   form: ModelForm
+  renameOnly: boolean
   canCreateShared: boolean
   providerCatalog: ModelProviderCatalog[]
   baseModels: BaseModelOption[]
   credentialFields: ModelCredentialField[]
   open: boolean
   isSaving: boolean
+  saveError: string | null
   isBaseModelsLoading: boolean
   isCredentialFieldsLoading: boolean
   onOpenChange: (open: boolean) => void
@@ -1336,7 +1406,11 @@ function ModelDialog({
         <DialogHeader>
           <DialogTitle>{t(isEditing ? "编辑模型" : "接入模型")}</DialogTitle>
           <DialogDescription>
-            {form.model_type === "IMAGE"
+            {renameOnly
+              ? t("仅修改名称不会发起模型测试。")
+              : form.model_type === "STT"
+              ? t("保存前会发送一小段静音测试转写，供应商可能计费。无需使用麦克风。")
+              : form.model_type === "IMAGE"
               ? t(
                   "保存生图模型不会发起付费测试；Agent 首次调用时验证连接。Agent 未指定生图模型时，工作空间需要保持恰好一个启用的生图模型。"
                 )
@@ -1344,7 +1418,7 @@ function ModelDialog({
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={onSubmit}>
-          <FieldGroup>
+          <FieldGroup inert={isSaving}>
             <fieldset
               className="min-w-0 space-y-2"
               disabled={isSaving}
@@ -1425,7 +1499,7 @@ function ModelDialog({
                   isEditing
                     ? "使用范围创建后不可更改，如需其他范围请重新接入。"
                     : form.visibility === "personal"
-                      ? "保存在当前工作空间，仅你可用；共享或发布应用请使用工作空间共享模型。"
+                      ? "保存在当前工作空间，仅你可用。共享应用或发布到工作空间时，请使用工作空间共享模型。"
                       : "向当前工作空间的所有成员开放模型调用，API Key 始终加密保存。"
                 )}
               </FieldDescription>
@@ -1574,7 +1648,15 @@ function ModelDialog({
               <FieldDescription>
                 {isBaseModelsLoading
                   ? t("正在加载基础模型...")
-                  : t("可以从列表选择，也可以直接输入未列出的模型名。")}
+                  : form.model_type === "STT"
+                    ? t(selectedProvider?.model_types.includes("STT") === false
+                      ? "此供应商不支持录音转写，请更换供应商。"
+                      : form.provider === "model_azure_provider" ? "填写语音识别模型的部署名称。"
+                      : form.provider === "model_volcanic_engine_provider" ? "填写已开通的语音资源 ID，使用新版语音控制台的 API Key。"
+                      : form.provider === "model_wenxin_provider" ? "填写短语音识别的 dev_pid 和语音服务的 API Key。"
+                      : form.provider === "aliyun_bai_lian_model_provider" ? "选择通义千问语音识别模型，API URL 请使用对应地域的兼容地址。"
+                      : "需要支持 OpenAI 兼容的音频转写接口。")
+                    : t("可以从列表选择，也可以直接输入未列出的模型名。")}
               </FieldDescription>
             </Field>
 
@@ -1731,7 +1813,11 @@ function ModelDialog({
             ) : null}
           </FieldGroup>
 
-          {form.model_type !== "IMAGE" ? (
+          {saveError ? (
+            <p role="alert" className="pt-4 text-sm text-destructive [overflow-wrap:anywhere]">
+              {saveError}
+            </p>
+          ) : !renameOnly && form.model_type !== "IMAGE" ? (
             <FieldDescription
               className="pt-4"
               role={isSaving ? "status" : undefined}
@@ -1753,7 +1839,7 @@ function ModelDialog({
             >
               {t("取消")}
             </Button>
-            <Button type="submit" disabled={isSaving} aria-busy={isSaving}>
+            <Button type="submit" disabled={isSaving || isCredentialFieldsLoading || (!renameOnly && form.model_type === "STT" && !credentialFields.length)} aria-busy={isSaving}>
               {isSaving ? (
                 <LoaderCircleIcon
                   aria-hidden="true"
@@ -1761,7 +1847,7 @@ function ModelDialog({
                 />
               ) : null}
               {isSaving
-                ? t("测试并保存中...")
+                ? t(renameOnly || form.model_type === "IMAGE" ? "保存中" : "测试并保存中...")
                 : isEditing
                   ? t("保存")
                   : t("接入模型")}

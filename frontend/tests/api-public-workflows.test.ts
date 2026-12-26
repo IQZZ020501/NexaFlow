@@ -19,6 +19,7 @@ import {
   uploadPublicWorkflowFiles,
 } from "@/lib/api/public-workflows"
 import { jsonResponse, resetFetch, withFetch } from "./helpers/dom"
+import { sseResponse } from "./helpers/run-stream"
 
 const originalSetTimeout = globalThis.setTimeout
 
@@ -51,20 +52,6 @@ function capture(): CapturedRequest[] {
     return jsonResponse({})
   })
   return requests
-}
-
-function ndjsonResponse(events: object[]) {
-  const encoder = new TextEncoder()
-  return new Response(
-    new ReadableStream({
-      start(controller) {
-        for (const event of events) {
-          controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`))
-        }
-        controller.close()
-      },
-    })
-  )
 }
 
 const interactionConfig = {
@@ -136,7 +123,7 @@ describe("public workflow API", () => {
         return 1
       }) as typeof setTimeout
       withFetch(() =>
-        ndjsonResponse([
+        sseResponse([
           {
             type: ++calls === 1 ? type : "complete",
             sequence: calls,
@@ -258,7 +245,7 @@ describe("public workflow API", () => {
     withFetch((url, init) => {
       urls.push(url)
       authorization = new Headers(init?.headers).get("Authorization")
-      return ndjsonResponse([
+      return sseResponse([
         {
           type: "answer_delta",
           live_sequence: "1700000000000-0",

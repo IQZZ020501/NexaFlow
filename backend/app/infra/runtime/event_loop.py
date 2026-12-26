@@ -1,15 +1,19 @@
 import asyncio
 import sys
+from collections.abc import Coroutine
+from typing import Any, TypeVar
+
+_T = TypeVar("_T")
 
 
-def configure_windows_event_loop_policy() -> None:
-    """Use a selector-based asyncio loop on Windows.
-
-    Python 3.8+ defaults Windows to the ProactorEventLoop, which psycopg
-    (async) refuses: SQLAlchemy async connections fail with an
-    InterfaceError. Celery tasks run ``asyncio.run`` per task and the ASGI
-    server creates its own loop, so the policy must be installed before
-    either process starts. No-op on other platforms.
-    """
+def new_event_loop() -> asyncio.AbstractEventLoop:
+    """Async psycopg cannot use the default Windows ProactorEventLoop."""
     if sys.platform == "win32":
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+        return asyncio.SelectorEventLoop()
+    return asyncio.new_event_loop()
+
+
+def run_async(coro: Coroutine[Any, Any, _T]) -> _T:
+    """Run a database CLI with an explicit loop factory, including on Python 3.11."""
+    with asyncio.Runner(loop_factory=new_event_loop) as runner:
+        return runner.run(coro)

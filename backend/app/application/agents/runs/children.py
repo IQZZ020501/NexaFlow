@@ -75,6 +75,7 @@ async def _require_snapshot_binder(
         or target.app_type != "agent"
         or target.status != "active"
         or not target.published
+        or target.publication_scope == "private"
     ):
         raise ValueError("Workflow Agent is unavailable.")
     try:

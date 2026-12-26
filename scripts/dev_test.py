@@ -101,6 +101,17 @@ class OpenSandboxUrlTests(unittest.TestCase):
 
 
 class ApiReloadTests(unittest.TestCase):
+    def test_windows_uses_selector_loop_for_psycopg(self) -> None:
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(sys, "argv", ["dev.py"]),
+            patch.object(api_dev, "_port_is_available", return_value=True),
+            patch.object(api_dev.subprocess, "Popen") as launch,
+        ):
+            api_dev.main()
+        args = launch.call_args.args[0]
+        self.assertEqual(args[args.index("--loop") + 1], "asyncio:SelectorEventLoop")
+
     def test_reload_watches_application_only(self) -> None:
         with (
             patch.object(sys, "argv", ["dev.py"]),

@@ -245,6 +245,271 @@ class JobTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Sandboxed MCP execution has been removed"):
             job.execute({"mcp": {"operation": "discover"}})
 
+    def test_limits_tasks_dependency_locks_storage_and_rollback(self):
+        from unittest.mock import MagicMock
+
+        # limits() with explicit ProcessBudget tasks object
+        tasks = MagicMock()
+        with patch.object(job.resource, "setrlimit"):
+            self.real_limits(1, tasks=tasks)
+        tasks.apply_in_child.assert_called_once()
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            py_dir = root / "python"
+            node_dir = root / "node"
+            py_dir.mkdir()
+            node_dir.mkdir()
+            (py_dir / "mod.py").write_text("X = 1\n")
+            (py_dir / "link.py").symlink_to("mod.py")
+            dist = py_dir / "demo-1.0.0.dist-info"
+            dist.mkdir()
+            (dist / "METADATA").write_text("Name: Demo\nVersion: 1.0.0\n")
+            lock, digest = job._environment_lock("python", py_dir, node_dir)
+            self.assertEqual(lock["manager"], "python")
+            self.assertEqual(lock["packages"], [{"name": "demo", "version": "1.0.0"}])
+            self.assertEqual(len(digest), 64)
+
+            # Node package-lock.json parsing with mixed entries
+            (node_dir / "package-lock.json").write_text(
+                json.dumps(
+                    {
+                        "packages": {
+                            "": {"version": "0.0.0"},
+                            "node_modules/not-dict": "ignored",
+                            "node_modules/no-version": {"name": "skip"},
+                            "node_modules/explicit": {
+                                "name": "explicit-pkg",
+                                "version": "2.0.0",
+                                "integrity": "sha512-abc",
+                            },
+                            "node_modules/derived": {"version": "1.2.3"},
+                        }
+                    }
+                )
+            )
+            node_lock, _ = job._environment_lock("node", py_dir, node_dir)
+            self.assertEqual(
+                node_lock["packages"],
+                [
+                    {"name": "derived", "version": "1.2.3"},
+                    {
+                        "name": "explicit-pkg",
+                        "version": "2.0.0",
+                        "integrity": "sha512-abc",
+                    },
+                ],
+            )
+
+            # Too many packages (> 256)
+            (node_dir / "package-lock.json").write_text(
+                json.dumps(
+                    {
+                        "packages": {
+                            f"node_modules/p{i}": {"version": "1.0.0"}
+                            for i in range(257)
+                        }
+                    }
+                )
+            )
+            with self.assertRaisesRegex(ValueError, "too many packages"):
+                job._environment_lock("node", py_dir, node_dir)
+
+            # _require_bounded_dependency_storage skips symlinks/dirs and enforces limits
+            job._require_bounded_dependency_storage(py_dir)
+            with (
+                patch.object(job, "MAX_DEPENDENCY_FILES", 1),
+                self.assertRaisesRegex(ValueError, "storage limit"),
+            ):
+                job._require_bounded_dependency_storage(py_dir)
+
+            # _directory_usage: symlink skip, OSError skip, byte/file limits
+            usage_dir = root / "usage"
+            usage_dir.mkdir()
+            (usage_dir / "a.bin").write_bytes(b"12345")
+            (usage_dir / "b.bin").write_bytes(b"67890")
+            (usage_dir / "sym").symlink_to("a.bin")
+            self.assertEqual(job._directory_usage(usage_dir), (10, 2))
+            self.assertEqual(job._directory_usage(usage_dir, limit_bytes=4), (5, 1))
+            self.assertEqual(job._directory_usage(usage_dir, limit_files=1), (10, 2))
+            real_stat = Path.stat
+
+            def flaky_stat(self_path, *args, **kwargs):
+                if self_path.name == "b.bin":
+                    raise OSError("vanished")
+                return real_stat(self_path, *args, **kwargs)
+
+            with patch.object(Path, "stat", flaky_stat):
+                self.assertEqual(job._directory_usage(usage_dir), (5, 1))
+
+            # _replace_dependency_directory rolls back target when staged rename fails
+            staged = root / "staged"
+            target = root / "target"
+            staged.mkdir()
+            target.mkdir()
+            (target / "keep.txt").write_text("original")
+            real_rename = Path.rename
+
+            def failing_rename(self_path, dst):
+                if self_path == staged:
+                    raise OSError("rename failed")
+                return real_rename(self_path, dst)
+
+            with (
+                patch.object(Path, "rename", failing_rename),
+                self.assertRaises(OSError),
+            ):
+                job._replace_dependency_directory(staged, target)
+            self.assertEqual((target / "keep.txt").read_text(), "original")
+
+    def test_execute_dispatch_validation_node_js_and_runtime_limits(self):
+        from unittest.mock import MagicMock
+
+        # command.py delegation paths in execute()
+        with patch("os.geteuid", return_value=1000):
+            with self.assertRaises(RuntimeError):
+                job.execute({"restore_files": {}})
+            with self.assertRaisesRegex(ValueError, "Invalid project file restoration"):
+                job.execute({"restore_project_files": {"role": "bad", "files": {}}})
+            with self.assertRaises(RuntimeError):
+                job.execute({"restore_project_files": {"role": "work", "files": {}}})
+            with self.assertRaises(RuntimeError):
+                job.execute({"command": {"command": "true"}})
+
+        # Shell and skill_environment validation branches
+        valid_env = "a" * 32
+        valid_boot = "b" * 64
+        for request in (
+            {"skill_environment": "short"},
+            {"shell": {"manager": "python", "command": "true", "bootstrap_id": valid_boot}},
+            {"skill_environment": valid_env, "shell": "not-a-dict"},
+            {
+                "skill_environment": valid_env,
+                "shell": {"manager": "ruby", "command": "true", "bootstrap_id": valid_boot},
+            },
+            {
+                "skill_environment": valid_env,
+                "shell": {"manager": "python", "command": "  ", "bootstrap_id": valid_boot},
+            },
+            {
+                "skill_environment": valid_env,
+                "shell": {"manager": "python", "command": "true", "bootstrap_id": "bad"},
+            },
+        ):
+            with self.subTest(request=request), self.assertRaises(ValueError):
+                job.execute(request)
+
+        # Node shell bootstrap + rollback cleanup on storage error + JS script symlink path
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            packages = root / "packages"
+            package = packages / ("3" * 32)
+            package.mkdir(parents=True)
+            (package / "main.js").write_text("console.log('ok');\n")
+            session = root / "session"
+            node_setup = {
+                "shell": {
+                    "manager": "node",
+                    "command": 'mkdir -p "$NEXAFLOW_NODE_PREFIX/node_modules"',
+                    "bootstrap_id": "c" * 64,
+                },
+                "skill_environment": "3" * 32,
+                "files": {"main.js": ""},
+            }
+            with (
+                patch.object(job, "PACKAGE_DIR", packages),
+                patch.object(job, "SESSION_DIR", session),
+            ):
+                installed = job.execute(node_setup)
+                self.assertTrue(installed["ok"], installed)
+                self.assertEqual(installed["environment_lock"]["manager"], "node")
+
+                # Rollback cleanup when post-shell commit raises
+                failing_setup = {
+                    **node_setup,
+                    "shell": {**node_setup["shell"], "bootstrap_id": "d" * 64},
+                }
+                with (
+                    patch.object(
+                        job,
+                        "_replace_dependency_directory",
+                        side_effect=RuntimeError("boom"),
+                    ),
+                    self.assertRaisesRegex(RuntimeError, "boom"),
+                ):
+                    job.execute(failing_setup)
+                staging = session / ("3" * 32) / f".node.{'d' * 64}.staging"
+                self.assertFalse(staging.exists())
+
+                # JS script branch links node_modules and dispatches node binary
+                fake_proc = MagicMock(pid=99999, returncode=0)
+                fake_proc.poll.return_value = 0
+                with (
+                    patch.object(job.subprocess, "Popen", return_value=fake_proc) as popen,
+                    patch.object(job.os, "killpg", side_effect=ProcessLookupError),
+                ):
+                    res = job.execute(
+                        {
+                            "script": "main.js",
+                            "skill_environment": "3" * 32,
+                            "files": {"main.js": ""},
+                        }
+                    )
+                self.assertTrue(res["ok"])
+                self.assertEqual(popen.call_args.args[0][0], "/usr/local/bin/node")
+
+        # ProcessBudget exceeded during execute()
+        with (
+            patch.object(job.ProcessBudget, "exceeded", return_value=True),
+            self.assertRaisesRegex(ValueError, "process and thread budget"),
+        ):
+            job.execute({"code": "import time; time.sleep(0.5)"})
+
+        # Output exceeds 128 KiB during poll loop
+        with self.assertRaisesRegex(ValueError, "output exceeds 128 KiB"):
+            job.execute(
+                {
+                    "code": (
+                        "import sys, time; "
+                        "sys.stdout.write('x' * 200000); sys.stdout.flush(); "
+                        "time.sleep(0.2)"
+                    )
+                }
+            )
+
+        # Storage exceeds limit during poll loop
+        with (
+            patch.object(job, "STORAGE_CHECK_SECONDS", 0.0),
+            patch.object(job, "MAX_JOB_FILES", 1),
+            self.assertRaisesRegex(ValueError, "storage exceeds its limit"),
+        ):
+            job.execute(
+                {
+                    "code": (
+                        "import time; from pathlib import Path; "
+                        "Path('extra1').write_text('a'); Path('extra2').write_text('b'); "
+                        "time.sleep(0.2)"
+                    )
+                }
+            )
+
+        # Empty artifact rejected, and failed inspection returns ok=False
+        with self.assertRaisesRegex(ValueError, "between 1 byte and 5 MiB"):
+            job.execute(
+                {
+                    "code": "import os; from pathlib import Path; Path(os.environ['NEXAFLOW_OUTPUT_PATH']).write_bytes(b'')",
+                    "artifact": {"filename": "empty.txt", "format": "txt"},
+                }
+            )
+        failed = job.execute(
+            {
+                "code": "import os; from pathlib import Path; Path(os.environ['NEXAFLOW_OUTPUT_PATH']).write_bytes(b'%PDF-1.7 broken')",
+                "artifact": {"filename": "broken.pdf", "format": "pdf"},
+            }
+        )
+        self.assertFalse(failed["ok"])
+        self.assertIn("File inspection failed", failed["stderr"])
+
 
 if __name__ == "__main__":
     unittest.main()

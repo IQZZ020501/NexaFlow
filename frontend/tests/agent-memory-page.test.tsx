@@ -364,7 +364,7 @@ test("keeps project progress tied to its Agent and channel when edited", async (
   }
   renderPage(<UserMemoryPage />)
   const row = await screen.findByRole("article")
-  expect(within(row).getByText("Analyst · 公开对话 · Apollo")).toBeTruthy()
+  expect(within(row).getByText("Analyst · Agent 对话 · Apollo")).toBeTruthy()
   expect(
     within(row)
       .getByRole("link", { name: "打开来源对话", hidden: true })
@@ -374,7 +374,7 @@ test("keeps project progress tied to its Agent and channel when edited", async (
   fireEvent.click(within(row).getByRole("button", { name: "编辑记忆：report" }))
   const editor = within(screen.getByRole("dialog"))
   expect(editor.getByText("项目进度")).toBeTruthy()
-  expect(editor.getByText("Analyst · 公开对话 · Apollo")).toBeTruthy()
+  expect(editor.getByText("Analyst · Agent 对话 · Apollo")).toBeTruthy()
   expect(editor.queryByRole("button", { name: "项目进度" })).toBeNull()
   expect(editor.queryByRole("button", { name: /Apollo/ })).toBeNull()
   fireEvent.change(editor.getByLabelText("记忆主题"), {
@@ -386,7 +386,7 @@ test("keeps project progress tied to its Agent and channel when edited", async (
   fireEvent.click(editor.getByRole("button", { name: "保存" }))
   await screen.findByText("Prepared the outline")
   expect(screen.getByText("手动编辑")).toBeTruthy()
-  expect(screen.getByText("Analyst · 公开对话 · Apollo")).toBeTruthy()
+  expect(screen.getByText("Analyst · Agent 对话 · Apollo")).toBeTruthy()
   expect(screen.queryByText("查看记忆来源")).toBeNull()
   expect(requests.find(({ method }) => method === "PUT")?.body).toEqual({
     category: "progress",

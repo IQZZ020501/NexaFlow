@@ -12,7 +12,7 @@ from typing import Any
 from app.entities.defaults import new_id, utc_now
 
 
-@dataclass
+@dataclass(slots=True)
 class AgentRun:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -90,7 +90,7 @@ class AgentRun:
             self.consumer_id = self.consumer_id or self.requested_by_user_id
 
 
-@dataclass
+@dataclass(slots=True)
 class AgentRunEvent:
     id: int | None = None
     workspace_id: str = ""

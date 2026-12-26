@@ -1,5 +1,3 @@
-import json
-from collections.abc import AsyncIterator
 from typing import Annotated
 
 from fastapi import (
@@ -15,6 +13,8 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Settings, User, get_db, get_settings, require_password_changed
+from app.api.v1.run_stream import RUN_STREAM_RESPONSES, run_stream_response
+from app.application.projects.chat import update_conversation_metadata
 from app.application.publications.service import (
     get_workspace_published_workflow_context,
 )
@@ -35,6 +35,7 @@ from app.application.workflows.definitions.service import (
     upload_public_workflow_files,
 )
 from app.schemas.agents.contracts import ConversationId, RunFeedbackRequest
+from app.schemas.projects import ChatConversationMetadata, ChatConversationUpdate
 from app.schemas.workflows.contracts import (
     ExternalWorkflowRunCreateRequest,
     ExternalWorkflowRunListResponse,
@@ -85,19 +86,6 @@ async def resolve_public_workflow_tool_approval(
     )
 
 
-async def _encode_events(events: AsyncIterator[dict]) -> AsyncIterator[bytes]:
-    async for event in events:
-        yield (json.dumps(event, ensure_ascii=False) + "\n").encode()
-
-
-def _stream_response(events: AsyncIterator[dict]) -> StreamingResponse:
-    return StreamingResponse(
-        _encode_events(events),
-        media_type="application/x-ndjson",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
-
-
 @public_router.get("/profile", response_model=PublicWorkflowProfileResponse)
 async def public_workflow_profile(
     workflow_id: str,
@@ -131,6 +119,20 @@ async def public_workflow_conversations(
 ) -> PublicWorkflowConversationListResponse:
     await get_workspace_published_workflow_context(db, workflow_id, user)
     return await list_public_workflow_conversations(db, workflow_id, user.id, conversation_id)
+
+
+@public_router.patch("/conversations/{conversation_id}")
+async def update_public_workflow_conversation(
+    workflow_id: str,
+    conversation_id: ConversationId,
+    payload: ChatConversationUpdate,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[User, Depends(require_password_changed)],
+) -> ChatConversationMetadata:
+    await get_workspace_published_workflow_context(db, workflow_id, user)
+    return await update_conversation_metadata(
+        db, workflow_id, user.id, conversation_id, payload
+    )
 
 
 @public_router.delete(
@@ -318,7 +320,11 @@ async def submit_public_workflow_form(
     )
 
 
-@public_router.get("/runs/{run_id}/stream", response_class=StreamingResponse)
+@public_router.get(
+    "/runs/{run_id}/stream",
+    response_class=StreamingResponse,
+    responses=RUN_STREAM_RESPONSES,
+)
 async def stream_public_workflow_run(
     workflow_id: str,
     run_id: str,
@@ -331,7 +337,7 @@ async def stream_public_workflow_run(
     await get_workspace_published_workflow_context(db, workflow_id, user)
     await get_external_workflow_run(db, workflow_id, run_id, "public", user.id)
     await db.rollback()
-    return _stream_response(
+    return run_stream_response(
         stream_external_workflow_run(
             run_id,
             settings,

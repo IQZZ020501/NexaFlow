@@ -32,6 +32,7 @@ import {
 } from "lucide-react"
 
 import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
+import { ProcessIcon, processToolIcon } from "@/components/tools/process-icon"
 import { integrationCatalog } from "@/lib/integrations"
 import { cn } from "@/lib/utils"
 
@@ -113,6 +114,7 @@ type BuiltinToolIconProps = {
   functionName?: string | null
   toolKind?: string
   provider?: unknown
+  inProcess?: boolean
   className?: string
   fallback?: IconComponent
 }
@@ -122,7 +124,8 @@ export function BuiltinToolIcon({
   functionName,
   toolKind,
   provider,
-  className,
+  inProcess,
+  className = inProcess ? "size-4" : undefined,
   fallback: Fallback = WrenchIcon,
 }: BuiltinToolIconProps) {
   // Streaming calls already have a function name while their kind is still unknown.
@@ -142,6 +145,10 @@ export function BuiltinToolIcon({
       toolKind === "knowledge"
         ? "search_knowledge"
         : toolIconKey(functionName ?? "")
+    if (inProcess && toolKind !== "knowledge") {
+      const name = processToolIcon(functionName, toolKind, iconKey)
+      if (name) return <ProcessIcon name={name} className={className} />
+    }
     const Icon = iconKey ? TOOL_ICONS[iconKey] : Fallback
     return <Icon className={className} />
   }

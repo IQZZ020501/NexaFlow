@@ -106,6 +106,7 @@ async def _workflow_agent_snapshots(
             or target.app_type != "agent"
             or target.status != "active"
             or not target.published
+            or target.publication_scope != "workspace"
             or target.current_published_version_id is None
             or version.schema_version != 1
             or agent_publication_hash(

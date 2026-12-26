@@ -132,7 +132,7 @@ HTTP 网站使用 `environment: development`，前端仍运行已经构建的镜
 - `frontend` 在专用 `frontend-api` 网络中通过 `http://api:8000` 转发 `/api/*`、`/v1/*` 与 `/health`。`api` 的 `FORWARDED_ALLOW_IPS` 只信任 `frontend-proxy-ip`。前端启动时加载 `forwarded-peer.cjs`，按 TCP 对端或明确配置的代理重写 `X-Forwarded-For`，并清除 `X-Real-IP` 与 `Forwarded`。API 先于前端启动，两个服务在此网络上使用不同的固定地址。如子网冲突，请在 `x-settings` 同时调整 `frontend-proxy-subnet`、`frontend-proxy-ip` 和 `api-ip`，避开网关和其他容器地址。
 - 若前置了外部反向代理（如 Nginx、Caddy、ALB），反向代理必须覆写 `X-Forwarded-For` 为一个真实客户端地址，例如 `proxy_set_header X-Forwarded-For $remote_addr;`。在 `frontend` 环境将 `NEXAFLOW_TRUSTED_PROXY_IP` 设为该反向代理连接 `frontend` 时呈现的单个精确源 IP。
 - **严禁**将 `NEXAFLOW_TRUSTED_PROXY_IP` 或 `FORWARDED_ALLOW_IPS` 设为所有来源（`*`）、宽泛私网网段或多人共享的 NAT/网关出口地址，否则攻击者可伪造来源绕过限流，或导致所有用户共享同一限流桶而互相阻断。
-- 自建代理需要将整个 `/v1/` 路径转发到 API，并为事件流关闭响应缓冲。仅转发 `/v1/chat/completions` 的部署还需覆盖 Responses、查询、取消和模型发现路径。
+- 自建代理需要将整个 `/v1/` 路径转发到 API，并为事件流关闭响应缓冲。同时转发 Responses、Chat 的查询与取消路径、模型发现和清空记忆接口。保留 `X-NexaFlow-User` 请求头。内联附件解码后上限为 20 MiB，代理需容纳 Base64 和 JSON 开销。
 - 容器化 Nginx 使用 `deploy/nginx/default.conf` 直连 `api` 和 `frontend` 时，接入 `frontend-api` 网络，并将 Nginx 的精确源 IP 加入 `api` 的 `FORWARDED_ALLOW_IPS`。保留示例中的访问日志脱敏与错误日志配置，避免下载、邀请或 OAuth 令牌落入代理日志。
 
 云安全组/外部防火墙仅开放网站和必要运维端口。控制面不发布 `8088`，但上游 OpenSandbox 动态映射宿主 `40000–60000` 沙箱端口，须阻止公网访问该范围。普通 Docker 共享宿主内核。需要 VM 隔离时，可在当前任务结束后将执行平面迁到[独立 Kata 主机](../deploy/opensandbox/README.md)。改用受信任的外部 HTTPS `OPENSANDBOX_URL` 和对应 API Key，设置 `OPENSANDBOX_ALLOW_INSECURE_HTTP=0`。单机模板始终启动本地控制面，仅修改 URL 仍会保留本地控制面及 Docker socket。独立主机部署需在私有编排中将本地控制面、镜像预拉取和相关就绪依赖一起迁到执行主机，确保外部控制面通过鉴权检查后再启动业务服务。
@@ -158,6 +158,21 @@ docker compose down
 升级到以 UID/GID `10001:10001` 运行的应用镜像时，先确保 `deploy/data/uploads` 及现有文件可由该身份读写。新安装可用 `sudo install -d -m 0750 -o 10001 -g 10001 deploy/data/uploads` 预建目录。已有文件若由旧版容器的 root 用户持有，备份后仅对上传目录执行 `sudo chown -R 10001:10001 deploy/data/uploads`。
 
 使用示例 Nginx 配置时，保留全局错误日志以诊断启动与配置错误。代理请求用访问日志中的上游地址、状态、连接耗时、响应头耗时和响应耗时定位，日志格式省略含令牌的 URI、查询串和 Referer。
+
+#### PostgreSQL 结构升级与回退（202612250001 至 202612250006）
+
+升级前先在备份副本上走完整迁移并记录耗时、磁盘和 WAL 增长。正式升级安排停写窗口，排空 API 和 Worker 连接。时间字段校验会扫描多张表，事件主键扩容会重写表并重建索引。迁移中的 5 秒锁等待上限不限制扫描和重写耗时，并发索引操作也可能等待旧事务。
+
+| 迁移 | 检查与处理 |
+| --- | --- |
+| `202612250001` | 旧库的个人画像若仍按 Agent 拆分，先按 `workspace_id, user_id` 分组检查多份画像。无冲突时保留画像 ID、开关、任务代次和全部关联记录，只移除画像表的 Agent 绑定。若有冲突，迁移停止。需核实用户选择、同名记忆与兴趣、未完成任务及其代次，处理完再重试。不要直接删除画像，关联记录会级联删除。 |
+| `202612250002` | 检查迁移中列出的历史时间是否为空、当前发布版本是否属于同一工作空间和应用、再生引用是否同属一个工作空间。遇到不合规记录会回滚本批。根据原始记录核实后修复，避免用迁移时间代替历史时间。 |
+| `202612250003` | 仅清理有等价有效唯一键的普通索引。新库复用现有邀请令牌唯一索引作为约束，旧库保留已有唯一约束。并发索引 DDL 单独提交，中断后先检查索引有效性，再重跑升级。 |
+| `202612250004` | 将事件 ID 和所属序列一起扩为 bigint，保留旧 ID。核对序列上限、事件续传和追加输入。已有 ID 或下一次发号超出 int4 范围时会拒绝降级，禁止手工回拨序列。 |
+| `202612250005` | 为记忆画像增加应用密钥和外部用户摘要，约束站内用户与外部用户两种归属互斥，已有站内画像保留。仍有外部画像时拒绝降级。请在开始回退前核对数据保留要求并备份，若需保留画像应恢复配套备份。 |
+| `202612250006` | 并发建立应用密钥和外部用户摘要唯一索引，升级完成前不要放开写入。降级会在移除索引前检查外部画像，存在记录时停止并保留唯一性约束。 |
+
+在 `backend/` 对已升级的副本执行 `uv run python -m alembic check`，再用下方空间诊断检查索引状态，并回归个人记忆、发布、邀请、历史对话和知识库中文检索。降级目标是上一版正式迁移链的结构，不会恢复旧库特有的 Agent 画像绑定。若需还原原始结构或已超出 int4 范围，应恢复升级前的配套备份。
 
 #### 账号凭据退役、24 小时临时密码与本地运维恢复
 
@@ -203,6 +218,33 @@ Worker 数量不增加沙箱容量，必须共享同一数据库、Redis、对�
 两个 Worker 各自使用本容器的 Celery 节点名检查 broker 往返。更新应用、数据库或执行镜像时，在 `x-images` 记录版本标签，并用 `python -m unittest scripts.compose_test scripts.release_test` 校验引用、发行打包与拓扑。
 
 已有大表加减索引时，用独立 Alembic revision。在 PostgreSQL 分支内通过 `op.get_context().autocommit_block()` 执行带 `postgresql_concurrently=True` 的 `op.create_index` 和对应的 `op.drop_index`。兼容测试数据库的分支用普通索引操作。上线验证检查 `pg_index.indisvalid`，失败留下无效索引时先查明失败原因，再通过 `DROP INDEX CONCURRENTLY` 清理后重试。
+
+### PostgreSQL 空间与统计维护
+
+#### 只读诊断
+
+先通过本机 PostgreSQL 连接配置选定目标库，再在源码根目录用新的 `psql` 会话运行[空间诊断 SQL](../backend/app/infra/db/sql/maintenance/postgres_storage.sql)。脚本使用 PostgreSQL 17 的系统目录、统计视图和文件大小函数，不读业务行，不依赖额外扩展，也不执行维护。
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -f backend/app/infra/db/sql/maintenance/postgres_storage.sql
+```
+
+1. 核对库名、采样时间、数据库统计重置时间、`track_counts` 和 `autovacuum`。重置后或刚批量写入时，统计可能尚未更新。
+2. `public` 普通表按总字节数排序。主表（含辅助文件）、TOAST（含自身索引）、主表索引三项相加即总量。`planner_rows` 取自 `pg_class.reltuples`，-1 表示尚无估算。`n_live_tup` 和 `n_dead_tup` 也是估算。两处数字不一致或活行估算为零时，结合最近分析时间和 `n_mod_since_analyze` 判断统计是否过旧，不能据此认定空表或计算可释放空间。
+3. 逐项核对索引大小、访问方法和有效状态。知识分段表的 `ix_knowledge_document_chunks_bm25_search` 已计入 `index_bytes`。即使 `idx_scan` 为零，也应核对统计窗口、约束和实际查询计划再决定是否保留。
+
+#### 按需维护
+
+保留 autovacuum 和自动分析。批量删除后若死元组持续累积，先检查表级自动维护设置、长事务和复制槽是否推迟回收。下表以 `audit_logs` 为例。确认目标表和维护窗口后，另开会话按需执行，`VACUUM` 不能放进事务块。
+
+| 现象 | 操作 |
+| --- | --- |
+| 数据分布已改变，估算过旧 | `ANALYZE public.audit_logs;` 更新规划器统计，不回收空间 |
+| 大量删除已提交，自动清理跟不上 | `VACUUM (ANALYZE, TRUNCATE FALSE) public.audit_logs;` 回收供后续写入复用的空间，跳过表尾截断以避免该步骤的独占锁 |
+
+在新会话复查维护时间、行数估算、后续写入的空间增长和查询耗时。普通 `VACUUM` 后文件大小可能不变。若需量化表内空闲和死元组占比，数据库管理员可在已安装 `pgstattuple` 的环境中于低峰时段用 `pgstattuple_approx` 初查，必要时用 `pgstattuple` 全表扫描。B-tree 可另用 `pgstatindex` 检查，BM25 应按部署的 `pg_search` 版本单独评估并回归中文检索。
+
+表内空闲空间可复用，不能直接折算成可归还操作系统的字节数。只有确认需要归还磁盘空间，完成备份并评估额外容量和停机影响后，才考虑会重写表并持有独占锁的 `VACUUM FULL`。
 
 ### 镜像命名与发布
 

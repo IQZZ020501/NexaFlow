@@ -11,6 +11,7 @@ import {
 } from "@/lib/browser-stt"
 
 import { Button } from "./button"
+import { MicrophonePermissionHelp } from "./microphone-permission-help"
 
 type SpeechInputButtonProps = {
   value: string
@@ -41,6 +42,7 @@ export function SpeechInputButton({
   const [status, setStatus] = React.useState<"idle" | "listening" | "stopping">(
     "idle"
   )
+  const [showPermissionHelp, setShowPermissionHelp] = React.useState(false)
   const buttonRef = React.useRef<HTMLButtonElement>(null)
   const recognitionRef = React.useRef<BrowserSpeechRecognition | null>(null)
   const expectedValueRef = React.useRef(value)
@@ -89,18 +91,17 @@ export function SpeechInputButton({
   function handleRecognitionError(error: string) {
     cancelListening()
     if (error === "aborted") return
+    if (error === "not-allowed") return setShowPermissionHelp(true)
     const { t, onError } = callbacksRef.current
     onError(
       t(
-        error === "not-allowed"
-          ? "请允许麦克风权限后重试。"
-          : error === "audio-capture"
-            ? "无法使用麦克风，请检查设备是否连接或被占用。"
-            : error === "network" || error === "service-not-allowed"
-              ? "当前浏览器的语音识别服务不可用，请重试或尝试使用 Chrome。"
-              : error === "no-speech"
-                ? "未检测到语音，请重试。"
-                : "语音识别失败，请重试。"
+        error === "audio-capture"
+          ? "无法使用麦克风，请检查设备是否连接或被占用。"
+          : error === "network" || error === "service-not-allowed"
+            ? "当前浏览器的语音识别服务不可用，请重试或尝试使用 Chrome。"
+            : error === "no-speech"
+              ? "未检测到语音，请重试。"
+              : "语音识别失败，请重试。"
       )
     )
   }
@@ -113,6 +114,7 @@ export function SpeechInputButton({
     }
     const Recognition = getBrowserSpeechRecognitionConstructor()
     if (!Recognition || disabled) return
+    setShowPermissionHelp(false)
 
     const base = value
     let recognition: BrowserSpeechRecognition
@@ -167,7 +169,7 @@ export function SpeechInputButton({
   }
 
   const label = status === "idle" ? t("开始语音输入") : t("停止语音输入")
-  return (
+  const button = (
     <Button
       ref={buttonRef}
       type="button"
@@ -203,5 +205,13 @@ export function SpeechInputButton({
         <span>{t(status === "stopping" ? "停止中" : "停止")}</span>
       ) : null}
     </Button>
+  )
+  return (
+    <MicrophonePermissionHelp
+      open={showPermissionHelp}
+      onOpenChange={setShowPermissionHelp}
+    >
+      {button}
+    </MicrophonePermissionHelp>
   )
 }

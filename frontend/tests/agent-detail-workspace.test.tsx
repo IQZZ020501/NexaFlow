@@ -298,7 +298,6 @@ type HarnessProps = {
   onBack?: () => void
   onDelete?: () => void
   onSave?: (event: unknown) => void
-  onPublish?: () => void
   onAsk?: (event: unknown) => void
   onAskSuggestedQuestion?: (question: string) => void
   onCancelAsk?: () => void
@@ -328,7 +327,7 @@ function Harness(props: HarnessProps = {}) {
     onBack: props.onBack ?? (() => undefined),
     onDelete: props.onDelete ?? (() => undefined),
     onSave: props.onSave ?? (() => undefined),
-    onPublish: props.onPublish ?? (() => undefined),
+    onPublish: async () => true,
     onViewChange: props.onViewChange ?? (() => undefined),
     onAsk: props.onAsk ?? (() => undefined),
     onCancelAsk: props.onCancelAsk ?? (() => undefined),
@@ -391,6 +390,34 @@ function navButton(name: string) {
   const navs = screen.getAllByLabelText("Agent 详情导航")
   return within(navs[0]).getByRole("button", { name })
 }
+
+test("reveals related questions in place without replacing the streamed answer", async () => {
+  const running = makeRun({ status: "running" })
+  const preview = (run: AgentRun) => (
+    <Harness
+      activeView="settings"
+      runs={[run]}
+      onAskSuggestedQuestion={() => undefined}
+    />
+  )
+  const view = renderPage(preview(running))
+  const answer = await screen.findByText(running.result)
+  const footer = answer.closest("article")!.querySelector(".bui-answer-footer")
+  expect(footer?.getAttribute("data-ready")).toBe("false")
+  view.rerender(
+    <LanguageProvider defaultLanguage="zh-Hans">
+      {preview({
+        ...running,
+        status: "succeeded",
+        suggested_questions: ["What next?"],
+      })}
+    </LanguageProvider>
+  )
+  expect(screen.getByText(running.result)).toBe(answer)
+  expect(footer?.getAttribute("data-ready")).toBe("true")
+  const next = screen.getByRole("button", { name: "What next?" })
+  expect(footer?.contains(next)).toBe(true)
+})
 
 test("shows related questions only below the latest answer and sends the selection", () => {
   const selected: string[] = []
@@ -482,7 +509,19 @@ describe("AgentDetailWorkspace header and navigation", () => {
         agent={makeAgent({ published: true, has_unpublished_changes: false })}
       />
     )
-    expect(screen.getByText("取消发布").closest("button")!).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "发布设置" }))
+    expect(screen.getByRole("button", { name: "取消发布" })).toBeTruthy()
+    expect(screen.getByRole("radio", { name: "工作空间", checked: true })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "重新发布" }).hasAttribute("disabled")).toBe(true)
+  })
+
+  test("warns before restoring workspace access to a private Agent", () => {
+    renderPage(
+      <Harness agent={makeAgent({ published: true, publication_scope: "private" })} />
+    )
+    fireEvent.click(screen.getByRole("button", { name: "发布设置" }))
+    fireEvent.click(screen.getByRole("radio", { name: "工作空间" }))
+    expect(screen.getByText(/仍然有效的 API Key/)).toBeTruthy()
   })
 
   test("publish is disabled while dirty or publishing", () => {
@@ -498,9 +537,33 @@ describe("AgentDetailWorkspace header and navigation", () => {
     ).toBe(true)
   })
 
-  test("hides the publish button for non-admin members", () => {
-    renderPage(<Harness canManagePublishing={false} />)
+  test("only allows private publication for mailbox drafts", () => {
+    renderPage(<Harness agent={makeAgent({ is_personal_mailbox: true })} />)
+    fireEvent.click(screen.getByRole("button", { name: "发布" }))
+    expect(screen.getByRole("radio", { name: "私有", checked: true })).toBeTruthy()
+    expect(screen.getByRole("radio", { name: "工作空间" }).hasAttribute("disabled")).toBe(true)
+    const dialog = within(screen.getByRole("dialog"))
+    expect(dialog.getByText("绑定个人邮箱的 Agent 只能私有发布。")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "取消" }))
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  test("hides private chat and API controls for view-only users", () => {
+    renderPage(
+      <Harness
+        agent={makeAgent({
+          published: true,
+          publication_scope: "private",
+          can_edit: false,
+        })}
+      />
+    )
+    expect(screen.getByText("仅创建者本人登录后可使用此 Agent。")).toBeTruthy()
     expect(screen.queryByRole("button", { name: /发布/ })).toBeNull()
+    expect(screen.queryByText("打开链接")).toBeNull()
+    expect(screen.queryByText("复制链接")).toBeNull()
+    expect(screen.queryByText("API 访问")).toBeNull()
+    expect(screen.queryByText("嵌入网站")).toBeNull()
   })
 
   test("save button is disabled until dirty", () => {
@@ -535,10 +598,16 @@ describe("AgentDetailWorkspace header and navigation", () => {
     renderPage(
       <Harness activeView="settings" onNewConversation={onNewConversation} />
     )
+    const config = document
+      .getElementById("agent-settings-form")
+      ?.closest("section")
+    expect(config?.classList.contains("lg:w-3/5")).toBe(true)
     fireEvent.click(screen.getByLabelText("新建对话"))
     expect(newConversationCalls).toBe(1)
     fireEvent.click(screen.getByLabelText("预览"))
-    expect(screen.getByLabelText("设置")).toBeTruthy()
+    expect(config?.classList.contains("lg:hidden")).toBe(true)
+    fireEvent.click(screen.getByLabelText("设置"))
+    expect(config?.classList.contains("lg:w-3/5")).toBe(true)
   })
 
   test("exposes delete as a standalone action", () => {
@@ -761,9 +830,60 @@ describe("AgentDetailWorkspace preview", () => {
     )
   })
 
-  test("shows the empty conversation state", () => {
+  test("keeps the debug greeting and empty composer compact", () => {
     renderPage(<Harness activeView="settings" />)
-    expect(screen.getByText("开始和 Agent 对话")).toBeTruthy()
+    const composer = screen.getByRole("form", { name: "开始和 Agent 对话" })
+    expect(within(composer).getByLabelText("向 Agent 提问")).toBeTruthy()
+    expect(within(composer).getByText("DeepSeek Chat")).toBeTruthy()
+    const welcome = composer.previousElementSibling
+    const icon = welcome?.querySelector(
+      'img[src="/NexaFlow-welcome.svg"][alt=""]'
+    )
+    const greeting = welcome?.querySelector("h2")
+    expect(icon?.classList.contains("size-12")).toBe(true)
+    expect(greeting?.classList.contains("text-[1.375rem]")).toBe(true)
+    expect(composer.matches("[data-debug][data-welcome]")).toBe(true)
+    expect(greeting?.textContent?.endsWith("？")).toBe(true)
+    expect(icon?.nextElementSibling === greeting).toBe(true)
+    expect(
+      screen.queryByText("直接提问，Agent 会按需使用已配置的知识库和工具。")
+    ).toBeNull()
+  })
+
+  test("previews a starter as an editable draft without sending or clearing files", () => {
+    const ask = mock(() => undefined)
+    const task = { title: "Summarize", prompt: "Summarize the minutes." }
+    const configured = makeAgent({
+      interaction_config: {
+        ...agent.interaction_config,
+        stt_type: "RECORDING",
+        stt_model_id: "speech-model",
+        prologue: "Upload a file to get started.",
+        quick_tasks: [task],
+      },
+    })
+    renderPage(
+      <Harness
+        activeView="settings"
+        agent={configured}
+        files={[new File(["minutes"], "meeting.txt")]}
+        onAsk={ask}
+      />
+    )
+    const composer = screen.getByRole("form", { name: "开始和 Agent 对话" })
+    expect(
+      screen.queryByText(configured.interaction_config.prologue)
+    ).toBeNull()
+    expect(composer.previousElementSibling?.querySelector("h2")).toBeTruthy()
+    expect(screen.getByLabelText("开始语音输入")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: task.title }))
+    const input = screen.getByLabelText("向 Agent 提问") as HTMLTextAreaElement
+    expect(input.value).toBe(task.prompt)
+    expect(document.activeElement === input).toBe(true)
+    fireEvent.change(input, { target: { value: "Edited" } })
+    expect(input.value).toBe("Edited")
+    expect(screen.getByText("meeting.txt")).toBeTruthy()
+    expect(ask).not.toHaveBeenCalled()
   })
 
   test("changes the approval mode from the composer", async () => {
@@ -817,6 +937,7 @@ describe("AgentDetailWorkspace preview", () => {
   test("shows the loading state", () => {
     renderPage(<Harness activeView="settings" isRunsLoading />)
     expect(screen.getByText("正在加载")).toBeTruthy()
+    expect(screen.queryByRole("form", { name: "开始和 Agent 对话" })).toBeNull()
   })
 
   test("renders a succeeded run and closes its editor after resubmitting", () => {
@@ -829,6 +950,8 @@ describe("AgentDetailWorkspace preview", () => {
         onRegenerateRun={(runId, goal) => regenerated.push([runId, goal])}
       />
     )
+    expect(screen.queryByRole("form", { name: "开始和 Agent 对话" })).toBeNull()
+    expect(screen.queryByText("开始和 Agent 对话")).toBeNull()
     expect(screen.getByText("Summarize the latest releases")).toBeTruthy()
     expect(screen.getByText("bold")).toBeTruthy()
     expect(screen.getByText("summary")).toBeTruthy()
@@ -1641,7 +1764,14 @@ describe("AgentDetailWorkspace preview", () => {
         }],
       })]} />
     )
-    expect(screen.getByText(title)).toBeTruthy()
+    const row = screen.getByText(title).closest(".bui-reasoning-trigger")!
+    if (status === "failed") {
+      expect(row.querySelector(".text-destructive")).toBeTruthy()
+    } else {
+      expect(row.querySelector("use")?.getAttribute("href")).toBe(
+        "/process-icons.svg#compress"
+      )
+    }
     if (status === "running") expect(screen.queryByText("正在生成回答")).toBeNull()
   })
 
@@ -1730,12 +1860,17 @@ describe("AgentDetailWorkspace preview", () => {
     expect(screen.queryByText("Tool reasoning result")).toBeNull()
     expect(screen.queryByText("Reasoning line")).toBeNull()
     const reasoningStep = screen.getByRole("button", { name: "已完成分析" })
+    expect(reasoningStep.querySelector("use")?.getAttribute("href")).toBe(
+      "/process-icons.svg#brain"
+    )
     expect(reasoningStep.getAttribute("aria-expanded")).toBe("false")
     fireEvent.click(reasoningStep)
     const reasoning = screen.getByText("Tool reasoning result")
     const preparing = screen.getAllByText("search")[0]!
     expect(
-      preparing.closest("button")!.querySelector(".lucide-search")
+      preparing
+        .closest("button")!
+        .querySelector('use[href="/process-icons.svg#search"]')
     ).toBeTruthy()
     expect(
       reasoning.compareDocumentPosition(preparing) &
@@ -1787,6 +1922,9 @@ describe("AgentDetailWorkspace preview", () => {
     expect(screen.queryByText("First chunk")).toBeNull()
 
     const step = screen.getByRole("button", { name: "正在分析问题" })
+    expect(step.querySelector("use")?.getAttribute("href")).toBe(
+      "/process-icons.svg#brain"
+    )
     fireEvent.click(step)
     expect(screen.getByText("First chunk")).toBeTruthy()
     const streamed = {
@@ -1987,6 +2125,9 @@ describe("AgentDetailWorkspace preview", () => {
     expect(screen.getAllByText("读取工具结果")).toHaveLength(3)
     expect(screen.getByText("运行中")).toBeTruthy()
     const group = screen.getByRole("button", { name: /读取工具结果 × 2/ })
+    expect(group.querySelector("use")?.getAttribute("href")).toBe(
+      "/process-icons.svg#book"
+    )
     expect(group.getAttribute("aria-expanded")).toBe("false")
     expect(screen.queryByText("page-1")).toBeNull()
     fireEvent.click(group)
@@ -2147,6 +2288,7 @@ describe("AgentDetailWorkspace preview", () => {
         target_app_name: "Assistant",
         target_version_number: 3,
         publication_version_id: "internal-version",
+        publication_scope: "private",
         approval_mode: "ask_risky",
         trigger_type: "once",
         trigger_config: { run_at: "2026-12-15T01:02:03Z" },
@@ -2488,7 +2630,7 @@ describe("AgentDetailWorkspace preview", () => {
     renderPage(
       <Harness activeView="settings" pendingQuestion="Loading question" />
     )
-    expect(screen.queryByText("开始和 Agent 对话")).toBeNull()
+    expect(screen.queryByRole("form", { name: "开始和 Agent 对话" })).toBeNull()
   })
 
   test("fires the scroll-follow handler", () => {
@@ -2507,6 +2649,31 @@ describe("AgentDetailWorkspace preview", () => {
 })
 
 describe("AgentOverviewPanel", () => {
+  test.each(["agent", "workflow"] as const)(
+    "shows the OpenAI base URL and keeps the %s documentation link",
+    async (kind) => {
+      const testWindow = window as typeof window & {
+        happyDOM: { setURL: (url: string) => void }
+      }
+      testWindow.happyDOM.setURL("https://nexaflow.example/app/apps/app-1")
+      await act(async () => {
+        renderPage(
+          <Harness
+            agent={makeAgent({ id: "app-1", app_type: kind, published: true })}
+          />
+        )
+      })
+      const baseUrl = "https://nexaflow.example/v1"
+      expect(screen.getByText(baseUrl).getAttribute("title")).toBe(baseUrl)
+      expect(screen.getByText("Base URL")).toBeTruthy()
+      const docs = screen.getByRole("link", { name: "API 文档" })
+      expect(docs.getAttribute("href")).toBe(
+        `https://nexaflow.example/${kind}-api/app-1/docs`
+      )
+      expect(screen.queryByText(/\/app-1\/runs/)).toBeNull()
+    }
+  )
+
   test("shows public URL and copy/open actions", async () => {
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText: async () => undefined },
@@ -2965,7 +3132,7 @@ describe("AgentLogsPanel", () => {
     await waitFor(() =>
       expect(screen.getByText("How do I reset my password?")).toBeTruthy()
     )
-    expect(screen.getByText("公开访问")).toBeTruthy()
+    expect(screen.getByText("对话页")).toBeTruthy()
     expect(screen.getByText("Visitor")).toBeTruthy()
     expect(screen.getByText("成功")).toBeTruthy()
     expect(screen.getByRole("img", { name: "点赞" })).toBeTruthy()
@@ -3260,7 +3427,7 @@ describe("AgentConversationUsersPanel", () => {
     renderPage(<Harness activeView="users" />)
     await waitFor(() => expect(screen.getByText("Visitor")).toBeTruthy())
     expect(screen.getByText("anonymous-1")).toBeTruthy()
-    expect(screen.getByText("公开访问")).toBeTruthy()
+    expect(screen.getByText("对话页")).toBeTruthy()
     expect(screen.getByText("4 / 7")).toBeTruthy()
 
     fireEvent.click(screen.getByText("刷新").closest("button")!)

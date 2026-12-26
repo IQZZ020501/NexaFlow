@@ -14,6 +14,7 @@ import {
   getAgentApiDocumentation,
   getAuthenticatedAgentApiDocumentation,
 } from "../src/lib/api/agents"
+import { sseResponse } from "./helpers/run-stream"
 
 const originalFetch = globalThis.fetch
 const originalSetTimeout = globalThis.setTimeout
@@ -495,23 +496,24 @@ describe("public agent API", () => {
       }
       streamRequest += 1
       if (streamRequest === 1) return new Response("", { status: 503 })
-      const body = `${JSON.stringify({
-        type: "complete",
-        sequence: 4,
-        run: {
-          id: "run-1",
-          conversation_id: "conversation-1",
-          question: "hello",
-          status: "succeeded",
-          result: "done",
-          error: null,
-          created_at: "2026-08-10T00:00:00Z",
-          started_at: null,
-          finished_at: "2026-08-10T00:00:01Z",
-          updated_at: "2026-08-10T00:00:01Z",
+      return sseResponse([
+        {
+          type: "complete",
+          sequence: 4,
+          run: {
+            id: "run-1",
+            conversation_id: "conversation-1",
+            question: "hello",
+            status: "succeeded",
+            result: "done",
+            error: null,
+            created_at: "2026-08-10T00:00:00Z",
+            started_at: null,
+            finished_at: "2026-08-10T00:00:01Z",
+            updated_at: "2026-08-10T00:00:01Z",
+          },
         },
-      })}\n`
-      return new Response(body, { status: 200 })
+      ])
     }) as unknown as typeof fetch
 
     const events: string[] = []
@@ -538,12 +540,10 @@ describe("public agent API", () => {
       urls.push(String(input))
       requestCount += 1
       if (requestCount === 1) {
-        return new Response(
-          `${JSON.stringify({ type: "answer_delta", sequence: 9, delta: "part" })}\n`
-        )
+        return sseResponse([{ type: "answer_delta", sequence: 9, delta: "part" }])
       }
-      return new Response(
-        `${JSON.stringify({
+      return sseResponse([
+        {
           type: "complete",
           sequence: 10,
           run: {
@@ -558,8 +558,8 @@ describe("public agent API", () => {
             finished_at: null,
             updated_at: "2026-08-10T00:00:01Z",
           },
-        })}\n`
-      )
+        },
+      ])
     }) as unknown as typeof fetch
 
     const events: string[] = []

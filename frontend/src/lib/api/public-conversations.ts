@@ -1,5 +1,24 @@
 import { request, type AccessToken } from "@/lib/api-client"
 
+export type ConversationMetadata = {
+  title: string | null
+  pinned: boolean
+}
+
+export type ConversationPatch = { title: string } | { pinned: boolean }
+
+export function updateConversation(
+  path: string,
+  token: AccessToken,
+  patch: ConversationPatch
+) {
+  return request<ConversationMetadata>(path, {
+    token,
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  })
+}
+
 export type ConversationFilter = {
   ids: string[]
   signal: AbortSignal

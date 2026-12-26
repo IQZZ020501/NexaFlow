@@ -221,9 +221,19 @@ describe("SpeechInputButton", () => {
         Object.assign(new Event("error"), { error: "not-allowed" })
       )
     )
-    expect(errors).toEqual(["请允许麦克风权限后重试。"])
+    expect(
+      screen.getByRole("dialog", { name: "如何开启麦克风权限" })
+    ).toBeTruthy()
+    expect(errors).toEqual([])
     fireEvent.click(screen.getByRole("button", { name: "English" }))
-    fireEvent.click(await screen.findByRole("button", { name: "Start voice input" }))
+    const help = await screen.findByRole("dialog", {
+      name: "How to enable microphone access",
+    })
+    expect(help.textContent).toContain("Allow")
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Start voice input" })
+    )
+    expect(screen.queryByRole("dialog")).toBeNull()
     expect(FakeSpeechRecognition.current.lang).toBe("en-US")
     act(() =>
       FakeSpeechRecognition.current.onerror?.(
@@ -246,7 +256,7 @@ describe("SpeechInputButton", () => {
     expect(FakeSpeechRecognition.current.lang).toBe("en-US")
   })
 
-  test("handles synchronous microphone rejection without leaving capture active", () => {
+  test("handles synchronous microphone rejection without leaving capture active", async () => {
     installRecognition()
     FakeSpeechRecognition.startError = new DOMException(
       "denied",
@@ -254,7 +264,13 @@ describe("SpeechInputButton", () => {
     )
     renderPage(<SpeechHarness />)
     startRecognition()
-    expect(errors).toEqual(["请允许麦克风权限后重试。"])
+    const help = await screen.findByRole("dialog", {
+      name: "如何开启麦克风权限",
+    })
+    fireEvent.keyDown(help, { key: "Escape" })
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(draftValue()).toBe("已有问题")
+    expect(errors).toEqual([])
     expect(FakeSpeechRecognition.current.aborted).toBe(true)
     expect(screen.getByRole("button", { name: "开始语音输入" })).toBeTruthy()
   })

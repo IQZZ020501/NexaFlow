@@ -1,4 +1,4 @@
-"""Personal project context for public Agent conversations.
+"""Published chat metadata and personal project context for Agent conversations.
 
 Business projects own a separate source tree. Conversation work trees and Run
 snapshots retain their existing lifetime and isolation rules.
@@ -27,7 +27,13 @@ from app.entities.projects import AgentProject, ChatConversation, ChatProject
 from app.infra.db.repositories.agents import repository as runs
 from app.infra.db.repositories.projects import chat as repository
 from app.infra.db.repositories.projects import repository as files
-from app.schemas.projects import ChatProjectFileResponse, ChatProjectResponse
+from app.schemas.projects import (
+    ChatConversationMetadata,
+    ChatConversationRename,
+    ChatConversationUpdate,
+    ChatProjectFileResponse,
+    ChatProjectResponse,
+)
 
 
 def project_response(project):
@@ -146,23 +152,51 @@ async def create_conversation(db, agent_id, actor, project_id):
     return conversation
 
 
+async def _owned_conversation(db, workspace_id, agent_id, owner_id, conversation_id):
+    """Under the application lock, resolve existing chats including pre-metadata runs."""
+    conversation = await repository.get_conversation(
+        db, agent_id, owner_id, conversation_id
+    )
+    if conversation is not None:
+        if conversation.workspace_id != workspace_id:
+            raise HTTPException(404, "Conversation not found.")
+        return conversation
+    previous = await runs.list_agent_runs(
+        db, agent_id, "public", owner_id, limit=1, conversation_id=conversation_id
+    )
+    if not previous:
+        raise HTTPException(404, "Conversation not found.")
+    return ChatConversation(
+        workspace_id=workspace_id,
+        agent_id=agent_id,
+        owner_user_id=owner_id,
+        conversation_id=conversation_id,
+    )
+
+
+async def update_conversation_metadata(
+    db, agent_id, owner_id, conversation_id, payload: ChatConversationUpdate
+) -> ChatConversationMetadata:
+    agent = await runs.lock_agent(db, agent_id)
+    if agent is None:
+        raise HTTPException(404, "Conversation not found.")
+    conversation = await _owned_conversation(
+        db, agent.workspace_id, agent_id, owner_id, conversation_id
+    )
+    if isinstance(payload, ChatConversationRename):
+        conversation.title = payload.title
+    else:
+        conversation.pinned = payload.pinned
+    await repository.save_conversation(db, conversation)
+    await db.commit()
+    return ChatConversationMetadata(title=conversation.title, pinned=conversation.pinned)
+
+
 async def move_conversation(db, agent_id, actor, conversation_id, project_id):
     workspace_id = await _scope(db, agent_id, actor, write=True)
-    conversation = await repository.get_conversation(
-        db, agent_id, actor.id, conversation_id
+    conversation = await _owned_conversation(
+        db, workspace_id, agent_id, actor.id, conversation_id
     )
-    if conversation is None:
-        previous = await runs.list_agent_runs(
-            db, agent_id, "public", actor.id, limit=1, conversation_id=conversation_id
-        )
-        if not previous:
-            raise HTTPException(404, "Conversation not found.")
-        conversation = ChatConversation(
-            workspace_id=workspace_id,
-            agent_id=agent_id,
-            owner_user_id=actor.id,
-            conversation_id=conversation_id,
-        )
     await _require_idle(db, agent_id, actor.id, conversation_id)
     if project_id is not None:
         await _project(db, workspace_id, agent_id, actor.id, project_id, editable=True)
@@ -400,6 +434,7 @@ __all__ = [
     "read_file",
     "require_writable_conversation",
     "save_artifact",
+    "update_conversation_metadata",
     "update_project",
     "upload_files",
 ]

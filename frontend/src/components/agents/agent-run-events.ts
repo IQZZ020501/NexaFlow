@@ -463,7 +463,7 @@ export function mergeAgentRunStreamEvent(
         : run
     )
   }
-  // NDJSON is decoded at runtime, so ignore unknown future events instead of
+  // SSE data is decoded at runtime, so ignore unknown future events instead of
   // assuming every unrecognized payload contains a Run snapshot.
   return runs
 }

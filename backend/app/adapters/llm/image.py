@@ -5,14 +5,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import json
 import logging
 from time import monotonic
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from openai import AsyncOpenAI, OpenAIError
 
+from app.adapters.llm.image_response import ImageResponseReader
 from app.adapters.llm.network import PUBLIC_ENDPOINT_CREDENTIAL, public_async_client
 from app.adapters.llm.runtime import (
     _model_provider_error,
@@ -45,7 +45,6 @@ DALL_E_3_SIZES = {
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 MAX_ENCODED_IMAGE_CHARS = 7 * 1024 * 1024
 MIN_IMAGE_REQUEST_TIMEOUT_SECONDS = 300
-MAX_IMAGE_RESPONSE_BYTES = MAX_ENCODED_IMAGE_CHARS + 64 * 1024
 IMAGE_CLOSE_TIMEOUT_SECONDS = 1
 _image_cleanup_tasks: set[asyncio.Task] = set()
 logger = get_logger(__name__)
@@ -138,7 +137,7 @@ async def generate_registered_image(
         )
         # Stream the HTTP body without requesting model-side image streaming.
         # Some compatible services send a complete JSON result but leave the
-        # chunked response open. A valid bounded JSON object is sufficient.
+        # chunked response open. Stop once the JSON object is complete.
         response = await client.images.with_streaming_response.generate(
             **request
         ).__aenter__()
@@ -151,9 +150,10 @@ async def generate_registered_image(
             status_code=response.status_code,
             elapsed_ms=round((monotonic() - started) * 1000),
         )
-        payload = await _read_image_response(response, progress)
+        reader = ImageResponseReader(MAX_ENCODED_IMAGE_CHARS)
+        encoded = await reader.read(response, progress)
         progress["phase"] = "decode"
-        content = await asyncio.to_thread(_decode_image_payload, payload)
+        content = await asyncio.to_thread(_decode_image_payload, encoded)
         log_event(
             logger,
             logging.INFO,
@@ -187,39 +187,8 @@ async def generate_registered_image(
             cleanup.add_done_callback(_image_cleanup_tasks.discard)
 
 
-async def _read_image_response(response, progress: dict) -> dict[str, Any]:
-    body = bytearray()
-    async for chunk in response.iter_bytes():
-        if len(body) + len(chunk) > MAX_IMAGE_RESPONSE_BYTES:
-            raise ModelProviderError(
-                "Image model response exceeds the image size limit."
-            )
-        body.extend(chunk)
-        progress["received_bytes"] = len(body)
-        if not chunk.rstrip().endswith(b"}"):
-            continue
-        try:
-            payload = await asyncio.to_thread(json.loads, body)
-        except (ValueError, UnicodeDecodeError):
-            continue
-        if isinstance(payload, dict):
-            return payload
-        raise ModelProviderError("Image model returned an invalid JSON response.")
-    raise ModelProviderError("Image model returned an incomplete JSON response.")
-
-
-def _decode_image_payload(payload: dict[str, Any]) -> bytes:
-    data = payload.get("data")
-    encoded = (
-        data[0].get("b64_json")
-        if isinstance(data, list) and data and isinstance(data[0], dict)
-        else None
-    )
-    if (
-        not isinstance(encoded, str)
-        or not encoded
-        or len(encoded) > MAX_ENCODED_IMAGE_CHARS
-    ):
+def _decode_image_payload(encoded: str | None) -> bytes:
+    if not encoded:
         raise ModelProviderError("Image model returned no usable PNG image.")
     try:
         content = base64.b64decode(encoded, validate=True)

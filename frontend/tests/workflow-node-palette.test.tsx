@@ -394,6 +394,7 @@ describe("WorkflowNodePalette", () => {
             published: false,
             current_published_version_id: null,
           },
+          { ...agent, id: "private", publication_scope: "private" },
           { ...agent, id: "workflow", app_type: "workflow" },
         ]}
         graph={{ nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }}

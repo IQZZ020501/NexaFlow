@@ -6,18 +6,20 @@ from datetime import datetime
 from app.entities.defaults import new_id, utc_now
 
 
-@dataclass
+@dataclass(slots=True)
 class MemoryPreferences:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
-    user_id: str = ""
+    user_id: str | None = None
+    credential_id: str | None = None
+    subject_hash: str | None = None
     enabled: bool = True
     automatic: bool = True
     epoch: int = 0
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class UserMemory:
     id: str = field(default_factory=new_id)
     profile_id: str = ""
@@ -37,7 +39,7 @@ class UserMemory:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class UserInterest:
     id: str = field(default_factory=new_id)
     profile_id: str = ""
@@ -51,7 +53,7 @@ class UserInterest:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class MemoryJob:
     id: str = field(default_factory=new_id)
     profile_id: str = ""

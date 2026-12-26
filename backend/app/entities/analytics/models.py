@@ -2,14 +2,14 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkspaceAnalyticsCounts:
     members_total: int = 0
     members_active: int = 0
     active_teams: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkspaceAnalyticsPeriodUsage:
     active_users: int
     runs: int
@@ -22,7 +22,7 @@ class WorkspaceAnalyticsPeriodUsage:
     average_duration_ms: float | None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkspaceAnalyticsTimeBucket:
     day: date
     hour: int
@@ -32,7 +32,7 @@ class WorkspaceAnalyticsTimeBucket:
     total_tokens: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkspaceAnalyticsMemberDay:
     day: date
     user_id: str
@@ -41,7 +41,7 @@ class WorkspaceAnalyticsMemberDay:
     total_tokens: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkspaceAnalyticsApplicationUsage:
     application_id: str
     name: str
@@ -52,7 +52,7 @@ class WorkspaceAnalyticsApplicationUsage:
     terminal: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkspaceAnalyticsTeamUsage:
     team_id: str
     name: str
@@ -60,7 +60,7 @@ class WorkspaceAnalyticsTeamUsage:
     peak_daily_runs: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkspaceAnalyticsRunBreakdown:
     app_type: str
     access_source: str
@@ -69,7 +69,7 @@ class WorkspaceAnalyticsRunBreakdown:
     total_tokens: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkspaceAnalyticsQuestionGroup:
     goal: str
     count: int
@@ -77,7 +77,7 @@ class WorkspaceAnalyticsQuestionGroup:
     latest_id: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkspaceAnalyticsInventoryApplications:
     total: int = 0
     agents: int = 0
@@ -86,14 +86,14 @@ class WorkspaceAnalyticsInventoryApplications:
     active: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkspaceAnalyticsInventoryKnowledge:
     bases: int = 0
     documents: int = 0
     chunks: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkspaceAnalyticsInventoryTools:
     total: int = 0
     mcp: int = 0
@@ -101,7 +101,7 @@ class WorkspaceAnalyticsInventoryTools:
     active: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkspaceAnalyticsInventory:
     applications: WorkspaceAnalyticsInventoryApplications = field(
         default_factory=WorkspaceAnalyticsInventoryApplications
@@ -115,7 +115,7 @@ class WorkspaceAnalyticsInventory:
     models: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkspaceAnalyticsToolCallSummary:
     total: int = 0
     succeeded: int = 0
@@ -123,7 +123,7 @@ class WorkspaceAnalyticsToolCallSummary:
     approved: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkspaceAnalyticsToolUsage(WorkspaceAnalyticsToolCallSummary):
     tool_id: str = ""
     name: str = ""

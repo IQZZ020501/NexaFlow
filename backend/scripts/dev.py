@@ -52,6 +52,7 @@ def main() -> int:
                 "-m",
                 "uvicorn",
                 "app.main:app",
+                *(["--loop", "asyncio:SelectorEventLoop"] if sys.platform == "win32" else []),
                 "--reload",
                 "--reload-dir",
                 "app",

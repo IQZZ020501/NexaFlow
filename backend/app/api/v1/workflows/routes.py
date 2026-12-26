@@ -1,5 +1,3 @@
-import json
-from collections.abc import AsyncIterator
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Path, Query, UploadFile, status
@@ -13,6 +11,7 @@ from app.api.deps import (
     get_settings,
     get_workspace_context_from_path,
 )
+from app.api.v1.run_stream import RUN_STREAM_RESPONSES, run_stream_response
 from app.application.workflows.definitions.service import (
     cancel_workflow_run,
     create_workflow_run,
@@ -412,6 +411,7 @@ async def get_run_nodes(
 @router.get(
     "/{agent_id}/runs/{run_id}/stream",
     response_class=StreamingResponse,
+    responses=RUN_STREAM_RESPONSES,
 )
 async def reconnect_run(
     agent_id: str,
@@ -432,17 +432,11 @@ async def reconnect_run(
     )
     await db.rollback()
 
-    async def encode_events() -> AsyncIterator[bytes]:
-        async for event in stream_workflow_run(
+    return run_stream_response(
+        stream_workflow_run(
             run_id,
             settings,
             after=after,
             live_after=live_after,
-        ):
-            yield (json.dumps(event, ensure_ascii=False) + "\n").encode()
-
-    return StreamingResponse(
-        encode_events(),
-        media_type="application/x-ndjson",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
     )

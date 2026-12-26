@@ -8,6 +8,7 @@ from app.schemas.agents.contracts import (
     AgentApprovalMode,
     AgentRunResponse,
     AgentToolCallResponse,
+    PublicationScope,
 )
 from app.schemas.time import AppDateTime
 from app.schemas.workflows.contracts import (
@@ -173,6 +174,8 @@ class AutomationResponse(BaseModel):
     target_app_name: str
     target_app_type: AutomationTargetAppType
     publication_version_id: str | None
+    publication_scope: PublicationScope | None = None
+    publication_scope_changed: bool = Field(default=False, exclude_if=lambda value: not value)
     workflow_version_id: str | None
     target_version_number: int
     is_personal_mailbox: bool = Field(default=False, exclude_if=lambda value: not value)

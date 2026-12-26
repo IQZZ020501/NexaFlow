@@ -5,7 +5,7 @@ import {
   request,
   type AccessToken,
 } from "@/lib/api-client"
-import { observeNdjsonStream } from "@/lib/api/run-stream"
+import { observeSseStream } from "@/lib/api/run-stream"
 import type { Agent, AgentToolCall } from "@/lib/api/agents"
 import type { AgentSkill } from "@/lib/api/agent-skills"
 import type { KnowledgeBase } from "@/lib/api/knowledge"
@@ -583,7 +583,7 @@ export function observeWorkflowRun(
   signal?: AbortSignal,
   after = 0
 ) {
-  return observeNdjsonStream<WorkflowRunStreamEvent>(
+  return observeSseStream<WorkflowRunStreamEvent>(
     (cursor, liveCursor, streamSignal) =>
       fetchApi(
         workflowPath(
@@ -592,6 +592,7 @@ export function observeWorkflowRun(
         ),
         {
           token,
+          headers: { Accept: "text/event-stream" },
           signal: streamSignal,
         }
       ),

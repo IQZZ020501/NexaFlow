@@ -355,9 +355,12 @@ not trigger unrelated cleanup.
   Job Object memory limit.
 - The personal mailbox integration uses native IMAP/SMTP over verified TLS on
   public destinations only. Keep mailbox credentials out of system SMTP, model
-  inputs, CLI jobs and logs. Mailbox tools run only in the owner's console and
-  private scheduled Agent. Require the owner's explicit approval on every write,
-  including in full access mode. Keep private snapshots out of public versions.
+  inputs, CLI jobs and logs. Mailbox tools run only in the owner's console,
+  top-level private published chat and personal schedules. Require the owner's
+  explicit approval on every write, including in full access mode. Keep private
+  Agent publications separate from unpublished mailbox schedule snapshots.
+  Neither may be shared with the workspace or used by API keys, embeds,
+  webhooks, Workflows or delegated Runs.
   See `docs/INTEGRATIONS.md` and `docs/AUTOMATIONS.md`.
 - Personal Dida, Feishu, Tencent Meeting, GitHub and Notion integrations require OpenSandbox
   for installation, catalog updates and business calls. Use isolated, single-use
@@ -494,7 +497,10 @@ not trigger unrelated cleanup.
   needed, while public/API consumers may hold at most two concurrent guests
   across Runs. Resource profiles use provisional sizes pending Kata calibration.
   Built-in `documents`, `pdf`, `pptx`, `spreadsheets` and `skill-creator`
-  guides live under `sandbox/skills`. Their selectable Tools accept only `{}`
+  guides live under `sandbox/skills`. The app creation UI preselects the four
+  available document guides for new Agents. Skill Creator is implicit in new
+  sandbox-enabled Agent Runs when authorized and stays out of the Agent picker
+  and manual bindings. All five Tools accept only `{}`
   and return version-pinned instructions; Agent bash performs file operations
   through the existing execution port and artifact ledger. They are not
   Workflow-callable; Workflows use authorized MCP Tools or Agent nodes for file work.
@@ -709,6 +715,7 @@ examples.
   over the touched packages, then run the affected suite from `backend/` with
   `uv run python -m tests.<suite>` (agents.agents, agents.unit, agents.evaluation, agents.harness, agents.admission, agents.agent_access,
   agents.embed_settings, agents.embed_runtime, agents.chat_completions, agents.responses,
+  agents.openai_files, agents.api_memory,
   agents.openai_streaming, agents.response_approvals, agents.transfer,
   agents.agent_services_coverage, agents.agent_runtime_coverage, workflows.workflows,
   workflows.unit, workflows.control_flow, workflows.workflow_run_coverage, workflows.workflow_node_coverage,
@@ -727,7 +734,11 @@ examples.
   execution.sessions, execution.probe_unit,
   agent_skills.unit, agent_skills.api, smoke.test_main). For migration changes,
   run Alembic against the target database or a temporary explicit test
-  database. For Celery wiring changes, verify the expected tasks register on
+  database. PostgreSQL CI also runs `uv run python -m alembic check` on a
+  fresh migrated database. Schema regressions use `tests.memories.migration`,
+  `tests.infra.duplicate_indexes` and `tests.agents.event_id_migration` (the
+  PostgreSQL case requires an isolated `NEXAFLOW_TEST_DATABASE_URL`).
+  For Celery wiring changes, verify the expected tasks register on
   `celery_app`.
   Run `tests.tools.integration_concurrency` and `tests.knowledge.postgres` only
   with an explicitly isolated, migrated PostgreSQL database in

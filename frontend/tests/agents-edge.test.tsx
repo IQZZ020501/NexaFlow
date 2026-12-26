@@ -8,6 +8,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 
 import { jsonResponse } from "./helpers/dom"
+import { sseResponse } from "./helpers/run-stream"
 
 import {
   createWorkflowRun,
@@ -50,21 +51,6 @@ const originalFetch = globalThis.fetch
 afterEach(() => {
   globalThis.fetch = originalFetch
 })
-
-function ndjson(events: unknown[]): Response {
-  const encoder = new TextEncoder()
-  return new Response(
-    new ReadableStream({
-      start(controller) {
-        for (const event of events) {
-          controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`))
-        }
-        controller.close()
-      },
-    }),
-    { status: 200 }
-  )
-}
 
 function recordingFetch() {
   const calls: Array<{ url: string; method: string; body?: string }> = []
@@ -286,7 +272,7 @@ describe("lib/api/workflows", () => {
   test("observeWorkflowRun delivers stream events until the terminal event", async () => {
     const finished = runFixture({ status: "succeeded" })
     globalThis.fetch = (async () =>
-      ndjson([
+      sseResponse([
         {
           type: "workflow_node_started",
           sequence: 1,
@@ -335,7 +321,7 @@ describe("lib/api/workflows", () => {
     let requestedUrl = ""
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       requestedUrl = String(input)
-      return ndjson([{ type: "complete", sequence: 9, run: runFixture() }])
+      return sseResponse([{ type: "complete", sequence: 9, run: runFixture() }])
     }) as unknown as typeof fetch
     const seen: unknown[] = []
     await observeWorkflowRun(

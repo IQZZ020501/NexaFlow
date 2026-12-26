@@ -20,6 +20,7 @@ const kindLabels = {
   agent: "Agent",
   llm: "大语言模型",
   reranker: "重排模型",
+  stt: "语音转文字",
 } as const
 
 type Target = { value: string; label: string; version?: string | null }
@@ -32,7 +33,7 @@ export type ResourceChoice = {
 
 export function modelOptions(
   models: RegisteredModel[],
-  type: "LLM" | "IMAGE" | "RERANKER",
+  type: "LLM" | "IMAGE" | "RERANKER" | "STT",
   t: TFunction
 ) {
   return models
@@ -64,6 +65,7 @@ export async function loadResourceChoices(
   const targets: Record<ApplicationResource["kind"], Target[]> = {
     llm: modelOptions(models, "LLM", t),
     reranker: modelOptions(models, "RERANKER", t),
+    stt: modelOptions(models, "STT", t),
     knowledge_base: bases
       .filter((base) => active(base) && base.permission !== "none")
       .map((base) => ({ value: base.id, label: base.name })),
@@ -97,6 +99,7 @@ export async function loadResourceChoices(
           active(agent) &&
           agent.app_type === "agent" &&
           agent.published &&
+          agent.publication_scope !== "private" &&
           agent.current_published_version_id
       )
       .map((agent) => ({

@@ -2,6 +2,9 @@ import type { RunWaiting, RunWaitingEvent } from "@/lib/api/agents"
 import { getApplicationModel } from "@/lib/api/application-model"
 import {
   listConversations,
+  updateConversation,
+  type ConversationMetadata,
+  type ConversationPatch,
   type ConversationFilter,
 } from "@/lib/api/public-conversations"
 import {
@@ -10,7 +13,7 @@ import {
   request,
   type AccessToken,
 } from "@/lib/api-client"
-import { observeNdjsonStream } from "@/lib/api/run-stream"
+import { observeSseStream } from "@/lib/api/run-stream"
 import type { AgentInteractionConfig, AgentToolCall } from "@/lib/api/agents"
 import type { WorkflowNodeType, WorkflowPendingForm } from "@/lib/api/workflows"
 
@@ -29,7 +32,7 @@ export type WorkflowUpload = {
   category: "document" | "image" | "audio"
 }
 
-export type PublicWorkflowConversation = {
+export type PublicWorkflowConversation = Partial<ConversationMetadata> & {
   conversation_id: string
   inputs: Record<string, unknown>
   outputs: Record<string, unknown>
@@ -191,6 +194,19 @@ export function cancelPublicWorkflowRun(
       method: "POST",
       token,
     }
+  )
+}
+
+export function updatePublicWorkflowConversation(
+  workflowId: string,
+  conversationId: string,
+  token: AccessToken,
+  patch: ConversationPatch
+) {
+  return updateConversation(
+    path(workflowId, `/conversations/${encodeURIComponent(conversationId)}`),
+    token,
+    patch
   )
 }
 
@@ -362,7 +378,7 @@ export function observePublicWorkflowRun(
   onEvent: (event: PublicWorkflowRunStreamEvent) => void,
   signal?: AbortSignal
 ) {
-  return observeNdjsonStream<PublicWorkflowRunStreamEvent>(
+  return observeSseStream<PublicWorkflowRunStreamEvent>(
     (cursor, liveCursor, streamSignal) =>
       fetchApi(
         path(
@@ -371,6 +387,7 @@ export function observePublicWorkflowRun(
         ),
         {
           token,
+          headers: { Accept: "text/event-stream" },
           signal: streamSignal,
         }
       ),

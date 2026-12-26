@@ -17,12 +17,17 @@ from app.domain.agents.access.permissions import (
 )
 from app.domain.agents.access.publications import (
     AGENT_PUBLICATION_SCHEMA_VERSION,
+    PRIVATE_PUBLICATION_SCHEMA_VERSION,
     AgentPublication,
     agent_publication_hash,
     build_agent_configuration_snapshot,
     build_agent_resource_snapshot,
     normalized_interaction_config,
     publication_from_snapshots,
+)
+from app.domain.agents.model_settings import (
+    get_agent_model,
+    validate_agent_model_bindings,
 )
 from app.domain.applications.definitions import (
     PreparedWorkflowDraft,
@@ -37,6 +42,7 @@ from app.domain.knowledge.service import (
 )
 from app.domain.models.access import can_use_model, require_shared_model
 from app.domain.tools.access.bindings import (
+    build_bindable_tool_snapshot,
     resolve_application_tool_snapshot_map,
     resolve_application_tool_snapshots,
     resolve_tool_refs_for_actor,
@@ -81,8 +87,42 @@ DEFAULT_AGENT_INSTRUCTIONS = (
 )
 
 
-def is_agent_implicit_tool(workspace_id: str, tool_id: str) -> bool:
-    return any(
+def skill_creator_tool_id(workspace_id: str) -> str:
+    return stable_catalog_id(f"tool:{workspace_id}:builtin:skill:skill-creator")
+
+
+async def default_skill_creator(
+    db: AsyncSession, workspace_id: str, actor: User, workspace_role: str | None
+) -> ToolSnapshot | None:
+    """Pin the workspace's current guide without requiring a manual binding."""
+    try:
+        detail = await get_tool_catalog_detail(
+            db, workspace_id, skill_creator_tool_id(workspace_id), actor, workspace_role
+        )
+        if (
+            not detail.access.can_use
+            or detail.tool.kind != "builtin"
+            or detail.tool.function_name != "skill_creator"
+            or detail.version is None
+            or detail.version.execution_spec.get("builtin") != "skill_guide"
+            or detail.version.execution_spec.get("skill") != "skill-creator"
+            or detail.policy is None
+        ):
+            return None
+        return build_bindable_tool_snapshot(
+            detail.tool, detail.source, detail.version, detail.policy, actor.id
+        )
+    except HTTPException as exc:
+        # A missing or disabled optional guide must not block unrelated chats.
+        if exc.status_code in {403, 404, 422}:
+            return None
+        raise
+
+
+def is_agent_implicit_tool(
+    workspace_id: str, tool_id: str, app_type: str = "agent"
+) -> bool:
+    return (app_type == "agent" and tool_id == skill_creator_tool_id(workspace_id)) or any(
         tool_id == stable_catalog_id(f"tool:{workspace_id}:builtin:{name}")
         for name in AGENT_IMPLICIT_TOOL_NAMES
     )
@@ -117,7 +157,6 @@ def validate_agent_status(value: str) -> str:
 def _personal_mailbox_candidate(agent: Agent, actor: User) -> bool:
     return (
         agent.app_type == "agent"
-        and not agent.published
         and agent.status == ACTIVE_STATUS
         and can_edit_agent(agent, actor)
     )
@@ -136,6 +175,11 @@ def agent_to_response(
     creator: User | None = None,
     tool_group_count: int = 0,
 ) -> AgentResponse:
+    # Only Agent bindings are implicit. A workflow node can still explicitly
+    # reference the guide and must keep its tool count.
+    creator_id = skill_creator_tool_id(agent.workspace_id)
+    if agent.app_type == "agent" and any(item.tool_id == creator_id for item in tools):
+        tool_group_count = max(0, tool_group_count - 1)
     return AgentResponse(
         id=agent.id,
         workspace_id=agent.workspace_id,
@@ -151,7 +195,7 @@ def agent_to_response(
         tools=[
             {"tool_id": item.tool_id, "version_id": item.version_id}
             for item in tools
-            if not is_agent_implicit_tool(agent.workspace_id, item.tool_id)
+            if not is_agent_implicit_tool(agent.workspace_id, item.tool_id, agent.app_type)
         ],
         skills=[{"skill_id": item.skill_id, "version_id": item.version_id} for item in skills],
         tool_group_count=tool_group_count,
@@ -162,6 +206,7 @@ def agent_to_response(
         mcp_tools=legacy_mcp_tools,
         status=agent.status,
         published=agent.published,
+        publication_scope=agent.publication_scope,
         current_published_version_id=agent.current_published_version_id,
         has_unpublished_changes=has_unpublished_changes,
         published_by_user_id=agent.published_by_user_id,
@@ -234,11 +279,21 @@ def agent_publication_from_version(
     version: AgentPublicationVersion,
     *,
     personal_mailbox: bool = False,
+    allow_private: bool = False,
 ) -> AgentPublication:
+    if not isinstance(version.resource_snapshot, dict):
+        raise ValueError("Agent publication version is invalid.")
     if version.resource_snapshot.get("personal_mailbox") is True and not personal_mailbox:
         raise ValueError("Personal mailbox snapshots are not publications.")
+    scope = version.resource_snapshot.get("publication_scope", "workspace")
+    if scope != "workspace" and not (scope == "private" and allow_private):
+        raise ValueError("Private Agent publication requires the owner.")
+    schema = (
+        PRIVATE_PUBLICATION_SCHEMA_VERSION if scope == "private"
+        else AGENT_PUBLICATION_SCHEMA_VERSION
+    )
     try:
-        valid = version.schema_version == AGENT_PUBLICATION_SCHEMA_VERSION and (
+        valid = version.schema_version == schema and (
             agent_publication_hash(
                 version.configuration_snapshot,
                 version.resource_snapshot,
@@ -262,6 +317,7 @@ async def resolve_requested_agent_tools(
     legacy_mcp_tools: list[AgentMcpToolRef],
     actor: User,
     workspace_role: str | None,
+    app_type: str = "agent",
 ) -> list[ToolSnapshot]:
     references: list[ToolRef]
     if tools:
@@ -288,7 +344,7 @@ async def resolve_requested_agent_tools(
     references = [
         reference
         for reference in references
-        if not is_agent_implicit_tool(workspace_id, reference.tool_id)
+        if not is_agent_implicit_tool(workspace_id, reference.tool_id, app_type)
     ]
     return await resolve_tool_refs_for_actor(
         db,
@@ -326,6 +382,7 @@ async def agent_has_unpublished_changes(
         db,
         agent.workspace_id,
         agent.current_published_version_id,
+        include_private=agent.publication_scope == "private",
     )
     if version is None or version.agent_id != agent.id:
         return True
@@ -358,11 +415,36 @@ def _agent_has_unpublished_changes(
     if version is None or version.agent_id != agent.id or tools is None:
         return True
     configuration = build_agent_configuration_snapshot(agent)
+    # Retired options count only toward the original publication's hash.
+    published = version.configuration_snapshot.get("interaction_config", {})
+    draft = configuration["interaction_config"]
+    if agent.app_type == "agent" and not draft.get("stt_model_id"):
+        if published.get("stt_type") == "REALTIME":
+            for key in ("stt_type", "stt_model_id"):
+                if key in published:
+                    draft[key] = published[key]
+        elif not published.get("stt_model_id"):
+            for key in ("tts_type", "stt_type"):
+                if published.get(key) == "BROWSER":
+                    draft[key] = published[key]
+    for key in ("output_format", "output_style", "reference_files"):
+        if key in published:
+            draft[key] = published[key]
     resources = build_agent_resource_snapshot(
         knowledge_base_ids,
         configurable_agent_tools(agent.workspace_id, tools),
         skills,
     )
+    if agent.publication_scope == "private":
+        resources["publication_scope"] = "private"
+    # Older publications pinned the creator explicitly. Compare against that
+    # same pin without modifying the published version or the new Run.
+    creator_id = skill_creator_tool_id(agent.workspace_id)
+    for item in version.resource_snapshot.get("tools", []):
+        if isinstance(item, dict) and item.get("tool_id") == creator_id:
+            resources["tools"].append(item)
+            resources["tools"].sort(key=lambda tool: tool["tool_id"])
+            break
     return agent_publication_hash(configuration, resources) != version.configuration_hash
 
 
@@ -444,30 +526,6 @@ async def get_agent(
     if agent is None or agent.workspace_id != workspace_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent not found.")
     return agent
-
-
-async def get_agent_model(
-    db: AsyncSession,
-    workspace_id: str,
-    model_id: str,
-    *,
-    user_id: str | None = None,
-) -> RegisteredModel:
-    model = await model_repository.get_registered_model_by_id(db, model_id)
-    if (
-        model is None
-        or model.workspace_id != workspace_id
-        or not can_use_model(model, user_id)
-    ):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Agent model not found.")
-    if model.model_type != "LLM":
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "Agent model must be an LLM.",
-        )
-    if model.status != ACTIVE_STATUS:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Agent model is disabled.")
-    return model
 
 
 async def get_agent_image_model(
@@ -688,6 +746,9 @@ async def create_agent(
             "Agent Skills can only be attached to Agent applications.",
         )
     model = await get_agent_model(db, workspace_id, payload.model_id, user_id=actor.id)
+    await validate_agent_model_bindings(
+        db, model, payload.interaction_config.model_dump(), user_id=actor.id
+    )
     image_model_id = (
         (
             await get_agent_image_model(
@@ -708,6 +769,7 @@ async def create_agent(
             payload.mcp_tools,
             actor,
             workspace_role,
+            payload.app_type,
         )
         skill_snapshots = await resolve_agent_skill_refs(
             db,
@@ -812,6 +874,7 @@ async def create_agent(
 
 def _reset_agent_publication(agent: Agent) -> None:
     agent.published = False
+    agent.publication_scope = "workspace"
     agent.published_snapshot = None
     agent.current_published_version_id = None
     agent.published_by_user_id = None
@@ -825,20 +888,28 @@ async def prepare_agent_version(
     workspace_role: str | None,
     *,
     personal_mailbox: bool = False,
+    private: bool = False,
 ) -> AgentPublicationVersion:
     """Freeze a locked Agent without publishing it or persisting an approval preview."""
-    if personal_mailbox:
+    if personal_mailbox or private:
         require_agent_edit(agent, actor)
         if (
             agent.app_type != "agent"
-            or agent.published
+            or (personal_mailbox and agent.published)
             or agent.status != ACTIVE_STATUS
         ):
             raise HTTPException(409, "Target application must be active.")
     model = await get_agent_model(
         db, agent.workspace_id, agent.model_id, user_id=actor.id
     )
-    if not personal_mailbox:
+    await validate_agent_model_bindings(
+        db,
+        model,
+        agent.interaction_config,
+        user_id=actor.id,
+        shared=not personal_mailbox and not private,
+    )
+    if not personal_mailbox and not private:
         require_shared_model(model)
     if agent.image_model_id:
         require_shared_model(
@@ -921,20 +992,21 @@ async def prepare_agent_version(
                 )
             tools_by_id[skill_tool.tool_id] = skill_tool
         publication_tools = list(tools_by_id.values())
-    if personal_mailbox:
-        if not any(is_mailbox_tool(tool) for tool in publication_tools):
+    if personal_mailbox or private:
+        if personal_mailbox and not any(is_mailbox_tool(tool) for tool in publication_tools):
             raise HTTPException(
                 409,
                 "Target application must be published before binding an automation.",
             )
         require_mailbox_access(
             publication_tools,
-            access_source="automation",
+            access_source="public" if private else "automation",
+            private_publication=private,
             consumer_id=actor.id,
             execution_user_id=actor.id,
         )
     elif any(is_mailbox_tool(tool) for tool in publication_tools):
-        raise HTTPException(409, "Mailbox agents are private and cannot be published.")
+        raise HTTPException(409, "Mailbox agents can only be published privately.")
     configuration = build_agent_configuration_snapshot(agent)
     resources = build_agent_resource_snapshot(
         publication_bindings,
@@ -943,13 +1015,17 @@ async def prepare_agent_version(
     )
     if personal_mailbox:
         resources["personal_mailbox"] = True
+    if private:
+        resources["publication_scope"] = "private"
     return AgentPublicationVersion(
         workspace_id=agent.workspace_id,
         agent_id=agent.id,
         version_number=await agent_repository.next_agent_publication_version_number(
             db, agent.id
         ),
-        schema_version=AGENT_PUBLICATION_SCHEMA_VERSION,
+        schema_version=(
+            PRIVATE_PUBLICATION_SCHEMA_VERSION if private else AGENT_PUBLICATION_SCHEMA_VERSION
+        ),
         configuration_snapshot=configuration,
         resource_snapshot=resources,
         configuration_hash=agent_publication_hash(configuration, resources),
@@ -983,9 +1059,13 @@ async def apply_agent_publication(
                 status.HTTP_409_CONFLICT,
                 "Disabled agents cannot be published.",
             )
-        version = await prepare_agent_version(db, agent, actor, workspace_role)
+        scope = payload.publication_scope or agent.publication_scope
+        version = await prepare_agent_version(
+            db, agent, actor, workspace_role, private=scope == "private"
+        )
         await agent_repository.create_agent_publication_version(db, version)
         agent.published = True
+        agent.publication_scope = scope
         agent.published_snapshot = None
         agent.current_published_version_id = version.id
         agent.published_by_user_id = actor.id
@@ -1007,7 +1087,11 @@ async def update_agent(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent not found.")
     agent = locked
     details = payload.model_dump(exclude_unset=True)
-    if payload.published is not None and workspace_role != "admin":
+    if (
+        payload.published is not None
+        and (payload.publication_scope or agent.publication_scope) != "private"
+        and workspace_role != "admin"
+    ):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             "Workspace admin required to manage public access.",
@@ -1048,7 +1132,10 @@ async def update_agent(
         configuration_changed = configuration_changed or description != agent.description
         agent.description = description
     if payload.interaction_config is not None:
-        validate_agent_interaction_config(payload.interaction_config, agent.app_type)
+        try:
+            validate_agent_interaction_config(payload.interaction_config, agent.app_type)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         interaction_config = payload.interaction_config.model_dump(mode="json")
         configuration_changed = (
             configuration_changed
@@ -1067,6 +1154,16 @@ async def update_agent(
             )
         ).id
         configuration_changed = True
+    if (payload.interaction_config is not None or payload.model_id is not None) and any(
+        key in agent.interaction_config
+        for key in ("subagent_model_id", "stt_model_id", "temperature", "reasoning_effort", "max_tokens")
+    ):
+        model = await get_agent_model(
+            db, agent.workspace_id, agent.model_id, user_id=actor.id
+        )
+        await validate_agent_model_bindings(
+            db, model, agent.interaction_config, user_id=actor.id
+        )
     if "image_model_id" in details:
         # PATCH semantics: an explicit null clears the selection and falls back
         # to the single active image model of the workspace.
@@ -1115,6 +1212,7 @@ async def update_agent(
             payload.mcp_tools or [],
             actor,
             workspace_role,
+            agent.app_type,
         )
         await sync_application_tool_bindings(
             db,
@@ -1134,7 +1232,7 @@ async def update_agent(
         healed_refs: list[ToolRef] = []
         drifted = False
         for binding in current_tool_bindings:
-            if is_agent_implicit_tool(agent.workspace_id, binding.tool_id):
+            if is_agent_implicit_tool(agent.workspace_id, binding.tool_id, agent.app_type):
                 drifted = True
                 continue
             detail = await get_tool_catalog_detail(
@@ -1170,6 +1268,7 @@ async def update_agent(
                 [],
                 actor,
                 workspace_role,
+                agent.app_type,
             )
             await sync_application_tool_bindings(
                 db,

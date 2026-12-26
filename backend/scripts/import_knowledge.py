@@ -40,6 +40,7 @@ from app.infra.db.session import (
     get_engine,
     get_session_factory,
 )
+from app.infra.runtime.event_loop import run_async
 from app.schemas.knowledge import (
     KnowledgeDocumentCreateRequest,
     KnowledgeDocumentParseRequest,
@@ -220,7 +221,7 @@ def main():
     parser.add_argument("--actor", required=True)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--wait", action="store_true")
-    asyncio.run(run(parser.parse_args()))
+    run_async(run(parser.parse_args()))
 
 
 if __name__ == "__main__":

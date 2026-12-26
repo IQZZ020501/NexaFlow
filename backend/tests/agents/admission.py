@@ -185,6 +185,37 @@ async def check():
                 await leases.cancel_agent_run_tree(db, resumed.id, utc_now())
                 await db.commit()
 
+            # A delivery rejected by allow_claim clears redispatched_at so it
+            # does not sit stranded for the full lease window once capacity opens.
+            r1 = await enqueue("R", "r1")
+            r2 = await enqueue("R", "r2")
+            async with factory() as db:
+                assert await admission.ready_deliveries(db, policy) == [
+                    (r1.id, "unified")
+                ]
+                await db.execute(
+                    update(AgentRunState)
+                    .where(AgentRunState.run_id == r2.id)
+                    .values(redispatched_at=utc_now())
+                )
+                await db.commit()
+            assert await claim(r1)
+            assert not await claim(r2)
+            async with factory() as db:
+                r2_state = await db.get(AgentRunState, r2.id)
+                assert r2_state.wait_reason == "run_capacity"
+                assert r2_state.redispatched_at is None
+            async with factory() as db:
+                # While workspace R is full, ready_deliveries does not spin.
+                assert await admission.ready_deliveries(db, policy) == []
+                await leases.cancel_agent_run_tree(db, r1.id, utc_now())
+                # Once capacity opens, r2 is immediately eligible within the lease window.
+                assert await admission.ready_deliveries(db, policy) == [
+                    (r2.id, "unified")
+                ]
+                await leases.cancel_agent_run_tree(db, r2.id, utc_now())
+                await db.commit()
+
             a1, a2 = await enqueue("A", "a1"), await enqueue("A", "a2")
             b1, b2 = await enqueue("B", "b1"), await enqueue("B", "b2")
             assert await claim(a1)

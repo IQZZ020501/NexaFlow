@@ -31,6 +31,7 @@ from tests.support import (
     activate_admin,
     activate_user,
     auth_headers,
+    run_stream_events,
     settings,
     test_client,
 )
@@ -100,7 +101,7 @@ _run_dispatch_module.run_durable_workflow_run = _patched_run_durable_workflow_ru
 # sibling task group when the stream finishes; under the coverage trace
 # function that cancellation surfaces as a spurious CancelledError. Use the
 # spec >= 2.4 path (no task group, no disconnect listener) so streamed
-# responses (the workflow NDJSON stream) terminate cleanly in tests.
+# responses (the workflow SSE stream) terminate cleanly in tests.
 import starlette.responses as _starlette_responses
 
 
@@ -1873,7 +1874,7 @@ def test_workflow_run_lifecycle_and_error_paths() -> None:
         # endpoint lines 307 + 318, stream terminal branch (501-502, 539-559)
         events = client.get(f"{base}/runs/{run_id}/stream", headers=headers)
         assert events.status_code == 200, events.text
-        event_types = [json.loads(line)["type"] for line in events.text.splitlines()]
+        event_types = [event["type"] for event in run_stream_events(events)]
         assert event_types[0] == "run"
         assert event_types[-1] == "complete"
 
@@ -2543,7 +2544,7 @@ def test_workflow_run_direct_api_functions() -> None:
                         assert exc.status_code == 404
                         assert "Workflow run not found." in str(exc.detail)
 
-            # endpoint 307 + 318: reconnect_run rollback + StreamingResponse
+            # endpoint 307 + 318: reconnect_run rollback + EventSourceResponse
             from app.api.v1.workflows.routes import reconnect_run
 
             async with get_session_factory()() as db:
@@ -2564,7 +2565,7 @@ def test_workflow_run_direct_api_functions() -> None:
                     "0-0",
                 )
                 assert stream_response is not None
-                assert stream_response.media_type == "application/x-ndjson"
+                assert stream_response.media_type == "text/event-stream"
 
         asyncio.run(run())
 

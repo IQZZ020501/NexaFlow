@@ -130,7 +130,7 @@ describe("system health", () => {
 
     setFetch(() => jsonResponse([]))
     fireEvent.click(screen.getByText("资源授权"))
-    fireEvent.click(screen.getByRole("button", { name: "工具" }))
+    fireEvent.click(screen.getByRole("link", { name: "工具" }))
     expect(window.location.pathname).toBe("/system/permissions")
     expect(window.location.search).toBe("?type=tools")
     expect(intervalHandler).toBeNull()

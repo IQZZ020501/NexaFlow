@@ -6,7 +6,7 @@ from app.entities.defaults import new_id, utc_now
 ENTERPRISE_IDENTITY_PROVIDERS = {"feishu", "dingtalk", "wecom"}
 
 
-@dataclass
+@dataclass(slots=True)
 class EnterpriseIdentityConnection:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -24,7 +24,7 @@ class EnterpriseIdentityConnection:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class EnterpriseIdentity:
     id: str = field(default_factory=new_id)
     connection_id: str = ""
@@ -38,7 +38,7 @@ class EnterpriseIdentity:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class EnterpriseLoginState:
     id: str = field(default_factory=new_id)
     connection_id: str = ""

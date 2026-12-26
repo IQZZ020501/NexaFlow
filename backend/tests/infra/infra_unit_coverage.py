@@ -2017,8 +2017,13 @@ def test_settings_defaults_and_validation() -> None:
     assert base.agent_executor_lease_seconds == 90
     assert base.agent_executor_heartbeat_seconds == 30
     assert base.agent_event_poll_seconds == 0.5
-    assert base.agent_external_agent_runs_per_minute == 60
-    assert base.agent_external_consumer_runs_per_minute == 10
+    assert base.run_concurrency == 24
+    assert base.run_workspace_concurrency == 12
+    assert base.run_consumer_concurrency == 4
+    assert base.model_concurrency == 16
+    assert base.model_global_concurrency == 24
+    assert base.agent_external_agent_runs_per_minute == 300
+    assert base.agent_external_consumer_runs_per_minute == 30
     assert base.opensandbox_url == "http://127.0.0.1:8088"
     assert base.jwt_expires_minutes == 1440
     assert base.refresh_token_expires_days == 30

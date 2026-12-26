@@ -33,6 +33,7 @@ async def live_answer_epoch(
             AgentApiCredential.token_hash == token_hash,
             AgentApiCredential.revoked_at.is_(None),
             Agent.published.is_(True),
+            Agent.publication_scope == "workspace",
             Agent.status == "active",
         )
     )

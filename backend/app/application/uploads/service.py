@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -23,7 +25,7 @@ from app.domain.workflows.definitions.service import get_workflow_agent
 from app.entities.agents import Agent
 from app.entities.defaults import new_id
 from app.entities.identity.user import User
-from app.entities.workflows import WorkflowUpload
+from app.entities.workflows import WorkflowUpload, WorkflowUploadStorageCleanup
 from app.infra.config.settings import Settings
 from app.infra.db.repositories.identity import users as user_repository
 from app.infra.db.repositories.workflows import repository as workflow_repository
@@ -272,6 +274,7 @@ async def _upload_files(
     *,
     embed_consumer_id: str | None = None,
     published_model_id: str | None = None,
+    commit: bool = True,
 ) -> list[WorkflowUpload]:
     if application_type == "agent":
         config = AGENT_ATTACHMENT_CONFIG
@@ -391,7 +394,8 @@ async def _upload_files(
                     ),
                 )
             )
-        await db.commit()
+        if commit:
+            await db.commit()
     except ObjectTooLargeError as exc:
         await db.rollback()
         for object_key in stored_keys:
@@ -408,7 +412,7 @@ async def _upload_files(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"{application_type.title()} upload is empty.",
         ) from exc
-    except Exception:
+    except BaseException:
         await db.rollback()
         for object_key in stored_keys:
             await asyncio.to_thread(storage.delete, object_key)
@@ -762,7 +766,53 @@ async def _resolve_agent_file_text(
     return result, attachments, input_files
 
 
+@asynccontextmanager
+async def api_uploads(
+    db: AsyncSession,
+    settings: Settings,
+    context: PublishedApplicationContext,
+    key_id: str,
+    uploads: list[UploadFile] | None,
+) -> AsyncIterator[tuple[list[str], str | None]]:
+    """Commit inline upload consumption and Run admission together, preserving turn locks."""
+    if not uploads:
+        yield [], None
+        return
+    scope = f"api:{key_id}"
+    items = await _upload_files(
+        db,
+        context.agent,
+        context.publisher.id,
+        uploads,
+        settings,
+        published_interaction_config(context),
+        context.agent.app_type,
+        embed_consumer_id=scope,
+        commit=False,
+    )
+    try:
+        yield [item.id for item in items], scope
+    except BaseException:
+        # A rollback also discards the one-use upload rows. Keep cleanup durable
+        # even if extraction or Run admission failed before the normal commit.
+        await db.rollback()
+        for item in items:
+            if not await workflow_repository.has_upload_cleanup_for_object(db, item.object_key):
+                await workflow_repository.create_upload_cleanup(
+                    db,
+                    WorkflowUploadStorageCleanup(
+                        workspace_id=item.workspace_id,
+                        uploaded_by_user_id=item.uploaded_by_user_id,
+                        object_key=item.object_key,
+                        size_bytes=item.size_bytes,
+                    ),
+                )
+        await db.commit()
+        raise
+
+
 __all__ = [
+    "api_uploads",
     "published_interaction_config",
     "resolve_public_agent_files",
     "resolve_public_workflow_files",

@@ -2,12 +2,12 @@ import hashlib
 import json
 import secrets
 from collections.abc import AsyncIterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime, time, timedelta
 from itertools import islice
 from typing import Any, Literal
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException, UploadFile, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,7 +37,10 @@ from app.application.publications.service import (
     get_workspace_published_agent_context,
     is_embed_consumer,
 )
-from app.application.uploads.service import resolve_public_agent_files
+from app.application.uploads.service import (
+    api_uploads,
+    resolve_public_agent_files,
+)
 from app.domain.agents.access.permissions import require_agent_edit, require_agent_ops
 from app.domain.agents.approval import (
     DEFAULT_AGENT_APPROVAL_MODE,
@@ -66,6 +69,7 @@ from app.entities.runs import (
 from app.infra.config.settings import Settings
 from app.infra.db.repositories.agents import repository as agent_repository
 from app.infra.db.repositories.identity import users as user_repository
+from app.infra.db.repositories.models import registry as model_repository
 from app.infra.runtime.validation import normalize_name
 from app.infra.security.agent_rate_limit import (
     AgentRateLimitExceeded,
@@ -405,8 +409,12 @@ def external_run_to_response(run: AgentRun | dict[str, Any]) -> ExternalAgentRun
     Returns:
     	ExternalAgentRunResponse: The external run response, including status, result, progress, timestamps, feedback, and regeneration information.
     """
-    value = run if isinstance(run, dict) else vars(run)
     from app.domain.applications.admission import waiting_state
+
+    # Keep large snapshots, checkpoints and event histories shared.
+    value = run if isinstance(run, dict) else {
+        field.name: getattr(run, field.name) for field in fields(run)
+    }
     snapshot = value.get("application_snapshot")
     attachments = value.get("attachments")
     if attachments is None and isinstance(snapshot, dict):
@@ -633,7 +641,20 @@ async def get_public_agent_profile(
         id=context.agent.id,
         name=context.publication.name,
         description=context.publication.description,
-        interaction_config=context.publication.interaction_config,
+        model_name=await model_repository.get_visible_llm_name(
+            db,
+            context.agent.workspace_id,
+            context.publication.model_id,
+            user_id=user.id if context.agent.publication_scope == "private" else None,
+        ),
+        interaction_config={
+            **context.publication.interaction_config,
+            "tts_type": "NONE",
+            "stt_type": (
+                context.publication.interaction_config.get("stt_type", "NONE")
+                if context.publication.interaction_config.get("stt_model_id") else "NONE"
+            ),
+        },
     )
 
 
@@ -666,6 +687,8 @@ def _require_agent_credential_manager(
     if workspace_role != "admin":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Workspace admin required.")
     require_agent_edit(agent, actor)
+    if agent.publication_scope == "private":
+        raise HTTPException(403, "Private agents do not support external access.")
 
 
 async def _new_agent_api_credential(
@@ -893,6 +916,8 @@ async def create_external_agent_run(
     from_suggestion: bool = False,
     *,
     responses: dict | None = None,
+    api_files: list[UploadFile] | None = None,
+    api_memory: dict | None = None,
 ) -> ExternalAgentRunResponse:
     from app.application.agents.runs.requests import replay_run_request
 
@@ -914,6 +939,7 @@ async def create_external_agent_run(
             "approval_mode": DEFAULT_AGENT_APPROVAL_MODE
             if access_source == "api"
             else approval_mode,
+            **({"api_memory": api_memory} if api_memory else {}),
         },
     )
     if previous is not None:
@@ -921,47 +947,49 @@ async def create_external_agent_run(
     await _enforce_rate_limit(settings, context.agent.id, access_source, consumer_id)
     if context.publication is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Published agent not found.")
-    attachment_context = ""
-    input_files = []
-    attachments: list[dict[str, Any]] = []
-    if file_ids:
-        embedded = is_embed_consumer(access_source, consumer_id)
-        if access_source != "public" and not embedded:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                "Agent API runs do not accept public upload ids.",
-            )
-        attachment_context, attachments, input_files = await resolve_public_agent_files(
-            db,
-            context,
-            context.publisher.id if embedded else consumer_id,
-            file_ids,
-            settings,
-            embed_consumer_id=consumer_id if embedded else None,
+    embedded = is_embed_consumer(access_source, consumer_id)
+    if file_ids and access_source != "public" and not embedded:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "Agent API runs do not accept public upload ids.",
         )
-    run, _ = await prepare_agent_run(
-        db,
-        context.agent.workspace_id,
-        context.agent.id,
-        goal,
-        context.publisher,
-        context.workspace.membership_role,
-        conversation_id=conversation_id,
-        access_source=access_source,
-        consumer_id=consumer_id,
-        publication=context.publication,
-        publication_version=context.publication_version,
-        attachment_context=attachment_context,
-        attachments=attachments,
-        input_files=input_files,
-        settings=settings,
-        approval_mode=approval_mode,
-        request_id=request_id,
-        use_memory=use_memory,
-        from_suggestion=from_suggestion,
-        request_hash=fingerprint,
-        responses=responses,
-    )
+    async with api_uploads(db, settings, context, consumer_id, api_files) as (ids, scope):
+        attachment_context = ""
+        input_files = []
+        attachments: list[dict[str, Any]] = []
+        if file_ids or ids:
+            attachment_context, attachments, input_files = await resolve_public_agent_files(
+                db,
+                context,
+                context.publisher.id if embedded or scope else consumer_id,
+                ids or file_ids or [],
+                settings,
+                embed_consumer_id=scope or (consumer_id if embedded else None),
+            )
+        run, _ = await prepare_agent_run(
+            db,
+            context.agent.workspace_id,
+            context.agent.id,
+            goal,
+            context.publisher,
+            context.workspace.membership_role,
+            conversation_id=conversation_id,
+            access_source=access_source,
+            consumer_id=consumer_id,
+            publication=context.publication,
+            publication_version=context.publication_version,
+            attachment_context=attachment_context,
+            attachments=attachments,
+            input_files=input_files,
+            settings=settings,
+            approval_mode=approval_mode,
+            request_id=request_id,
+            use_memory=use_memory,
+            from_suggestion=from_suggestion,
+            request_hash=fingerprint,
+            responses=responses,
+            api_memory=api_memory,
+        )
     await enqueue_prepared_agent_run(
         run.id,
         settings,
@@ -995,7 +1023,9 @@ async def get_external_agent_run(
     Raises:
         HTTPException: If the run does not exist or does not match the agent, access source, or consumer.
     """
-    await get_published_agent_context(db, agent_id)
+    await get_published_agent_context(
+        db, agent_id, chat_user_id=consumer_id if access_source == "public" else None
+    )
     run = await agent_repository.get_agent_run_by_id(db, run_id, include_events=True)
     if (
         run is None
@@ -1203,7 +1233,9 @@ async def list_external_agent_runs(
     Returns:
         ExternalAgentRunListResponse: Paginated external runs and their total count.
     """
-    await get_published_agent_context(db, agent_id)
+    await get_published_agent_context(
+        db, agent_id, chat_user_id=consumer_id if access_source == "public" else None
+    )
     runs = await agent_repository.list_agent_runs(
         db,
         agent_id,
@@ -1240,34 +1272,38 @@ async def list_public_agent_conversations(
 ) -> PublicAgentConversationListResponse:
     from app.infra.db.repositories.projects import chat as chat_repository
 
-    context = await get_published_agent_context(db, agent_id)
+    context = await get_published_agent_context(db, agent_id, chat_user_id=consumer_id)
     memberships = await chat_repository.list_conversations(
         db, context.agent.workspace_id, agent_id, consumer_id, conversation_ids
     )
-    projects_by_conversation = {
-        item.conversation_id: item.project_id for item in memberships
-    }
+    metadata = {item.conversation_id: item for item in memberships}
     rows = await agent_repository.list_consumer_conversations(
         db, agent_id, "public", consumer_id, conversation_ids
     )
-    items = [
-        PublicAgentConversationResponse(
-            conversation_id=row.conversation_id,
-            project_id=projects_by_conversation.get(row.conversation_id),
-            question=row.goal,
-            status=row.status,
-            result=clean_model_text(str(row.result or "")),
-            run_count=row.run_count,
-            created_at=row.created_at,
-            updated_at=row.updated_at,
+    items = []
+    for row in rows:
+        conversation = metadata.pop(row.conversation_id, None)
+        items.append(
+            PublicAgentConversationResponse(
+                conversation_id=row.conversation_id,
+                project_id=conversation.project_id if conversation else None,
+                title=conversation.title if conversation else None,
+                pinned=conversation.pinned if conversation else False,
+                question=row.goal,
+                status=row.status,
+                result=clean_model_text(str(row.result or "")),
+                run_count=row.run_count,
+                created_at=row.created_at,
+                updated_at=row.updated_at,
+            )
         )
-        for row in rows
-    ]
-    known = {item.conversation_id for item in items}
+    # Conversations created in a project may not have any runs yet.
     items.extend(
         PublicAgentConversationResponse(
             conversation_id=item.conversation_id,
             project_id=item.project_id,
+            title=item.title,
+            pinned=item.pinned,
             question="",
             status="empty",
             result="",
@@ -1275,8 +1311,7 @@ async def list_public_agent_conversations(
             created_at=item.created_at,
             updated_at=item.created_at,
         )
-        for item in memberships
-        if item.conversation_id not in known
+        for item in metadata.values()
     )
     items.sort(key=lambda item: item.updated_at.isoformat(), reverse=True)
     return PublicAgentConversationListResponse(items=items)
@@ -1290,10 +1325,7 @@ async def delete_public_agent_conversation(
 ) -> None:
     from app.infra.db.repositories.projects import chat as chat_repository
 
-    await get_published_agent_context(db, agent_id)
-    membership = await chat_repository.get_conversation(
-        db, agent_id, consumer_id, conversation_id
-    )
+    await get_published_agent_context(db, agent_id, chat_user_id=consumer_id)
     deleted, active = await agent_repository.delete_consumer_conversation(
         db, agent_id, "public", consumer_id, conversation_id
     )
@@ -1302,11 +1334,12 @@ async def delete_public_agent_conversation(
             status.HTTP_409_CONFLICT,
             "Cannot delete a conversation while it is running.",
         )
-    if not deleted and membership is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found.")
-    await chat_repository.delete_conversation(
+    # Under the same application lock as metadata changes, also remove empty chats.
+    removed_metadata = await chat_repository.delete_conversation(
         db, agent_id, consumer_id, conversation_id
     )
+    if not deleted and not removed_metadata:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found.")
     await db.commit()
 
 
@@ -1411,11 +1444,14 @@ async def list_agent_logs(
     items = []
     for run in runs:
         display_name = display_names[(run.access_source, run.consumer_id)]
-        # Operators can monitor execution without reading another user's inbox.
-        private_mail = actor.id != run.execution_user_id and any(
-            item.get("kind") == "integration"
-            and item.get("execution_spec", {}).get("provider") == "mailbox"
-            for item in run.tool_snapshots
+        # Redaction follows the frozen version even after a scope change.
+        private_content = actor.id != run.execution_user_id and (
+            run.application_snapshot.get("resources", {}).get("publication_scope") == "private"
+            or any(
+                item.get("kind") == "integration"
+                and item.get("execution_spec", {}).get("provider") == "mailbox"
+                for item in run.tool_snapshots
+            )
         )
         items.append(
             AgentLogResponse(
@@ -1426,10 +1462,10 @@ async def list_agent_logs(
                 display_name=display_name,
                 requested_by_user_id=run.requested_by_user_id,
                 execution_user_id=run.execution_user_id,
-                question="" if private_mail else run.goal,
+                question="" if private_content else run.goal,
                 status=agent_run_display_status(run.status),
-                result="" if private_mail else clean_model_text(str(run.result or "")),
-                last_error=None if private_mail else run.last_error,
+                result="" if private_content else clean_model_text(str(run.result or "")),
+                last_error=None if private_content else run.last_error,
                 model_usage=run.model_usage,
                 feedback=run.feedback,
                 feedback_updated_at=run.feedback_updated_at,

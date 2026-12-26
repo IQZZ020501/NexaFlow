@@ -155,7 +155,11 @@ async def run_automation_tool(
             except (HTTPException, ValueError) as exc:
                 error = _error(exc)
             # Scheduling access to a personal inbox is always an explicit decision.
-            approval = (requires_approval or preview.get("is_personal_mailbox") is True) and not error
+            approval = not error and (
+                requires_approval
+                or preview.get("is_personal_mailbox") is True
+                or preview.get("uses_mailbox") is True
+            )
             call = await repository.create_agent_tool_call(
                 db,
                 AgentToolCall(

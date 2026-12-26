@@ -26,7 +26,6 @@ import {
   type AutomationNotificationPreferences,
 } from "@/lib/api/automations"
 import { formatDateTime } from "@/lib/display"
-import { cn } from "@/lib/utils"
 
 const NOTIFICATION_ITEMS: Array<{
   key: keyof AutomationNotificationPreferences
@@ -89,10 +88,10 @@ export function AutomationConfigPanel({
   )
 
   return (
-    <div className="grid gap-5 lg:grid-cols-2">
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between gap-3 border-b pb-4">
-          <div className="min-w-0 space-y-1">
+    <div className="grid grid-cols-1 gap-3 [overflow-wrap:anywhere] lg:grid-cols-2">
+      <Card className="gap-3 rounded-xl py-4 shadow-xs">
+        <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1">
             <CardTitle className="text-base">{t("运行策略")}</CardTitle>
             <CardDescription>
               {automation.description ||
@@ -103,35 +102,41 @@ export function AutomationConfigPanel({
             type="button"
             variant="outline"
             size="xs"
-            disabled={isActionBusy}
+            disabled={isActionBusy || automation.publication_scope_changed}
             onClick={onEdit}
           >
             <PencilIcon />
             <span>{t("编辑配置")}</span>
           </Button>
         </CardHeader>
-        <CardContent className="pt-4">
+        <CardContent>
           <dl className="divide-y divide-border/60 text-xs">
             <div className="flex items-center justify-between gap-4 py-2.5">
-              <dt className="text-muted-foreground">{t("目标应用")}</dt>
-              <dd className="font-medium">
+              <dt className="shrink-0 text-muted-foreground">
+                {t("目标应用")}
+              </dt>
+              <dd className="min-w-0 text-right font-medium">
                 <Link
                   href={appHref}
                   className="inline-flex items-center gap-1 hover:underline"
                 >
                   <span>
-                    {automation.target_app_type === "workflow"
-                      ? "Workflow"
-                      : "Agent"}{" "}
+                    {t(
+                      automation.target_app_type === "workflow"
+                        ? "工作流"
+                        : "Agent"
+                    )}{" "}
                     · {automation.target_app_name}{" "}
                     {automationVersionLabel(automation, t)}
                   </span>
-                  <ArrowUpRightIcon className="size-3 text-muted-foreground" />
+                  <ArrowUpRightIcon className="size-3 shrink-0 text-muted-foreground" />
                 </Link>
               </dd>
             </div>
             <div className="flex items-center justify-between gap-4 py-2.5">
-              <dt className="text-muted-foreground">{t("触发方式")}</dt>
+              <dt className="shrink-0 text-muted-foreground">
+                {t("触发方式")}
+              </dt>
               <dd className="text-right font-medium">
                 {formatScheduleSummary(automation, locale, t)}
                 {automation.trigger_config.timezone ? (
@@ -152,7 +157,7 @@ export function AutomationConfigPanel({
             <div className="flex items-center justify-between gap-4 py-2.5">
               <dt className="text-muted-foreground">{t("下次执行时间")}</dt>
               <dd className="font-medium tabular-nums">
-                {automation.next_run_at
+                {automation.next_run_at && !automation.publication_scope_changed
                   ? formatDateTime(automation.next_run_at, locale)
                   : "—"}
               </dd>
@@ -183,18 +188,11 @@ export function AutomationConfigPanel({
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader className="border-b pb-4">
+      <Card className="gap-3 rounded-xl py-4 shadow-xs">
+        <CardHeader>
           <CardTitle className="text-base">{t("基本配置")}</CardTitle>
-          <CardDescription>
-            {t(
-              automation.input_config.mode === "json"
-                ? "结构化JSON"
-                : "文本输入"
-            )}
-          </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-5 pt-4 text-xs">
+        <CardContent className="space-y-4 text-xs">
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="font-medium text-muted-foreground">
@@ -239,25 +237,18 @@ export function AutomationConfigPanel({
             <span className="font-medium text-muted-foreground">
               {t("通知偏好")}
             </span>
-            <div className="grid gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {NOTIFICATION_ITEMS.map(({ key, labelKey }) => {
                 const enabled = automation.notification_config[key]
                 return (
                   <div
                     key={key}
-                    className="flex items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2"
+                    className="flex items-center justify-between gap-2 py-1"
                   >
                     <span>{t(labelKey)}</span>
-                    <span
-                      className={cn(
-                        "rounded-full px-2 py-0.5 text-[11px] font-medium",
-                        enabled
-                          ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                          : "bg-muted text-muted-foreground"
-                      )}
-                    >
+                    <Badge variant={enabled ? "secondary" : "outline"}>
                       {t(enabled ? "已开启" : "未开启")}
-                    </span>
+                    </Badge>
                   </div>
                 )
               })}
@@ -266,9 +257,10 @@ export function AutomationConfigPanel({
         </CardContent>
       </Card>
 
-      {automation.trigger_type === "webhook" ? (
-        <Card className="lg:col-span-2">
-          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 border-b pb-4">
+      {automation.trigger_type === "webhook" &&
+      !automation.publication_scope_changed ? (
+        <Card className="gap-3 rounded-xl py-4 shadow-xs lg:col-span-2">
+          <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
             <div className="space-y-1">
               <CardTitle className="text-base">
                 {t("Webhook 地址与签名密钥")}
@@ -290,8 +282,8 @@ export function AutomationConfigPanel({
               <span>{t("轮换密钥")}</span>
             </Button>
           </CardHeader>
-          <CardContent className="space-y-4 pt-4 text-xs">
-            <div className="grid gap-3 sm:grid-cols-2">
+          <CardContent className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {automation.webhook_url ? (
                 <div className="space-y-1.5">
                   <p className="font-medium text-muted-foreground">

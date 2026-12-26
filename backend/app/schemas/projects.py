@@ -1,7 +1,16 @@
 """Public chat project contracts. Project identity never grants execution rights."""
 
 
-from pydantic import BaseModel, Field, field_validator
+from typing import Annotated
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StringConstraints,
+    field_validator,
+)
 
 from app.schemas.time import AppDateTime
 
@@ -53,6 +62,34 @@ class ChatConversationMove(BaseModel):
 class ChatConversationResponse(BaseModel):
     conversation_id: str
     project_id: str | None
+
+
+class ChatConversationRename(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=1,
+            max_length=100,
+            pattern=r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]+$",
+        ),
+    ]
+
+
+class ChatConversationPin(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pinned: StrictBool
+
+
+ChatConversationUpdate = ChatConversationRename | ChatConversationPin
+
+
+class ChatConversationMetadata(BaseModel):
+    title: str | None = None
+    pinned: bool = False
 
 
 class ChatProjectArtifactRequest(BaseModel):

@@ -17,6 +17,7 @@ import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import type { TFunction } from "@/i18n"
 import type { RegisteredModel } from "@/lib/api/llm"
+import { ModelParameters, optionsForModel } from "./agent-advanced-settings"
 import type { AgentFormState } from "./agents-page"
 
 export type AgentBasicFieldsProps = {
@@ -27,14 +28,10 @@ export type AgentBasicFieldsProps = {
   t: TFunction
 }
 
-function AgentModelField({
-  form,
-  setForm,
-  models,
-  readOnly,
-  t,
-  type,
-}: AgentBasicFieldsProps & { type: "LLM" | "IMAGE" }) {
+function AgentModelField(
+  props: AgentBasicFieldsProps & { type: "LLM" | "IMAGE" }
+) {
+  const { form, setForm, models, readOnly, t, type } = props
   const image = type === "IMAGE"
   const id = image ? "agent-image-model" : "agent-model"
   const key = image ? "imageModelId" : "modelId"
@@ -52,67 +49,76 @@ function AgentModelField({
   return (
     <Field className="min-w-0">
       <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      <DropdownMenu modal={false}>
-        <DropdownMenuTrigger asChild>
-          <Button
-            id={id}
-            type="button"
-            variant="outline"
-            className="h-9 w-full justify-between px-3 font-normal"
-            title={selected?.name}
-            disabled={readOnly || (image && !options.length)}
-          >
-            <span className="flex min-w-0 flex-1 items-center gap-2 truncate text-left">
-              {!image && selected ? (
-                <ModelIcon
-                  model={selected.model_name}
-                  size={16}
-                  type="color"
-                  className="shrink-0"
-                />
-              ) : null}
-              <span className="min-w-0 truncate">
-                {selected?.name ?? label}
-              </span>
-            </span>
-            <ChevronDownIcon data-icon="inline-end" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          align="start"
-          className="max-h-72 w-(--radix-dropdown-menu-trigger-width) min-w-0 overflow-y-auto"
-        >
-          <DropdownMenuGroup>
-            {options.map((model) => (
-              <DropdownMenuItem
-                key={model.id}
-                title={model.name}
-                className="justify-between"
-                onSelect={() =>
-                  setForm((current) => ({
-                    ...current,
-                    [key]: model.id,
-                  }))
-                }
-              >
-                <span className="flex min-w-0 items-center gap-2 truncate">
+      <div className="flex min-w-0 items-center gap-1">
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger asChild>
+            <Button
+              id={id}
+              type="button"
+              variant="outline"
+              className="h-9 min-w-0 flex-1 justify-between px-3 font-normal"
+              title={selected?.name}
+              disabled={readOnly || (image && !options.length)}
+            >
+              <span className="flex min-w-0 flex-1 items-center gap-2 truncate text-left">
+                {!image && selected ? (
                   <ModelIcon
-                    model={model.model_name}
+                    model={selected.model_name}
                     size={16}
                     type="color"
                     className="shrink-0"
                   />
-                  <span className="min-w-0 truncate">{model.name}</span>
-                  <ModelScopeLabel visibility={model.visibility} />
-                </span>
-                {model.id === selected?.id ? (
-                  <CheckIcon className="text-primary" />
                 ) : null}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
+                <span className="min-w-0 truncate">
+                  {selected?.name ?? label}
+                </span>
+              </span>
+              <ChevronDownIcon data-icon="inline-end" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="start"
+            className="max-h-72 w-(--radix-dropdown-menu-trigger-width) min-w-0 overflow-y-auto"
+          >
+            <DropdownMenuGroup>
+              {options.map((model) => (
+                <DropdownMenuItem
+                  key={model.id}
+                  title={model.name}
+                  className="justify-between"
+                  onSelect={() =>
+                    setForm((current) => ({
+                      ...current,
+                      [key]: model.id,
+                      interactionConfig:
+                        image || current.appType !== "agent"
+                          ? current.interactionConfig
+                          : optionsForModel(current.interactionConfig, model),
+                    }))
+                  }
+                >
+                  <span className="flex min-w-0 items-center gap-2 truncate">
+                    <ModelIcon
+                      model={model.model_name}
+                      size={16}
+                      type="color"
+                      className="shrink-0"
+                    />
+                    <span className="min-w-0 truncate">{model.name}</span>
+                    <ModelScopeLabel visibility={model.visibility} />
+                  </span>
+                  {model.id === selected?.id ? (
+                    <CheckIcon className="text-primary" />
+                  ) : null}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        {!image && form.appType === "agent" && form.id ? (
+          <ModelParameters key={form.id + ":" + form.modelId} {...props} />
+        ) : null}
+      </div>
       {image ? (
         <p className="text-xs text-muted-foreground">
           {options.length

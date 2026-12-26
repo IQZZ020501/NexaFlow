@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, Request, Response
+from fastapi import Depends, Header, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -25,6 +25,7 @@ async def application_key(
 
 
 ApplicationKey = Annotated[str, Depends(application_key)]
+ApplicationUser = Annotated[str | None, Header(alias="X-NexaFlow-User", max_length=256)]
 
 
 def _error(status: int, param: str | None = None) -> dict:
@@ -43,7 +44,7 @@ def _error(status: int, param: str | None = None) -> dict:
         404: ("model_not_found", "Published application unavailable."),
         406: (
             "interaction_required",
-            "Use /v1/responses for interactive applications.",
+            "Use /v1/responses or set interactive=true for Chat Completions.",
         ),
         409: (
             "conflict",
@@ -84,7 +85,10 @@ class OpenAIRoute(APIRoute):
                     # SDK retries could duplicate a Run with external side effects.
                     headers["x-should-retry"] = "false"
                 error = _error(status)
-                if status == 404 and "/responses" in request.url.path:
+                if status == 404 and (
+                    "/responses" in request.url.path
+                    or "/chat/completions/" in request.url.path
+                ):
                     error["error"].update(
                         code="not_found", message="Response or application unavailable."
                     )

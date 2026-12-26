@@ -52,6 +52,7 @@ import {
   type AgentLog,
   type PaginatedResponse,
 } from "@/lib/api/agents"
+import { applicationApiBaseUrl } from "@/lib/api/application-model"
 import { copyText } from "@/lib/clipboard"
 import { formatDateTime } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
@@ -115,8 +116,35 @@ export function AgentManagementPanel({
   view: Exclude<AgentDetailView, "settings">
   canManagePublishing: boolean
 }) {
-  const { agent } = props
+  const { agent, t } = props
   const key = `${agent.id}:${view}`
+  if (
+    view === "overview" &&
+    (agent.published
+      ? agent.publication_scope === "private"
+      : agent.is_personal_mailbox)
+  ) {
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+        <section className="mx-auto max-w-[1600px] space-y-3 rounded-xl border bg-background p-5 shadow-xs">
+          <h2 className="text-base font-semibold">{t("私有")}</h2>
+          <p className="text-sm text-muted-foreground">
+            {agent.published
+              ? t("仅创建者本人登录后可使用此 Agent。")
+              : t("绑定个人邮箱的 Agent 只能私有发布。")}
+          </p>
+          {agent.published && agent.can_edit ? (
+            <Button type="button" variant="outline" size="sm" asChild>
+              <a href={`/chat/${agent.id}`} target="_blank" rel="noreferrer">
+                <ExternalLinkIcon data-icon="inline-start" />
+                {t("打开链接")}
+              </a>
+            </Button>
+          ) : null}
+        </section>
+      </div>
+    )
+  }
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto bg-muted/20">
@@ -212,7 +240,7 @@ function localeFor(language: string) {
 
 function sourceLabel(source: AgentLog["access_source"], t: TFunction) {
   if (source === "automation") return t("自动化")
-  if (source === "public") return t("公开访问")
+  if (source === "public") return t("对话页")
   if (source === "api") return t("API")
   return t("控制台")
 }
@@ -327,9 +355,7 @@ export function AgentOverviewPanel({
 
   const publicUrl = origin ? `${origin}/chat/${agent.id}` : `/chat/${agent.id}`
   const apiKind = agent.app_type === "workflow" ? "workflow-api" : "agent-api"
-  const apiBaseUrl = origin
-    ? `${origin}/api/v1/${apiKind}/${agent.id}/runs`
-    : `/api/v1/${apiKind}/${agent.id}/runs`
+  const apiBaseUrl = applicationApiBaseUrl(origin)
   const docsUrl = origin
     ? `${origin}/${apiKind}/${agent.id}/docs`
     : `/${apiKind}/${agent.id}/docs`
@@ -532,12 +558,12 @@ export function AgentOverviewPanel({
               <KeyRoundIcon className="size-4 text-primary" />
               {t("API 访问")}
             </div>
-            <p
-              className="mt-3 truncate rounded-md bg-muted/50 px-3 py-2 font-mono text-xs text-foreground"
-              title={apiBaseUrl}
-            >
-              {apiBaseUrl}
-            </p>
+            <div className="mt-3 flex items-baseline gap-2 rounded-md bg-muted/50 px-3 py-2 text-xs">
+              <span className="shrink-0 text-muted-foreground">{t("Base URL")}</span>
+              <code className="min-w-0 break-all" title={apiBaseUrl}>
+                {apiBaseUrl}
+              </code>
+            </div>
             <div className="mt-3 flex flex-wrap gap-2">
               <Button type="button" variant="outline" size="sm" asChild>
                 <a href={docsUrl} target="_blank" rel="noreferrer">
@@ -828,7 +854,7 @@ export function AgentLogsPanel({
         <div>
           <h2 className="text-lg font-semibold">{t("对话日志")}</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            {t("查看公开访问、API 和控制台产生的运行记录。")}
+            {t("查看来自对话页、API、控制台和自动化的运行记录。")}
           </p>
         </div>
         <Button

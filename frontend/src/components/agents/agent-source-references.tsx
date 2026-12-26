@@ -13,6 +13,7 @@ import {
   MarkdownImage,
   MarkdownLink,
 } from "@/components/knowledge/markdown-content"
+import { FileIcon } from "@/components/ui/file-icon"
 import type { TFunction } from "@/i18n"
 import {
   deliverySections,
@@ -213,7 +214,7 @@ function AgentSourceReference({
           title={label}
         >
           <span className="bui-source-icon" aria-hidden="true">
-            <FileTextIcon className="size-2.5" />
+            <FileIcon filename={displayLabel} className="size-3.5" />
           </span>
           <span className="truncate">{displayLabel}</span>
         </button>

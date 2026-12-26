@@ -56,7 +56,7 @@ from app.application.runs.leases import (
 from app.application.runs.lifecycle import (
     cancel_run_tree,
     close_cancelled_execution_sessions,
-    require_automation_caller_access,
+    require_agent_run_access,
 )
 from app.application.workspaces.service import build_workspace_context
 from app.domain.agent_skills.catalog import skill_execution_context
@@ -65,6 +65,7 @@ from app.domain.agents.approval import (
     can_manage_automations,
     model_decides_mcp_approval,
 )
+from app.domain.agents.model_settings import configured_agent_model
 from app.domain.agents.models import (
     AGENT_RUN_FAILED_STATUS,
     AGENT_RUN_RUNNING_STATUS,
@@ -287,7 +288,7 @@ async def _load_execution_scope(run_id: str) -> ExecutionScope:
             )
         except ValueError as exc:
             raise AgentRunnerError(str(exc)) from exc
-        await require_automation_caller_access(db, run)
+        await require_agent_run_access(db, run)
         actor = await user_repository.get_user_by_id(db, run.execution_user_id)
         if actor is None or not actor.is_active:
             raise AgentRunnerError("Agent run user is unavailable.")
@@ -302,6 +303,7 @@ async def _load_execution_scope(run_id: str) -> ExecutionScope:
             run.model_id,
             user_id=run.execution_user_id
             if run.access_source == "console"
+            or run.application_snapshot.get("resources", {}).get("publication_scope") == "private"
             or (
                 run.access_source == "automation"
                 and run.application_snapshot.get("resources", {}).get("personal_mailbox")
@@ -311,6 +313,7 @@ async def _load_execution_scope(run_id: str) -> ExecutionScope:
         )
         try:
             require_model_runtime_snapshot(model, run.model_runtime_snapshot)
+            model = configured_agent_model(model, run.application_snapshot)
         except ValueError as exc:
             raise AgentRunnerError(str(exc)) from exc
         knowledge_bases = await accessible_agent_knowledge_bases(
@@ -908,6 +911,10 @@ async def _execute_claimed_agent_run(
         and knowledge_tool is None
         and all(
             item.execution_spec.get("builtin") == "shell"
+            or (
+                item.execution_spec.get("builtin") == "skill_guide"
+                and item.execution_spec.get("skill") == "skill-creator"
+            )
             for item in scope.tool_snapshots
         )
     )

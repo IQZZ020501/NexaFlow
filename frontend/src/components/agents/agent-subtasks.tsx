@@ -1,12 +1,8 @@
 "use client"
 
-import {
-  CircleCheckIcon,
-  CircleXIcon,
-  GitForkIcon,
-  LoaderCircleIcon,
-} from "lucide-react"
+import { CircleCheckIcon, CircleXIcon, LoaderCircleIcon } from "lucide-react"
 
+import { ProcessIcon } from "@/components/tools/process-icon"
 import type { TFunction } from "@/i18n"
 import type { AgentRun } from "@/lib/api/agents"
 import type { ExternalAgentRun } from "@/lib/api/public-agents"
@@ -127,7 +123,7 @@ export function AgentSubtasks({
   return (
     <AgentToolCallRow
       title={t("子任务")}
-      icon={<GitForkIcon className="size-3.5" />}
+      icon={<ProcessIcon name="robot" />}
       statusIcon={<StatusIcon status={status} />}
       detail={t("已结束 {done}/{total}", { done, total: tasks.length })}
       defaultOpen

@@ -12,6 +12,7 @@ import {
   XIcon,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { FileIcon } from "@/components/ui/file-icon"
 import { Input } from "@/components/ui/input"
 import { IconButton } from "@/components/ui/icon-button"
 import {
@@ -390,6 +391,11 @@ export function EditChatProjectDialog({
                       key={file.id}
                       className="flex min-w-0 items-center gap-1 rounded-md border p-1"
                     >
+                      <FileIcon
+                        filename={file.path}
+                        project
+                        className="ml-2 size-4"
+                      />
                       {artifact ? (
                         <button
                           disabled={busy}

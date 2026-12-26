@@ -39,7 +39,7 @@ class WorkflowDefinition(Base):
     workspace_id: Mapped[str] = mapped_column(
         ForeignKey("workspaces.id"), nullable=False, index=True
     )
-    agent_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    agent_id: Mapped[str] = mapped_column(String(36), nullable=False)
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     graph: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     graph_hash: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -138,7 +138,7 @@ class WorkflowRunDetail(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     workspace_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
-    run_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    run_id: Mapped[str] = mapped_column(String(36), nullable=False)
     definition_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     definition_revision: Mapped[int] = mapped_column(Integer, nullable=False)
     version_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)

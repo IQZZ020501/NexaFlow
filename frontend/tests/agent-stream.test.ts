@@ -6,6 +6,7 @@ import {
   type AgentRun,
   type AgentRunStreamEvent,
 } from "../src/lib/api/agents"
+import { sseFrame, sseResponse, sseStreamResponse } from "./helpers/run-stream"
 
 const originalFetch = globalThis.fetch
 const originalSetTimeout = globalThis.setTimeout
@@ -14,23 +15,6 @@ afterEach(() => {
   globalThis.fetch = originalFetch
   globalThis.setTimeout = originalSetTimeout
 })
-
-function ndjsonResponse(lines: string[]): Response {
-  return rawStreamResponse(lines.map((line) => `${line}\n`))
-}
-
-function rawStreamResponse(chunks: string[]): Response {
-  const encoder = new TextEncoder()
-  const body = new ReadableStream({
-    start(controller) {
-      for (const chunk of chunks) {
-        controller.enqueue(encoder.encode(chunk))
-      }
-      controller.close()
-    },
-  })
-  return new Response(body, { status: 200 })
-}
 
 function runSnapshot(status: AgentRun["status"]): AgentRun {
   return {
@@ -73,24 +57,29 @@ describe("streamAgentRun", () => {
     const events: AgentRunStreamEvent[] = []
     let requestCount = 0
     let createBody = ""
-    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    let accept = ""
+    globalThis.fetch = (async (
+      _input: RequestInfo | URL,
+      init?: RequestInit
+    ) => {
       requestCount += 1
       if (requestCount === 1) {
         createBody = String(init?.body ?? "")
         return Response.json(runSnapshot("queued"), { status: 201 })
       }
-      return ndjsonResponse([
-        JSON.stringify({
+      accept = new Headers(init?.headers).get("Accept") ?? ""
+      return sseResponse([
+        {
           type: "run",
           sequence: 0,
           run: runSnapshot("running"),
-        }),
-        JSON.stringify({ type: "answer_delta", delta: "hello" }),
-        JSON.stringify({
+        },
+        { type: "answer_delta", delta: "hello" },
+        {
           type: "complete",
           sequence: 3,
           run: runSnapshot("succeeded"),
-        }),
+        },
       ])
     }) as unknown as typeof fetch
 
@@ -103,6 +92,7 @@ describe("streamAgentRun", () => {
       undefined,
       "conversation-1"
     )
+    expect(accept).toBe("text/event-stream")
     expect(JSON.parse(createBody)).toEqual({
       goal: "question",
       conversation_id: "conversation-1",
@@ -127,8 +117,8 @@ describe("streamAgentRun", () => {
         return Response.json(runSnapshot("queued"), { status: 201 })
       }
       if (requestCount === 2) {
-        return ndjsonResponse([
-          JSON.stringify({
+        return sseResponse([
+          {
             type: "process",
             sequence: 7,
             event: {
@@ -145,21 +135,21 @@ describe("streamAgentRun", () => {
               output: null,
               duration_ms: 0,
             },
-          }),
-          JSON.stringify({
+          },
+          {
             type: "answer_delta",
             live_sequence: "1700000000000-0",
             stream_epoch: "worker-1",
             delta: "partial",
-          }),
+          },
         ])
       }
-      return ndjsonResponse([
-        JSON.stringify({
+      return sseResponse([
+        {
           type: "complete",
           sequence: 8,
           run: runSnapshot("succeeded"),
-        }),
+        },
       ])
     }) as unknown as typeof fetch
 
@@ -168,7 +158,7 @@ describe("streamAgentRun", () => {
     expect(urls[2]).toContain("live_after=1700000000000-0")
   })
 
-  test("reconnects after a truncated final NDJSON line", async () => {
+  test("reconnects after an incomplete SSE frame", async () => {
     const urls: string[] = []
     const events: AgentRunStreamEvent[] = []
     let requestCount = 0
@@ -179,8 +169,8 @@ describe("streamAgentRun", () => {
         return Response.json(runSnapshot("queued"), { status: 201 })
       }
       if (requestCount === 2) {
-        return rawStreamResponse([
-          `${JSON.stringify({
+        return sseStreamResponse(
+          sseFrame({
             type: "process",
             sequence: 7,
             event: {
@@ -197,16 +187,15 @@ describe("streamAgentRun", () => {
               output: null,
               duration_ms: 0,
             },
-          })}\n`,
-          '{"type":"complete"',
-        ])
+          }) + 'event: complete\ndata: {"type":"complete"'
+        )
       }
-      return ndjsonResponse([
-        JSON.stringify({
+      return sseResponse([
+        {
           type: "complete",
           sequence: 8,
           run: runSnapshot("succeeded"),
-        }),
+        },
       ])
     }) as unknown as typeof fetch
 
@@ -233,12 +222,12 @@ describe("streamAgentRun", () => {
         return Response.json(runSnapshot("queued"), { status: 201 })
       }
       if (requestCount < 4) return new Response("", { status: 503 })
-      return ndjsonResponse([
-        JSON.stringify({
+      return sseResponse([
+        {
           type: "complete",
           sequence: 1,
           run: runSnapshot("succeeded"),
-        }),
+        },
       ])
     }) as unknown as typeof fetch
 

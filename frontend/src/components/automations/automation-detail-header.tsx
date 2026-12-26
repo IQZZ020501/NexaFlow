@@ -16,6 +16,7 @@ import {
 } from "@/components/automations/automation-badges"
 import { AutomationDeleteButton } from "@/components/automations/automation-delete"
 import { Button } from "@/components/ui/button"
+import { DisabledButtonHint } from "@/components/ui/disabled-button-hint"
 import type { TFunction } from "@/i18n"
 import type { Automation } from "@/lib/api/automations"
 import { formatDateTime } from "@/lib/display"
@@ -89,12 +90,12 @@ export function AutomationDetailHeader({
         </div>
 
         {automation ? (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
             <div
               role="tablist"
               onKeyDown={navigateTabs}
               aria-label={t("自动化详情")}
-              className="inline-flex items-center rounded-lg bg-muted/60 p-0.5"
+              className="inline-flex max-w-full items-center rounded-lg bg-muted p-0.5 max-sm:w-full max-sm:[&>button]:flex-1 max-sm:[&>button]:justify-center"
             >
               <button
                 type="button"
@@ -161,7 +162,7 @@ export function AutomationDetailHeader({
               size="icon-sm"
               aria-label={t("编辑")}
               title={t("编辑")}
-              disabled={isBusy}
+              disabled={isBusy || automation.publication_scope_changed}
               onClick={onEdit}
             >
               <PencilIcon />
@@ -176,7 +177,11 @@ export function AutomationDetailHeader({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={isBusy}
+                disabled={
+                  isBusy ||
+                  (automation.status === "paused" &&
+                    automation.publication_scope_changed)
+                }
                 onClick={onTogglePause}
               >
                 {automation.status === "paused" ? <PlayIcon /> : <PauseIcon />}
@@ -185,7 +190,7 @@ export function AutomationDetailHeader({
                 </span>
               </Button>
             ) : null}
-            <span title={disabledReason}>
+            <DisabledButtonHint reason={disabledReason}>
               <Button
                 type="button"
                 size="sm"
@@ -196,7 +201,7 @@ export function AutomationDetailHeader({
                 <PlayIcon />
                 <span>{t("立即执行")}</span>
               </Button>
-            </span>
+            </DisabledButtonHint>
           </div>
         ) : null}
       </div>
@@ -211,10 +216,12 @@ export function AutomationDetailHeader({
           </span>
           <span aria-hidden="true">·</span>
           <span>{formatScheduleSummary(automation, locale, t)}</span>
-          {automation.status === "active" &&
-          automation.next_run_at &&
-          automation.trigger_type !== "webhook" &&
-          automation.trigger_type !== "once" ? (
+          {automation.publication_scope_changed ? (
+            <span className="text-destructive">{disabledReason}</span>
+          ) : automation.status === "active" &&
+            automation.next_run_at &&
+            automation.trigger_type !== "webhook" &&
+            automation.trigger_type !== "once" ? (
             <span>
               <span aria-hidden="true">· </span>
               {t("下次执行时间")}{" "}

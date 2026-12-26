@@ -31,6 +31,7 @@ import {
   stripAgentSourceLinks,
 } from "./agent-source-references"
 import { AgentSuggestedQuestions } from "./agent-suggested-questions"
+import { ConversationSkillButton } from "./conversation-skill-button"
 import { MessageTimestamp } from "./message-timestamp"
 
 // Only the displayed steps are filtered. Files and citations use all events
@@ -45,6 +46,7 @@ type AgentChatTurnProps = (
   | { inConsole?: false; run: ExternalAgentRun }
 ) & {
   segments: AnswerSegment[]
+  agentId?: string
   inline: InlineToolCalls
   editDraft: string | null
   canEdit?: boolean
@@ -65,6 +67,7 @@ type AgentChatTurnProps = (
 export function AgentChatTurn({
   run,
   inConsole,
+  agentId,
   segments,
   inline,
   editDraft,
@@ -152,31 +155,48 @@ export function AgentChatTurn({
               <p className="text-sm text-muted-foreground">{t("运行已取消")}</p>
             ) : null}
           </div>
-          {!completed && (answerStartedAt || succeeded) ? (
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <MessageTimestamp value={answerStartedAt} />
-              {succeeded ? (
-                <RunActionBar
-                  result={stripAgentSourceLinks(inConsole ? answer : content)}
-                  feedback={run.feedback}
-                  regenerateDisabled={regenerateDisabled}
-                  regenerating={isRegenerating}
-                  feedbackPending={isFeedbackPending}
-                  onRegenerate={() => onRegenerateRun?.(run.id)}
-                  onFeedback={(value) => onRunFeedback?.(run.id, value)}
-                  t={t}
-                />
-              ) : null}
+          {!completed && (
+            <div className="bui-answer-footer" data-ready={succeeded}>
+              <div className={answerStartedAt ? "min-h-6" : "min-h-0"}>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <MessageTimestamp value={answerStartedAt} />
+                  {succeeded && (
+                    <div className="flex flex-wrap items-center justify-end gap-1">
+                      <RunActionBar
+                        result={stripAgentSourceLinks(
+                          inConsole ? answer : content
+                        )}
+                        feedback={run.feedback}
+                        regenerateDisabled={regenerateDisabled}
+                        regenerating={isRegenerating}
+                        feedbackPending={isFeedbackPending}
+                        onRegenerate={() => onRegenerateRun?.(run.id)}
+                        onFeedback={(value) => onRunFeedback?.(run.id, value)}
+                        t={t}
+                      />
+                      <ConversationSkillButton
+                        key={run.id}
+                        agentId={inConsole ? run.agent_id : agentId}
+                        runId={run.id}
+                        workspaceId={inConsole ? run.workspace_id : undefined}
+                        requestedBy={
+                          inConsole ? run.requested_by_user_id : undefined
+                        }
+                      />
+                    </div>
+                  )}
+                </div>
+                {succeeded && onSelectSuggestion && (
+                  <AgentSuggestedQuestions
+                    questions={run.suggested_questions}
+                    onSelect={onSelectSuggestion}
+                    disabled={suggestionsDisabled}
+                    t={t}
+                  />
+                )}
+              </div>
             </div>
-          ) : null}
-          {!completed && succeeded && onSelectSuggestion ? (
-            <AgentSuggestedQuestions
-              questions={run.suggested_questions}
-              onSelect={onSelectSuggestion}
-              disabled={suggestionsDisabled}
-              t={t}
-            />
-          ) : null}
+          )}
         </div>
       </div>
     )

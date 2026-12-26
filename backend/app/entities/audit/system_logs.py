@@ -5,7 +5,7 @@ from typing import Any
 from app.entities.defaults import new_id, utc_now
 
 
-@dataclass
+@dataclass(slots=True)
 class SystemLog:
     id: str = field(default_factory=new_id)
     level: str = "info"

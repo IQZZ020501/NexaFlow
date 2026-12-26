@@ -70,11 +70,13 @@ import {
 import {
   jsonResponse,
   makeSession,
+  mockNextImage,
   mockNextNavigation,
   mockUseSession,
   renderPage,
   type FetchHandler,
 } from "./helpers/dom"
+import { sseFrame, sseResponse, sseStreamResponse } from "./helpers/run-stream"
 
 const t = ((key: string) => key) as TFunction
 
@@ -261,15 +263,10 @@ const FULL_PROGRESS: ExternalAgentProgressEvent[] = [
   },
 ]
 
-function ndjsonResponse(events: unknown[]): Response {
-  const body = events.map((event) => `${JSON.stringify(event)}\n`).join("")
-  return new Response(body, { status: 200 })
-}
-
 // Finish the initial observer while the Run is still paused. The response
 // after the user's decision belongs to the resumed observer.
 function pausedApprovalResponse(id = "run-1") {
-  return ndjsonResponse([
+  return sseResponse([
     {
       type: "complete",
       sequence: 1,
@@ -336,6 +333,7 @@ function meResponse(overrides: Partial<MeResponse> = {}): MeResponse {
 
 const session = makeSession()
 mockUseSession(session)
+mockNextImage()
 const replaced: string[] = []
 mockNextNavigation({ replace: (href: string) => replaced.push(href) })
 
@@ -411,7 +409,7 @@ function agentFetchHandler(routes: AgentFetchRoutes, requests: string[] = []) {
       streamCalls += 1
       return response
         ? response()
-        : ndjsonResponse([
+        : sseResponse([
             {
               type: "complete",
               sequence: 1,
@@ -739,17 +737,17 @@ describe("public agent API", () => {
       urls.push(url)
       streamCalls += 1
       if (streamCalls === 1) {
-        return new Response(
-          `${JSON.stringify({ type: "answer_delta", sequence: 9, delta: "part" })}\n`
-        )
+        return sseResponse([
+          { type: "answer_delta", sequence: 9, delta: "part" },
+        ])
       }
-      return new Response(
-        `${JSON.stringify({
+      return sseResponse([
+        {
           type: "complete",
           sequence: 10,
           run: run({ status: "succeeded", result: "done" }),
-        })}\n`
-      )
+        },
+      ])
     }
 
     const events: string[] = []
@@ -892,13 +890,13 @@ describe("public workflow API", () => {
         url,
         auth: new Headers(init?.headers).get("Authorization"),
       })
-      return new Response(
-        `${JSON.stringify({
+      return sseResponse([
+        {
           type: "complete",
           sequence: 1,
           run: workflowRun(),
-        })}\n`
-      )
+        },
+      ])
     }
 
     const events: string[] = []
@@ -932,7 +930,7 @@ describe("public workflow API", () => {
 // run-stream edge cases
 // ---------------------------------------------------------------------------
 
-describe("observeNdjsonStream edge cases", () => {
+describe("observeSseStream edge cases", () => {
   test("backs off retryable failures and completes", async () => {
     const delays: number[] = []
     globalThis.setTimeout = ((callback: () => void, delay?: number) => {
@@ -945,9 +943,9 @@ describe("observeNdjsonStream edge cases", () => {
       if (!url.includes("/stream")) return jsonResponse({})
       streamCalls += 1
       if (streamCalls < 3) return new Response("", { status: 503 })
-      return new Response(
-        `${JSON.stringify({ type: "complete", sequence: 1, run: workflowRun() })}\n`
-      )
+      return sseResponse([
+        { type: "complete", sequence: 1, run: workflowRun() },
+      ])
     }
 
     await observePublicWorkflowRun("wf-1", "token", "wf-run-1", () => {})
@@ -1010,7 +1008,7 @@ describe("observeNdjsonStream edge cases", () => {
     const controller = new AbortController()
     fetchHandler = () => {
       controller.abort()
-      return new Response(null, { status: 200 })
+      return sseStreamResponse(null)
     }
 
     await expect(
@@ -1024,11 +1022,11 @@ describe("observeNdjsonStream edge cases", () => {
     ).rejects.toThrow(/abort/i)
   })
 
-  test("rejects on an invalid JSON line", async () => {
+  test("rejects invalid JSON in an SSE data field", async () => {
     const controller = new AbortController()
     fetchHandler = () => {
       controller.abort()
-      return new Response("not-json\n", { status: 200 })
+      return sseStreamResponse("data: not-json\n\n")
     }
 
     await expect(
@@ -1042,27 +1040,26 @@ describe("observeNdjsonStream edge cases", () => {
     ).rejects.toThrow(/abort/i)
   })
 
-  test("tolerates a truncated final NDJSON line", async () => {
+  test("reconnects without dispatching a final SSE event missing its blank line", async () => {
     const urls: string[] = []
     const events: string[] = []
+    const complete = { type: "complete", sequence: 4, run: workflowRun() }
     let streamCalls = 0
     fetchHandler = (url) => {
       urls.push(url)
       streamCalls += 1
       if (streamCalls === 1) {
-        return new Response(
-          `${JSON.stringify({
+        return sseStreamResponse(
+          sseFrame({
             type: "answer_delta",
             sequence: 3,
             live_sequence: "1700000000000-0",
             node_id: "n1",
             delta: "部分",
-          })}\n{`
+          }) + sseFrame(complete).slice(0, -1)
         )
       }
-      return new Response(
-        `${JSON.stringify({ type: "complete", sequence: 4, run: workflowRun() })}\n`
-      )
+      return sseResponse([complete])
     }
 
     await observePublicWorkflowRun("wf-1", "token", "wf-run-1", (event) =>
@@ -1547,6 +1544,46 @@ describe("public-agent-chat helpers", () => {
 // ---------------------------------------------------------------------------
 
 test.each(["agent", "workflow"])(
+  "previews the %s answer on keyboard focus only in the desktop history",
+  async (kind) => {
+    const question = "会议安排"
+    const answer = "明天上午九点开会。"
+    const isAgent = kind === "agent"
+    const item = isAgent
+      ? { ...conversation("conv-1", question), result: answer }
+      : workflowRun({ inputs: { question }, outputs: { answer } })
+    fetchHandler = (url) => {
+      if (url.endsWith("/profile"))
+        return jsonResponse(isAgent ? PROFILE : workflowProfile())
+      if (url.includes("/conversations")) return jsonResponse({ items: [item] })
+      return jsonResponse({ items: [] })
+    }
+    renderPage(
+      isAgent ? (
+        <PublicAgentChat agentId="agent-1" />
+      ) : (
+        <PublicWorkflowChat workflowId="wf-1" />
+      )
+    )
+    const chat = await screen.findByRole("button", { name: question })
+    const title = within(chat).getByText(question)
+    expect(title.classList.contains("text-sm")).toBe(true)
+    expect(title.classList.contains("font-normal")).toBe(true)
+    fireEvent.focus(chat)
+    const preview = await screen.findByRole("tooltip")
+    expect(preview.textContent).toContain(answer)
+    expect(preview.textContent).toContain(isAgent ? "公开助手" : "公开流程")
+    expect(preview.querySelector("time")).toBeTruthy()
+    fireEvent.blur(chat)
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull())
+    fireEvent.click(screen.getByLabelText("打开历史记录"))
+    const drawer = within(await screen.findByRole("dialog"))
+    fireEvent.focus(drawer.getByRole("button", { name: question }))
+    expect(screen.queryByRole("tooltip")).toBeNull()
+  }
+)
+
+test.each(["agent", "workflow"])(
   "keeps the first %s reply spinning in history after starting a new chat",
   async (kind) => {
     const pending = Promise.withResolvers<Response>()
@@ -1602,7 +1639,7 @@ test.each(["agent", "workflow"])(
     ).toBe(true)
     expect(requests.some((url) => url.endsWith("/cancel"))).toBe(false)
     expect(history.getByRole("button", { name: question })).toBeTruthy()
-    pending.resolve(ndjsonResponse([]))
+    pending.resolve(sseResponse([]))
   }
 )
 
@@ -1671,7 +1708,7 @@ test("discards a late background response after reopening a running chat", async
     refresh.resolve(jsonResponse({ items: [item] }))
   })
   expect(sidebar.getByRole("status", { name: "正在生成回答" })).toBeTruthy()
-  pending.resolve(ndjsonResponse([]))
+  pending.resolve(sseResponse([]))
 })
 
 describe("PublicWorkflowChat", () => {
@@ -1980,6 +2017,125 @@ describe("PublicWorkflowChat", () => {
 })
 
 describe("PublicAgentChat", () => {
+  function expectWelcome(composer: HTMLElement) {
+    const welcome = composer.previousElementSibling
+    const icon = welcome?.querySelector(
+      'img[src="/NexaFlow-welcome.svg"][alt=""]'
+    )
+    const greeting = welcome?.querySelector("h2")
+    expect(greeting?.textContent).toBeTruthy()
+    expect(icon?.nextElementSibling === greeting).toBe(true)
+  }
+
+  test("ignores legacy greetings and fills a starter without submitting", async () => {
+    const requests: string[] = []
+    const task = { title: "Plan", prompt: "Prepare a meeting agenda." }
+    fetchHandler = agentFetchHandler(
+      {
+        profile: {
+          ...PROFILE,
+          model_name: "DeepSeek Chat",
+          interaction_config: {
+            ...PROFILE.interaction_config,
+            prologue: "Welcome to meeting planning.",
+            quick_tasks: [task],
+            stt_type: "RECORDING",
+          },
+        },
+      },
+      requests
+    )
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    const composer = await screen.findByRole("form", { name: "开始新对话" })
+    expectWelcome(composer)
+    expect(screen.queryByText("Welcome to meeting planning.")).toBeNull()
+    expect(screen.queryByText("开始新对话")).toBeNull()
+    const toolbar = within(composer)
+    const attach = toolbar.getByLabelText("添加附件")
+    const approval = toolbar.getByLabelText("执行权限：请求批准")
+    const mic = toolbar.getByLabelText("开始语音输入")
+    const model = toolbar.getByText("DeepSeek Chat")
+    expect(attach.parentElement?.nextElementSibling).toBe(approval)
+    expect(mic.parentElement?.nextElementSibling).toBe(model)
+    expect(model.nextElementSibling).toBe(toolbar.getByLabelText("发送问题"))
+    expect(model.title).toBe("DeepSeek Chat")
+    fireEvent.click(screen.getByRole("button", { name: task.title }))
+    const input = screen.getByLabelText("请输入问题") as HTMLTextAreaElement
+    expect(input.value).toBe(task.prompt)
+    expect(document.activeElement === input).toBe(true)
+    expect(requests.some((url) => url.startsWith("POST "))).toBe(false)
+  })
+
+  test("centers starter pills in one scrollable row and preserves full prompts", async () => {
+    const requests: string[] = []
+    const titles = [
+      "生成月度销售 Excel 报表",
+      "起草项目方案 Word 文档",
+      "制作产品介绍 PPT",
+      "生成一份项目周报 Word",
+    ]
+    const tasks = titles.map((title) => ({
+      title,
+      prompt: title + "，请先询问时间范围。",
+    }))
+    fetchHandler = agentFetchHandler(
+      {
+        profile: {
+          ...PROFILE,
+          description: "",
+          model_name: "DeepSeek Chat",
+          interaction_config: {
+            ...PROFILE.interaction_config,
+            quick_tasks: tasks,
+          },
+        },
+      },
+      requests
+    )
+    renderPage(<PublicAgentChat agentId="agent-1" />)
+    const group = await screen.findByRole("group", { name: "对话引导" })
+    const input = screen.getByLabelText("请输入问题") as HTMLTextAreaElement
+    expect(input.form?.hasAttribute("data-welcome")).toBe(true)
+    expect(input.form?.hasAttribute("data-debug")).toBe(false)
+    expect(input.form?.nextElementSibling === group).toBe(true)
+    expect(group.classList.contains("flex-nowrap")).toBe(true)
+    expect(group.classList.contains("justify-center-safe")).toBe(true)
+    expect(group.classList.contains("overflow-x-auto")).toBe(true)
+    expect(screen.queryByText("输入问题，Agent 会为你生成回答。")).toBeNull()
+    const welcome = input.form?.previousElementSibling
+    const greeting = welcome?.querySelector("h2")
+    expect(greeting?.textContent?.endsWith("？")).toBe(true)
+    expect(
+      welcome?.querySelector("img")?.classList.contains("@lg:size-20")
+    ).toBe(true)
+    expect(greeting?.classList.contains("@lg:text-[1.75rem]")).toBe(true)
+    expect(greeting?.classList.contains("leading-tight")).toBe(true)
+    expect(greeting?.classList.contains("font-medium")).toBe(true)
+    expect(greeting?.classList.contains("tracking-tight")).toBe(false)
+    expect(within(group).getAllByRole("button")).toHaveLength(4)
+    for (const task of tasks) {
+      const button = within(group).getByRole("button", { name: task.title })
+      expect(button.classList.contains("rounded-full")).toBe(true)
+      expect(button.classList.contains("w-fit")).toBe(true)
+      expect(button.title).toBe(task.title)
+      expect(button.querySelector("img")).toBeNull()
+      expect(button.querySelector('svg[aria-hidden="true"]')).toBeTruthy()
+      fireEvent.click(button)
+      expect(input.value).toBe(task.prompt)
+      expect(document.activeElement === input).toBe(true)
+    }
+    expect(requests.some((url) => url.startsWith("POST "))).toBe(false)
+    fireEvent.click(screen.getByRole("button", { name: "发送问题" }))
+    await waitFor(() => expect(group.isConnected).toBe(false))
+    expect(welcome?.isConnected).toBe(false)
+    expect(screen.queryByText("开始新对话")).toBeNull()
+    expect(input.isConnected).toBe(true)
+    expect(input.form?.hasAttribute("data-welcome")).toBe(false)
+    expect(input.form?.contains(screen.getByText("DeepSeek Chat"))).toBe(true)
+  })
+
   test("shows only the latest answer's private interest and allows dismissal", async () => {
     const history = agentFetchHandler({
       history: { items: [run(), run({ id: "previous" })] },
@@ -2061,6 +2217,9 @@ describe("PublicAgentChat", () => {
     )
     fireEvent.click(await screen.findByText("执行过程"))
     const group = screen.getByText("Query × 2").closest("button")!
+    expect(group.querySelector("use")?.getAttribute("href")).toBe(
+      "/process-icons.svg#mcp"
+    )
     expect(within(group).getByText("@ A")).toBeTruthy()
     expect(screen.getByText("@ B")).toBeTruthy()
     fireEvent.click(group)
@@ -2086,6 +2245,9 @@ describe("PublicAgentChat", () => {
     expect(screen.getAllByText("运行命令")).toHaveLength(2)
     expect(screen.getByText("命令失败，退出码 7")).toBeTruthy()
     expect(screen.getByText("运行命令 × 2")).toBeTruthy()
+    expect(
+      document.querySelectorAll('use[href="/process-icons.svg#terminal"]')
+    ).toHaveLength(3)
   })
 
   test("localizes integration errors in both the tool row and expanded output", async () => {
@@ -2119,7 +2281,7 @@ describe("PublicAgentChat", () => {
         history: {
           items: [run({ status: "queued", result: "", waiting: { reason } })],
         },
-        streamResponses: [() => new Response(new ReadableStream())],
+        streamResponses: [() => sseStreamResponse(new ReadableStream())],
       })
       renderPage(
         <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
@@ -2167,13 +2329,61 @@ describe("PublicAgentChat", () => {
           }),
         ],
       },
-      streamResponses: [() => new Response(new ReadableStream())],
+      streamResponses: [() => sseStreamResponse(new ReadableStream())],
     })
     renderPage(
       <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
     )
     expect(await screen.findByText(title)).toBeTruthy()
     expect(screen.queryByText("正在生成回答")).toBeNull()
+  })
+
+  test("enables related questions before the conversation list refresh finishes", async () => {
+    const refresh = Promise.withResolvers<Response>()
+    const replies = [
+      run({ suggested_questions: ["What next?"] }),
+      run({ id: "run-2", question: "What next?", result: "Next steps" }),
+    ]
+    let turn = 0
+    let refreshing = false
+    const handler = agentFetchHandler({
+      createRun: () => {
+        const { id, question } = replies[turn++]
+        return jsonResponse(
+          run({ id, question, status: "running", result: "" }),
+          201
+        )
+      },
+      streamResponses: replies.map(
+        (reply) => () =>
+          sseResponse([{ type: "complete", sequence: 1, run: reply }])
+      ),
+    })
+    fetchHandler = (url, init) => {
+      if (url.includes("/conversations")) {
+        if (turn === 1) {
+          refreshing = true
+          return refresh.promise
+        }
+        if (turn === 2) {
+          return jsonResponse({
+            items: [conversation("conv-1", "Latest title")],
+          })
+        }
+      }
+      return handler(url, init)
+    }
+    renderPage(<PublicAgentChat agentId="agent-1" />)
+    await screen.findByLabelText("请输入问题")
+    sendMessage("你好")
+    const next = await screen.findByRole("button", { name: "What next?" })
+    expect(refreshing).toBe(true)
+    expect(next.hasAttribute("disabled")).toBe(false)
+    fireEvent.click(next)
+    await screen.findByText("Next steps")
+    const latest = await screen.findByRole("button", { name: "Latest title" })
+    await act(async () => refresh.resolve(jsonResponse({ items: [] })))
+    expect(latest.isConnected).toBe(true)
   })
 
   test("sends a saved related question in the same conversation without sending the draft or files", async () => {
@@ -2198,7 +2408,7 @@ describe("PublicAgentChat", () => {
       },
       streamResponses: [
         () =>
-          ndjsonResponse([
+          sseResponse([
             {
               type: "complete",
               sequence: 1,
@@ -2266,12 +2476,12 @@ describe("PublicAgentChat", () => {
       {
         streamResponses: [
           () =>
-            new Response(
+            sseStreamResponse(
               new ReadableStream({
                 start(controller) {
                   for (const event of events)
                     controller.enqueue(
-                      new TextEncoder().encode(JSON.stringify(event) + "\n")
+                      new TextEncoder().encode(sseFrame(event))
                     )
                 },
               })
@@ -2287,9 +2497,22 @@ describe("PublicAgentChat", () => {
       requests
     )
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
     sendMessage("生成 PPT")
     const group = await screen.findByRole("group", { name: question.question })
+    // The first Run is still streaming, before the next history refresh.
+    const sidebar = within(document.querySelector("aside")!)
+    expect(sidebar.getByText("等待回答")).toBeTruthy()
+    const handle = fetchHandler
+    fetchHandler = (url, init) =>
+      url.endsWith("/conversations/conv-1") && init?.method === "PATCH"
+        ? jsonResponse({ title: "汇报草稿", pinned: true })
+        : handle(url, init)
+    fireEvent.pointerDown(sidebar.getByRole("button", { name: "更多" }), {
+      button: 0,
+    })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "置顶对话" }))
+    await sidebar.findByLabelText("置顶")
     const choices = within(group).getAllByRole("radio") as HTMLInputElement[]
     expect(group.closest("details")).toBeNull()
     expect(choices.map((choice) => choice.value)).toEqual(question.options)
@@ -2311,6 +2534,9 @@ describe("PublicAgentChat", () => {
     expect(submit.disabled).toBe(true)
     finishAnswer(jsonResponse({ ...question, answer: "公司高管" }))
     await waitFor(() => expect(screen.queryByRole("radio")).toBeNull())
+    expect(sidebar.queryByText("需要处理")).toBeNull()
+    expect(sidebar.getByLabelText("置顶")).toBeTruthy()
+    expect(sidebar.getByRole("button", { name: "汇报草稿" })).toBeTruthy()
     const answered = screen.getByRole("button", { name: "已回答 · 公司高管" })
     expect(answered.closest("details")).toBeTruthy()
     expect(screen.queryByText("询问用户")).toBeNull()
@@ -2433,7 +2659,7 @@ describe("PublicAgentChat", () => {
           history: { items: [run({ id: "existing-run", status, result: "" })] },
           streamResponses: [
             () =>
-              ndjsonResponse([
+              sseResponse([
                 {
                   type: "recovering",
                   run: run({
@@ -2484,7 +2710,7 @@ describe("PublicAgentChat", () => {
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
 
-    expect(await screen.findByText("无法打开公开对话")).toBeTruthy()
+    expect(await screen.findByText("无法打开 Agent 对话")).toBeTruthy()
     expect(screen.getByText("此 Agent 未发布或不可访问。")).toBeTruthy()
   })
 
@@ -2502,11 +2728,15 @@ describe("PublicAgentChat", () => {
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
 
-    expect(await screen.findByText("开始新对话")).toBeTruthy()
+    const composer = await screen.findByRole("form", { name: "开始新对话" })
+    expectWelcome(composer)
     expect(screen.getByRole("heading", { name: "公开助手" })).toBeTruthy()
-    expect(screen.getAllByText("这是一个公开助手。").length).toBeGreaterThan(0)
+    expect(
+      screen.getByText("这是一个公开助手。").closest("header")
+    ).toBeTruthy()
+    expect(screen.queryByRole("group", { name: "对话引导" })).toBeNull()
     expect(screen.getByText("暂无历史记录")).toBeTruthy()
-    const composer = screen.getByLabelText("请输入问题").closest("form")
+    expect(within(composer).getByLabelText("请输入问题")).toBeTruthy()
     expect(composer?.className).toContain("max-w-3xl")
     expect(composer?.className).toContain("border-input")
     expect(composer?.className).toContain("bg-card")
@@ -2528,6 +2758,33 @@ describe("PublicAgentChat", () => {
     expect(replaced).toEqual([])
   })
 
+  test("gives an active conversation a full draft row and a compact toolbar row", async () => {
+    fetchHandler = agentFetchHandler({
+      conversations: { items: [conversation("conv-1", "已有问题")] },
+      history: {
+        items: [run({ conversation_id: "conv-1", question: "已有问题" })],
+      },
+    })
+
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+
+    await waitFor(() =>
+      expect(screen.queryByRole("form", { name: "开始新对话" })).toBeNull()
+    )
+    const input = (await screen.findByLabelText(
+      "请输入问题"
+    )) as HTMLTextAreaElement
+    const composer = input.form
+    expect(composer).toBeTruthy()
+    expect(composer?.hasAttribute("data-welcome")).toBe(false)
+    expect(composer?.querySelector(".bui-prompt-input")).toBe(input)
+    const toolbar = composer?.querySelector(".bui-prompt-toolbar")
+    expect(toolbar?.classList.contains("justify-between")).toBe(true)
+    expect(toolbar?.querySelector(".bui-prompt-actions")).toBeTruthy()
+  })
+
   test("initializes under React Strict Mode", async () => {
     configure({ reactStrictMode: true })
     fetchHandler = agentFetchHandler({ conversations: { items: [] } })
@@ -2535,7 +2792,9 @@ describe("PublicAgentChat", () => {
     try {
       renderPage(<PublicAgentChat agentId="agent-1" />)
 
-      expect(await screen.findByText("开始新对话")).toBeTruthy()
+      expect(
+        await screen.findByRole("form", { name: "开始新对话" })
+      ).toBeTruthy()
       expect(Boolean(screen.queryByText("正在加载"))).toBe(false)
     } finally {
       configure({ reactStrictMode: false })
@@ -2547,7 +2806,7 @@ describe("PublicAgentChat", () => {
     fetchHandler = agentFetchHandler(
       {
         conversations: { items: [conversation("conv-1", "会议周报")] },
-        streamResponses: [() => new Response(new ReadableStream())],
+        streamResponses: [() => sseStreamResponse(new ReadableStream())],
         history: {
           items: [run({ status: "awaiting_approval", result: "" })],
           total: 1,
@@ -2598,9 +2857,7 @@ describe("PublicAgentChat", () => {
       const requests: string[] = []
       let controller!: ReadableStreamDefaultController<Uint8Array>
       const emit = (event: unknown) =>
-        controller.enqueue(
-          new TextEncoder().encode(`${JSON.stringify(event)}\n`)
-        )
+        controller.enqueue(new TextEncoder().encode(sseFrame(event)))
       const call = {
         ...TOOL_CALL,
         turn: 4,
@@ -2620,7 +2877,7 @@ describe("PublicAgentChat", () => {
           conversations: { items: [] },
           streamResponses: [
             () =>
-              new Response(
+              sseStreamResponse(
                 new ReadableStream<Uint8Array>({
                   start(value) {
                     controller = value
@@ -2639,7 +2896,7 @@ describe("PublicAgentChat", () => {
         requests
       )
       renderPage(<PublicAgentChat agentId="agent-1" />)
-      await screen.findByText("开始新对话")
+      await screen.findByRole("form", { name: "开始新对话" })
       sendMessage("将会议周报改到每周五 17 点")
       const label = decision === "approve" ? "批准并执行" : "拒绝"
       fireEvent.click(await screen.findByRole("button", { name: label }))
@@ -2973,7 +3230,7 @@ describe("PublicAgentChat", () => {
         })
       }
       if (url.includes("/runs/run-edited/stream")) {
-        return ndjsonResponse([
+        return sseResponse([
           {
             type: "complete",
             sequence: 1,
@@ -3128,7 +3385,7 @@ describe("PublicAgentChat", () => {
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
 
-    expect(await screen.findByText("开始新对话")).toBeTruthy()
+    expect(await screen.findByRole("form", { name: "开始新对话" })).toBeTruthy()
     expect(screen.queryByText("第一个问题")).toBeNull()
     expect(window.location.search).toBe("")
 
@@ -3169,7 +3426,7 @@ describe("PublicAgentChat", () => {
 
     // Start a brand-new conversation.
     fireEvent.click(screen.getByRole("button", { name: "新建对话" }))
-    expect(await screen.findByText("开始新对话")).toBeTruthy()
+    expect(await screen.findByRole("form", { name: "开始新对话" })).toBeTruthy()
     expect(window.location.pathname).toBe("/chat/agent-1")
     expect(window.location.search).toBe("")
   })
@@ -3195,7 +3452,7 @@ describe("PublicAgentChat", () => {
             }),
           ],
         },
-        streamResponses: [() => new Response(stream)],
+        streamResponses: [() => sseStreamResponse(stream)],
       })
       fetchHandler =
         kind === "agent"
@@ -3205,7 +3462,7 @@ describe("PublicAgentChat", () => {
                 return jsonResponse(workflowProfile())
               if (url.includes("/conversations"))
                 return jsonResponse({ items: [] })
-              if (url.includes("/stream")) return new Response(stream)
+              if (url.includes("/stream")) return sseStreamResponse(stream)
               const current = workflowRun({
                 status: "running",
                 outputs: { result: "First chunk" },
@@ -3247,12 +3504,12 @@ describe("PublicAgentChat", () => {
         const emit = (delta: string, sequence: string) =>
           controller.enqueue(
             encoder.encode(
-              `${JSON.stringify({
+              sseFrame({
                 type: "answer_delta",
                 delta,
                 stream_epoch: "w1",
                 live_sequence: sequence,
-              })}\n`
+              })
             )
           )
 
@@ -3309,7 +3566,7 @@ describe("PublicAgentChat", () => {
         },
         streamResponses: [
           () =>
-            ndjsonResponse([
+            sseResponse([
               {
                 type: "run",
                 sequence: 0,
@@ -3444,7 +3701,7 @@ describe("PublicAgentChat", () => {
     renderPage(
       <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
     )
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
 
     sendMessage("什么是 NexaFlow？")
 
@@ -3483,6 +3740,9 @@ describe("PublicAgentChat", () => {
     expect(screen.getByText("工具")).toBeTruthy()
     expect(screen.queryByText("正在生成回答")).toBeNull()
     expect(screen.getAllByText("回答已生成")).toHaveLength(2)
+    expect(
+      process.querySelector('use[href="/process-icons.svg#chat"]')
+    ).toBeTruthy()
     expect(screen.getByText("什么是 NexaFlow？")).toBeTruthy()
     expect(
       (screen.getByLabelText("请输入问题") as HTMLTextAreaElement).value
@@ -3508,7 +3768,7 @@ describe("PublicAgentChat", () => {
     expect(
       screen
         .getByRole("button", { name: /搜索网页/ })
-        .querySelector(".lucide-search")
+        .querySelector('use[href="/process-icons.svg#search"]')
     ).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: /搜索网页/ }))
     expect(screen.getByText("web_search")).toBeTruthy()
@@ -3589,7 +3849,7 @@ describe("PublicAgentChat", () => {
       },
       streamResponses: [
         () =>
-          ndjsonResponse([
+          sseResponse([
             {
               type: "run",
               sequence: 0,
@@ -3615,7 +3875,7 @@ describe("PublicAgentChat", () => {
     })
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
 
     fireEvent.pointerDown(
       screen.getByRole("button", { name: "执行权限：请求批准" })
@@ -3640,7 +3900,7 @@ describe("PublicAgentChat", () => {
       conversations: { items: [conversation("conv-1", "第一个会话")] },
       streamResponses: [
         () =>
-          ndjsonResponse([
+          sseResponse([
             {
               type: "run",
               sequence: 0,
@@ -3656,7 +3916,7 @@ describe("PublicAgentChat", () => {
     })
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
 
     sendMessage("会失败的请求")
 
@@ -3669,7 +3929,7 @@ describe("PublicAgentChat", () => {
     fetchHandler = agentFetchHandler({
       streamResponses: [
         () =>
-          ndjsonResponse([
+          sseResponse([
             {
               type: "run",
               sequence: 0,
@@ -3689,7 +3949,7 @@ describe("PublicAgentChat", () => {
       ],
     })
     const { container } = renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
     sendMessage("Create slides")
     expect(await screen.findByText("The deck was not saved.")).toBeTruthy()
     expect(
@@ -3714,7 +3974,7 @@ describe("PublicAgentChat", () => {
     fetchHandler = agentFetchHandler({
       streamResponses: [
         () =>
-          ndjsonResponse([
+          sseResponse([
             {
               type: "run",
               sequence: 0,
@@ -3734,7 +3994,7 @@ describe("PublicAgentChat", () => {
       ],
     })
     const { container } = renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
     sendMessage("会截断的请求")
     expect(await screen.findByText("模型回答被截断，请重试。")).toBeTruthy()
     expect(screen.getByText("Agent 回答失败")).toBeTruthy()
@@ -3758,7 +4018,7 @@ describe("PublicAgentChat", () => {
       fetchHandler = agentFetchHandler({
         streamResponses: [
           () =>
-            ndjsonResponse([
+            sseResponse([
               {
                 type: "run",
                 sequence: 0,
@@ -3790,7 +4050,7 @@ describe("PublicAgentChat", () => {
         ],
       })
       const { container } = renderPage(<PublicAgentChat agentId="agent-1" />)
-      await screen.findByText("开始新对话")
+      await screen.findByRole("form", { name: "开始新对话" })
       sendMessage("First question")
       expect(await screen.findByText("First answer remains valid")).toBeTruthy()
       expect(screen.getAllByText("回答已生成")).toHaveLength(1)
@@ -3875,7 +4135,7 @@ describe("PublicAgentChat", () => {
     )
 
     const { container } = renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
     sendMessage("慢慢来")
     expect(await screen.findByLabelText("停止生成")).toBeTruthy()
     fireEvent.click(screen.getByLabelText("停止生成"))
@@ -3917,7 +4177,7 @@ describe("PublicAgentChat", () => {
     ]
     fetchHandler = agentFetchHandler({
       history: { items: [run({ status: "awaiting_approval", result: "" })] },
-      streamResponses: [() => new Response(new ReadableStream())],
+      streamResponses: [() => sseStreamResponse(new ReadableStream())],
       toolCalls: () => jsonResponse([call]),
       cancelRun: () =>
         jsonResponse(run({ status: "cancelled", result: "", progress })),
@@ -3955,13 +4215,13 @@ describe("PublicAgentChat", () => {
               error: "Agent run was cancelled.",
             })
           ),
-        streamResponses: [() => new Response(null, { status: 200 })],
+        streamResponses: [() => sseStreamResponse(null)],
       },
       requests
     )
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
     sendMessage("先停一下")
     await screen.findByLabelText("停止生成")
     fireEvent.click(screen.getByLabelText("停止生成"))
@@ -4007,7 +4267,7 @@ describe("PublicAgentChat", () => {
       },
       streamResponses: [
         () =>
-          new Response(
+          sseStreamResponse(
             new ReadableStream<Uint8Array>({
               start(controller) {
                 stream = controller
@@ -4033,7 +4293,7 @@ describe("PublicAgentChat", () => {
         progress,
       }),
     }
-    stream.enqueue(new TextEncoder().encode(`${JSON.stringify(event)}\n`))
+    stream.enqueue(new TextEncoder().encode(sseFrame(event)))
     stream.close()
     await screen.findByLabelText("发送问题")
     expect(
@@ -4175,7 +4435,7 @@ describe("PublicAgentChat", () => {
       null
     const encoder = new TextEncoder()
     const pushEvent = (event: object) =>
-      approvalStream?.enqueue(encoder.encode(`${JSON.stringify(event)}\n`))
+      approvalStream?.enqueue(encoder.encode(sseFrame(event)))
     fetchHandler = agentFetchHandler(
       {
         conversations: { items: [] },
@@ -4202,7 +4462,7 @@ describe("PublicAgentChat", () => {
           ),
         streamResponses: [
           () =>
-            new Response(
+            sseStreamResponse(
               new ReadableStream({
                 start(controller) {
                   approvalStream = controller
@@ -4258,7 +4518,7 @@ describe("PublicAgentChat", () => {
     )
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
 
     sendMessage("需要审批的任务")
 
@@ -4304,22 +4564,21 @@ describe("PublicAgentChat", () => {
         jsonResponse(run({ id: "run-1", status: "running", result: "" }), 201),
       streamResponses: [
         () =>
-          new Response(
+          sseStreamResponse(
             new ReadableStream<Uint8Array>({
               start(controller) {
                 streamController = controller
                 controller.enqueue(
                   encoder.encode(
-                    `${JSON.stringify({
+                    sseFrame({
                       type: "approval_required",
                       call_id: "call-1",
                       reason: "需要确认",
-                    })}\n`
+                    })
                   )
                 )
               },
-            }),
-            { status: 200 }
+            })
           ),
       ],
       toolCalls: () => jsonResponse([TOOL_CALL]),
@@ -4340,7 +4599,7 @@ describe("PublicAgentChat", () => {
     })
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
     sendMessage("生成一张图片")
 
     expect(await screen.findByText("工具调用需要确认")).toBeTruthy()
@@ -4391,14 +4650,14 @@ describe("PublicAgentChat", () => {
     const encoder = new TextEncoder()
     let controller!: ReadableStreamDefaultController<Uint8Array>
     const emit = (event: unknown) =>
-      controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`))
+      controller.enqueue(encoder.encode(sseFrame(event)))
     fetchHandler = agentFetchHandler({
       conversations: { items: [] },
       createRun: () =>
         jsonResponse(run({ status: "running", result: "" }), 201),
       streamResponses: [
         () =>
-          new Response(
+          sseStreamResponse(
             new ReadableStream<Uint8Array>({
               start(value) {
                 controller = value
@@ -4415,7 +4674,7 @@ describe("PublicAgentChat", () => {
       resolveRun: () => jsonResponse(run({ status: "running", result: "" })),
     })
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
     sendMessage("生成一张图片")
     fireEvent.click(await screen.findByRole("button", { name: "批准并执行" }))
     await screen.findByText("等待执行")
@@ -4469,14 +4728,14 @@ describe("PublicAgentChat", () => {
     const encoder = new TextEncoder()
     let controller!: ReadableStreamDefaultController<Uint8Array>
     const emit = (event: unknown) =>
-      controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`))
+      controller.enqueue(encoder.encode(sseFrame(event)))
     fetchHandler = agentFetchHandler({
       conversations: { items: [] },
       createRun: () =>
         jsonResponse(run({ status: "running", result: "" }), 201),
       streamResponses: [
         () =>
-          new Response(
+          sseStreamResponse(
             new ReadableStream<Uint8Array>({
               start(value) {
                 controller = value
@@ -4501,7 +4760,7 @@ describe("PublicAgentChat", () => {
       resolveRun: () => jsonResponse(run({ status: "running", result: "" })),
     })
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
     sendMessage("生成一张图片")
     fireEvent.click(await screen.findByRole("button", { name: "批准并执行" }))
     await waitFor(() =>
@@ -4895,7 +5154,7 @@ describe("PublicAgentChat", () => {
         }),
       streamResponses: [
         () =>
-          ndjsonResponse([
+          sseResponse([
             {
               type: "run",
               sequence: 0,
@@ -4912,14 +5171,14 @@ describe("PublicAgentChat", () => {
               run: run({ status: "awaiting_approval", result: "" }),
             },
           ]),
-        () => new Response(new ReadableStream()),
+        () => sseStreamResponse(new ReadableStream()),
       ],
       toolCalls: () => jsonResponse([TOOL_CALL]),
       resolveRun: () => jsonResponse({ detail: "拒绝失败" }, 500),
     })
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
 
     sendMessage("拒绝这个工具")
 
@@ -4982,7 +5241,7 @@ describe("PublicAgentChat", () => {
       streamResponses: [
         () => pausedApprovalResponse("run-paused"),
         () =>
-          ndjsonResponse([
+          sseResponse([
             {
               type: "run",
               sequence: 0,
@@ -5030,7 +5289,7 @@ describe("PublicAgentChat", () => {
       streamResponses: [
         () => pausedApprovalResponse("run-paused"),
         () =>
-          ndjsonResponse([
+          sseResponse([
             {
               type: "run",
               sequence: 0,
@@ -5125,7 +5384,7 @@ describe("PublicAgentChat", () => {
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain("历史加载失败")
     )
-    expect(screen.getByText("开始新对话")).toBeTruthy()
+    expect(screen.getByRole("form", { name: "开始新对话" })).toBeTruthy()
   })
 
   test("loads tool calls for paused runs from history and ignores failures", async () => {
@@ -5194,7 +5453,7 @@ describe("PublicAgentChat", () => {
         },
         streamResponses: [
           () =>
-            ndjsonResponse([
+            sseResponse([
               {
                 type: "run",
                 sequence: 0,
@@ -5243,7 +5502,7 @@ describe("PublicAgentChat", () => {
     )
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
 
     const fileInput = document.querySelector('input[type="file"]')
     const file = new File(["# 标题"], "notes.md", { type: "text/markdown" })
@@ -5271,7 +5530,7 @@ describe("PublicAgentChat", () => {
   test("appends pasted, dropped, and separately selected public attachments", async () => {
     fetchHandler = agentFetchHandler({ conversations: { items: [] } })
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
 
     const textarea = screen.getByLabelText("请输入问题")
     const pasted = new File(["png"], "pasted.png", { type: "image/png" })
@@ -5331,7 +5590,7 @@ describe("PublicAgentChat", () => {
           }),
         streamResponses: [
           () =>
-            ndjsonResponse([
+            sseResponse([
               {
                 type: "run",
                 sequence: 0,
@@ -5349,7 +5608,7 @@ describe("PublicAgentChat", () => {
     )
 
     renderPage(<PublicAgentChat agentId="agent-1" />)
-    await screen.findByText("开始新对话")
+    await screen.findByRole("form", { name: "开始新对话" })
 
     const fileInput = document.querySelector('input[type="file"]')
     fireEvent.change(fileInput as HTMLInputElement, {
@@ -5496,7 +5755,7 @@ test("restores delegated work and updates a single public progress row", async (
     },
     streamResponses: [
       () =>
-        new Response(
+        sseStreamResponse(
           new ReadableStream<Uint8Array>({
             start(next) {
               controller = next
@@ -5533,7 +5792,7 @@ test("restores delegated work and updates a single public progress row", async (
   }
   controller?.enqueue(
     new TextEncoder().encode(
-      JSON.stringify({ type: "progress", sequence: 12, event: completed }) + "\n"
+      sseFrame({ type: "progress", sequence: 12, event: completed })
     )
   )
   await screen.findByText("已结束 1/1")
@@ -5544,7 +5803,7 @@ test("restores delegated work and updates a single public progress row", async (
   const progress = (sequence: number, next: typeof event | typeof completed) =>
     controller?.enqueue(
       new TextEncoder().encode(
-        JSON.stringify({ type: "progress", sequence, event: next }) + "\n"
+        sseFrame({ type: "progress", sequence, event: next })
       )
     )
   progress(13, event)
@@ -5576,7 +5835,7 @@ for (const kind of ["agent", "workflow"] as const) {
             pending_form: null,
           }
     const stream = () =>
-      new Response(
+      sseStreamResponse(
         new ReadableStream<Uint8Array>({
           start(next) {
             controller = next
@@ -5615,7 +5874,12 @@ for (const kind of ["agent", "workflow"] as const) {
     await waitFor(() => expect(controller).toBeDefined())
     controller?.enqueue(
       new TextEncoder().encode(
-        `${JSON.stringify({ type: "waiting", sequence: 12, status: "queued", waiting: { reason: "model_capacity" } })}\n`
+        sseFrame({
+          type: "waiting",
+          sequence: 12,
+          status: "queued",
+          waiting: { reason: "model_capacity" },
+        })
       )
     )
     await screen.findByText("等待模型调用名额")

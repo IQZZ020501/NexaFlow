@@ -1,4 +1,4 @@
-"""Serve a single, independently authorized published Run per chat request."""
+"""Serve independently authorized published Runs for both OpenAI protocols."""
 
 from collections.abc import AsyncIterator
 
@@ -6,9 +6,15 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application import agents
+from app.application.chat_completions.chat import (
+    cancel_chat_completion,
+    retrieve_chat_completion,
+    start_managed_chat,
+)
 from app.application.chat_completions.live import TextDelta
 from app.application.chat_completions.published import (
     ChatRun,
+    clear_application_memories,
     completed_result,
     start_application,
     wait_for_run,
@@ -36,8 +42,30 @@ from app.schemas.chat_completions import (
 
 async def start_chat_run(
     db: AsyncSession, settings: Settings, token: str, payload: ChatCompletionRequest
-) -> ChatRun:
-    return await start_application(db, settings, token, payload.model, payload.question)
+) -> tuple[ChatCompletion, AsyncIterator[ChatCompletion | TextDelta | None]]:
+    if payload.background or payload.interactive or payload.previous_completion_id:
+        return await start_managed_chat(db, settings, token, payload)
+    chat = await start_application(
+        db,
+        settings,
+        token,
+        payload.model,
+        payload.question,
+        files=payload.files,
+        user=payload.user,
+        use_memory=payload.use_memory,
+        memory_text=payload.memory_text,
+    )
+    initial = ChatCompletion(
+        id=f"chatcmpl-{chat.run_id}",
+        created=chat.created,
+        model=chat.application_id,
+        choices=[],
+        usage=None,
+    )
+    return initial, observe_chat_run(
+        db, settings, chat, stream_token=token if payload.stream else None
+    )
 
 
 async def _completed(db: AsyncSession, chat: ChatRun) -> ChatCompletion:
@@ -88,7 +116,7 @@ async def observe_chat_run(
         if status in {"failed", "cancelled"}:
             raise HTTPException(502, "Application run did not succeed.")
         if status in {"awaiting_input", "awaiting_approval"}:
-            # This protocol cannot resume interactive Runs. Never auto-approve.
+            # Legacy clients did not opt in to resuming interactive Runs.
             await cancel_run_tree(db, chat.run_id)
             await db.commit()
             await close_cancelled_execution_sessions(db)
@@ -96,10 +124,11 @@ async def observe_chat_run(
 
 
 __all__ = [
-    "ChatRun",
     "TextDelta",
     "start_chat_run",
-    "observe_chat_run",
+    "retrieve_chat_completion",
+    "clear_application_memories",
+    "cancel_chat_completion",
     "start_response",
     "retrieve_response",
     "cancel_response",

@@ -69,14 +69,15 @@ async def detach_project(db, project_id):
     )
 
 
-async def delete_conversation(db, agent_id, owner_id, conversation_id):
-    await db.execute(
+async def delete_conversation(db, agent_id, owner_id, conversation_id) -> bool:
+    result = await db.execute(
         delete(ConversationRow).where(
             ConversationRow.agent_id == agent_id,
             ConversationRow.owner_user_id == owner_id,
             ConversationRow.conversation_id == conversation_id,
         )
     )
+    return bool(result.rowcount)
 
 
 async def delete_application_projects(db, agent_id):

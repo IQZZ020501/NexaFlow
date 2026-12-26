@@ -13,6 +13,7 @@ import {
   resetFetch,
   withFetch,
 } from "./helpers/dom"
+import { sseResponse } from "./helpers/run-stream"
 
 mockUseSession(makeSession())
 mockNextNavigation()
@@ -76,9 +77,18 @@ test("restores a pending approval and resumes after the consumer approves", asyn
     }
     if (url.includes("/stream")) {
       observed += 1
-      return new Response(
-        `${JSON.stringify({ type: "complete", sequence: 2, run: { ...pending, status: "succeeded", outputs: { result: "查询完成" }, tool_calls: [] } })}\n`
-      )
+      return sseResponse([
+        {
+          type: "complete",
+          sequence: 2,
+          run: {
+            ...pending,
+            status: "succeeded",
+            outputs: { result: "查询完成" },
+            tool_calls: [],
+          },
+        },
+      ])
     }
     if (url.includes("/runs?"))
       return jsonResponse({ items: [pending], total: 1 })

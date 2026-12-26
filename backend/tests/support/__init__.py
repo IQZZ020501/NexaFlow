@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import shutil
 from collections.abc import Iterator
@@ -6,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx2
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
@@ -53,6 +55,25 @@ from app.main import create_app
 
 def auth_headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def run_stream_events(response: httpx2.Response) -> list[dict]:
+    """Check the framing and event names on a complete Run SSE response."""
+    assert response.headers["content-type"].partition(";")[0] == "text/event-stream"
+    assert response.headers["x-accel-buffering"] == "no"
+    assert "no-transform" in response.headers["cache-control"]
+    body = response.text.replace("\r\n", "\n")
+    assert body.endswith("\n\n")
+    events = []
+    for frame in body[:-2].split("\n\n"):
+        if frame.startswith(":"):
+            continue
+        name, data = frame.split("\n")
+        assert data.startswith("data: ")
+        event = json.loads(data.removeprefix("data: "))
+        assert name == f"event: {event['type']}"
+        events.append(event)
+    return events
 
 
 def settings() -> Settings:

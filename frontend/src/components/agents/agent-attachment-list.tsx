@@ -1,9 +1,10 @@
+import { XIcon } from "lucide-react"
+import { FileIcon } from "@/components/ui/file-icon"
 import {
   agentUploadPath,
   isAgentUploadFile,
   isTextOnlyUpload,
 } from "@/lib/agent-upload"
-import { FileTextIcon, ImageIcon, PaperclipIcon, XIcon } from "lucide-react"
 import type { TFunction } from "@/i18n"
 
 export type RunAttachment = {
@@ -51,6 +52,12 @@ export function RunAttachmentCards({
     return [
       {
         filename,
+        contentType:
+          value.category === "image"
+            ? "image/*"
+            : typeof value.content_type === "string"
+              ? value.content_type
+              : undefined,
         category: value.category === "image" ? "image" : "document",
         textOnly: isTextOnlyUpload(filename, Number(value.size_bytes)),
       } as const,
@@ -60,40 +67,33 @@ export function RunAttachmentCards({
 
   return (
     <ul className="grid w-fit max-w-full gap-1.5">
-      {files.map((file, index) => {
-        const Icon = file.category === "image" ? ImageIcon : FileTextIcon
-        return (
-          <li
-            key={`${file.filename}-${index}`}
-            title={file.filename}
-            className="flex max-w-[min(22rem,78vw)] min-w-0 items-center gap-2.5 rounded-2xl rounded-br-md border border-border/70 bg-muted/45 py-2.5 pr-4 pl-2.5 text-left shadow-xs"
-          >
-            <span
-              className={`flex size-9 shrink-0 items-center justify-center rounded-xl ${
-                file.category === "image"
-                  ? "bg-violet-500/12 text-violet-500"
-                  : "bg-blue-500/12 text-blue-500"
-              }`}
-            >
-              <Icon className="size-4.5" />
+      {files.map((file, index) => (
+        <li
+          key={`${file.filename}-${index}`}
+          title={file.filename}
+          className="flex max-w-[min(22rem,78vw)] min-w-0 items-center gap-2.5 rounded-2xl rounded-br-md border border-border/70 bg-muted/45 py-2.5 pr-4 pl-2.5 text-left shadow-xs"
+        >
+          <FileIcon
+            filename={file.filename}
+            contentType={file.contentType}
+            className="size-9"
+          />
+          <span className="min-w-0 pr-1">
+            <span className="block truncate text-sm leading-5 font-medium text-foreground">
+              {file.filename}
             </span>
-            <span className="min-w-0 pr-1">
-              <span className="block truncate text-sm leading-5 font-medium text-foreground">
-                {file.filename}
-              </span>
-              <span className="mt-px block text-[11px] leading-4 text-muted-foreground">
-                {t(
-                  file.textOnly
-                    ? "仅文本摘录（原文件超过 5 MiB）"
-                    : file.category === "image"
-                      ? "图片"
-                      : "文档"
-                )}
-              </span>
+            <span className="mt-px block text-[11px] leading-4 text-muted-foreground">
+              {t(
+                file.textOnly
+                  ? "仅文本摘录（原文件超过 5 MiB）"
+                  : file.category === "image"
+                    ? "图片"
+                    : "文档"
+              )}
             </span>
-          </li>
-        )
-      })}
+          </span>
+        </li>
+      ))}
     </ul>
   )
 }
@@ -128,7 +128,11 @@ export function AgentAttachmentList({
           }
           className="flex max-w-48 items-center gap-1 rounded-md bg-muted py-0.5 pr-0.5 pl-2 text-xs text-muted-foreground"
         >
-          <PaperclipIcon className="size-3" />
+          <FileIcon
+            filename={file.name}
+            contentType={file.type}
+            className="size-4"
+          />
           <span className="truncate">
             {agentUploadPath(file)}
             {isTextOnlyUpload(agentUploadPath(file), file.size)

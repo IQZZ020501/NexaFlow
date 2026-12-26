@@ -1,12 +1,12 @@
 "use client"
 
 import * as React from "react"
+import { ChevronRightIcon, CircleXIcon } from "lucide-react"
+
 import {
-  ChevronRightIcon,
-  CircleCheckIcon,
-  CircleXIcon,
-  SparklesIcon,
-} from "lucide-react"
+  ProcessIcon,
+  type ProcessIconName,
+} from "@/components/tools/process-icon"
 
 export function useAgentProcessDisclosure(status: string) {
   const defaultOpen = status !== "succeeded" && status !== "cancelled"
@@ -23,10 +23,12 @@ export function useAgentProcessDisclosure(status: string) {
 }
 
 export function AgentReasoningStep({
+  icon = "brain",
   title,
   status,
   reasoning,
 }: {
+  icon?: ProcessIconName
   title: string
   status: "running" | "succeeded" | "failed"
   reasoning?: string
@@ -54,12 +56,13 @@ export function AgentReasoningStep({
 
   const heading = (
     <>
-      {status === "running" ? (
-        <SparklesIcon className="size-3.5 shrink-0" aria-hidden="true" />
-      ) : status === "failed" ? (
-        <CircleXIcon className="size-3.5 shrink-0 text-destructive" />
+      {status === "failed" ? (
+        <CircleXIcon
+          className="size-4 shrink-0 text-destructive"
+          aria-hidden="true"
+        />
       ) : (
-        <CircleCheckIcon className="size-3.5 shrink-0" />
+        <ProcessIcon name={icon} />
       )}
       <span
         className={

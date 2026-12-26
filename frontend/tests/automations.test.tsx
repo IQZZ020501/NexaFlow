@@ -192,6 +192,45 @@ afterEach(() => {
 })
 
 describe("Automations UI", () => {
+  test("keeps the automation and its latest execution independently linked on the resource card", async () => {
+    const task = sampleAutomation({
+      name: "归档通知",
+      description: "",
+      target_app_type: "workflow",
+      target_app_name: "Archive",
+      trigger_type: "webhook",
+      trigger_config: {},
+      next_run_at: null,
+    })
+    withFetch(() =>
+      jsonResponse({ items: [task], total: 1, limit: 50, offset: 0 })
+    )
+    renderPage(<AutomationsPage />)
+
+    const card = within(await screen.findByRole("article", { name: task.name }))
+    expect(
+      card.getByRole("link", { name: task.name }).getAttribute("href")
+    ).toBe("/app/automations/auto-1")
+    expect(card.getByText(/Archive/).textContent).toContain(
+      "工作流 · Archive v2"
+    )
+    expect(card.getByText("Webhook 事件")).toBeTruthy()
+    expect(card.queryByText("下次执行时间")).toBeNull()
+    expect(card.getByText("已成功").closest("a")?.getAttribute("href")).toBe(
+      "/app/automations/auto-1?execution=exec-1"
+    )
+  })
+
+  test("shows a load error without suggesting the workspace is empty", async () => {
+    withFetch(() => jsonResponse({ detail: "Request failed" }, 500))
+    renderPage(<AutomationsPage />)
+    await screen.findByRole("alert")
+    expect(screen.queryByText("暂无自动化")).toBeNull()
+    expect(
+      screen.getByRole("button", { name: "刷新" }).hasAttribute("disabled")
+    ).toBe(false)
+  })
+
   test("localizes skip reasons in the list and execution details", async () => {
     const reason = "Skipped because a previous run is still active."
     const detail = sampleExecutionDetail({
@@ -245,6 +284,45 @@ describe("Automations UI", () => {
     expect(screen.queryByText(reason)).toBeNull()
   })
 
+  test("keeps prior automations manageable after the Agent's publication scope changes", async () => {
+    const task = sampleAutomation({
+      publication_scope: "workspace",
+      publication_scope_changed: true,
+      trigger_type: "webhook",
+      webhook_url: "https://example.test/api/v1/hooks/automations/old-hook",
+    })
+    withFetch((url) => {
+      if (url.includes("/automations?"))
+        return jsonResponse({ items: [task], total: 1, limit: 50, offset: 0 })
+      if (url.endsWith("/automations/auto-1"))
+        return jsonResponse({ ...task, status: "paused" })
+      if (url.includes("/executions?"))
+        return jsonResponse({ items: [], total: 0, limit: 50, offset: 0 })
+      return jsonResponse({}, 404)
+    })
+    const disabled = (name: string) =>
+      screen.getByRole("button", { name }).hasAttribute("disabled")
+    renderPage(<AutomationsPage />)
+    await screen.findByText(/Agent 的发布范围已变更/)
+    expect(disabled("立即执行")).toBe(true)
+    expect(disabled("编辑")).toBe(true)
+    expect(disabled("暂停")).toBe(false)
+    expect(disabled("删除自动化")).toBe(false)
+
+    cleanup()
+    renderPage(<AutomationDetailPage automationId="auto-1" />)
+    await screen.findByText(/Agent 的发布范围已变更/)
+    expect(disabled("立即执行")).toBe(true)
+    expect(disabled("编辑")).toBe(true)
+    expect(disabled("恢复")).toBe(true)
+    expect(disabled("删除自动化")).toBe(false)
+    fireEvent.click(screen.getByRole("tab", { name: "配置与接入" }))
+    expect(disabled("编辑配置")).toBe(true)
+    expect(screen.queryByText("Webhook URL")).toBeNull()
+    expect(screen.queryByText("轮换密钥")).toBeNull()
+    expect(screen.queryByText(/old-hook/)).toBeNull()
+  })
+
   test("blocks manual execution until a paused automation is resumed", async () => {
     const initial = sampleAutomation()
     let pausedState = initial
@@ -278,12 +356,18 @@ describe("Automations UI", () => {
     renderPage(<AutomationsPage />)
 
     expect(await screen.findByText("每日日报机器人")).toBeTruthy()
-    expect(screen.getByText(/Helper Agent/)).toBeTruthy()
+    const app = screen.getByText(/Helper Agent/)
+    expect(app.textContent).toBe("Agent · Helper Agent")
+    expect(app.title).toBe("Agent · Helper Agent")
     expect(screen.getByText("每天定时")).toBeTruthy()
+    expect(screen.getByText("已启用")).toBeTruthy()
+    expect(screen.getByText("下次执行时间")).toBeTruthy()
     expect(screen.getByText("已成功")).toBeTruthy()
 
     fireEvent.click(screen.getByRole("button", { name: "暂停" }))
     await waitFor(() => expect(screen.getByText("已暂停")).toBeTruthy())
+    expect(screen.queryByText("下次执行时间")).toBeNull()
+    expect(screen.getByText("每天定时 · 09:00")).toBeTruthy()
 
     const execute = screen.getByRole("button", { name: "立即执行" })
     expect(execute.hasAttribute("disabled")).toBe(true)
@@ -354,6 +438,25 @@ describe("Automations UI", () => {
     const refresh = screen.getByRole("button", { name: "刷新" })
     await waitFor(() => expect(refresh.hasAttribute("disabled")).toBe(false))
     expect(refresh.getAttribute("aria-label")).toBe("刷新")
+  })
+
+  test("fits the page size menu to its trigger and applies the selected limit", async () => {
+    const requests: string[] = []
+    withFetch((url) => {
+      requests.push(url)
+      return jsonResponse({ items: [sampleAutomation()], total: 1 })
+    })
+    renderPage(<AutomationsPage />)
+    fireEvent.pointerDown(
+      await screen.findByRole("button", { name: "每页 50 条" })
+    )
+    const menu = await screen.findByRole("menu")
+    expect(menu.classList.contains("min-w-56")).toBe(false)
+    expect(menu.className).toContain("--radix-dropdown-menu-trigger-width")
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "每页 100 条" }))
+    await waitFor(() =>
+      expect(requests.at(-1)).toContain("/automations?limit=100&offset=0")
+    )
   })
 
   test("confirms the selected automation and returns from an empty last page", async () => {
@@ -538,6 +641,7 @@ describe("Automations UI", () => {
       id: "mail-1",
       name: "早间简报",
       app_type: "agent",
+      can_edit: true,
       status: "active",
       published: false,
       is_personal_mailbox: true,
@@ -549,6 +653,7 @@ describe("Automations UI", () => {
           mail,
           { ...mail, id: "disabled", status: "disabled" },
           { ...mail, id: "draft", is_personal_mailbox: false },
+          { ...mail, id: "readonly", can_edit: false },
           {
             ...mail,
             id: "published",
@@ -601,8 +706,68 @@ describe("Automations UI", () => {
     expect(submitted[0]).not.toHaveProperty("publication_version_id")
   })
 
+  test("only offers owned private versions and limits them to schedules", async () => {
+    const app = {
+      app_type: "agent",
+      status: "active",
+      published: true,
+      can_edit: true,
+      publication_scope: "private",
+    }
+    withFetch((url) =>
+      url.includes("/agents?")
+        ? jsonResponse([
+            { ...app, id: "private", name: "Mine" },
+            { ...app, id: "shared", name: "Shared", can_edit: false },
+            {
+              ...app,
+              id: "workspace",
+              name: "Workspace",
+              is_personal_mailbox: true,
+              publication_scope: "workspace",
+            },
+          ])
+        : jsonResponse({ items: [], total: 0 })
+    )
+    renderPage(<AutomationsPage />)
+    fireEvent.click(screen.getAllByRole("button", { name: "创建自动化" })[0])
+    const dialog = within(await screen.findByRole("dialog"))
+    const picker = dialog.getByLabelText("选择目标应用")
+    await waitFor(() => expect(picker.textContent).toContain("Mine（私有）"))
+    expect(dialog.getByText(/私有 Agent 仅可由本人/)).toBeTruthy()
+    fireEvent.pointerDown(dialog.getByLabelText("触发方式"))
+    const daily = await screen.findByRole("menuitem", { name: "每天定时" })
+    expect(screen.queryByRole("menuitem", { name: "Webhook 事件" })).toBeNull()
+    fireEvent.click(daily)
+    fireEvent.pointerDown(picker)
+    const other = await screen.findByRole("menuitem", { name: /Workspace/ })
+    expect(screen.queryByRole("menuitem", { name: /Shared/ })).toBeNull()
+    fireEvent.click(other)
+    fireEvent.pointerDown(dialog.getByLabelText("触发方式"))
+    expect(await screen.findByRole("menuitem", { name: "Webhook 事件" })).toBeTruthy()
+  })
+
+  test("disallows webhooks when editing a published private Agent task", async () => {
+    renderPage(
+      <AutomationFormDialog
+        open
+        automation={sampleAutomation({ publication_scope: "private" })}
+        onOpenChange={() => undefined}
+        onSaved={() => undefined}
+      />
+    )
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(dialog.getByText(/私有 Agent 仅可由本人/)).toBeTruthy()
+    fireEvent.pointerDown(dialog.getByLabelText("触发方式"))
+    await screen.findByRole("menuitem", { name: "每天定时" })
+    expect(screen.queryByRole("menuitem", { name: "Webhook 事件" })).toBeNull()
+  })
+
   test("keeps private snapshots labeled and schedule-only when viewing or editing", async () => {
-    const task = sampleAutomation({ is_personal_mailbox: true })
+    const task = sampleAutomation({
+      is_personal_mailbox: true,
+      publication_scope: null,
+    })
     const detail = sampleExecutionDetail({
       frozen_input: { goal: "总结未读邮件" },
     })
@@ -1393,7 +1558,10 @@ describe("Automations UI", () => {
     expect(await screen.findByText("briefing.pdf")).toBeTruthy()
     expect(screen.getByText("notes.md")).toBeTruthy()
     expect(
-      document.querySelector('img[src="/artifact-icons/markdown.svg"]')
+      document.querySelector('use[href="/file-icons.svg#text"]')
+    ).toBeTruthy()
+    expect(
+      document.querySelector('use[href="/file-icons.svg#pdf"]')
     ).toBeTruthy()
     expect(screen.getAllByRole("button", { name: "预览" })).toHaveLength(2)
     expect(screen.getAllByRole("button", { name: "下载产物" })).toHaveLength(2)

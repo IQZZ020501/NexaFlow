@@ -41,7 +41,7 @@ import {
   toolGroupName,
   type ToolGroup,
 } from "@/lib/tool-groups"
-import { isRegularTool } from "@/lib/tool-visibility"
+import { isRegularAgentTool, isToolUsable } from "@/lib/tool-visibility"
 import { cn } from "@/lib/utils"
 
 type ToolPickerProps = {
@@ -182,14 +182,10 @@ export function ToolPicker({
       (tool.kind === "builtin" ||
         tool.kind === "mcp" ||
         tool.kind === "integration") &&
-      tool.can_use &&
-      tool.current_version_id &&
-      tool.status === "active" &&
-      tool.availability === "available" &&
-      tool.policy_mode !== "disabled" &&
+      isToolUsable(tool) &&
       tool.function_name !== "inline_python" &&
       tool.function_name !== "create_artifact" &&
-      isRegularTool(tool.function_name)
+      isRegularAgentTool(tool)
   )
   const catalogGroups = groupTools(usableTools)
   const matchingGroups = catalogGroups.filter(
@@ -213,14 +209,8 @@ export function ToolPicker({
   const unavailableBindings = value.filter((reference) => {
     const tool = catalogById.get(reference.tool_id)
     return (
-      (!tool || isRegularTool(tool.function_name)) &&
-      (!tool ||
-        !toolKinds.includes(tool.kind) ||
-        !tool.can_use ||
-        !tool.current_version_id ||
-        tool.status !== "active" ||
-        tool.availability !== "available" ||
-        tool.policy_mode === "disabled")
+      (!tool || isRegularAgentTool(tool)) &&
+      (!tool || !toolKinds.includes(tool.kind) || !isToolUsable(tool))
     )
   })
   const unavailableGroups = toolBindingGroups(unavailableBindings, tools, t)
@@ -570,7 +560,7 @@ export function ToolPicker({
               value: toolBindingGroups(
                 value.filter((reference) => {
                   const tool = catalogById.get(reference.tool_id)
-                  return !tool || isRegularTool(tool.function_name)
+                  return !tool || isRegularAgentTool(tool)
                 }),
                 tools,
                 t

@@ -133,6 +133,57 @@ const form: AgentFormState = {
 }
 
 describe("Agent form state", () => {
+  test("keeps starters and retires legacy browser voice for Agents only", () => {
+    const reset = {
+      ...form.interactionConfig,
+      quick_tasks: [],
+      variables: [],
+      stt_type: "NONE" as const,
+      behavior_rules: "",
+    }
+    expect(isAgentFormDirty({ ...form, interactionConfig: reset }, agent)).toBe(
+      false
+    )
+    const changed = {
+      ...reset,
+      prologue: "Welcome",
+      stt_type: "BROWSER" as const,
+      quick_tasks: [{ title: "Report", prompt: "Create a report" }],
+    }
+    expect(
+      isAgentFormDirty({ ...form, interactionConfig: changed }, agent)
+    ).toBe(true)
+    expect(
+      normalizeInteractionConfigForAppType(changed, "agent")
+    ).toMatchObject({
+      prologue: "",
+      stt_type: "NONE",
+      tts_type: "NONE",
+      quick_tasks: changed.quick_tasks,
+    })
+    expect(
+      normalizeInteractionConfigForAppType(changed, "workflow").prologue
+    ).toBe(changed.prologue)
+  })
+
+  test("keeps a speech model binding only when recording is enabled", () => {
+    const recording = {
+      ...form.interactionConfig,
+      stt_type: "RECORDING" as const,
+      stt_model_id: "recording-model",
+    }
+    expect(normalizeInteractionConfigForAppType(recording, "agent")).toMatchObject({
+      stt_type: "RECORDING",
+      stt_model_id: recording.stt_model_id,
+    })
+    const disabled = normalizeInteractionConfigForAppType(
+      { ...recording, stt_type: "NONE" },
+      "agent"
+    )
+    expect(disabled.stt_type).toBe("NONE")
+    expect(disabled.stt_model_id).toBeUndefined()
+  })
+
   test("accepts common source files as Agent attachments", () => {
     const accepted = acceptedUploadExtensions(["document"])
     expect(accepted).toContain(".py")
@@ -177,7 +228,7 @@ describe("Agent form state", () => {
         .file_upload_setting.file_upload_type
     ).toEqual(["document", "image"])
   })
-  test("publishes drafts, republishes changed releases, and unpublishes current releases", () => {
+  test("publishes drafts, republishes changes, and manages current releases", () => {
     expect(agentPublicationAction(agent)).toBe("publish")
     expect(
       agentPublicationAction({ published: true, has_unpublished_changes: true })
@@ -187,7 +238,7 @@ describe("Agent form state", () => {
         published: true,
         has_unpublished_changes: false,
       })
-    ).toBe("unpublish")
+    ).toBe("settings")
   })
 
   test("ignores binding ordering but detects actual edits", () => {

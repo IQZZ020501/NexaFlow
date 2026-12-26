@@ -13,6 +13,7 @@ from app.domain.agents.models import (
 )
 from app.domain.agents.models import Agent as AgentOrm
 from app.domain.agents.models import AgentRun as AgentRunOrm
+from app.domain.agents.models import AgentRunSnapshot as AgentRunSnapshotOrm
 from app.domain.agents.models import AgentRunState as AgentRunStateOrm
 from app.domain.knowledge.models import KnowledgeBase as KnowledgeBaseOrm
 from app.domain.knowledge.models import KnowledgeDocument as KnowledgeDocumentOrm
@@ -382,7 +383,14 @@ async def stream_workspace_analytics_question_groups(
             AgentOrm,
             and_(AgentOrm.id == AgentRunOrm.agent_id, AgentOrm.workspace_id == workspace_id),
         )
-        .where(*_run_scope(workspace_id, start_at, end_at), goal != "")
+        .join(AgentRunSnapshotOrm, AgentRunSnapshotOrm.run_id == run_id)
+        .where(
+            *_run_scope(workspace_id, start_at, end_at),
+            goal != "",
+            AgentRunSnapshotOrm.application_snapshot["resources"]["publication_scope"]
+            .as_string()
+            .is_(None),
+        )
         .subquery()
     )
     rows = await db.stream(

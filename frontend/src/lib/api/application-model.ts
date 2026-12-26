@@ -1,10 +1,17 @@
 import type { AppType } from "@/lib/api/agents"
-import { request } from "@/lib/api-client"
+import { apiUrl, request } from "@/lib/api-client"
 
 type ApplicationModel = {
   id: string
   name: string
   application_type: AppType
+}
+
+/** Keep SDK examples and both application overviews on the same API origin. */
+export function applicationApiBaseUrl(origin: string) {
+  const path = apiUrl("/v1")
+  if (!/^https?:\/\//i.test(origin)) return path
+  return new URL(path, origin).toString()
 }
 
 /** A published application's key is independent of the viewer's browser session. */

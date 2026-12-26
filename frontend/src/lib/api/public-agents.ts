@@ -4,6 +4,9 @@ import { agentUploadForm } from "@/lib/agent-upload"
 import { requestRun } from "@/lib/api/run-request"
 import {
   listConversations,
+  updateConversation,
+  type ConversationMetadata,
+  type ConversationPatch,
   type ConversationFilter,
 } from "@/lib/api/public-conversations"
 import {
@@ -12,7 +15,7 @@ import {
   request,
   type AccessToken,
 } from "@/lib/api-client"
-import { observeNdjsonStream } from "@/lib/api/run-stream"
+import { observeSseStream } from "@/lib/api/run-stream"
 import type {
   AgentApprovalMode,
   AgentQuestion,
@@ -25,6 +28,7 @@ export type PublicAgentProfile = {
   id: string
   name: string
   description: string
+  model_name?: string
   interaction_config: AgentInteractionConfig
 }
 
@@ -40,7 +44,7 @@ export type AgentRunAttachment = Omit<AgentUpload, "id" | "category"> & {
   category: "document" | "image"
 }
 
-export type PublicAgentConversation = {
+export type PublicAgentConversation = Partial<ConversationMetadata> & {
   conversation_id: string
   project_id?: string | null
   question: string
@@ -253,6 +257,22 @@ export function listPublicAgentConversations(
     publicAgentPath(agentId, "/conversations"),
     token,
     filter
+  )
+}
+
+export function updatePublicAgentConversation(
+  agentId: string,
+  conversationId: string,
+  token: AccessToken,
+  patch: ConversationPatch
+) {
+  return updateConversation(
+    publicAgentPath(
+      agentId,
+      `/conversations/${encodeURIComponent(conversationId)}`
+    ),
+    token,
+    patch
   )
 }
 
@@ -525,7 +545,7 @@ export function observePublicAgentRun(
   after = 0,
   liveAfter = "0-0"
 ) {
-  return observeNdjsonStream<PublicAgentRunStreamEvent>(
+  return observeSseStream<PublicAgentRunStreamEvent>(
     (cursor, liveCursor, streamSignal) =>
       fetchApi(
         publicAgentPath(
@@ -534,6 +554,7 @@ export function observePublicAgentRun(
         ),
         {
           token,
+          headers: { Accept: "text/event-stream" },
           signal: streamSignal,
         }
       ),

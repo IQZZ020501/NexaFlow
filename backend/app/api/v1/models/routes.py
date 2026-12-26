@@ -69,9 +69,10 @@ async def list_model_provider_base_models(
 async def get_model_provider_credential_form(
     user: Annotated[User, Depends(require_password_changed)],
     provider: str,
+    model_type: str | None = None,
 ) -> list[ModelCredentialFieldResponse]:
     _ = user
-    return get_model_credential_form(provider)
+    return get_model_credential_form(provider, model_type)
 
 
 @router.get("/workspaces/{workspace_id}/models", response_model=list[RegisteredModelResponse])

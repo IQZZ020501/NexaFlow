@@ -7,6 +7,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.workspaces.service import WorkspaceContext, build_workspace_context
+from app.domain.agents.access.permissions import can_run_private_publication
 from app.domain.agents.service import (
     ACTIVE_STATUS,
     AgentPublication,
@@ -39,8 +40,12 @@ class PublishedApplicationContext:
 async def get_published_agent_context(
     db: AsyncSession,
     agent_id: str,
+    *,
+    chat_user_id: str | None = None,
 ) -> PublishedApplicationContext:
-    return await get_published_application_context(db, agent_id, "agent")
+    return await get_published_application_context(
+        db, agent_id, "agent", chat_user_id=chat_user_id
+    )
 
 
 async def get_published_workflow_context(
@@ -54,6 +59,8 @@ async def get_published_application_context(
     db: AsyncSession,
     agent_id: str,
     application_type: Literal["agent", "workflow"],
+    *,
+    chat_user_id: str | None = None,
 ) -> PublishedApplicationContext:
     agent = await agent_repository.get_agent_by_id(db, agent_id)
     if (
@@ -63,6 +70,14 @@ async def get_published_application_context(
         or not agent.published
         or not agent.published_by_user_id
         or agent.published_at is None
+        or (
+            agent.publication_scope != "workspace"
+            and (
+                application_type != "agent"
+                or agent.publication_scope != "private"
+                or chat_user_id != agent.created_by_user_id
+            )
+        )
     ):
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
@@ -72,17 +87,26 @@ async def get_published_application_context(
     publication = None
     publisher_id = agent.published_by_user_id
     if application_type == "agent":
+        private = agent.publication_scope == "private"
         if agent.current_published_version_id is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Published agent not found.")
         publication_version = await agent_repository.get_agent_publication_version(
             db,
             agent.workspace_id,
             agent.current_published_version_id,
+            include_private=private,
         )
         if publication_version is None or publication_version.agent_id != agent.id:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Published agent not found.")
+        if private and not can_run_private_publication(
+            agent, publication_version, access_source="public",
+            execution_user_id=publisher_id, consumer_id=chat_user_id,
+        ):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Published agent not found.")
         try:
-            publication = agent_publication_from_version(publication_version)
+            publication = agent_publication_from_version(
+                publication_version, allow_private=private
+            )
         except ValueError as exc:
             raise HTTPException(
                 status.HTTP_404_NOT_FOUND,
@@ -139,7 +163,9 @@ async def get_workspace_published_application_context(
     user: User,
     application_type: Literal["agent", "workflow"],
 ) -> PublishedApplicationContext:
-    context = await get_published_application_context(db, agent_id, application_type)
+    context = await get_published_application_context(
+        db, agent_id, application_type, chat_user_id=user.id
+    )
     try:
         await build_workspace_context(db, user, context.agent.workspace_id)
     except HTTPException as exc:

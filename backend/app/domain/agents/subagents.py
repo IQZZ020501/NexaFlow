@@ -7,6 +7,7 @@ from app.domain.agents.approval import (
     model_decides_mcp_approval,
     run_agent_approval_mode,
 )
+from app.domain.agents.model_settings import agent_model_parameters
 from app.domain.agents.models import (
     AGENT_RUN_UNIFIED_QUEUED_STATUS,
     agent_run_display_status,
@@ -127,6 +128,8 @@ def delegated_run(
     }
     # Build an allowlist from the parent's immutable snapshot. Never copy its
     # checkpoint, files, personal integrations, interactive grants or sandbox.
+    model = parent.application_snapshot.get("subagent_model")
+    parameters = {} if model else agent_model_parameters(parent.application_snapshot)
     return AgentRun(
         workspace_id=parent.workspace_id,
         agent_id=parent.agent_id,
@@ -150,6 +153,11 @@ def delegated_run(
             "schema_version": parent.snapshot_schema_version,
             "runtime_protocol": parent.application_snapshot["runtime_protocol"],
             "approval_mode": "ask_risky",
+            **(
+                {"configuration": {"interaction_config": parameters}}
+                if parameters
+                else {}
+            ),
             **({"mcp_calls": mcp_calls} if mcp_calls else {}),
             "runtime_limits": {"deadline_at": deadline.isoformat(), **limits},
             "subagent": {
@@ -162,9 +170,11 @@ def delegated_run(
             },
         },
         tool_snapshots=tools,
-        model_id=parent.model_id,
-        model_name=parent.model_name,
-        model_runtime_snapshot=parent.model_runtime_snapshot,
+        model_id=model["id"] if model else parent.model_id,
+        model_name=model["name"] if model else parent.model_name,
+        model_runtime_snapshot=model["snapshot"]
+        if model
+        else parent.model_runtime_snapshot,
         max_runtime_seconds=parent.max_runtime_seconds,
         execution_deadline_at=deadline,
         status=AGENT_RUN_UNIFIED_QUEUED_STATUS,

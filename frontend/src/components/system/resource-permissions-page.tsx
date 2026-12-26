@@ -96,7 +96,10 @@ export function ResourcePermissionNavGroup({
   onSelect,
 }: {
   activeType?: ResourcePermissionPageType
-  onSelect: (type: ResourcePermissionPageType) => void
+  onSelect: (
+    event: React.MouseEvent<HTMLAnchorElement>,
+    type: ResourcePermissionPageType
+  ) => void
 }) {
   const { t } = useLanguage()
 
@@ -123,18 +126,19 @@ export function ResourcePermissionNavGroup({
           const config = PAGE_CONFIG[type]
           const Icon = config.icon
           return (
-            <button
+            <a
               key={type}
-              type="button"
-              onClick={() => onSelect(type)}
+              href={`/system/permissions?type=${type}`}
+              aria-current={activeType === type ? "page" : undefined}
+              onClick={(event) => onSelect(event, type)}
               className={cn(
-                "flex w-full items-center justify-start gap-2 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground max-sm:w-auto max-sm:shrink-0 max-sm:snap-start max-sm:whitespace-nowrap",
+                "flex w-full items-center justify-start gap-2 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-sm:w-auto max-sm:shrink-0 max-sm:snap-start max-sm:whitespace-nowrap",
                 activeType === type && "bg-primary/10 text-primary"
               )}
             >
               <Icon className="size-4 shrink-0" />
               <span>{t(config.label)}</span>
-            </button>
+            </a>
           )
         })}
       </div>

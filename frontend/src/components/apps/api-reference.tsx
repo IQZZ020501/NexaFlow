@@ -4,7 +4,8 @@ import * as React from "react"
 
 import { CopyButton } from "@/components/ui/copy-button"
 import { useLanguage } from "@/contexts/language-provider"
-import { apiUrl } from "@/lib/api-client"
+import type { AppType } from "@/lib/api/agents"
+import { applicationApiBaseUrl } from "@/lib/api/application-model"
 import { navigateTabs } from "@/lib/tab-navigation"
 import { cn } from "@/lib/utils"
 
@@ -14,20 +15,6 @@ type CodeSample = {
   description?: string
   label: string
   code: string
-}
-
-/**
- * Converts a configured API path into the absolute URL shown in examples.
- *
- * @param basePath - API path to display
- * @returns An absolute URL when possible, otherwise the configured API path
- */
-function resolveBaseUrl(basePath: string) {
-  const configuredPath = apiUrl(basePath)
-  if (/^https?:\/\//i.test(configuredPath)) return configuredPath
-  const origin = typeof window === "undefined" ? "" : window.location.origin
-  if (!/^https?:\/\//i.test(origin)) return configuredPath
-  return new URL(configuredPath, origin).toString().replace(/\/$/, "")
 }
 
 /**
@@ -110,11 +97,15 @@ function CodeSamples({ samples }: { samples: CodeSample[] }) {
 /** OpenAI SDK examples for the unlocked application, without the viewer's key. */
 export function OpenAiApiReference({
   applicationId,
+  type,
 }: {
   applicationId: string
+  type: AppType
 }) {
   const { t } = useLanguage()
-  const baseUrl = resolveBaseUrl("/v1")
+  const baseUrl = applicationApiBaseUrl(
+    typeof window === "undefined" ? "" : window.location.origin
+  )
   const model = JSON.stringify(applicationId)
   const prompt = JSON.stringify(t("请总结客户反馈中的主要问题。"))
   const client = `import os
@@ -126,6 +117,16 @@ client = OpenAI(
     max_retries=0,
 )`
   const create = `response = client.responses.create(model=${model}, input=${prompt})`
+  const collectResult = `    args = json.loads(call.arguments)
+    if call.name == "submit_form":
+        print(args["content"], args["fields"])
+        result = json.loads(input(${JSON.stringify(t("请输入 JSON 对象，以 fields 中的 variable 为键。"))}))
+    elif call.name == "approve_tool":
+        print(args["name"], args["server_label"], args["argument_types"])
+        approved = input(${JSON.stringify(t("确认执行工具？输入 yes 批准，其他输入均拒绝。"))}) == "yes"
+        result = {"approve": approved}
+    else:
+        raise ValueError(call.name)`
   const samples: CodeSample[] = [
     {
       id: "responses",
@@ -191,16 +192,7 @@ while response.status == "completed":
     call = next((item for item in response.output if item.type == "function_call"), None)
     if call is None:
         break
-    args = json.loads(call.arguments)
-    if call.name == "submit_form":
-        print(args["content"], args["fields"])
-        result = json.loads(input(${JSON.stringify(t("请输入 JSON 对象，以 fields 中的 variable 为键。"))}))
-    elif call.name == "approve_tool":
-        print(args["name"], args["server_label"], args["argument_types"])
-        approved = input(${JSON.stringify(t("确认执行工具？输入 yes 批准，其他输入均拒绝。"))}) == "yes"
-        result = {"approve": approved}
-    else:
-        raise ValueError(call.name)
+${collectResult}
 
     response = client.responses.create(
         model=${model},
@@ -218,7 +210,7 @@ print(response.status, response.output_text)`,
       label: t("Chat Completions"),
       endpoints: ["POST /v1/chat/completions"],
       description: t(
-        "适用于只支持 Chat Completions 的文本客户端。需要表单或审批的应用请使用 Responses API。"
+        "Chat Completions 支持后台任务、查询、取消、审批和表单续跑。"
       ),
       code: `${client}
 
@@ -231,6 +223,107 @@ for chunk in chunks:
     if chunk.choices:
         print(chunk.choices[0].delta.content or "", end="", flush=True)`,
     },
+    {
+      id: "chat-interaction",
+      label: t("Chat 后台与交互"),
+      endpoints: [
+        "POST /v1/chat/completions",
+        "GET /v1/chat/completions/{completion_id}",
+        "POST /v1/chat/completions/{completion_id}/cancel",
+      ],
+      description: t(
+        "使用 background 开启后台任务，或使用 interactive 同步等待交互。遇到 tool_calls 时，确认后用上一轮 ID 回传结果。"
+      ),
+      code: `import json
+import time
+${client}
+
+chat = client.chat.completions
+response = chat.create(
+    model=${model},
+    messages=[{"role": "user", "content": ${prompt}}],
+    extra_body={"background": True},
+)
+while True:
+    if response.status in ("queued", "in_progress"):
+        time.sleep(2)
+        response = chat.retrieve(response.id)
+        continue
+    if response.status != "completed":
+        print(response.status, response.error)
+        break
+    choice = response.choices[0]
+    if choice.finish_reason != "tool_calls":
+        print(choice.message.content)
+        break
+    tool = choice.message.tool_calls[0]
+    call = tool.function
+${collectResult}
+    response = chat.create(
+        model=${model},
+        messages=[{
+            "role": "tool",
+            "tool_call_id": tool.id,
+            "content": json.dumps(result),
+        }],
+        extra_body={"previous_completion_id": response.id, "background": True},
+    )`,
+    },
+    {
+      id: "files",
+      label: t("文件与图片"),
+      endpoints: ["POST /v1/responses", "POST /v1/chat/completions"],
+      description: t(
+        "在最后一条用户消息中附上文本和 Base64 文件。最多 10 个，单个 5 MiB，合计 20 MiB。图片需要共享视觉模型，工作流需启用对应上传类型。"
+      ),
+      code: `from base64 import b64encode
+from pathlib import Path
+${client}
+
+def encode(path):
+    return b64encode(Path(path).read_bytes()).decode("ascii")
+
+response = client.responses.create(
+    model=${model},
+    input=[{"role": "user", "content": [
+        {"type": "input_text", "text": ${prompt}},
+        {"type": "input_file", "filename": "feedback.txt",
+         "file_data": encode("feedback.txt")},
+        {"type": "input_image", "image_url": "data:image/png;base64," + encode("feedback.png")},
+    ]}],
+)
+print(response.output)`,
+    },
+    ...(type === "agent"
+      ? [
+          {
+            id: "memory",
+            label: t("长期记忆"),
+            endpoints: [
+              "POST /v1/responses",
+              "POST /v1/chat/completions",
+              "DELETE /v1/memories",
+            ],
+            description: t(
+              "记忆默认关闭，按密钥和用户隔离。请由服务端设置 user，查询、取消和清空时用 X-NexaFlow-User 传入同一标识。仅在用户明确要求时异步更新。"
+            ),
+            code: `${client}
+
+user = os.environ["NEXAFLOW_EXTERNAL_USER"]
+response = client.responses.create(
+    model=${model},
+    input=${JSON.stringify(t("请记住，我偏好分点回答。"))},
+    user=user,
+    extra_body={"use_memory": True},
+)
+print(response.output)
+headers = {"X-NexaFlow-User": user}
+print(client.responses.retrieve(response.id, extra_headers=headers).status)
+if input(${JSON.stringify(t("清空此用户的长期记忆？输入 yes 确认。"))}) == "yes":
+    client.delete("/memories", cast_to=type(None), options={"headers": headers})`,
+          },
+        ]
+      : []),
     {
       id: "models",
       label: t("应用信息"),

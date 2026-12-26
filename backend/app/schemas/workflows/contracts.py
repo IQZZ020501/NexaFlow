@@ -15,6 +15,7 @@ from app.schemas.agents.contracts import (
     AgentToolCallResponse,
     RunWaitingResponse,
 )
+from app.schemas.projects import ChatConversationMetadata
 from app.schemas.time import AppDateTime
 from app.schemas.tools.contracts import ToolRefSchema
 
@@ -652,7 +653,7 @@ class PublicWorkflowProfileResponse(BaseModel):
     )
 
 
-class PublicWorkflowConversationResponse(BaseModel):
+class PublicWorkflowConversationResponse(ChatConversationMetadata):
     conversation_id: str
     inputs: dict[str, Any]
     outputs: dict[str, Any]

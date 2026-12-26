@@ -11,6 +11,7 @@ from pydantic import (
 )
 
 from app.schemas.identity.contracts import UserResponse
+from app.schemas.projects import ChatConversationMetadata
 from app.schemas.time import AppDateTime
 from app.schemas.tools.contracts import ToolRefSchema
 from app.schemas.tools.integrations import CliIntegrationProvider
@@ -27,6 +28,7 @@ class AgentSkillRefSchema(BaseModel):
 
 
 AppType = Literal["agent", "workflow"]
+PublicationScope = Literal["workspace", "private"]
 
 FileUploadType = Literal["document", "image", "audio"]
 
@@ -45,12 +47,29 @@ class AgentFileUploadSetting(BaseModel):
         return self
 
 
-class AgentInteractionConfig(BaseModel):
+class QuickTask(BaseModel):
+    title: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)
+    ]
+    prompt: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
+    ]
+
+
+class PromptVariable(BaseModel):
+    name: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,31}$")
+    value: str = Field(min_length=1, max_length=500, pattern=r"\S")
+
+
+class AgentChatConfig(BaseModel):
+    quick_tasks: list[QuickTask] = Field(
+        default_factory=list, max_length=4, exclude_if=lambda v: not v
+    )
     prologue: str = Field(default="", max_length=1000)
     tts_type: Literal["NONE", "BROWSER"] = "BROWSER"
     # Keep the default out of serialized legacy profiles so adding this
     # optional browser capability does not rewrite every existing snapshot.
-    stt_type: Literal["NONE", "BROWSER"] = Field(
+    stt_type: Literal["NONE", "BROWSER", "RECORDING"] = Field(
         default="NONE",
         exclude_if=lambda value: value == "NONE",
     )
@@ -61,10 +80,64 @@ class AgentInteractionConfig(BaseModel):
     user_input_title: str = Field(default="", max_length=120)
 
 
+class AgentInteractionConfig(AgentChatConfig):
+    stt_model_id: str | None = Field(
+        default=None, min_length=1, max_length=36, exclude_if=lambda v: v is None
+    )
+    # Omit defaults to preserve the hashes of existing immutable publications.
+    temperature: float | None = Field(
+        default=None, ge=0, le=1, strict=True, exclude_if=lambda v: v is None
+    )
+    max_tokens: int | None = Field(
+        default=None, ge=1, le=131072, strict=True, exclude_if=lambda v: v is None
+    )
+    reasoning_effort: Literal["low", "medium", "high"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    subagent_model_id: str | None = Field(
+        default=None, min_length=1, max_length=36, exclude_if=lambda v: v is None
+    )
+    behavior_rules: str = Field(default="", max_length=2000, exclude_if=lambda v: not v)
+    variables: list[PromptVariable] = Field(
+        default_factory=list, max_length=12, exclude_if=lambda v: not v
+    )
+
+    @classmethod
+    def from_saved(cls, value: object) -> "AgentInteractionConfig":
+        # Only old snapshots and portable drafts can contain a retired binding.
+        # Normal create/update requests still reject unsupported speech types.
+        if isinstance(value, dict) and value.get("stt_type") == "REALTIME":
+            value = {k: v for k, v in value.items() if k not in {"stt_type", "stt_model_id"}}
+        return cls.model_validate(value)
+
+    @field_validator("variables")
+    @classmethod
+    def unique_variables(cls, variables: list[PromptVariable]) -> list[PromptVariable]:
+        names = {v.name for v in variables}
+        if len(names) != len(variables) or names & {
+            "current_time",
+            "username",
+            "workspace",
+        }:
+            raise ValueError("Duplicate or reserved variable name.")
+        return variables
+
+
 def validate_agent_interaction_config(
     value: AgentInteractionConfig,
     app_type: AppType,
 ) -> AgentInteractionConfig:
+    uses_model = value.stt_type == "RECORDING"
+    if uses_model != bool(value.stt_model_id) or (uses_model and app_type != "agent"):
+        raise ValueError("Select a speech recognition model for recording.")
+    if app_type == "agent":
+        value.tts_type = "NONE"
+        if value.stt_type == "BROWSER":
+            value.stt_type = "NONE"
+    if app_type != "agent" and (
+        value.quick_tasks or value.model_dump(exclude=set(AgentChatConfig.model_fields))
+    ):
+        raise ValueError("Advanced settings require an Agent.")
     if any(
         item not in {"document", "image"}
         for item in value.file_upload_setting.file_upload_type
@@ -94,6 +167,7 @@ class AgentResponse(BaseModel):
     mcp_tools: list[AgentMcpToolRef] = Field(default_factory=list, deprecated=True)
     status: str
     published: bool
+    publication_scope: PublicationScope = "workspace"
     current_published_version_id: str | None = None
     has_unpublished_changes: bool
     published_by_user_id: str | None
@@ -149,15 +223,19 @@ class AgentUpdateRequest(BaseModel):
     skills: list[AgentSkillRefSchema] | None = Field(default=None, max_length=4)
     status: str | None = Field(default=None, min_length=1, max_length=20)
     published: bool | None = None
+    publication_scope: PublicationScope | None = None
 
     @model_validator(mode="after")
     def validate_tool_fields(self) -> "AgentUpdateRequest":
+        if self.publication_scope is not None and self.published is not True:
+            raise ValueError("Publication scope requires publishing the agent.")
         if self.tools is not None and self.mcp_tools is not None:
             raise ValueError("Use tools or legacy mcp_tools, not both.")
         return self
 
 
 class AgentInstructionsGenerateRequest(BaseModel):
+    purpose: Literal["instructions", "quick_tasks"] = "instructions"
     model_id: str = Field(min_length=1, max_length=36)
     content: str = Field(min_length=1, max_length=8000)
 
@@ -447,9 +525,8 @@ class PublicAgentProfileResponse(BaseModel):
     id: str
     name: str
     description: str
-    interaction_config: AgentInteractionConfig = Field(
-        default_factory=AgentInteractionConfig
-    )
+    model_name: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    interaction_config: AgentChatConfig = Field(default_factory=AgentChatConfig)
 
 
 class AgentUploadResponse(BaseModel):
@@ -542,7 +619,7 @@ class ExternalAgentRunListResponse(BaseModel):
 ConversationId = Annotated[str, StringConstraints(min_length=1, max_length=36)]
 
 
-class PublicAgentConversationResponse(BaseModel):
+class PublicAgentConversationResponse(ChatConversationMetadata):
     conversation_id: str
     project_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     question: str

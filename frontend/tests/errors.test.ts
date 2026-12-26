@@ -10,6 +10,22 @@ function tFor(language: Language): TFunction {
 }
 
 describe("API error localization", () => {
+  test.each([
+    ["Model test failed with provider status 401.", "凭据", "憑證", "credentials"],
+    ["Model test failed with provider status 403.", "权限", "權限", "permission"],
+    ["Model test failed with provider status 404.", "模型名称", "模型名稱", "model name"],
+    ["Model test failed with provider status 429: insufficient quota.", "额度", "額度", "quota"],
+    ["Model test failed with provider status 503.", "暂时", "暫時", "temporarily"],
+    ["Model test request failed: unsupported speech model.", "语音模型", "語音模型", "speech model"],
+    ["Model test request failed: invalid response.", "响应", "回應", "response"],
+    ["Speech provider rejected the request (code 10105).", "错误码 10105", "錯誤碼 10105", "code 10105"],
+  ] as const)("localizes model connection diagnostics for %s", (detail, hans, hant, english) => {
+    const failure = new ApiError(400, detail)
+    expect(getErrorMessage(failure, tFor("zh-Hans"))).toContain(hans)
+    expect(getErrorMessage(failure, tFor("zh-Hant"))).toContain(hant)
+    expect(getErrorMessage(failure, tFor("en"))).toContain(english)
+  })
+
   test("explains mailbox policy failures without exposing other forbidden resources", () => {
     const t = tFor("zh-Hans")
     expect(
@@ -21,6 +37,24 @@ describe("API error localization", () => {
         t
       )
     ).toBe("仅限邮箱绑定者本人使用。")
+    expect(
+      getErrorMessage(
+        new ApiError(403, "Private agents do not support external access."),
+        t
+      )
+    ).toBe("私有 Agent 不支持外部访问。")
+    expect(
+      getErrorMessage(
+        new ApiError(422, "Mailbox agents are private and cannot be published."),
+        t
+      )
+    ).toBe("绑定个人邮箱的 Agent 只能私有发布。")
+    expect(
+      getErrorMessage(
+        new ApiError(409, "Mailbox agents can only be published privately."),
+        t
+      )
+    ).toBe("绑定个人邮箱的 Agent 只能私有发布。")
     expect(getErrorMessage(new ApiError(403, "private"), t)).toBe(
       "资源不存在或无权访问"
     )
@@ -503,6 +537,10 @@ describe("API error localization", () => {
       "知识库暂无已索引的内容，请先完成索引",
     ],
     ["Model is in use.", "模型正在使用中，无法删除"],
+    [
+      "Cannot change the type of a model in use.",
+      "应用正在使用此模型。请保留原类型，可以更换基础模型或密钥。",
+    ],
     ["MCP source is unavailable.", "MCP 服务不可用，请检查配置后重试"],
   ] as const)(
     "preserves an actionable translation for %s",

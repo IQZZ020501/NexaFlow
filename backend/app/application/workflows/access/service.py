@@ -1,7 +1,7 @@
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.publications.service import (
@@ -12,6 +12,7 @@ from app.application.publications.service import (
     is_embed_consumer,
 )
 from app.application.uploads.service import (
+    api_uploads,
     published_interaction_config,
     resolve_public_workflow_files,
 )
@@ -34,6 +35,7 @@ from app.entities.runs import AgentRun
 from app.entities.workflows import WorkflowRunDetail
 from app.infra.config.settings import Settings
 from app.infra.db.repositories.agents import repository as agent_repository
+from app.infra.db.repositories.projects import chat as chat_repository
 from app.infra.db.repositories.workflows import repository as workflow_repository
 from app.infra.security.agent_rate_limit import (
     AgentRateLimitExceeded,
@@ -275,6 +277,7 @@ async def create_external_workflow_run(
     settings: Settings,
     *,
     responses: dict | None = None,
+    api_files: list[UploadFile] | None = None,
 ) -> ExternalWorkflowRunResponse:
     await _rate_limit(settings, context.agent.id, source, consumer_id)
     embedded = is_embed_consumer(source, consumer_id)
@@ -288,40 +291,41 @@ async def create_external_workflow_run(
     )
     if version is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Published workflow not found.")
-    files = (
-        await resolve_public_workflow_files(
-            db,
-            context,
-            context.publisher.id if embedded else consumer_id,
-            payload.file_ids,
-            settings,
-            embed_consumer_id=consumer_id if embedded else None,
-            extract_text=any(
-                node.data.type == "document-extract-node"
-                for node in WorkflowGraph.model_validate(version.graph).nodes
-            ),
+    async with api_uploads(db, settings, context, consumer_id, api_files) as (ids, scope):
+        files = (
+            await resolve_public_workflow_files(
+                db,
+                context,
+                context.publisher.id if embedded or scope else consumer_id,
+                ids or payload.file_ids,
+                settings,
+                embed_consumer_id=scope or (consumer_id if embedded else None),
+                extract_text=any(
+                    node.data.type == "document-extract-node"
+                    for node in WorkflowGraph.model_validate(version.graph).nodes
+                ),
+            )
+            if source == "public" or embedded or scope
+            else []
         )
-        if source == "public" or embedded
-        else []
-    )
-    run = await create_workflow_run(
-        db,
-        context.agent.workspace_id,
-        context.agent.id,
-        WorkflowRunCreateRequest(
-            question=payload.question,
-            source="published",
-            version_number=version.version_number,
-        ),
-        actor,
-        context.workspace.membership_role,
-        settings,
-        access_source=source,
-        consumer_id=consumer_id,
-        conversation_id=payload.conversation_id,
-        files=files,
-        responses=responses,
-    )
+        run = await create_workflow_run(
+            db,
+            context.agent.workspace_id,
+            context.agent.id,
+            WorkflowRunCreateRequest(
+                question=payload.question,
+                source="published",
+                version_number=version.version_number,
+            ),
+            actor,
+            context.workspace.membership_role,
+            settings,
+            access_source=source,
+            consumer_id=consumer_id,
+            conversation_id=payload.conversation_id,
+            files=files,
+            responses=responses,
+        )
     return ExternalWorkflowRunResponse(
         id=run.id,
         conversation_id=run.conversation_id,
@@ -569,7 +573,11 @@ async def list_public_workflow_conversations(
     consumer_id: str,
     conversation_ids: list[str] | None = None,
 ) -> PublicWorkflowConversationListResponse:
-    await get_published_workflow_context(db, workflow_id)
+    context = await get_published_workflow_context(db, workflow_id)
+    conversations = await chat_repository.list_conversations(
+        db, context.agent.workspace_id, workflow_id, consumer_id, conversation_ids
+    )
+    metadata = {item.conversation_id: item for item in conversations}
     rows = await agent_repository.list_consumer_conversations(
         db, workflow_id, "public", consumer_id, conversation_ids
     )
@@ -584,9 +592,12 @@ async def list_public_workflow_conversations(
         detail = details.get(row.run_id)
         if detail is None:
             continue
+        conversation = metadata.get(row.conversation_id)
         items.append(
             PublicWorkflowConversationResponse(
                 conversation_id=row.conversation_id,
+                title=conversation.title if conversation else None,
+                pinned=conversation.pinned if conversation else False,
                 inputs=detail.inputs,
                 outputs=(
                     detail.outputs
@@ -619,6 +630,7 @@ async def delete_public_workflow_conversation(
         )
     if not deleted:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found.")
+    await chat_repository.delete_conversation(db, workflow_id, consumer_id, conversation_id)
     await db.commit()
 
 

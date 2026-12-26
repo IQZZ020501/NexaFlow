@@ -65,11 +65,18 @@ export function normalizeInteractionConfigForAppType(
   appType: AppType
 ): AgentInteractionConfig {
   if (appType === "agent") {
+    const speechModelId =
+      config.stt_type === "RECORDING" ? config.stt_model_id : undefined
     return {
       ...config,
       prologue: "",
       tts_type: "NONE",
-      stt_type: "NONE",
+      stt_type: speechModelId ? "RECORDING" : "NONE",
+      stt_model_id: speechModelId,
+      quick_tasks: config.quick_tasks?.map(({ title, prompt }) => ({
+        title: title.trim(),
+        prompt: prompt.trim(),
+      })),
       file_upload: true,
       file_upload_setting: { ...AGENT_FILE_UPLOAD_SETTING },
       user_input_title: "",

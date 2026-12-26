@@ -143,6 +143,78 @@ async function editProject(name = "Research") {
   return await screen.findByRole("dialog", { name: "编辑项目" })
 }
 
+test("previews a project chat without opening it or loading any runs", async () => {
+  const updatedAt = new Date(Date.now() - 4 * 60_000).toISOString()
+  Object.assign(conversations[0]!, {
+    project_id: projectId,
+    result: "已整理 **计划**。\n[查看文档](https://example.test/report)",
+    status: "succeeded",
+    updated_at: updatedAt,
+  })
+  renderPage(<PublicAgentChat agentId={agentId} />)
+  fireEvent.click(await screen.findByRole("button", { name: "展开项目" }))
+  const chat = await screen.findByRole("button", {
+    name: "Existing conversation",
+  })
+  expect(screen.queryByRole("tooltip")).toBeNull()
+  fireEvent.pointerMove(chat, { pointerType: "mouse" })
+  const preview = await screen.findByRole("tooltip")
+  expect(preview.textContent).toContain("Existing conversation")
+  expect(preview.textContent).toContain("已整理 计划。 查看文档")
+  expect(preview.textContent).not.toContain("https://")
+  expect(preview.textContent).toContain("Research")
+  expect(preview.textContent).toContain("Assistant")
+  expect(preview.querySelector("time")?.dateTime).toBe(updatedAt)
+  expect(preview.querySelector("time")?.textContent).toMatch(/4\s*分钟前/)
+  expect(chat.hasAttribute("aria-current")).toBe(false)
+  expect(requests.some(({ url }) => url.includes("/runs?"))).toBe(false)
+  fireEvent.pointerLeave(chat, { pointerType: "mouse" })
+  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull())
+  fireEvent.pointerDown(screen.getByRole("button", { name: "更多" }), {
+    button: 0,
+  })
+  expect(await screen.findByRole("menuitem", { name: "导出对话" })).toBeTruthy()
+  expect(screen.queryByRole("tooltip")).toBeNull()
+})
+
+test("uses the current run state for chats without a reply and bounds long previews", async () => {
+  const cases = [
+    ["empty", "暂无内容"],
+    ["running_v2", "正在生成回答"],
+    ["awaiting_approval", "等待审批"],
+    ["awaiting_input_v2", "等待输入"],
+    ["failed", "运行失败"],
+    ["cancelled", "已取消"],
+  ]
+  conversations = cases.map(([status]) => ({
+    ...conversations[0]!,
+    status,
+    question: status,
+    conversation_id: status,
+  }))
+  conversations.push({
+    ...conversations[0]!,
+    conversation_id: "long",
+    status: "succeeded",
+    question: "Long reply",
+    result: "正文".repeat(800) + "End of answer",
+  })
+  renderPage(<PublicAgentChat agentId={agentId} />)
+  for (const [name, label] of cases) {
+    const button = await screen.findByRole("button", { name })
+    fireEvent.focus(button)
+    expect((await screen.findByRole("tooltip")).textContent).toContain(label)
+    fireEvent.blur(button)
+  }
+  fireEvent.focus(screen.getByRole("button", { name: "Long reply" }))
+  const preview = await screen.findByRole("tooltip")
+  expect(preview.textContent).toContain("正文")
+  expect(preview.textContent).not.toContain("End of answer")
+  expect(preview.textContent).not.toContain("Research")
+  fireEvent.keyDown(document, { key: "Escape" })
+  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull())
+})
+
 test("keeps project conversations hidden while the sidebar loads on refresh", async () => {
   conversations.push({
     ...conversations[0]!,
@@ -476,9 +548,11 @@ test("previews private HTML sources in an opaque pane while keeping the composer
   }
   renderPage(<PublicAgentChat agentId={agentId} initialProjectId={projectId} />)
   await editProject()
-  fireEvent.click(
-    await screen.findByRole("button", { name: "预览文件：guide.html" })
+  const guide = await screen.findByRole("button", { name: "预览文件：guide.html" })
+  expect(guide.parentElement?.querySelector("use")?.getAttribute("href")).toBe(
+    "/file-icons.svg#tree-html"
   )
+  fireEvent.click(guide)
   const frame = await screen.findByTitle("文件预览：guide.html")
   expect(frame.getAttribute("sandbox")).toBe("allow-scripts")
   expect(frame.getAttribute("srcdoc")).toContain("Project guide")
@@ -500,6 +574,9 @@ test("previews private HTML sources in an opaque pane while keeping the composer
     ctrlKey: false,
   })
   const options = await screen.findAllByRole("menuitem")
+  expect(options[0].querySelector("use")?.getAttribute("href")).toBe(
+    "/file-icons.svg#tree-html"
+  )
   expect(options.map((item) => item.textContent)).toEqual([
     "guide.html",
     "docs/notes.htm",

@@ -31,6 +31,7 @@ export function SkillDialog({
   token,
   workspaceId,
   skill,
+  conversationDraft,
   onSaved,
   onMessage,
   returnFocusRef,
@@ -40,16 +41,25 @@ export function SkillDialog({
   token: AccessToken
   workspaceId: string
   skill?: AgentSkill
+  conversationDraft?: {
+    name: string
+    description: string
+    instructions: string
+  }
   onSaved: () => void
   onMessage: (kind: "success" | "error", message: string) => void
   returnFocusRef?: React.RefObject<HTMLElement | null>
 }) {
   const { t } = useLanguage()
   const fileRef = React.useRef<HTMLInputElement>(null)
-  const [name, setName] = React.useState(skill?.name ?? "")
-  const [description, setDescription] = React.useState(skill?.description ?? "")
+  const [name, setName] = React.useState(
+    skill?.name ?? conversationDraft?.name ?? ""
+  )
+  const [description, setDescription] = React.useState(
+    skill?.description ?? conversationDraft?.description ?? ""
+  )
   const [instructions, setInstructions] = React.useState(
-    skill?.definition.instructions ?? ""
+    skill?.definition.instructions ?? conversationDraft?.instructions ?? ""
   )
   const [definition, setDefinition] =
     React.useState<AgentSkillDefinition | null>(skill?.definition ?? null)
@@ -143,9 +153,19 @@ export function SkillDialog({
         }}
       >
         <DialogHeader>
-          <DialogTitle>{skill ? t("编辑技能") : t("创建技能")}</DialogTitle>
+          <DialogTitle>
+            {conversationDraft
+              ? t("保存为技能")
+              : skill
+                ? t("编辑技能")
+                : t("创建技能")}
+          </DialogTitle>
           <DialogDescription>
-            {t("技能是按需加载的指令与文件包，不会自动生成或授权外部工具。")}
+            {conversationDraft
+              ? t(
+                  "请检查并移除隐私信息和不适用的指令。草稿仅本人可见，可在工具页继续编辑和发布。"
+                )
+              : t("技能是按需加载的指令与文件包，不会自动生成或授权外部工具。")}
           </DialogDescription>
         </DialogHeader>
         <input
@@ -154,7 +174,7 @@ export function SkillDialog({
           accept=".md,.zip"
           className="sr-only"
           aria-label={t("选择技能文件")}
-          disabled={busy || Boolean(readOnly)}
+          disabled={busy || Boolean(readOnly) || Boolean(conversationDraft)}
           onChange={(event) => {
             const file = event.target.files?.[0]
             event.target.value = ""
@@ -212,7 +232,7 @@ export function SkillDialog({
           </p>
         ) : null}
         <DialogFooter>
-          {!readOnly ? (
+          {!readOnly && !conversationDraft ? (
             <Button
               variant="outline"
               disabled={busy}
@@ -252,21 +272,23 @@ export function SkillDialog({
                 ) : null}
                 {t(busyAction === "save" ? "保存中" : "保存草稿")}
               </Button>
-              <Button
-                aria-busy={busyAction === "publish"}
-                disabled={
-                  busy ||
-                  !name.trim() ||
-                  !description.trim() ||
-                  !instructions.trim()
-                }
-                onClick={() => void save(true)}
-              >
-                {busyAction === "publish" ? (
-                  <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" />
-                ) : null}
-                {t(busyAction === "publish" ? "发布中" : "保存并发布")}
-              </Button>
+              {!conversationDraft && (
+                <Button
+                  aria-busy={busyAction === "publish"}
+                  disabled={
+                    busy ||
+                    !name.trim() ||
+                    !description.trim() ||
+                    !instructions.trim()
+                  }
+                  onClick={() => void save(true)}
+                >
+                  {busyAction === "publish" ? (
+                    <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" />
+                  ) : null}
+                  {t(busyAction === "publish" ? "发布中" : "保存并发布")}
+                </Button>
+              )}
             </>
           ) : null}
         </DialogFooter>

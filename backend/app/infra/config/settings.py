@@ -112,16 +112,16 @@ class Settings:
     agent_executor_lease_seconds: int = 90
     agent_executor_heartbeat_seconds: int = 30
     agent_event_poll_seconds: float = 0.5
-    run_concurrency: int = 12
-    run_workspace_concurrency: int = 4
-    run_consumer_concurrency: int = 2
+    run_concurrency: int = 24
+    run_workspace_concurrency: int = 12
+    run_consumer_concurrency: int = 4
     run_queue_size: int = 1000
     run_workspace_queue_size: int = 100
     run_queue_wait_seconds: float = 300
-    model_concurrency: int = 8
-    model_global_concurrency: int = 12
-    agent_external_agent_runs_per_minute: int = 60
-    agent_external_consumer_runs_per_minute: int = 10
+    model_concurrency: int = 16
+    model_global_concurrency: int = 24
+    agent_external_agent_runs_per_minute: int = 300
+    agent_external_consumer_runs_per_minute: int = 30
     object_storage_backend: str = "local"
     object_storage_bucket: str = ""
     object_storage_endpoint: str = ""
@@ -243,19 +243,19 @@ class Settings:
             agent_event_poll_seconds=float(
                 os.getenv("AGENT_EVENT_POLL_SECONDS", "0.5")
             ),
-            run_concurrency=int(os.getenv("RUN_CONCURRENCY", "12")),
-            run_workspace_concurrency=int(os.getenv("RUN_WORKSPACE_CONCURRENCY", "4")),
-            run_consumer_concurrency=int(os.getenv("RUN_CONSUMER_CONCURRENCY", "2")),
+            run_concurrency=int(os.getenv("RUN_CONCURRENCY", "24")),
+            run_workspace_concurrency=int(os.getenv("RUN_WORKSPACE_CONCURRENCY", "12")),
+            run_consumer_concurrency=int(os.getenv("RUN_CONSUMER_CONCURRENCY", "4")),
             run_queue_size=int(os.getenv("RUN_QUEUE_SIZE", "1000")),
             run_workspace_queue_size=int(os.getenv("RUN_WORKSPACE_QUEUE_SIZE", "100")),
             run_queue_wait_seconds=float(os.getenv("RUN_QUEUE_WAIT_SECONDS", "300")),
-            model_concurrency=int(os.getenv("MODEL_CONCURRENCY", "8")),
-            model_global_concurrency=int(os.getenv("MODEL_GLOBAL_CONCURRENCY", "12")),
+            model_concurrency=int(os.getenv("MODEL_CONCURRENCY", "16")),
+            model_global_concurrency=int(os.getenv("MODEL_GLOBAL_CONCURRENCY", "24")),
             agent_external_agent_runs_per_minute=int(
-                os.getenv("AGENT_EXTERNAL_AGENT_RUNS_PER_MINUTE", "60")
+                os.getenv("AGENT_EXTERNAL_AGENT_RUNS_PER_MINUTE", "300")
             ),
             agent_external_consumer_runs_per_minute=int(
-                os.getenv("AGENT_EXTERNAL_CONSUMER_RUNS_PER_MINUTE", "10")
+                os.getenv("AGENT_EXTERNAL_CONSUMER_RUNS_PER_MINUTE", "30")
             ),
             object_storage_backend=os.getenv("OBJECT_STORAGE_BACKEND", "local"),
             object_storage_bucket=os.getenv("OBJECT_STORAGE_BUCKET", ""),

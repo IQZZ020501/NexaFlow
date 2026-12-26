@@ -4,7 +4,7 @@
  * AgentPermissionsDialog.
  */
 import { afterEach, describe, expect, mock, test } from "bun:test"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { cleanup } from "@testing-library/react"
 
@@ -191,18 +191,23 @@ function FieldsHarness({
   form: initial,
   readOnly = false,
   hasLegacyToolBindings = false,
+  availableModels = models,
+  onUpdate,
 }: {
   form: AgentFormState
   readOnly?: boolean
   hasLegacyToolBindings?: boolean
+  availableModels?: RegisteredModel[]
+  onUpdate?: (form: AgentFormState) => void
 }) {
   const { t } = useLanguage()
   const [form, setForm] = useState(initial)
+  useEffect(() => onUpdate?.(form), [form, onUpdate])
   return (
     <AgentConfigFields
       form={form}
       setForm={setForm}
-      models={models}
+      models={availableModels}
       knowledgeBases={knowledgeBases}
       tools={tools}
       token="token"
@@ -243,6 +248,8 @@ describe("AgentConfigFields", () => {
     expect(screen.queryByText("工具")).toBeNull()
     expect(screen.queryByText("图片生成")).toBeNull()
     expect(screen.queryByText("状态")).toBeNull()
+    expect(screen.queryByRole("button", { name: "模型参数" })).toBeNull()
+    expect(screen.queryByText("对话引导")).toBeNull()
 
     openModelMenu()
     fireEvent.click(
@@ -534,6 +541,337 @@ describe("AgentConfigFields", () => {
     expect(screen.queryByText("关联知识库")).toBeNull()
     expect(screen.queryByText("工具")).toBeNull()
     expect(screen.queryByText("图片生成")).toBeNull()
+    expect(screen.queryByRole("button", { name: "模型参数" })).toBeNull()
+    expect(screen.queryByText("高级设置")).toBeNull()
+    expect(screen.queryByText("对话引导")).toBeNull()
+  })
+})
+
+describe("Agent editor settings", () => {
+  const personalModel: RegisteredModel = {
+    ...model("personal", "Personal GPT"),
+    model_name: "gpt-5",
+    provider_type: "openai_compatible",
+    visibility: "personal",
+  }
+
+  function editor(config: Partial<AgentInteractionConfig> = {}) {
+    let latest = initialForm()
+    latest.interactionConfig = { ...latest.interactionConfig, ...config }
+    renderPage(
+      <FieldsHarness
+        form={latest}
+        availableModels={[...models, personalModel]}
+        onUpdate={(value) => {
+          latest = value
+        }}
+      />
+    )
+    return () => latest
+  }
+
+  function change(label: string, value: string) {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } })
+  }
+
+  async function choose(label: string, name: string | RegExp) {
+    fireEvent.pointerDown(screen.getByLabelText(label))
+    fireEvent.click(await screen.findByRole("menuitem", { name }))
+  }
+
+  function openParameters() {
+    const trigger = screen.getByRole("button", { name: "模型参数" })
+    expect(trigger.parentElement).toBe(
+      screen.getByLabelText("选择模型").parentElement
+    )
+    fireEvent.click(trigger)
+    return within(screen.getByRole("dialog", { name: "模型参数" }))
+  }
+
+  test("edits model parameters in a dialog without changing the draft on cancel or Escape", async () => {
+    const state = editor({ temperature: 0.2 })
+    expect(screen.queryByLabelText("温度 (0–1)")).toBeNull()
+    const dialog = openParameters()
+    change("温度 (0–1)", "0.7")
+    change("最大输出 Token 数", "200")
+    expect(state().interactionConfig.temperature).toBe(0.2)
+    fireEvent.click(dialog.getByRole("button", { name: "取消" }))
+    expect(screen.queryByRole("dialog")).toBeNull()
+    const reopened = openParameters()
+    expect(reopened.getByDisplayValue("0.2")).toBeTruthy()
+    change("温度 (0–1)", "0.5")
+    fireEvent.keyDown(document.body, { key: "Escape" })
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(state().interactionConfig.temperature).toBe(0.2)
+    expect(state().interactionConfig.max_tokens).toBeUndefined()
+  })
+
+  test("rejects invalid parameters and never submits the parent agent form", () => {
+    const save = mock((event: React.FormEvent<HTMLFormElement>) =>
+      event.preventDefault()
+    )
+    renderPage(
+      <form onSubmit={save}>
+        <FieldsHarness form={initialForm()} />
+      </form>
+    )
+    const dialog = openParameters()
+    const apply = dialog.getByRole("button", { name: "应用参数" })
+    for (const [temperature, tokens] of [
+      ["1.5", "64"],
+      ["0.4", "0"],
+      ["0.4", "131073"],
+      ["0.4", "1.5"],
+    ]) {
+      change("温度 (0–1)", temperature)
+      change("最大输出 Token 数", tokens)
+      fireEvent.click(apply)
+      expect(screen.queryByRole("dialog")).toBeTruthy()
+    }
+    change("最大输出 Token 数", "131072")
+    fireEvent.click(apply)
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  test("keeps compatible model parameters and removes unsupported settings on switch", async () => {
+    const state = editor()
+    const dialog = openParameters()
+    change("温度 (0–1)", "0")
+    change("最大输出 Token 数", "1024")
+    fireEvent.click(dialog.getByRole("button", { name: "应用参数" }))
+    expect(state().interactionConfig.temperature).toBe(0)
+    expect(state().interactionConfig.max_tokens).toBe(1024)
+    await choose("选择模型", /Personal GPT/)
+    const gpt = openParameters()
+    expect(gpt.queryByLabelText("温度 (0–1)")).toBeNull()
+    expect(state().interactionConfig.temperature).toBeUndefined()
+    await choose("推理强度", "高")
+    fireEvent.click(gpt.getByRole("button", { name: "应用参数" }))
+    expect(state().interactionConfig.reasoning_effort).toBe("high")
+    await choose("选择模型", /DeepSeek Chat/)
+    expect(state().interactionConfig.reasoning_effort).toBeUndefined()
+    expect(state().interactionConfig.max_tokens).toBe(1024)
+    const restored = openParameters()
+    change("最大输出 Token 数", "")
+    fireEvent.click(restored.getByRole("button", { name: "应用参数" }))
+    expect(state().interactionConfig.max_tokens).toBeUndefined()
+  })
+
+  function openVariables() {
+    fireEvent.click(screen.getByRole("button", { name: "插入变量" }))
+  }
+
+  function manageVariables() {
+    openVariables()
+    fireEvent.click(screen.getByRole("button", { name: "管理自定义变量" }))
+    return within(screen.getByRole("dialog", { name: "管理自定义变量" }))
+  }
+
+  test("inserts a built-in variable over the selection and returns the caret to the prompt", () => {
+    const state = editor()
+    const input = screen.getByLabelText("系统提示词") as HTMLTextAreaElement
+    input.focus()
+    input.setSelectionRange(3, 10)
+    openVariables()
+    expect(screen.getByText("当前时间（北京时间）")).toBeTruthy()
+    expect(screen.getByText("工作空间名称")).toBeTruthy()
+    const options = screen.getAllByRole("option")
+    options[0].focus()
+    fireEvent.keyDown(options[0], { key: "ArrowDown" })
+    expect(document.activeElement === options[1]).toBe(true)
+    fireEvent.click(screen.getByText("登录用户名"))
+    expect(state().instructions).toBe("Be {{username}}.")
+    expect(input.selectionStart).toBe("Be {{username}}".length)
+    expect(input.selectionEnd).toBe(input.selectionStart)
+    expect(document.activeElement === input).toBe(true)
+    expect(state().interactionConfig.variables).toBeUndefined()
+  })
+
+  test("completes a typed variable without duplicate braces or changing unrelated text", () => {
+    const state = editor({
+      variables: [{ name: "department", value: "Engineering" }],
+    })
+    const input = screen.getByLabelText("系统提示词") as HTMLTextAreaElement
+    input.focus()
+    fireEvent.change(input, { target: { value: "Hi {{", selectionStart: 5 } })
+    expect(screen.getByText("{{current_time}}")).toBeTruthy()
+    expect(document.activeElement === input).toBe(true)
+    fireEvent.keyDown(input, { key: "ArrowDown" })
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(state().instructions).toBe("Hi {{username}}")
+    fireEvent.change(input, {
+      target: { value: "For {{dept}} now", selectionStart: 9, selectionEnd: 9 },
+    })
+    expect(screen.queryByText("{{username}}")).toBeNull()
+    fireEvent.click(screen.getByText("{{department}}"))
+    expect(state().instructions).toBe("For {{department}} now")
+    expect(input.selectionStart).toBe("For {{department}}".length)
+    change("系统提示词", "Keep {{")
+    fireEvent.keyDown(input, { key: "Escape" })
+    expect(screen.queryByText("{{current_time}}")).toBeNull()
+    expect(state().instructions).toBe("Keep {{")
+  })
+
+  test("keeps prompt edits within the existing character limit", () => {
+    const state = editor()
+    change("系统提示词", "x".repeat(7999))
+    openVariables()
+    fireEvent.click(screen.getByText("{{workspace}}"))
+    expect(state().instructions).toBe("x".repeat(7999))
+    expect(notifyCalls.at(-1)?.kind).toBe("error")
+  })
+
+  test("validates custom variables without overwriting saved values on cancel", () => {
+    const variables = [{ name: "name", value: "Example" }]
+    const state = editor({ variables })
+    const dialog = manageVariables()
+    change("变量名", "current_time")
+    fireEvent.click(dialog.getByRole("button", { name: "确认" }))
+    expect(dialog.getByRole("alert")).toBeTruthy()
+    expect(dialog.getByLabelText("变量名").getAttribute("aria-invalid")).toBe(
+      "true"
+    )
+    fireEvent.click(dialog.getByRole("button", { name: "取消" }))
+    expect(state().interactionConfig.variables).toEqual(variables)
+    expect(state().instructions).toBe("Be concise.")
+  })
+
+  test("limits custom variables to twelve and checks names and values before applying", () => {
+    const variables = Array.from({ length: 11 }, (_, index) => ({
+      name: "field" + index,
+      value: "Example",
+    }))
+    const state = editor({ variables })
+    const dialog = manageVariables()
+    const add = dialog.getByRole("button", {
+      name: "添加变量",
+    }) as HTMLButtonElement
+    fireEvent.click(add)
+    expect(add.disabled).toBe(true)
+    const name = dialog.getAllByLabelText("变量名")[11]
+    const value = dialog.getAllByLabelText("变量值")[11]
+    const confirm = dialog.getByRole("button", { name: "确认" })
+    fireEvent.change(name, { target: { value: "field0" } })
+    fireEvent.click(confirm)
+    expect(name.getAttribute("aria-invalid")).toBe("true")
+    expect(value.getAttribute("aria-invalid")).toBe("true")
+    fireEvent.change(name, { target: { value: "region" } })
+    fireEvent.change(value, { target: { value: "Asia" } })
+    expect(dialog.queryByRole("alert")).toBeNull()
+    fireEvent.click(confirm)
+    expect(state().interactionConfig.variables).toHaveLength(12)
+    expect(screen.getByText("{{region}}")).toBeTruthy()
+  })
+
+  test("manages variables in the prompt editor independently of advanced settings", async () => {
+    const state = editor()
+    expect(screen.queryByText("输出格式")).toBeNull()
+    expect(screen.queryByText("回答风格")).toBeNull()
+    fireEvent.click(screen.getByText("高级设置"))
+    expect(screen.queryByText("添加变量")).toBeNull()
+    const dialog = manageVariables()
+    change("变量名", "department")
+    change("变量值", "Engineering")
+    fireEvent.click(dialog.getByRole("button", { name: "确认" }))
+    expect(state().instructions).toBe("Be concise.")
+    fireEvent.click(screen.getByText("{{department}}"))
+    expect(state().instructions).toBe("Be concise.{{department}}")
+    change("行为限制", "Do not quote personal data.")
+    fireEvent.pointerDown(screen.getByLabelText("子代理模型"))
+    expect(screen.queryByRole("menuitem", { name: "Seedream" })).toBeNull()
+    expect(screen.queryByRole("menuitem", { name: "Legacy Model" })).toBeNull()
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Personal GPT" })
+    )
+    expect(screen.getByText("个人子代理模型不能发布到工作空间。")).toBeTruthy()
+    expect(state().interactionConfig).toMatchObject({
+      variables: [{ name: "department", value: "Engineering" }],
+      behavior_rules: "Do not quote personal data.",
+      subagent_model_id: "personal",
+    })
+    const remove = manageVariables()
+    fireEvent.click(remove.getByRole("button", { name: "移除变量 1" }))
+    fireEvent.click(remove.getByRole("button", { name: "确认" }))
+    await choose("子代理模型", "跟随主模型")
+    expect(state().interactionConfig.variables ?? []).toHaveLength(0)
+    expect(state().interactionConfig.subagent_model_id).toBeUndefined()
+  })
+
+  test("generates editable tasks from the draft and preserves them after malformed model output", async () => {
+    const requests: Record<string, string>[] = []
+    const generated = { title: "Find a policy", prompt: "Look up our policy." }
+    const original = globalThis.fetch
+    globalThis.fetch = (async (_input, init) => {
+      requests.push(JSON.parse(String(init?.body)))
+      return jsonResponse({
+        instructions:
+          requests.length === 1
+            ? "```json\n" +
+              JSON.stringify([generated, {}, { title: "empty", prompt: " " }]) +
+              "\n```"
+            : "Not a JSON array",
+      })
+    }) as typeof fetch
+    try {
+      const state = editor()
+      change("系统提示词", "Use the policy handbook.")
+      fireEvent.click(screen.getByText("对话引导"))
+      fireEvent.click(screen.getByText("AI 生成问题"))
+      fireEvent.click(
+        await screen.findByRole("button", { name: "编辑问题「Find a policy」" })
+      )
+      expect(screen.getByDisplayValue(generated.prompt)).toBeTruthy()
+      expect(requests[0]).toMatchObject({
+        model_id: "model-1",
+        purpose: "quick_tasks",
+      })
+      expect(JSON.parse(requests[0].content)).toMatchObject({
+        instructions: "Use the policy handbook.",
+        tools: ["Database"],
+      })
+      await waitFor(() =>
+        expect(state().interactionConfig.quick_tasks).toEqual([generated])
+      )
+      fireEvent.click(screen.getByText("AI 生成问题"))
+      await waitFor(() => expect(notifyCalls.at(-1)?.kind).toBe("error"))
+      expect(state().interactionConfig.quick_tasks).toEqual([generated])
+      expect(state().instructions).toBe("Use the policy handbook.")
+    } finally {
+      globalThis.fetch = original
+    }
+  })
+
+  test("read-only agents can inspect but cannot change advanced settings", () => {
+    const form = initialForm()
+    form.interactionConfig.variables = [{ name: "region", value: "Asia" }]
+    renderPage(<FieldsHarness form={form} readOnly />)
+    const dialog = openParameters()
+    expect(
+      (dialog.getByLabelText("最大输出 Token 数") as HTMLInputElement).disabled
+    ).toBe(true)
+    expect(dialog.queryByRole("button", { name: "应用参数" })).toBeNull()
+    fireEvent.click(dialog.getByRole("button", { name: "关闭" }))
+    fireEvent.click(screen.getByText("高级设置"))
+    expect(
+      (screen.getByLabelText("行为限制") as HTMLTextAreaElement).disabled
+    ).toBe(true)
+    expect(
+      (screen.getByRole("button", { name: "子代理模型" }) as HTMLButtonElement)
+        .disabled
+    ).toBe(true)
+    openVariables()
+    for (const option of screen.getAllByRole("option"))
+      expect((option as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole("button", { name: "管理自定义变量" }))
+    const variables = within(
+      screen.getByRole("dialog", { name: "管理自定义变量" })
+    )
+    expect(
+      (variables.getByDisplayValue("Asia") as HTMLInputElement).readOnly
+    ).toBe(true)
+    expect(variables.queryByText("添加变量")).toBeNull()
+    expect(variables.queryByText("确认")).toBeNull()
   })
 })
 

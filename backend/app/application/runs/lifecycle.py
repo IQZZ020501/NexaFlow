@@ -5,9 +5,12 @@ surface): preparing, executing, streaming, and listing agent runs.
 """
 
 
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.agents.access.permissions import private_run_allowed, require_agent_view
 from app.entities.defaults import utc_now
+from app.entities.runs import AgentRun
 from app.infra.db.repositories.agents import repository as agent_repository
 from app.infra.db.repositories.execution import sessions as execution_repository
 from app.infra.db.repositories.tools import repository as tool_repository
@@ -15,14 +18,28 @@ from app.infra.db.repositories.tools import repository as tool_repository
 AGENT_EVENT_PAGE_SIZE = 200
 
 
+async def require_agent_run_access(db: AsyncSession, run: AgentRun) -> None:
+    """Recheck publication scope on initial claim and every worker resume."""
+    if run.access_source == "automation":
+        await require_automation_caller_access(db, run)
+        if not run.parent_run_id:
+            return
+    if run.application_snapshot.get("resources", {}).get("publication_scope") == "private":
+        if not await private_run_allowed(db, run):
+            raise HTTPException(403, "Agent owner required.")
+    elif run.access_source != "console" or run.agent_publication_version_id:
+        # A workspace version pinned in a Workflow or already queued for a
+        # member must stop when the target becomes private.
+        agent = await agent_repository.get_agent_by_id(db, run.agent_id)
+        if agent is None or agent.workspace_id != run.workspace_id or agent.publication_scope == "private":
+            raise HTTPException(403, "Agent access denied.")
+
+
 async def require_automation_caller_access(db: AsyncSession, run) -> None:
     """Recheck the automation caller before a queued or resumed Run executes."""
     if run.access_source != "automation":
         return
-    from fastapi import HTTPException
-
     from app.application.workspaces.service import build_workspace_context
-    from app.domain.agents.access.permissions import require_agent_view
     from app.infra.db.repositories.identity import users
 
     if run.root_run_id and run.root_run_id != run.id:
@@ -46,7 +63,10 @@ async def require_automation_caller_access(db: AsyncSession, run) -> None:
             or run.requested_by_user_id != owner.id
         ):
             raise HTTPException(403, "Mailbox access requires the account owner.")
-    elif not agent.published:
+    elif run.application_snapshot.get("resources", {}).get("publication_scope") == "private":
+        if not await private_run_allowed(db, run):
+            raise HTTPException(403, "Agent owner required.")
+    elif not agent.published or agent.publication_scope == "private":
         raise HTTPException(403, "Automation application is unavailable.")
     await require_agent_view(db, agent, owner)
 
@@ -100,5 +120,6 @@ async def close_cancelled_execution_sessions(db: AsyncSession) -> None:
 __all__ = [
     "cancel_run_tree",
     "close_cancelled_execution_sessions",
+    "require_agent_run_access",
     "require_automation_caller_access",
 ]

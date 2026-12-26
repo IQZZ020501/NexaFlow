@@ -23,6 +23,7 @@ import {
   resetFetch,
   withFetch,
 } from "./helpers/dom"
+import { sseResponse } from "./helpers/run-stream"
 
 const originalSetTimeout = globalThis.setTimeout
 
@@ -55,20 +56,6 @@ function capture(): CapturedRequest[] {
     return jsonResponse({})
   })
   return requests
-}
-
-function ndjsonResponse(events: object[]) {
-  const encoder = new TextEncoder()
-  return new Response(
-    new ReadableStream({
-      start(controller) {
-        for (const event of events) {
-          controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`))
-        }
-        controller.close()
-      },
-    })
-  )
 }
 
 const graph = {
@@ -289,7 +276,7 @@ describe("workflow API extras", () => {
     withFetch((url, init) => {
       urls.push(url)
       authorization = new Headers(init?.headers).get("Authorization")
-      return ndjsonResponse([
+      return sseResponse([
         {
           type: "answer_delta",
           live_sequence: "1700000000000-0",

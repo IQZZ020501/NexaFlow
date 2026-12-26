@@ -128,6 +128,20 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
+def include_object(obj, name, type_, reflected, compare_to):
+    # Alembic autogenerate does not evaluate SQLAlchemy's dialect-specific ddl_if.
+    if not reflected and obj.info.get("sqlite_only"):
+        return context.get_context().dialect.name == "sqlite"
+    # The expression index belongs to the pg_search migration, not create_all.
+    return not (
+        reflected
+        and type_ == "index"
+        and name == "ix_knowledge_document_chunks_bm25_search"
+        and obj.table.name == "knowledge_document_chunks"
+        and obj.dialect_options["postgresql"]["using"] == "paradedb"
+    )
+
+
 def get_url() -> str:
     return Settings.from_env(require_bootstrap=False).database_url
 
@@ -158,6 +172,7 @@ def run_migrations_online() -> None:
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
+            include_object=include_object,
             transaction_per_migration=True,
         )
 

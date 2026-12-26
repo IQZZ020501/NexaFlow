@@ -1,7 +1,9 @@
 """Shared publication, admission and result handling for both OpenAI endpoints."""
 
 import asyncio
+import hashlib
 import json
+import re
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -10,6 +12,7 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application import agents
+from app.application.chat_completions.files import decode_files
 from app.application.chat_completions.live import LiveAnswer, TextDelta
 from app.application.workflows.definitions import service as workflows
 from app.domain.agents.models import agent_run_display_status
@@ -19,6 +22,7 @@ from app.entities.runs import AgentRun
 from app.infra.config.settings import Settings
 from app.infra.db.repositories.agents import repository as runs
 from app.infra.db.repositories.runs.responses import live_answer_epoch
+from app.schemas.openai_files import APIFilePart
 from app.schemas.workflows.contracts import ExternalWorkflowRunCreateRequest
 
 
@@ -31,6 +35,28 @@ class ChatRun:
     created: int
 
 
+def subject_hash(credential_id: str, user: str | None) -> str:
+    # Only opaque IDs that also round-trip in a request header are supported.
+    if not user or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,256}", user):
+        raise HTTPException(400, "An opaque external user ID is required.")
+    return hashlib.sha256(f"{credential_id}:{user}".encode()).hexdigest()
+
+
+async def clear_application_memories(
+    db: AsyncSession, token: str, user: str | None
+) -> None:
+    from app.application.memories import clear_api_memories
+
+    context, key = await agents.authenticate_agent_api_credential(db, None, token)
+    await clear_api_memories(
+        db,
+        context.agent.workspace_id,
+        context.agent.id,
+        key.id,
+        subject_hash(key.id, user),
+    )
+
+
 async def start_application(
     db: AsyncSession,
     settings: Settings,
@@ -40,37 +66,54 @@ async def start_application(
     *,
     conversation_id: str | None = None,
     responses: dict | None = None,
+    user: str | None = None,
+    use_memory: bool = False,
+    memory_text: str | None = None,
+    files: list[APIFilePart] | None = None,
 ) -> ChatRun:
     context, key = await agents.authenticate_agent_api_credential(
         db, model, token, application_type=None
     )
     workflow = context.agent.app_type == "workflow"
+    api_memory = None
+    if use_memory:
+        if workflow or not memory_text:
+            raise HTTPException(400, "Only Agent messages support long-term memory.")
+        api_memory = {"subject_hash": subject_hash(key.id, user), "text": memory_text}
     created = int(time.time())
-    if workflow:
-        run = await workflows.create_external_workflow_run(
-            db,
-            context,
-            "api",
-            key.id,
-            ExternalWorkflowRunCreateRequest(
-                question=question, conversation_id=conversation_id
-            ),
-            context.publisher,
-            settings,
-            responses=responses,
-        )
-    else:
-        run = await agents.create_external_agent_run(
-            db,
-            context,
-            "api",
-            key.id,
-            question,
-            settings,
-            conversation_id=conversation_id,
-            use_memory=False,
-            responses=responses,
-        )
+    uploads = await decode_files(files or [])
+    try:
+        if workflow:
+            run = await workflows.create_external_workflow_run(
+                db,
+                context,
+                "api",
+                key.id,
+                ExternalWorkflowRunCreateRequest(
+                    question=question, conversation_id=conversation_id
+                ),
+                context.publisher,
+                settings,
+                responses=responses,
+                api_files=uploads,
+            )
+        else:
+            run = await agents.create_external_agent_run(
+                db,
+                context,
+                "api",
+                key.id,
+                question,
+                settings,
+                conversation_id=conversation_id,
+                use_memory=use_memory,
+                api_memory=api_memory,
+                responses=responses,
+                api_files=uploads,
+            )
+    finally:
+        for upload in uploads:
+            await upload.close()
     await db.rollback()
     return ChatRun(run.id, model, key.id, workflow, created)
 

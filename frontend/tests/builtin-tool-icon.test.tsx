@@ -34,6 +34,50 @@ import {
 
 import { KnowledgeIcon } from "../src/components/knowledge/knowledge-icon"
 import { BuiltinToolIcon } from "../src/components/tools/builtin-tool-icon"
+import { ProcessIcon } from "../src/components/tools/process-icon"
+
+test("execution rows resolve built-in and namespaced actions to local symbols", async () => {
+  const sheet = await Bun.file(
+    new URL("../public/process-icons.svg", import.meta.url)
+  ).text()
+  for (const [functionName, toolKind, name] of [
+    ["bash", "unknown", "terminal"],
+    ["network_bash", "builtin", "terminal"],
+    ["ask_user", "builtin", "question"],
+    ["load_skill", "builtin", "wrench"],
+    ["read_skill_file", "builtin", "book"],
+    ["run_skill_script", "builtin", "code"],
+    ["install_dependencies", "builtin", "cube"],
+    ["read_conversation_history", "builtin", "history"],
+    ["create_artifact", "builtin", "file"],
+    ["view_image", "builtin", "images"],
+    ["generate_image", "builtin", "images"],
+    ["activate_tools", "builtin", "tools"],
+    ["spawn_agent", "builtin", "robot"],
+    ["send_message", "builtin", "message"],
+    ["followup_task", "builtin", "followup"],
+    ["wait_agent", "builtin", "clock"],
+    ["web_search", "builtin", "search"],
+    ["mcp_fetch_url_1234", "mcp", "globe"],
+    ["custom_tool", "mcp", "mcp"],
+  ]) {
+    const icon = BuiltinToolIcon({ functionName, toolKind, inProcess: true })
+    expect(icon.type).toBe(ProcessIcon)
+    expect(icon.props.name).toBe(name)
+    expect(sheet).toContain(`<symbol id="${name}"`)
+  }
+})
+
+test("process icons preserve service identities and non-agent messages", () => {
+  const icon = (functionName: string, toolKind: string) =>
+    BuiltinToolIcon({ inProcess: true, functionName, toolKind })
+  expect(icon("github_search", "unknown").props.src).toBe(
+    "/integration-icons/github.svg"
+  )
+  expect(icon("search", "knowledge").type).toBe(KnowledgeIcon)
+  expect(icon("send_message", "mcp").type).toBe(MessageSquareIcon)
+  expect(icon("custom_tool", "unknown").type).toBe(WrenchIcon)
+})
 
 test("uses the matching file icon for each built-in file Skill", () => {
   const icons = {

@@ -10,7 +10,6 @@
 """
 
 import argparse
-import asyncio
 import hashlib
 import os
 import sys
@@ -31,6 +30,7 @@ from app.infra.db.session import (
     worker_db_pool_limits,
 )
 from app.infra.queue.celery import worker_pool_for_platform
+from app.infra.runtime.event_loop import run_async
 from app.infra.security.keyring import KEY_SPECS, initialize_secret_keys
 
 BACKGROUND_QUEUES = ("celery",)
@@ -150,7 +150,7 @@ def main() -> None:
     ):
         concurrency = sum(worker_db_pool_limits(settings))
     preserve_macos_proxy_environment()
-    asyncio.run(resolve_deployment_keys(settings))
+    run_async(resolve_deployment_keys(settings))
     # Celery task processes adopt the stored keys directly from PostgreSQL.
     # Keep signing/encryption keys out of Celery's inherited environment.
     for spec in KEY_SPECS:

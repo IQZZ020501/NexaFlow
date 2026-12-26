@@ -105,7 +105,11 @@ def test_agent_publication_snapshot_is_canonical_and_tool_versioned() -> None:
         build_agent_resource_snapshot,
         publication_from_snapshots,
     )
-    from app.domain.agents.service import agent_publication_from_version
+    from app.domain.agents.service import (
+        _agent_has_unpublished_changes,
+        agent_publication_from_version,
+        skill_creator_tool_id,
+    )
     from app.entities.agents import AgentPublicationVersion
     from app.entities.runs import AgentRun
     from app.entities.tools import ToolSnapshot
@@ -141,15 +145,13 @@ def test_agent_publication_snapshot_is_canonical_and_tool_versioned() -> None:
         parallel_safe=False,
         execution_spec={"code": "result = {}"},
     )
-    second = ToolSnapshot(
-        **{
-            **first.__dict__,
-            "tool_id": "tool-a",
-            "version_id": "version-a",
-            "function_name": "first",
-            "definition_hash": "hash-a",
-            "policy_id": "policy-a",
-        }
+    second = replace(
+        first,
+        tool_id="tool-a",
+        version_id="version-a",
+        function_name="first",
+        definition_hash="hash-a",
+        policy_id="policy-a",
     )
 
     configuration = build_agent_configuration_snapshot(agent)
@@ -199,6 +201,25 @@ def test_agent_publication_snapshot_is_canonical_and_tool_versioned() -> None:
     assert run.agent_publication_version_id == version.id
     assert run.configuration_source == "published"
     assert agent_publication_from_version(version).name == agent.name
+
+    creator = replace(
+        first,
+        kind="builtin",
+        tool_id=skill_creator_tool_id(agent.workspace_id),
+        function_name="skill_creator",
+    )
+    old_resources = build_agent_resource_snapshot([], [first, creator])
+    old_version = replace(
+        version,
+        resource_snapshot=old_resources,
+        configuration_hash=agent_publication_hash(configuration, old_resources),
+    )
+    published = replace(agent, published=True)
+    assert not _agent_has_unpublished_changes(published, [], old_version, [first, creator])
+    assert not _agent_has_unpublished_changes(published, [], old_version, [first])
+    assert _agent_has_unpublished_changes(published, [], old_version, [])
+    assert len(old_version.resource_snapshot["tools"]) == 2
+
     version.configuration_hash = "0" * 64
     try:
         agent_publication_from_version(version)
@@ -234,6 +255,30 @@ def test_browser_speech_input_config_is_optional_and_round_trips() -> None:
         pass
     else:
         raise AssertionError("An unsupported speech input mode was accepted.")
+
+
+def test_recording_models_and_token_plan() -> None:
+    from app.adapters.llm.providers.speech import supports_speech_model
+    from app.adapters.llm.speech_recording import _request
+
+    assert supports_speech_model(
+        "aliyun_bai_lian_model_provider", "qwen-audio-3.0-asr-flash"
+    )
+    assert not supports_speech_model(
+        "aliyun_bai_lian_model_provider", "unsupported-model"
+    )
+    url, options = _request(
+        "aliyun_bai_lian_model_provider",
+        "qwen-audio-3.0-asr-flash",
+        {
+            "api_base": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            "api_key": "test-key",
+        },
+        b"\0\0",
+    )
+    assert url.endswith("/api/v1/services/aigc/multimodal-generation/generation")
+    assert options["json"]["model"] == "qwen-audio-3.0-asr-flash"
+    assert options["json"]["parameters"] == {"format": "wav"}
 
 
 def test_agent_runtime_snapshots_are_versioned_and_fail_closed() -> None:
@@ -2302,6 +2347,68 @@ def test_regenerated_agent_run_starts_from_a_fresh_checkpoint() -> None:
     assert regenerated.result == ""
     assert regenerated.events == []
     assert regenerated.feedback is None
+
+def test_private_publication_rechecks_owner_scope_and_version() -> None:
+    from app.application.runs.lifecycle import require_agent_run_access
+    from app.domain.agents.access.permissions import private_run_allowed
+    from app.entities.agents import AgentPublicationVersion
+    from app.entities.runs import AgentRun
+    from app.infra.db.repositories.agents import repository
+
+    agent = Agent(
+        workspace_id="workspace",
+        created_by_user_id="owner",
+        published_by_user_id="owner",
+        published=True,
+        publication_scope="private",
+        current_published_version_id="v2",
+    )
+    version = AgentPublicationVersion(
+        id="v2",
+        schema_version=2,
+        workspace_id=agent.workspace_id,
+        agent_id=agent.id,
+        published_by_user_id="owner",
+        resource_snapshot={"publication_scope": "private"},
+        configuration_hash="frozen",
+    )
+    run = AgentRun(
+        workspace_id=agent.workspace_id,
+        agent_id=agent.id,
+        access_source="public",
+        configuration_source="published",
+        agent_publication_version_id=version.id,
+        application_snapshot={"resources": version.resource_snapshot},
+        application_snapshot_hash=version.configuration_hash,
+        execution_user_id="owner",
+        consumer_id="owner",
+    )
+    db = AsyncMock()
+    with (
+        patch.object(repository, "get_agent_by_id", AsyncMock(return_value=agent)),
+        patch.object(repository, "get_agent_publication_version", AsyncMock(return_value=version)),
+    ):
+        asyncio.run(require_agent_run_access(db, run))
+        for change in (
+            {"consumer_id": "member"},
+            {"execution_user_id": "member"},
+            {"access_source": "api"},
+            {"access_source": "console"},
+            {"access_source": "console", "application_snapshot": {"resources": {}}},
+            {"parent_run_id": "parent", "depth": 1},
+            {"application_snapshot_hash": "changed"},
+            {"application_snapshot": {"resources": {}}},
+        ):
+            candidate = replace(run, **change)
+            expect_http_error(lambda: asyncio.run(require_agent_run_access(db, candidate)), 403)
+        agent.current_published_version_id = "v3"
+        expect_http_error(lambda: asyncio.run(require_agent_run_access(db, run)), 403)
+        scheduled = replace(run, access_source="automation", requested_by_user_id="owner")
+        assert asyncio.run(private_run_allowed(db, scheduled))
+        agent.publication_scope = "workspace"
+        assert not asyncio.run(private_run_allowed(db, scheduled))
+        expect_http_error(lambda: asyncio.run(require_agent_run_access(db, run)), 403)
+
 
 def test_published_regeneration_rejects_unpublished_or_superseded_version() -> None:
     from app.application.agents.runs.service import validate_regeneration_source
@@ -5227,6 +5334,7 @@ def main() -> None:
     test_tool_ref_requires_stable_ids()
     test_agent_publication_snapshot_is_canonical_and_tool_versioned()
     test_browser_speech_input_config_is_optional_and_round_trips()
+    test_recording_models_and_token_plan()
     test_agent_runtime_snapshots_are_versioned_and_fail_closed()
     test_agent_tool_binding_requires_current_available_policy()
     test_console_tool_access_also_allows_public_chat_but_not_api()
@@ -5261,6 +5369,7 @@ def main() -> None:
     test_run_to_response_maps_run_fields()
     test_run_response_normalizes_legacy_source_links()
     test_regenerated_agent_run_starts_from_a_fresh_checkpoint()
+    test_private_publication_rechecks_owner_scope_and_version()
     test_published_regeneration_rejects_unpublished_or_superseded_version()
     test_edit_regeneration_rejects_a_non_latest_run()
     test_repeated_run_feedback_write_is_idempotent()

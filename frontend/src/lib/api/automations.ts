@@ -1,5 +1,9 @@
 import { request, requestPage, type AccessToken } from "@/lib/api-client"
-import type { AgentRun, AgentToolCall } from "@/lib/api/agents"
+import type {
+  AgentPublicationScope,
+  AgentRun,
+  AgentToolCall,
+} from "@/lib/api/agents"
 import type { WorkflowNodeExecution, WorkflowRun } from "@/lib/api/workflows"
 
 export type WorkflowFormSubmitInput = {
@@ -107,6 +111,8 @@ export type Automation = {
   publication_version_id: string | null
   workflow_version_id: string | null
   target_version_number: number
+  publication_scope?: AgentPublicationScope | null
+  publication_scope_changed?: boolean
   is_personal_mailbox?: boolean
   approval_mode: AutomationApprovalMode
   trigger_type: AutomationTriggerType

@@ -12,6 +12,7 @@ import {
   SquareIcon,
 } from "lucide-react"
 
+import { reasoningIcon } from "@/components/agents/agent-execution-process"
 import { AgentReasoningStep } from "@/components/agents/agent-reasoning-step"
 import {
   AgentToolCallRow,
@@ -223,10 +224,10 @@ function ToolCallRowItem({
       }
       icon={
         <BuiltinToolIcon
+          inProcess
           functionName={call.tool_name}
           toolKind={call.tool_kind}
           provider={call.arguments?.provider}
-          className="size-3.5"
         />
       }
       statusIcon={
@@ -625,6 +626,7 @@ export function AutomationExecutionInspector({
                         return (
                           <AgentReasoningStep
                             key={key}
+                            icon={reasoningIcon(event)}
                             title={event.summary || t("思考过程")}
                             status={
                               event.status === "failed"
@@ -661,10 +663,10 @@ export function AutomationExecutionInspector({
                             }
                             icon={
                               <BuiltinToolIcon
+                                inProcess
                                 functionName={event.tool_name}
                                 toolKind={event.tool_kind}
                                 provider={event.input?.provider}
-                                className="size-3.5"
                               />
                             }
                             statusIcon={

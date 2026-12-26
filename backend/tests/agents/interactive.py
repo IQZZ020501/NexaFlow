@@ -16,7 +16,15 @@ from tests.agents.agents import (
     agents_url,
     model_payload,
 )
-from tests.support import activate_admin, auth_headers, create_active_user, test_client
+from tests.agents.configuration import assert_agent_configuration
+from tests.agents.skill_drafts import assert_skill_drafts
+from tests.support import (
+    activate_admin,
+    auth_headers,
+    create_active_user,
+    run_stream_events,
+    test_client,
+)
 from tests.support import settings as test_settings
 
 from app.application.agents.runs.executor import run_durable_agent_run
@@ -615,7 +623,7 @@ def _questions(client, base, owner, stranger):
     assert saved.checkpoint["tool_call_count"] == 3
     replay = client.get(f"{url}/stream", headers=owner)
     replay.raise_for_status()
-    events = [json.loads(line) for line in replay.text.splitlines() if line.strip()]
+    events = run_stream_events(replay)
     assert [e["question"]["answer"] for e in events if e["type"] == "question"] == [
         None,
         "Customers",
@@ -822,8 +830,11 @@ def _integration_chat(client, workspace, base, owner, stranger):
 
     root = f"/api/v1/workspaces/{workspace}/integrations/dida"
     calls = [_call("connect_integration", {"provider": "dida"})]
+    # Keep earlier image scenarios out of this scripted approval conversation.
     new = client.post(
-        f"{base}/runs", headers=owner, json={"goal": "List Dida projects"}
+        f"{base}/runs",
+        headers=owner,
+        json={"goal": "List Dida projects", "conversation_id": new_id()},
     )
     new.raise_for_status()
     identity = new.json()["id"]
@@ -1235,6 +1246,7 @@ def assert_interactive_tools():
         ).raise_for_status()
         _automations(client, workspace, base, owner, stranger)
         _published_automations(client, workspace, agent["id"], owner, stranger, other_id)
+        assert_skill_drafts(client, workspace, base, agent["id"], owner, stranger, _drive)
         _questions(client, base, owner, stranger)
         _questions(client, "/api/v1/public/agents/" + agent["id"], owner, stranger)
         _cancel_question(client, base, owner)
@@ -1254,6 +1266,7 @@ def assert_interactive_tools():
         assert vision.status_code == 201, vision.text
         _images(client, base, owner, native=False)
         _integration_chat(client, workspace, base, owner, stranger)
+        assert_agent_configuration(client, workspace, owner, stranger, model["id"])
 
 
 if __name__ == "__main__":

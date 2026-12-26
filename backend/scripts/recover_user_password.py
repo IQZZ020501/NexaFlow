@@ -10,7 +10,6 @@ never reads recovery triggers or passwords from environment variables.
 from __future__ import annotations
 
 import argparse
-import asyncio
 import getpass
 import secrets
 from dataclasses import dataclass
@@ -29,6 +28,7 @@ from app.infra.db.repositories.email import delivery as email_repository
 from app.infra.db.repositories.identity import users as user_repository
 from app.infra.db.session import configure_database, get_engine, get_session_factory
 from app.infra.observability.system_log import record_system_log
+from app.infra.runtime.event_loop import run_async
 from app.infra.security.auth import hash_password
 
 LOCAL_OPERATOR_ACTOR_ID = "local-operator"
@@ -217,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.apply and not args.user_id:
         parser.error("--apply requires --user-id.")
-    return asyncio.run(run(args))
+    return run_async(run(args))
 
 
 if __name__ == "__main__":

@@ -126,7 +126,7 @@ class FakeSessionStore:
             raise ExecutionNotStarted("Run sandbox no longer exists.")
         return await self.acquire(settings, scope, timeout, **kwargs)
 
-    async def publish(self, record, *, scope=None, **values):
+    async def publish(self, record, *, scope=None, workspace_reset=False, **values):
         row = self.row(record)
         if row.holder != record.holder:
             raise ExecutionBusy("Lease lost")
@@ -1324,6 +1324,31 @@ async def assert_egress_cleanup_timeout_preserves_result_and_fences_guest():
         execution_scope.reset(scope)
 
 
+async def assert_late_cleanup_timeout_is_consumed():
+    platform = adapter.OpenSandboxExecution(runtime_settings())
+    platform.capacity.release = AsyncMock()
+    loop = asyncio.get_running_loop()
+    finish = asyncio.Event()
+
+    async def slow_delete(_sandbox_id):
+        await finish.wait()
+        raise httpx.ReadTimeout("late DELETE timeout")
+
+    with (
+        patch.object(platform, "_delete_sandbox", side_effect=slow_delete) as delete,
+        patch.object(lifecycle.logger, "warning") as warning,
+        patch.object(loop, "call_exception_handler") as report,
+    ):
+        assert not await lifecycle.destroy_sandbox(platform, "slow", deadline=loop.time())
+        finish.set()
+        await asyncio.sleep(0)  # Let the DELETE fail after the caller timed out.
+        await asyncio.sleep(0)  # Run the cleanup task's completion callbacks.
+        delete.assert_awaited_once_with("slow")
+        warning.assert_called_once()
+        platform.capacity.release.assert_not_awaited()
+        report.assert_not_called()
+
+
 async def assert_uncached_cleanup_uses_control_plane_only():
     for code in (204, 404, 503):
         platform = adapter.OpenSandboxExecution(runtime_settings())
@@ -2128,6 +2153,7 @@ def main():
         assert_execution_deadline_covers_pre_dispatch_waits,
         assert_timed_out_session_cleanup_stays_pending,
         assert_egress_cleanup_timeout_preserves_result_and_fences_guest,
+        assert_late_cleanup_timeout_is_consumed,
         assert_uncached_cleanup_uses_control_plane_only,
         assert_orphan_cleanup_respects_live_work,
         assert_lease_loss_during_staging_never_starts_program,

@@ -6,7 +6,7 @@ from datetime import datetime
 from app.entities.defaults import new_id, utc_now
 
 
-@dataclass
+@dataclass(slots=True)
 class ExecutionSession:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -34,7 +34,7 @@ class ExecutionSession:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExecutionRun:
     deadline_at: datetime
     worker_task_id: str | None
@@ -44,7 +44,7 @@ class ExecutionRun:
     reservation_profiles: tuple[str, ...] = ()
 
 
-@dataclass
+@dataclass(slots=True)
 class ExecutionPlacement:
     id: str
     workspace_id: str

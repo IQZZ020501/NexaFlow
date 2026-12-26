@@ -355,3 +355,69 @@ class CliInstallerTests(unittest.TestCase):
         ):
             self.prepare("tencent_meeting", "1.1.5")
         self.assertFalse(cli.CACHE_FILE.exists())
+
+    def test_download_ssl_error_archive_dir_dida_boundary_cache_limits_and_arch(self):
+        import ssl
+
+        # SSL error converts to DownloadError immediately without retry
+        self.https.return_value.getresponse.side_effect = ssl.SSLError("tls failure")
+        with self.assertRaisesRegex(cli.DownloadError, "CLI download failed"):
+            self.prepare("tencent_meeting", "1.1.5")
+        self.https.return_value.getresponse.side_effect = None
+
+        # Unsupported architecture
+        self.arch.return_value = "riscv64"
+        with self.assertRaisesRegex(ValueError, "Unsupported CLI architecture"):
+            cli._arch()
+        self.arch.return_value = "x86_64"
+
+        # Directory entries in tarballs are skipped cleanly
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+            dir_info = tarfile.TarInfo("bin")
+            dir_info.type = tarfile.DIRTYPE
+            archive.addfile(dir_info)
+            file_info = tarfile.TarInfo("bin/lark-cli")
+            file_info.size = 3
+            archive.addfile(file_info, io.BytesIO(b"bin"))
+        release = buf.getvalue()
+        self.https.return_value.getresponse.return_value = _response(release)
+        with patch.dict(
+            cli._LARK_SHA256, {"amd64": hashlib.sha256(release).hexdigest()}
+        ):
+            [executable], _ = self.prepare("feishu", "1.0.101")
+        self.assertEqual(Path(executable).read_bytes(), b"bin")
+        cli.CACHE_FILE.unlink()
+
+        # Cached dida archive with file outside node_modules is rejected
+        bad_dida = _archive({"outside.js": b"x"})
+        cli.CACHE_FILE.write_bytes(bad_dida)
+        with self.assertRaisesRegex(ValueError, "Invalid CLI dependency"):
+            self.prepare("dida", "0.1.16", digest=hashlib.sha256(bad_dida).hexdigest())
+        cli.CACHE_FILE.unlink()
+
+        # _cache rejects hardlinks, unpacked size/file count limits, and MAX_CACHE
+        app = self.root / "cache_edge"
+        (app / "node_modules").mkdir(parents=True)
+        entry = app / cli._DIDA_ENTRY
+        entry.parent.mkdir(parents=True)
+        entry.write_bytes(b"hello world")
+        (app / "node_modules/hardlink.js").hardlink_to(entry)
+        with self.assertRaisesRegex(ValueError, "Invalid installed CLI file"):
+            cli._cache(app, cli._DIDA_ENTRY)
+        cli.CACHE_FILE.unlink(missing_ok=True)
+        (app / "node_modules/hardlink.js").unlink()
+
+        with (
+            patch.object(cli, "MAX_UNPACKED", 1),
+            self.assertRaisesRegex(ValueError, "installation too large"),
+        ):
+            cli._cache(app, cli._DIDA_ENTRY)
+        cli.CACHE_FILE.unlink(missing_ok=True)
+
+        with (
+            patch.object(cli, "MAX_CACHE", 1),
+            self.assertRaisesRegex(ValueError, "cache too large"),
+        ):
+            cli._cache(app, cli._DIDA_ENTRY)
+        cli.CACHE_FILE.unlink(missing_ok=True)

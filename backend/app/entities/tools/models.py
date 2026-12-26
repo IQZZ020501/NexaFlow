@@ -97,7 +97,7 @@ def freeze_json(value: Any) -> Any:
     raise ValueError("Tool JSON contains a non-JSON value.")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ToolRef:
     tool_id: str
     version_id: str
@@ -117,7 +117,7 @@ ToolApproval = Literal["auto", "each_call", "disabled"]
 ToolEffect = Literal["pure", "external_read", "external_write", "unknown"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ToolSnapshot:
     schema_version: int
     tool_id: str
@@ -168,7 +168,7 @@ class ToolSnapshot:
 ToolGrant = Literal["view", "use"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ToolAccess:
     can_view: bool
     can_use: bool
@@ -317,7 +317,7 @@ def validate_tool_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return restricted
 
 
-@dataclass
+@dataclass(slots=True)
 class ToolSource:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -330,7 +330,7 @@ class ToolSource:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class Tool:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -347,7 +347,7 @@ class Tool:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class ToolVersion:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -363,7 +363,7 @@ class ToolVersion:
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class ToolPolicy:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -382,7 +382,7 @@ class ToolPolicy:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class ApplicationToolBinding:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -393,7 +393,7 @@ class ApplicationToolBinding:
     created_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class ToolInvocation:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -430,7 +430,7 @@ class ToolInvocation:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class McpServer:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""
@@ -453,7 +453,7 @@ class McpServer:
     updated_at: datetime = field(default_factory=utc_now)
 
 
-@dataclass
+@dataclass(slots=True)
 class McpToolPolicy:
     id: str = field(default_factory=new_id)
     workspace_id: str = ""

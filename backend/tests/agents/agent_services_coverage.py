@@ -26,6 +26,7 @@ from tests.support import (  # noqa: F401
     activate_user,
     auth_headers,
     create_active_user,
+    run_stream_events,
     test_client,
 )
 from tests.support import (
@@ -2113,6 +2114,17 @@ def exercise_http(client, admin_token: str, workspace_id: str, model_base_url: s
         in ModelHandler.calls[-1]["messages"][-1]["content"]
     )
 
+    quick_tasks = client.post(
+        agents_url(workspace_id, f"/{agent_id}/generate-instructions"),
+        headers=auth_headers(admin_token),
+        json={"model_id": model_id, "purpose": "quick_tasks", "content": "Prepare reports"},
+    )
+    assert quick_tasks.status_code == 200, quick_tasks.text
+    guidance = ModelHandler.calls[-1]["messages"][0]["content"]
+    assert "four distinct, useful conversation starters" in guidance
+    assert "4 to 8 Chinese characters or 2 to 4 English words" in guidance
+    assert "complete, editable user request" in guidance
+
     blank_generation = client.post(
         agents_url(workspace_id, f"/{agent_id}/generate-instructions"),
         headers=auth_headers(admin_token),
@@ -2508,11 +2520,7 @@ def exercise_http(client, admin_token: str, workspace_id: str, model_base_url: s
         headers=auth_headers(admin_token),
     )
     assert reconnected.status_code == 200, reconnected.text
-    reconnected_events = [
-        json.loads(line)
-        for line in reconnected.text.splitlines()
-        if line.strip()
-    ]
+    reconnected_events = run_stream_events(reconnected)
     assert reconnected_events[0]["type"] == "run"
     assert any(event["type"] in {"complete", "error"} for event in reconnected_events)
 
@@ -2523,11 +2531,7 @@ def exercise_http(client, admin_token: str, workspace_id: str, model_base_url: s
         json={"goal": "Stream the coverage plan"},
     )
     assert streamed.status_code == 200, streamed.text
-    streamed_events = [
-        json.loads(line)
-        for line in streamed.text.splitlines()
-        if line.strip()
-    ]
+    streamed_events = run_stream_events(streamed)
     assert streamed_events[0]["type"] == "run"
     assert any(event["type"] in {"complete", "error"} for event in streamed_events)
 

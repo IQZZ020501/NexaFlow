@@ -1,5 +1,9 @@
 "use client"
 import { AgentChatTurn } from "./agent-chat-turn"
+import {
+  AgentConversationStarters,
+  AgentConversationWelcome,
+} from "./agent-conversation-starters"
 import type { AnswerQuestion } from "./agent-questions"
 import { pendingQuestion as awaitingQuestion } from "@/lib/agent-questions"
 import { agentCallKey, agentProcessKey } from "@/lib/agent-process-stream"
@@ -24,7 +28,6 @@ import {
   RocketIcon,
   SaveIcon,
   Trash2Icon,
-  Undo2Icon,
   WrenchIcon,
 } from "lucide-react"
 import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
@@ -43,6 +46,7 @@ import type { AgentDetailView } from "@/lib/agent-views"
 import type {
   Agent,
   AgentApprovalMode,
+  AgentPublicationScope,
   AgentRun,
   AgentToolCall,
 } from "@/lib/api/agents"
@@ -51,9 +55,10 @@ import type { KnowledgeBase } from "@/lib/api/knowledge"
 import type { RegisteredModel } from "@/lib/api/llm"
 import type { ToolSummary } from "@/lib/api/tools"
 import { splitAgentSessionEvents } from "@/lib/agent-session-handoff"
-import { isRegularTool } from "@/lib/tool-visibility"
+import { isRegularAgentTool } from "@/lib/tool-visibility"
 import { toolBindingGroups } from "@/lib/tool-groups"
 
+import { AgentPublicationDialog } from "./agent-publication-dialog"
 import { AgentConfigFields } from "./agent-config-fields"
 import { appendAttachmentFiles } from "./agent-attachment-list"
 import {
@@ -104,7 +109,7 @@ type AgentDetailWorkspaceProps = {
   onBack: () => void
   onDelete: () => void
   onSave: (event: React.FormEvent<HTMLFormElement>) => void
-  onPublish: () => void
+  onPublish: (scope: AgentPublicationScope | null) => Promise<boolean>
   onViewChange: (view: AgentDetailView) => void
   onAsk: (event: React.FormEvent<HTMLFormElement>, draftText?: string) => void
   onAskSuggestedQuestion?: (question: string) => void
@@ -128,7 +133,7 @@ export function agentPublicationAction(
   agent: Pick<Agent, "published" | "has_unpublished_changes">
 ) {
   if (!agent.published) return "publish"
-  return agent.has_unpublished_changes ? "republish" : "unpublish"
+  return agent.has_unpublished_changes ? "republish" : "settings"
 }
 
 export function processTimeline(run: AgentRun) {
@@ -336,6 +341,8 @@ export function AgentDetailWorkspace({
   notify,
   t,
 }: AgentDetailWorkspaceProps) {
+  const localComposerRef = React.useRef<AgentChatComposerApi | null>(null)
+  const composer = composerApiRef ?? localComposerRef
   const [activePanel, setActivePanel] = React.useState<"config" | "preview">(
     "config"
   )
@@ -360,9 +367,19 @@ export function AgentDetailWorkspace({
 
   const selectedModel = models.find((model) => model.id === form.modelId)
   const visibleRuns = [...runs].reverse()
+  const isEmptyConversation =
+    !isRunsLoading && visibleRuns.length === 0 && !pendingQuestion
   const { navigationItems, visibleActiveView, currentViewLabel } =
     agentWorkspaceNavigation(activeView, agent.can_edit, t)
+  const [publicationOpen, setPublicationOpen] = React.useState(false)
   const publicationAction = agentPublicationAction(agent)
+  const publicationLabel = t(
+    publicationAction === "settings"
+      ? "发布设置"
+      : publicationAction === "republish"
+        ? "重新发布"
+        : "发布"
+  )
   const renderNavItems = (
     itemClassName: string,
     activeRef?: React.RefObject<HTMLButtonElement | null>
@@ -447,7 +464,7 @@ export function AgentDetailWorkspace({
                   className="border-blue-600/20 bg-blue-500/10 text-blue-700 dark:text-blue-400"
                 >
                   <span className="mr-1.5 size-1.5 rounded-full bg-blue-500" />
-                  {t("已发布")}
+                  {t(agent.publication_scope === "private" ? "私有" : "已发布")}
                 </Badge>
               ) : null}
               {isDirty ? (
@@ -515,62 +532,44 @@ export function AgentDetailWorkspace({
           ) : null}
           {agent.can_edit ? (
             <>
-              {canManagePublishing ? (
-                <DisabledButtonHint
-                  reason={
-                    isPublishing
-                      ? t(
-                          publicationAction === "unpublish"
-                            ? "取消发布中"
-                            : "发布中"
-                        )
-                      : isSaving
-                        ? t("保存中")
-                        : isDirty
-                          ? t("请先保存更改后再发布。")
-                          : undefined
-                  }
+              <DisabledButtonHint
+                reason={
+                  isPublishing
+                    ? t("发布中")
+                    : isSaving
+                      ? t("保存中")
+                      : isDirty
+                        ? t("请先保存更改后再发布。")
+                        : undefined
+                }
+              >
+                <Button
+                  type="button"
+                  variant="outline"
+                  aria-label={publicationLabel}
+                  aria-haspopup="dialog"
+                  aria-busy={isPublishing}
+                  disabled={isSaving || isPublishing || isDirty}
+                  onClick={() => setPublicationOpen(true)}
                 >
-                  <Button
-                    type="button"
-                    variant="outline"
-                    aria-label={t(
-                      isPublishing
-                        ? publicationAction === "unpublish"
-                          ? "取消发布中"
-                          : "发布中"
-                        : publicationAction === "unpublish"
-                          ? "取消发布"
-                          : publicationAction === "republish"
-                            ? "重新发布"
-                            : "发布"
-                    )}
-                    aria-busy={isPublishing}
-                    disabled={isSaving || isPublishing || isDirty}
-                    onClick={onPublish}
-                  >
-                    {isPublishing ? (
-                      <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" />
-                    ) : publicationAction === "unpublish" ? (
-                      <Undo2Icon />
-                    ) : (
-                      <RocketIcon />
-                    )}
-                    <span className="hidden sm:inline">
-                      {t(
-                        isPublishing
-                          ? publicationAction === "unpublish"
-                            ? "取消发布中"
-                            : "发布中"
-                          : publicationAction === "unpublish"
-                            ? "取消发布"
-                            : publicationAction === "republish"
-                              ? "重新发布"
-                              : "发布"
-                      )}
-                    </span>
-                  </Button>
-                </DisabledButtonHint>
+                  {isPublishing ? (
+                    <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" />
+                  ) : (
+                    <RocketIcon />
+                  )}
+                  <span className="hidden sm:inline">{publicationLabel}</span>
+                </Button>
+              </DisabledButtonHint>
+              {publicationOpen ? (
+                <AgentPublicationDialog
+                  key={agent.id}
+                  agent={agent}
+                  canManagePublishing={canManagePublishing}
+                  pending={isPublishing}
+                  onPublish={onPublish}
+                  onClose={() => setPublicationOpen(false)}
+                  t={t}
+                />
               ) : null}
               {visibleActiveView === "settings" ? (
                 <DisabledButtonHint
@@ -670,7 +669,7 @@ export function AgentDetailWorkspace({
                   className={`flex min-h-0 min-w-0 flex-1 bg-muted/20 ${hasArtifactPreview ? "max-md:h-[70dvh] max-md:flex-none" : ""}`}
                 >
                   <section
-                    className={`${hasArtifactPreview ? "hidden" : `${activePanel === "config" ? "flex" : "hidden"} lg:flex ${isConfigVisible ? "lg:w-[46%] lg:max-w-[680px]" : "lg:hidden"}`} min-h-0 w-full flex-col border-r bg-muted/30`}
+                    className={`${hasArtifactPreview ? "hidden" : `${activePanel === "config" ? "flex" : "hidden"} lg:flex ${isConfigVisible ? "lg:w-3/5" : "lg:hidden"}`} min-h-0 w-full min-w-0 flex-col border-r bg-muted/30`}
                   >
                     <div className="flex items-center justify-between border-b bg-background/70 px-5 py-3">
                       <div>
@@ -694,9 +693,7 @@ export function AgentDetailWorkspace({
                                 const tool = tools.find(
                                   (item) => item.id === reference.tool_id
                                 )
-                                return (
-                                  !tool || isRegularTool(tool.function_name)
-                                )
+                                return !tool || isRegularAgentTool(tool)
                               }),
                               tools,
                               t
@@ -728,7 +725,7 @@ export function AgentDetailWorkspace({
                             agent.tools === undefined &&
                             Boolean(agent.mcp_tools?.length)
                           }
-                          readOnly={!agent.can_edit}
+                          readOnly={!agent.can_edit || isSaving}
                           t={t}
                         />
                       </form>
@@ -758,6 +755,7 @@ export function AgentDetailWorkspace({
 
                     <div
                       ref={previewScrollRef}
+                      hidden={isEmptyConversation}
                       data-conversation-scroll
                       className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain bg-muted/20"
                     >
@@ -768,21 +766,6 @@ export function AgentDetailWorkspace({
                           <div className="flex min-h-72 flex-1 items-center justify-center text-muted-foreground">
                             <LoaderCircleIcon className="mr-2 size-4 animate-spin" />
                             {t("正在加载")}
-                          </div>
-                        ) : visibleRuns.length === 0 && !pendingQuestion ? (
-                          <div className="flex min-h-72 flex-1 flex-col items-center justify-center text-center">
-                            <span className="relative flex size-16 items-center justify-center rounded-2xl bg-foreground text-background shadow-lg">
-                              <BotIcon className="size-7" />
-                              <span className="absolute -right-1 -bottom-1 size-4 rounded-full border-2 border-muted bg-emerald-500" />
-                            </span>
-                            <p className="mt-5 text-base font-semibold">
-                              {t("开始和 Agent 对话")}
-                            </p>
-                            <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">
-                              {t(
-                                "直接提问，Agent 会按需使用已配置的知识库和工具。"
-                              )}
-                            </p>
                           </div>
                         ) : (
                           <div className="space-y-6 sm:space-y-8">
@@ -843,12 +826,29 @@ export function AgentDetailWorkspace({
                       </div>
                     </div>
 
-                    <div className="shrink-0 bg-background p-2 sm:p-4">
+                    <div
+                      className={
+                        isEmptyConversation
+                          ? "my-auto min-h-0 overflow-y-auto p-4"
+                          : "shrink-0 bg-background p-2 sm:p-4"
+                      }
+                    >
+                      {isEmptyConversation && (
+                        <AgentConversationWelcome compact />
+                      )}
                       <AgentChatComposer
                         mode="debug"
+                        modelName={selectedModel?.name}
+                        isEmptyConversation={isEmptyConversation}
                         controlledQuestion={question}
                         onControlledQuestionChange={setQuestion}
-                        composerApiRef={composerApiRef}
+                        composerApiRef={composer}
+                        speech={
+                          form.interactionConfig.stt_model_id &&
+                          form.interactionConfig.stt_type === "RECORDING"
+                            ? {token, workspaceId, agentId: agent.id, conversation: runs[0]?.conversation_id ?? ""}
+                            : undefined
+                        }
                         files={files}
                         setFiles={setFiles}
                         isReadingFiles={fileDrop.isReadingFiles}
@@ -870,6 +870,17 @@ export function AgentDetailWorkspace({
                         onCancelAsk={onCancelAsk}
                         t={t}
                       />
+                      {isEmptyConversation && (
+                        <AgentConversationStarters
+                          value={form.interactionConfig}
+                          disabled={
+                            isDirty || isAsking || agent.status !== "active"
+                          }
+                          onSelect={(prompt) =>
+                            composer.current?.prefillDraft(prompt)
+                          }
+                        />
+                      )}
                     </div>
                   </section>
                   <AgentArtifactPreviewPanel />

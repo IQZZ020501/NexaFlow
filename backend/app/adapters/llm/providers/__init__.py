@@ -1,6 +1,7 @@
 from importlib import import_module
 
 from .integrations import PROVIDER_INTEGRATIONS
+from .speech import speech_models
 
 PROVIDER_MODULES = [
     "aliyun_bai_lian_model_provider",
@@ -30,9 +31,12 @@ PROVIDER_MODULES = [
 PROVIDER_CATALOG = []
 for provider_module in PROVIDER_MODULES:
     catalog = import_module(f"{__name__}.{provider_module}.catalog").CATALOG
+    speech = speech_models(catalog["provider"])
     PROVIDER_CATALOG.append(
         {
             **catalog,
+            "model_types": [*catalog["model_types"], *speech],
+            "models": {**catalog["models"], **speech},
             "integration": PROVIDER_INTEGRATIONS[catalog["provider"]],
         }
     )

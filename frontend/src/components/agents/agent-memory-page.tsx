@@ -398,7 +398,7 @@ function MemoryPageContent({
     if (!item.agent_id) return project || t("个人记忆")
     return [
       item.agent_name || item.agent_id,
-      t(item.access_source === "console" ? "控制台" : "公开对话"),
+      t(item.access_source === "console" ? "控制台" : "Agent 对话"),
       project,
     ]
       .filter(Boolean)

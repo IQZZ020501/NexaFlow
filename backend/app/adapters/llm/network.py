@@ -251,7 +251,7 @@ def public_client(timeout=60, *, budget=None, http=httpx):
     return client
 
 
-def public_async_client(timeout=60, *, http=httpx):
+def public_async_client(timeout: float | httpx.Timeout | httpx2.Timeout = 60, *, http=httpx):
     return http.AsyncClient(
         transport=shared_public_transport(asynchronous=True, http=http),
         trust_env=False,

@@ -31,7 +31,7 @@ def canonical_payload_hash(payload: dict[str, Any]) -> str:
 def sign_webhook_payload(
     secret: str, timestamp: str, raw_body: bytes, event_id: str
 ) -> str:
-    signed = f"{timestamp}.{normalize_event_id(event_id)}.".encode("utf-8") + raw_body
+    signed = f"{timestamp}.{normalize_event_id(event_id)}.".encode() + raw_body
     digest = hmac.new(secret.encode("utf-8"), signed, hashlib.sha256).hexdigest()
     return f"sha256={digest}"
 

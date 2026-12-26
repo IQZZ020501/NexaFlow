@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from app.application.memories.interests import record_interests
-from app.application.memories.service import _project, _run_profile
+from app.application.memories.service import _memory_sources, _project, _run_profile
 from app.domain.agents.service import get_agent_model
 from app.domain.memories.interests import interest_signals
 from app.domain.memories.services import (
@@ -63,13 +63,7 @@ async def extract_memories(job_id, settings):
         automatic = profile.automatic and run.application_snapshot["user_memory"].get(
             "automatic", False
         )
-        sources = [] if run.application_snapshot.get("from_suggestion") else [run.goal]
-        sources.extend(
-            item["content"]
-            for item in run.checkpoint.get("harness", {}).get("inputs", [])
-            if isinstance(item, dict) and isinstance(item.get("content"), str)
-        )
-        sources = [source[:4000] for source in sources[-8:]]
+        sources = [source[:4000] for source in _memory_sources(run)[-8:]]
         existing = await repository.list_memories(db, profile.id)
         known = [
             {

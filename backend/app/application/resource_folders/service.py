@@ -24,7 +24,7 @@ from app.schemas.resource_folders.contracts import (
 
 
 def _response(folder: ResourceFolder) -> ResourceFolderResponse:
-    return ResourceFolderResponse(**folder.__dict__)
+    return ResourceFolderResponse.model_validate(folder, from_attributes=True)
 
 
 def descendant_folder_ids(

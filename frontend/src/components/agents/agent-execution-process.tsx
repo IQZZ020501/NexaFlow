@@ -131,10 +131,10 @@ function AgentToolEventRow({
       expandable={expandable}
       icon={
         <BuiltinToolIcon
+          inProcess
           functionName={event.tool_name}
           toolKind={event.type === "knowledge" ? "knowledge" : event.tool_kind}
           provider={event.input?.provider}
-          className="size-3.5"
         />
       }
     >
@@ -278,6 +278,20 @@ function processStage(event: ProcessEvent) {
       return "waiting_resources"
     default:
       return event.status
+  }
+}
+
+export function reasoningIcon(event: ProcessEvent) {
+  if (isAnswerEvent(event)) return "chat"
+  if (event.type === "compaction") return "compress"
+  if (event.type === "environment") return "cube"
+  switch (processStage(event)) {
+    case "preparing":
+      return "tools"
+    case "reviewing":
+      return "review"
+    default:
+      return "brain"
   }
 }
 
@@ -520,6 +534,7 @@ export function AgentExecutionProcess({
                   />
                 )}
                 <AgentReasoningStep
+                  icon={reasoningIcon(event)}
                   title={title}
                   status={status}
                   reasoning={event.reasoning}

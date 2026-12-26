@@ -8,14 +8,16 @@
 
 | 策略 | 默认值 | 高级环境覆盖 |
 | --- | --- | --- |
-| 全局运行数 | 12 | `RUN_CONCURRENCY` |
-| 每工作空间运行数 | 4 | `RUN_WORKSPACE_CONCURRENCY` |
-| 每调用方运行数 | 2 | `RUN_CONSUMER_CONCURRENCY` |
+| 全局运行数 | 24 | `RUN_CONCURRENCY` |
+| 每工作空间运行数 | 12 | `RUN_WORKSPACE_CONCURRENCY` |
+| 每调用方运行数 | 4 | `RUN_CONSUMER_CONCURRENCY` |
 | 全局待完成任务容量 | 1000 | `RUN_QUEUE_SIZE` |
 | 每工作空间待完成任务容量 | 100 | `RUN_WORKSPACE_QUEUE_SIZE` |
 | 每次连续资源等待上限 | 300 秒 | `RUN_QUEUE_WAIT_SECONDS` |
-| 每注册模型请求并发 | 8 | `MODEL_CONCURRENCY` |
-| 全局模型请求并发 | 12 | `MODEL_GLOBAL_CONCURRENCY` |
+| 每注册模型请求并发 | 16 | `MODEL_CONCURRENCY` |
+| 全局模型请求并发 | 24 | `MODEL_GLOBAL_CONCURRENCY` |
+| 公开/API 单应用频率上限 | 300 次/分钟 | `AGENT_EXTERNAL_AGENT_RUNS_PER_MINUTE` |
+| 公开/API 单调用方频率上限 | 30 次/分钟 | `AGENT_EXTERNAL_CONSUMER_RUNS_PER_MINUTE` |
 
 容量按所有非终态 Run 计算，包括运行、审批、表单和子任务等待，以便恢复或重新排队时仍有预留位置。调用方按工作空间、访问来源和 consumer 身份隔离。模型额度覆盖注册 LLM 的请求，包括工具后续调用、上下文压缩等；Embedding、Reranker、Vision、生图和 Sandbox 仍使用各自的治理机制。
 
@@ -50,7 +52,7 @@ uv run python scripts/harness_load.py \
 - Console 和公开聊天读取历史后，继续观察原来的 queued/running/awaiting_approval Run。恢复观察不创建新 Run，也不执行新的工具调用。
 - 流层遇到过期 Worker 租约，发送 `recovering` 快照并继续观察；只有数据库已保存的成功、失败或取消状态才结束流。Beat 和既有租约机制负责恢复执行。
 - 审批 HTTP 响应可能晚于同一 Run 的完成事件。Console/公开聊天的快照合并拒绝把已保存终态降回运行中，避免最终回答被迟到的审批响应覆盖；持续审批流回归覆盖此竞态。
-- 持久过程携带事件 `sequence`、Worker `stream_epoch` 和已包含的 Redis `live_sequence`，快照与公开进度投影保留这些位置（公开 epoch 仍做哈希）。前端按过程版本合并，只追加水位之后的推理/参数增量；工具开始执行后输入固定，重连快照保留已显示的较新过程。NDJSON 每处理一条事件即提交恢复游标，读流异常不会退回旧位置。
+- 持久过程携带事件 `sequence`、Worker `stream_epoch` 和已包含的 Redis `live_sequence`，快照与公开进度投影保留这些位置（公开 epoch 仍做哈希）。前端按过程版本合并，只追加水位之后的推理/参数增量；工具开始执行后输入固定，重连快照保留已显示的较新过程。前端每处理一条完整的 SSE 事件即更新恢复游标。断线时丢弃未收到结束空行的事件，重连时通过 `after` 和 `live_after` 从上次处理完成的位置继续。
 - OpenAI 兼容与专用 DeepSeek 的 Chat Completions 历史保留供应商返回的 `reasoning_content`，包含工具结果后的下一轮请求；未返回该字段的消息不补造字段，Responses API 沿用其原生序列化。两轮回归覆盖真实 Agent 循环和流式/非流式 SDK 请求，使用模拟供应商。
 - Console 与公开聊天的创建及重新生成支持可选 `request_id`，长度 1–64，限 ASCII 字母、数字、`_`、`-`。同一 workspace、application、access_source、consumer 内，同键同内容返回原 Run；同键不同 goal/conversation/file IDs/approval mode 返回 `409`。不同重新生成来源也会产生冲突。
 - Agent 行锁串行化请求查询和写入，数据库唯一约束兜底。重放先于一次性上传解析、配额和派发；已完成 Run 也能重放。
@@ -103,7 +105,7 @@ API `/metrics` 的 HTTP 指标保持原来的进程内边界；Worker 调用数�
 - 统一工具领取成功并提交后，Agent 在调用适配器前持久化 `agent.tool_running` 过程事件，Console 和公开聊天据此从「等待执行」更新为「运行中」。待审批、校验失败和终态结果重放不会发出新的开始事件；完成仍以工具账本与 Run 终态为准。
 - bash 按最终 UTF-8 JSON 大小裁剪 stdout/stderr 预览，使整体结果保持在 32 KiB 内，并保留退出码和制品引用。超出预览的结果在 2 MiB 内保存到 `tool_invocations.full_result`，通过同 Run、执行用户和访问来源隔离的 `read_tool_result` 分页读取；沙箱原有的 30 KiB 日志采集上限保持不变。
 - 生图账本记录 `not_started`、`dispatched`、`completed`。请求前在短事务中检查归属并提交派发标记，制品写入在同一归属锁下提交；取消事务与这些边界按 RunState → invocation 顺序锁定。取消发生在模型配置读取期间时，不再派发供应商请求；已派发的请求仍可能收费，取消后返回的图片不会跨过归属检查落库。缺少派发标记的旧记录继续保守判定 `uncertain`。
-- 生图使用 SDK 的 HTTP 响应流接口读取普通 JSON，不请求模型侧流式生图。完整、有界的 JSON 一旦收齐就解码 PNG，不再等待兼容服务结束 chunked 响应；响应与客户端在后台分别限时清理，关闭连接的阻塞或错误不影响已经收到的图片入库。接收大小、Base64 和 PNG 校验、5 MiB 制品上限、Run 归属与取消检查保持生效。日志仅记录关联 ID、模型 ID、阶段、字节数和耗时，不记录提示词、密钥或图片正文；SDK 不自动重试收费请求。
+- 生图使用 SDK 的 HTTP 响应流接口分块解析普通 JSON，不请求模型侧流式生图。只提取 `data[0].b64_json`，跳过其他字段，不限制整份 JSON 的总字节数。完整对象一旦收齐就解码 PNG，不再等待兼容服务结束 chunked 响应。响应与客户端在后台分别限时清理，关闭连接的阻塞或错误不影响已经收到的图片入库。图片字段的长度限制、Base64 和 PNG 校验、5 MiB 制品上限、Run 归属与取消检查保持生效。日志仅记录关联 ID、模型 ID、阶段、字节数和耗时，不记录提示词、密钥或图片正文。SDK 不自动重试收费请求。
 - macOS 下 Celery 会设置 `celery_dummy_proxy`，使 urllib 不再读取系统代理。`backend/scripts/worker.py` 在此之前解析并继承代理，保持 API 与 Worker 的网络路径一致；已有代理环境设置保留优先级，要求公共端点的模型仍使用禁用环境代理的安全传输。排查「供应商已完成、聊天仍运行中」时同时比较生成耗时、响应头到达和正文传输耗时，不能以供应商成功记录代替本地制品已保存。
 
 `tests.tools.tools` 包含 `tests.tools.lifecycle` 的真实账本时序回归，覆盖续租、Run/invocation 接管、取消发生在生图派发前后、已收到图片但连接未关闭时的落库与幂等重放，以及 bash 日志分页与身份隔离。`tests.tools.image_transport` 使用真实 SDK 和模拟传输验证响应不结束、关闭阻塞/报错、截断、大小限制和日志脱敏，不调用收费服务。带实际 Run 的 HTTP 长任务首次提交、恢复和 API 只读审批检查由 `tests.tools.remote_tasks` 覆盖。

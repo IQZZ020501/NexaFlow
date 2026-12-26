@@ -291,23 +291,30 @@ def test_worker_execution_profile_matches_test_client() -> None:
     # Eager workers load Settings.from_env(), while TestClient uses settings().
     assert execution_profile(Settings.from_env()) == execution_profile(settings())
 
-def test_windows_event_loop_policy_is_selector_based() -> None:
-    import sys
 
-    from app.infra.runtime.event_loop import configure_windows_event_loop_policy
+def test_database_event_loop_uses_selector_on_windows() -> None:
+    from unittest.mock import patch
 
-    original_policy = asyncio.get_event_loop_policy()
-    try:
-        if sys.platform == "win32":
-            asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
-            configure_windows_event_loop_policy()
-            policy = asyncio.get_event_loop_policy()
-            assert isinstance(policy, asyncio.WindowsSelectorEventLoopPolicy)
-        else:
-            configure_windows_event_loop_policy()
-            assert asyncio.get_event_loop_policy() is original_policy
-    finally:
-        asyncio.set_event_loop_policy(original_policy)
+    from app.infra.runtime import event_loop
+
+    async def current_loop() -> asyncio.AbstractEventLoop:
+        return asyncio.get_running_loop()
+
+    with (
+        patch.object(event_loop, "sys", SimpleNamespace(platform="win32")),
+        patch.object(asyncio, "new_event_loop", side_effect=AssertionError),
+    ):
+        loop = event_loop.run_async(current_loop())
+        assert isinstance(loop, asyncio.SelectorEventLoop)
+        assert loop.is_closed()
+
+    with (
+        patch.object(event_loop, "sys", SimpleNamespace(platform="linux")),
+        patch.object(asyncio, "new_event_loop", wraps=asyncio.new_event_loop) as default,
+    ):
+        loop = event_loop.run_async(current_loop())
+        default.assert_called_once_with()
+        assert loop.is_closed()
 
 
 def test_recover_unified_agent_runs_passes_settings() -> None:
@@ -381,7 +388,7 @@ def main() -> None:
     test_celery_nonfork_pool_runs_tasks_concurrently()
     test_worker_database_rejects_in_memory_sqlite()
     test_worker_execution_profile_matches_test_client()
-    test_windows_event_loop_policy_is_selector_based()
+    test_database_event_loop_uses_selector_on_windows()
     test_recover_unified_agent_runs_passes_settings()
     test_worker_starts_without_sandbox_credentials()
     print("INFRA_UNIT_OK")

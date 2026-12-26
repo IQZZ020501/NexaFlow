@@ -7,8 +7,12 @@ from fastapi import HTTPException
 from app.application.automations import service
 from app.application.workspaces.service import build_workspace_context
 from app.domain.agents.approval import can_manage_automations
+from app.domain.agents.service import agent_publication_from_version
 from app.domain.automations import validate_trigger_config
+from app.domain.tools.runtime import is_mailbox_tool
+from app.entities.agents import AgentPublicationVersion
 from app.entities.defaults import to_app_timezone, utc_now
+from app.infra.db.repositories.agents import repository as agent_repository
 from app.infra.db.repositories.identity import users
 from app.schemas.automations import (
     AutomationCreateRequest,
@@ -26,6 +30,11 @@ def _summary(item: AutomationResponse) -> dict:
         "status": item.status,
         "target_app_name": item.target_app_name,
         "target_version_number": item.target_version_number,
+        **(
+            {"publication_scope": item.publication_scope}
+            if item.publication_scope
+            else {}
+        ),
         **({"is_personal_mailbox": True} if item.is_personal_mailbox else {}),
         "trigger_type": item.trigger_type,
         "trigger_config": item.trigger_config,
@@ -73,6 +82,14 @@ def _changes(arguments):
     return changes
 
 
+def _uses_mailbox(version: AgentPublicationVersion) -> bool:
+    """Check the pinned tools, even when the draft has since changed."""
+    if version.resource_snapshot.get("publication_scope") != "private":
+        return False
+    publication = agent_publication_from_version(version, allow_private=True)
+    return any(is_mailbox_tool(tool) for tool in publication.tools)
+
+
 async def _preview(db, run, actor, name, arguments):
     if name == "create_automation":
         changes = _changes(arguments)
@@ -96,6 +113,10 @@ async def _preview(db, run, actor, name, arguments):
             "target_app_name": agent.name,
             "publication_version_id": version.id,
             "target_version_number": number,
+            **({"uses_mailbox": True} if _uses_mailbox(version) else {}),
+            "publication_scope": version.resource_snapshot.get(
+                "publication_scope", "workspace"
+            ),
             "approval_mode": "ask_risky",
         }
 
@@ -111,6 +132,14 @@ async def _preview(db, run, actor, name, arguments):
         "updated_at": to_app_timezone(item.updated_at).isoformat(),
         "status": item.status,
     }
+    if item.publication_scope == "private" and item.publication_version_id:
+        version = await agent_repository.get_agent_publication_version(
+            db, run.workspace_id, item.publication_version_id, include_private=True
+        )
+        if not version or version.published_by_user_id != actor.id:
+            raise HTTPException(404, "Published agent version not found.")
+        if _uses_mailbox(version):
+            preview["uses_mailbox"] = True
     if name == "update_automation":
         changes = _changes(arguments)
         if item.trigger_type == "webhook" and changes.keys() - {"name"}:

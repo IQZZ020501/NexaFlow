@@ -165,10 +165,7 @@ import {
 } from "@/components/resource-folders/resource-list-filters"
 import { sortResources, type ResourceSortKey } from "@/lib/resource-sort"
 import { useResourceFolders } from "@/components/resource-folders/use-resource-folders"
-import {
-  getDocumentFileIcon,
-  getDocumentFileIconColor,
-} from "@/components/knowledge/document-file-icon"
+import { FileIcon } from "@/components/ui/file-icon"
 import {
   formatBytes,
   taskDurationLabel,
@@ -2682,18 +2679,7 @@ function KnowledgeBasePageContent({
                                   />
                                 </label>
                                 <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted/70">
-                                  {React.createElement(
-                                    getDocumentFileIcon(document.filename),
-                                    {
-                                      "aria-hidden": true,
-                                      className: cn(
-                                        "size-4 text-base leading-none",
-                                        getDocumentFileIconColor(
-                                          document.filename
-                                        )
-                                      ),
-                                    }
-                                  )}
+                                  <FileIcon filename={document.filename} />
                                 </span>
                                 <button
                                   type="button"
@@ -2939,18 +2925,7 @@ function KnowledgeBasePageContent({
                               </label>
                               <div className="flex min-w-0 items-center gap-3 pr-4">
                                 <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted/70">
-                                  {React.createElement(
-                                    getDocumentFileIcon(document.filename),
-                                    {
-                                      "aria-hidden": true,
-                                      className: cn(
-                                        "size-4 text-base leading-none",
-                                        getDocumentFileIconColor(
-                                          document.filename
-                                        )
-                                      ),
-                                    }
-                                  )}
+                                  <FileIcon filename={document.filename} />
                                 </span>
                                 <div className="min-w-0">
                                   <button

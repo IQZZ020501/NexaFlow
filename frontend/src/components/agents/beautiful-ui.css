@@ -111,6 +111,34 @@
   transform: rotate(0deg);
 }
 
+/* Let scroll following track the two height changes together. History mounts
+   in its final state, so it doesn't replay the transition. */
+@media (prefers-reduced-motion: no-preference) {
+  .bui-answer-footer {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 0fr;
+    overflow: clip;
+    overflow-clip-margin: 4px;
+  }
+  .bui-answer-footer[data-ready="true"] {
+    grid-template-rows: 1fr;
+    transition: grid-template-rows 180ms ease-out;
+  }
+  .bui-process::details-content {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    overflow: clip;
+  }
+  .bui-process:not([open])::details-content {
+    grid-template-rows: minmax(0, 0fr);
+    transition:
+      grid-template-rows 180ms ease-out,
+      content-visibility 180ms allow-discrete;
+  }
+}
+
 .bui-tool-trigger {
   display: flex;
   align-items: center;
@@ -260,7 +288,7 @@ button.bui-tool-trigger:hover {
 button.bui-reasoning-trigger:hover {
   background: var(--bui-hover-2);
 }
-.bui-reasoning-trigger > svg {
+.bui-reasoning-trigger > svg:not(.text-destructive) {
   color: var(--bui-ink-3);
 }
 .bui-thinking-busy {
@@ -371,8 +399,9 @@ button.bui-reasoning-trigger:hover {
 }
 
 .bui-prompt-bar {
+  container: chat-prompt / inline-size;
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: end;
   gap: 4px;
   padding: 6px;
@@ -402,11 +431,17 @@ button.bui-reasoning-trigger:hover {
   padding: 6px 4px;
   background: transparent;
   color: var(--bui-ink);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: 16px;
+  line-height: 24px;
+}
+@media (min-width: 48rem) {
+  .bui-prompt-input {
+    font-size: 14px;
+  }
 }
 .bui-prompt-input::placeholder {
   color: var(--bui-ink-3);
+  font-size: 14px;
 }
 .bui-prompt-input:disabled {
   opacity: 0.5;
@@ -416,14 +451,7 @@ button.bui-reasoning-trigger:hover {
   display: contents;
 }
 .bui-prompt-attach {
-  grid-column: 1;
-  grid-row: 1;
   display: flex;
-  min-width: 0;
-  align-items: center;
-  align-self: end;
-  justify-content: center;
-  min-height: 32px;
 }
 .bui-prompt-attach > button {
   width: 28px;
@@ -446,13 +474,18 @@ button.bui-reasoning-trigger:hover {
   box-shadow: var(--bui-shadow-btn);
 }
 .bui-prompt-actions {
-  grid-column: 3;
   grid-row: 1;
   display: flex;
   align-items: center;
-  align-self: end;
   gap: 6px;
   min-height: 32px;
+}
+.bui-prompt-actions:last-child {
+  min-width: 0;
+}
+.bui-prompt-model {
+  max-width: min(10rem, 24cqi);
+  margin-inline-end: 8px;
 }
 .bui-prompt-actions > button[aria-haspopup="menu"] {
   height: 28px;
@@ -480,6 +513,20 @@ button.bui-reasoning-trigger:hover {
   color: var(--bui-surface);
   box-shadow: var(--bui-shadow-btn);
 }
+@media (prefers-reduced-motion: no-preference) {
+  .bui-speech-wave {
+    transform: scaleY(min(1, 0.45 + 6 * var(--speech-level, 0)));
+    transition: transform 120ms ease-out;
+  }
+  .bui-speech-wave > span {
+    animation: bui-speech-pulse 900ms ease-in-out infinite;
+  }
+}
+@keyframes bui-speech-pulse {
+  50% {
+    transform: scaleY(0.35);
+  }
+}
 .bui-prompt-files {
   grid-column: 1 / -1;
   grid-row: 1;
@@ -495,9 +542,134 @@ button.bui-reasoning-trigger:hover {
   box-shadow: var(--bui-shadow-hairline);
 }
 .bui-prompt-bar:has(> .bui-prompt-files) > .bui-prompt-input,
-.bui-prompt-bar:has(> .bui-prompt-files) .bui-prompt-attach,
 .bui-prompt-bar:has(> .bui-prompt-files) .bui-prompt-actions {
   grid-row: 2;
+}
+
+/* Active conversations use the same two-level composer as the Codex chat.
+   The draft gets a full line above the compact action row. */
+.bui-prompt-bar:not([data-welcome]) {
+  display: flex;
+  min-height: 88px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 18px;
+}
+.bui-prompt-bar:not([data-welcome]) .bui-prompt-input {
+  order: 0;
+  min-height: 40px;
+  padding: 4px 6px 0;
+  color: var(--foreground);
+}
+.bui-prompt-bar:not([data-welcome]) .bui-prompt-files {
+  order: 1;
+}
+.bui-prompt-bar:not([data-welcome]) .bui-prompt-toolbar {
+  order: 2;
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bui-prompt-bar:not([data-welcome]) .bui-prompt-actions {
+  min-height: 32px;
+}
+
+/* New conversations have a separate writing area and toolbar. */
+.bui-prompt-bar[data-welcome] {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 12px;
+  border-color: var(--border);
+  border-radius: var(--radius-3xl);
+  background: var(--card);
+  box-shadow: var(--bui-shadow-sm);
+}
+.bui-prompt-bar[data-welcome]:focus-within {
+  border-color: var(--ring);
+  box-shadow: var(--bui-shadow-md);
+}
+.bui-prompt-bar[data-welcome] .bui-prompt-input {
+  min-height: 48px;
+  padding: 6px 8px;
+  color: var(--foreground);
+}
+.bui-prompt-bar[data-welcome] .bui-prompt-input::placeholder {
+  color: var(--muted-foreground);
+}
+.bui-prompt-bar[data-welcome] .bui-prompt-files {
+  order: -1;
+}
+.bui-prompt-bar[data-welcome] .bui-prompt-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bui-prompt-bar[data-welcome] .bui-prompt-model {
+  max-width: min(12rem, 40cqi);
+}
+.bui-prompt-bar[data-welcome] .bui-prompt-attach > button,
+.bui-prompt-bar[data-welcome]
+  .bui-prompt-actions
+  > button:not([aria-haspopup="menu"]) {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+}
+.bui-prompt-bar[data-welcome] .bui-prompt-attach > button {
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.bui-prompt-bar[data-welcome] .bui-prompt-attach > button:hover {
+  color: var(--foreground);
+}
+.bui-prompt-bar[data-welcome]
+  .bui-prompt-actions
+  > button[data-variant="default"] {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow: none;
+}
+
+.bui-prompt-bar[data-debug][data-welcome] {
+  gap: 4px;
+  padding: 8px;
+}
+.bui-prompt-bar[data-debug][data-welcome] .bui-prompt-input {
+  min-height: 40px;
+  padding: 0 6px;
+  line-height: 20px;
+}
+/* The split preview can be narrow even on a desktop viewport. */
+@container chat-prompt (width < 30rem) {
+  .bui-prompt-actions > button[aria-haspopup="menu"] {
+    width: 28px;
+    padding: 0;
+  }
+  .bui-prompt-actions > button[aria-haspopup="menu"] > span,
+  .bui-prompt-actions > button[aria-haspopup="menu"] > svg:last-child {
+    display: none;
+  }
+}
+/* Keep a usable writing area when both control groups would crowd the input. */
+@container chat-prompt (width < 24rem) {
+  .bui-prompt-input,
+  .bui-prompt-toolbar {
+    grid-column: 1 / -1;
+  }
+  .bui-prompt-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .bui-prompt-model {
+    max-width: 40cqi;
+  }
 }
 
 .bui-context-card {
@@ -648,17 +820,6 @@ button.bui-reasoning-trigger:hover {
 }
 @media (max-width: 480px) {
   .bui-tool-source {
-    display: none;
-  }
-  .bui-prompt-input {
-    font-size: 16px;
-  }
-  .bui-prompt-actions > button[aria-haspopup="menu"] {
-    width: 28px;
-    padding: 0;
-  }
-  .bui-prompt-actions > button[aria-haspopup="menu"] > span,
-  .bui-prompt-actions > button[aria-haspopup="menu"] > svg:last-child {
     display: none;
   }
 }

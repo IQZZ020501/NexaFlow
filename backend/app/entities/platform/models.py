@@ -4,7 +4,7 @@ from datetime import datetime
 from app.entities.defaults import utc_now
 
 
-@dataclass
+@dataclass(slots=True)
 class PlatformSecret:
     """One deployment-wide secret key, created once and never rewritten."""
 

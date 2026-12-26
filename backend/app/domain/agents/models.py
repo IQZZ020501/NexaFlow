@@ -3,6 +3,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -144,6 +145,16 @@ class Agent(Base):
     __tablename__ = "agents"
     __table_args__ = (
         ForeignKeyConstraint(
+            ["workspace_id", "id", "current_published_version_id"],
+            [
+                "agent_publication_versions.workspace_id",
+                "agent_publication_versions.agent_id",
+                "agent_publication_versions.id",
+            ],
+            name="fk_agents_current_publication_workspace",
+            use_alter=True,
+        ),
+        ForeignKeyConstraint(
             ["workspace_id", "folder_id"],
             ["resource_folders.workspace_id", "resource_folders.id"],
             name="fk_agents_folder_workspace",
@@ -157,6 +168,10 @@ class Agent(Base):
         CheckConstraint(
             "app_type IN ('agent', 'workflow')",
             name="ck_agents_app_type",
+        ),
+        CheckConstraint(
+            "publication_scope IN ('workspace', 'private')",
+            name="ck_agents_publication_scope",
         ),
         CheckConstraint(
             "(published = false AND published_by_user_id IS NULL AND published_at IS NULL) "
@@ -187,6 +202,9 @@ class Agent(Base):
     )
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
     published: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    publication_scope: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="workspace", server_default="workspace"
+    )
     published_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     embed_settings: Mapped[dict[str, Any] | None] = mapped_column(
         JSON(none_as_null=True), nullable=True
@@ -359,8 +377,16 @@ class AgentRun(Base):
             ["workspace_id", "regenerated_from_run_id"],
             ["agent_runs.workspace_id", "agent_runs.id"],
             name="fk_agent_runs_regenerated_from",
-            ondelete="SET NULL",
-        ),
+            ondelete="SET NULL (regenerated_from_run_id)",
+        ).ddl_if(dialect="postgresql"),
+        # SQLite cannot target a single column for SET NULL. The repository
+        # clears the lineage before deleting the source conversation.
+        ForeignKeyConstraint(
+            ["workspace_id", "regenerated_from_run_id"],
+            ["agent_runs.workspace_id", "agent_runs.id"],
+            name="fk_agent_runs_regenerated_from_sqlite",
+            info={"sqlite_only": True},
+        ).ddl_if(dialect="sqlite"),
         UniqueConstraint(
             "workspace_id",
             "id",
@@ -768,7 +794,11 @@ class AgentRunEvent(Base):
         ),
     )
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
     workspace_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     run_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     event: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)

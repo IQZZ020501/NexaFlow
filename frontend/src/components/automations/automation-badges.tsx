@@ -110,6 +110,8 @@ export function manualExecutionDisabledReason(
   t: TFunction,
   hasActiveExecution = automation?.has_active_execution
 ) {
+  if (automation?.publication_scope_changed)
+    return t("Agent 的发布范围已变更，此自动化暂时无法执行。")
   if (automation?.status === "paused") return t("自动化已暂停，请恢复后再执行")
   if (hasActiveExecution) return t("该自动化已有未完成的任务")
 }
@@ -136,7 +138,7 @@ export function automationStatusLabelKey(
 ): TranslationKey {
   if (status === "paused") return "已暂停"
   if (status === "completed") return "已完成"
-  return "运行"
+  return "已启用"
 }
 
 export function approvalModeLabelKey(
@@ -312,15 +314,9 @@ export function AutomationStatusBadge({
   status: AutomationStatus
   t: TFunction
 }) {
-  const tone: SemanticTone =
-    status === "active" ? "success" : status === "paused" ? "warning" : "neutral"
   return (
-    <Badge
-      variant="outline"
-      className={cn("gap-1.5 rounded-full font-medium", TONE_BADGE_CLASS[tone])}
-    >
-      <span className={cn("size-1.5 rounded-full", TONE_DOT_CLASS[tone])} />
-      <span>{t(automationStatusLabelKey(status))}</span>
+    <Badge variant={status === "active" ? "secondary" : "outline"}>
+      {t(automationStatusLabelKey(status))}
     </Badge>
   )
 }

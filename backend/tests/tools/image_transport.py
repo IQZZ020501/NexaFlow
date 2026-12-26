@@ -138,10 +138,57 @@ class ImageResponseTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(payload=payload), self.assertRaises(ModelProviderError):
                 await self.generate(payload)
 
-    async def test_response_size_limit_applies_before_eof(self):
-        with patch.object(image_adapter, "MAX_IMAGE_RESPONSE_BYTES", 256, create=True):
+    async def test_large_metadata_does_not_count_toward_image_size(self):
+        def chunks():
+            yield b'{"metadata":{"data":[{"b64_json":"ignored"}],"extra":"'
+            block = b"x" * (512 * 1024)
+            for _ in range(64):
+                yield block
+            yield b'"},"data":[{"b64_json":"' + base64.b64encode(PNG)
+            yield b'","encrypted_edit_state":"'
+            for _ in range(16):
+                yield block
+            yield b'"}]}'
+
+        self.assertEqual(await self.generate(chunks=chunks(), end_body=False), PNG)
+        self.assertEqual(self.state["requests"], 1)
+
+    async def test_only_first_image_is_accepted(self):
+        second = {"b64_json": base64.b64encode(PNG).decode()}
+        with self.assertRaises(ModelProviderError):
+            await self.generate({"data": [{}, second]})
+
+    async def test_split_utf8_escapes_and_metadata(self):
+        encoded = base64.b64encode(PNG)
+        wire = (
+            b'\xef\xbb\xbf {"other": [null, true, false, -1.2e+5, 0, {}, [], "'
+            + "中文".encode()
+            + b'\\"}"], "d\\u0061ta":[{"b64_json":"\\u0069'
+            + encoded[1:]
+            + b'"}, {"b64_json":"ignored"}]} \n'
+        )
+        # End the last chunk at the root brace, without an HTTP EOF.
+        chunks = (bytes([byte]) for byte in wire.rstrip())
+        self.assertEqual(await self.generate(chunks=chunks, end_body=False), PNG)
+
+    async def test_invalid_metadata_after_image_is_rejected(self):
+        prefix = b'{"data":[{"b64_json":"' + base64.b64encode(PNG) + b'"}],"other":'
+        for tail in (
+            b'"\xff"}',
+            b'"\\q"}',
+            b'"\x00"}',
+            b"1e}",
+            b"troo}",
+            b"[1,]}",
+            b"0}{}",
+        ):
+            with self.subTest(tail=tail), self.assertRaises(ModelProviderError):
+                await self.generate(chunks=[prefix, tail])
+
+    async def test_image_size_guard_still_applies(self):
+        with patch.object(image_adapter, "MAX_ENCODED_IMAGE_CHARS", 16):
             with self.assertRaises(ModelProviderError):
-                await self.generate(chunks=[b" " * 257], end_body=False)
+                await self.generate(end_body=False)
 
     async def test_eof_with_invalid_json_is_rejected(self):
         with self.assertRaises(ModelProviderError):

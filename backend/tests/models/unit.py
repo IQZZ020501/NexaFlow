@@ -93,6 +93,27 @@ def test_image_model_registration_skips_paid_connection_tests() -> None:
 
     assert run_model_test("openai_compatible", {}, "gpt-image-1", "IMAGE") == {}
 
+
+def test_model_probe_error_keeps_safe_provider_detail() -> None:
+    from app.application.models.registry import run_model_test
+    from app.ports.llm import ModelProviderStatusError
+
+    for failure, expected in (
+        (ModelProviderStatusError(401, "invalid api_key=secret-value"),
+         "Model test failed with provider status 401: invalid credentials."),
+        (ModelProviderStatusError(503, "https://internal/?signature=secret-value"),
+         "Model test failed with provider status 503."),
+        (RuntimeError("secret-value"), "Model test request failed."),
+    ):
+        with patch("app.application.models.registry.test_model_connection", side_effect=failure):
+            try:
+                run_model_test("openai_compatible", {}, "model", "LLM")
+            except HTTPException as exc:
+                assert exc.detail == expected, exc.detail
+            else:
+                raise AssertionError("Expected model probe failure")
+
+
 def test_status_validation() -> None:
     assert validate_status("active") == "active"
     expect_http_error(lambda: validate_status("paused"), 422)
@@ -794,6 +815,8 @@ def main() -> None:
     test_model_type_normalization()
     test_siliconflow_embedding_catalog_includes_existing_bge_model()
     test_registered_model_connection_test_has_a_hard_deadline()
+    test_image_model_registration_skips_paid_connection_tests()
+    test_model_probe_error_keeps_safe_provider_detail()
     test_status_validation()
     test_url_credential_validation()
     test_masked_secret_detection()

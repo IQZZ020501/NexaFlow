@@ -77,28 +77,28 @@ afterEach(() => {
 
 test("uses the matching decorative icon for each generated file in a bundle", async () => {
   const files = [
-    ["report.PDF", "/skill-icons/pdf.png"],
-    ["plan.docx", "/artifact-icons/word.svg"],
-    ["sales.xlsx", "/artifact-icons/excel.svg"],
-    ["slides.pptx", "/artifact-icons/powerpoint.svg"],
-    ["dashboard.html", "/artifact-icons/html.svg"],
-    ["index.HTM", "/artifact-icons/html.svg"],
-    ["report.MD", "/artifact-icons/markdown.svg"],
-    ["notes.markdown", "/artifact-icons/markdown.svg"],
-    ["readme.txt", "/artifact-icons/text.svg"],
-    ["events.log", "/artifact-icons/log.svg"],
-    ["totals.csv", "/artifact-icons/table.svg"],
-    ["totals.tsv", "/artifact-icons/table.svg"],
-    ["data.json", "/artifact-icons/json.svg"],
-    ["rows.jsonl", "/artifact-icons/json.svg"],
-    ["photo.jpeg", "/artifact-icons/image.svg"],
-    ["logo.svg", "/artifact-icons/vector.svg"],
-    ["flow.mermaid", "/artifact-icons/diagram.svg"],
-    ["bundle.zip", "/artifact-icons/archive.svg"],
-    ["settings.yml", "/artifact-icons/config.svg"],
-    ["query.sql", "/artifact-icons/database.svg"],
-    ["run.sh", "/artifact-icons/terminal.svg"],
-    ["main.go", "/artifact-icons/code.svg"],
+    ["report.PDF", "pdf"],
+    ["plan.docx", "word"],
+    ["sales.xlsx", "excel"],
+    ["slides.pptx", "powerpoint"],
+    ["dashboard.html", "html"],
+    ["index.HTM", "html"],
+    ["report.MD", "text"],
+    ["notes.markdown", "text"],
+    ["readme.txt", "text"],
+    ["events.log", "text"],
+    ["totals.csv", "table"],
+    ["totals.tsv", "table"],
+    ["data.json", "code"],
+    ["rows.jsonl", "code"],
+    ["photo.jpeg", "image"],
+    ["logo.svg", "image"],
+    ["flow.mermaid", "code"],
+    ["bundle.zip", "archive"],
+    ["settings.yml", "code"],
+    ["query.sql", "code"],
+    ["run.sh", "code"],
+    ["main.go", "code"],
   ] as const
   renderPage(
     <AgentArtifactPreviews
@@ -120,12 +120,9 @@ test("uses the matching decorative icon for each generated file in a bundle", as
     const button = await screen.findByRole("button", {
       name: `预览文件：${filename}`,
     })
-    const image = button.querySelector("img")
-    expect(image?.getAttribute("src")).toBe(icon)
-    const asset = Bun.file(new URL(`../public${icon}`, import.meta.url))
-    expect(await asset.exists()).toBe(true)
-    expect(image?.getAttribute("alt")).toBe("")
-    expect(image?.getAttribute("aria-hidden")).toBe("true")
+    const shape = button.querySelector("use")
+    expect(shape?.getAttribute("href")).toBe(`/file-icons.svg#${icon}`)
+    expect(shape?.closest("svg")?.getAttribute("aria-hidden")).toBe("true")
   }
 })
 
@@ -244,6 +241,11 @@ test.each([
     send.mockRestore()
   }
 )
+
+test("the isolated viewer uses thin scrollbars for documents and nested tables", () => {
+  const doc = filePreviewDocument("https://app.example", "channel-123")
+  expect(doc).toMatch(/\*\s*\{[^}]*scrollbar-width:\s*thin/)
+})
 
 test("viewer CSP allows only its bundled assets and rejects invalid channels", () => {
   const doc = filePreviewDocument("https://app.example", "channel-123")

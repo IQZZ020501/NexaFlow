@@ -38,7 +38,15 @@ const INTEGRATION_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Personal mailbox automations cannot switch versions.":
     "个人邮箱自动化不能更换快照，请重新创建自动化。",
   "Mailbox agents are private and cannot be published.":
-    "绑定个人邮箱的 Agent 仅限本人使用，无法发布。可直接在自动化中选择该草稿。",
+    "绑定个人邮箱的 Agent 只能私有发布。",
+  "Mailbox agents can only be published privately.":
+    "绑定个人邮箱的 Agent 只能私有发布。",
+  "Publication scope requires publishing the agent.":
+    "请在发布 Agent 时设置发布范围。",
+  "Private agents do not support external access.":
+    "私有 Agent 不支持外部访问。",
+  "Private Agent automations do not support webhooks.":
+    "私有 Agent 仅可由本人设置定时任务，不支持 Webhook。",
   "Feishu user permission is missing. Ask the integration owner to reauthorize Feishu under Tools > Integrations.":
     "飞书用户授权不足，请联系集成所有者在「工具 → 集成」中重新授权飞书。",
   "The Feishu app lacks the required permission. Contact the app administrator.":
@@ -70,6 +78,9 @@ const INTEGRATION_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
 
 const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   ...INTEGRATION_ERROR_LABEL_KEYS,
+  "Expanded Agent instructions are too long.": "提示词替换变量后过长，请缩短内容。",
+  "This model provider does not support reasoning effort.": "此模型提供商不支持推理强度。",
+  "This model does not support a temperature override.": "此模型不支持调整温度。",
   "Web search is not configured.": "尚未配置联网搜索，请联系管理员设置 SearXNG。",
   "Enter a web search query.": "请输入搜索关键词。",
   "Web search timed out.": "联网搜索超时。",
@@ -126,6 +137,7 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
     "任务输入超过4000字符，请缩短提示词或提取范围",
   "Published applications require workspace-shared models.":
     "发布应用需要使用工作空间共享模型",
+  "Speech recognition model unavailable.": "语音模型不可用，请检查配置或权限。",
   "Agent model not found.": "所选模型不存在或当前用户无权使用",
   "Agent image model not found.": "所选模型不存在或当前用户无权使用",
   "Uncertain tool calls cannot be retried through approval; verify the external state and reject the retry to continue.":
@@ -394,6 +406,8 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Workspace is inactive or unavailable.": "工作空间已停用或不可用",
   "Model test request failed.": "模型连接测试失败，请检查配置后重试",
   "Model is in use.": "模型正在使用中，无法删除",
+  "Cannot change the type of a model in use.":
+    "应用正在使用此模型。请保留原类型，可以更换基础模型或密钥。",
   "Agent model is disabled.": "所选模型已停用，请重新选择",
   "Agent image model is disabled.": "所选模型已停用，请重新选择",
   "Agent model must be an LLM.": "请选择对话类型的模型",
@@ -649,6 +663,30 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Copy failed": "复制失败",
 }
 
+const MODEL_TEST_REASONS: Record<string, TranslationKey> = {
+  "invalid credentials": "认证失败，请检查供应商的访问凭据。",
+  "access denied": "当前账号没有调用此模型的权限。",
+  "model not found": "找不到模型或接口，请检查模型名称和 API URL。",
+  "insufficient quota": "供应商账户的余额或额度不足。",
+  "rate limit": "供应商限制了调用频率，请稍后重试。",
+  "connection failed": "无法连接模型服务，请检查 API URL 和网络。",
+  "unsupported speech model": "请检查供应商是否支持该语音模型。",
+  "invalid response": "模型响应格式不正确，请检查接口和模型类型。",
+  "response exceeds size limit": "模型响应超出测试限制，请检查接口和模型参数。",
+  "provider rejected the request": "供应商拒绝了请求，请检查模型和请求参数。",
+}
+
+const MODEL_TEST_STATUS_REASONS: Record<string, TranslationKey> = {
+  401: MODEL_TEST_REASONS["invalid credentials"],
+  402: MODEL_TEST_REASONS["insufficient quota"],
+  403: MODEL_TEST_REASONS["access denied"],
+  404: MODEL_TEST_REASONS["model not found"],
+  405: MODEL_TEST_REASONS["invalid response"],
+  408: "请求超时，请稍后重试",
+  429: MODEL_TEST_REASONS["rate limit"],
+  504: "请求超时，请稍后重试",
+}
+
 export function mcpTimeoutMessage(message: string, t: TFunction) {
   const match =
     /^MCP tool ([A-Za-z0-9_.-]{1,128}) timed out\.( Tool outcome is uncertain\. Check the external service before retrying\.)?$/.exec(
@@ -690,6 +728,28 @@ function localizedMessage(
     return t("检索模型测试失败，模型服务返回状态码 {value}", {
       value: providerStatus[1],
     })
+  const speechCode = /^Speech provider rejected the request \(code (\d{1,9})\)\.$/.exec(message)
+  if (speechCode)
+    return t("{message}（错误码 {code}）", {
+      message: t("语音服务拒绝了转写请求，请核对凭据和模型权限。"),
+      code: speechCode[1],
+    })
+  const modelTest =
+    /^Model test (?:failed with provider status (\d{3})|request failed)(?:: (.+))?\.$/.exec(message)
+  if (modelTest) {
+    const [, status, detail] = modelTest
+    const reason = t(
+      Object.hasOwn(MODEL_TEST_REASONS, detail)
+        ? MODEL_TEST_REASONS[detail]
+        : MODEL_TEST_STATUS_REASONS[status] ??
+            (status?.startsWith("5")
+              ? "模型服务暂时不可用，请稍后重试。"
+              : MODEL_TEST_REASONS["provider rejected the request"])
+    )
+    return status
+      ? t("模型测试失败（HTTP {value}）\n{reason}", { value: status, reason })
+      : t("模型测试失败。{reason}", { reason })
+  }
   const length =
     /^String should have (at least|at most) (\d+) characters?$/.exec(message)
   if (length)
@@ -777,7 +837,8 @@ export function getErrorMessage(error: unknown, t: TFunction) {
     if (
       error.status === 403 &&
       (error.message === "Mailbox server is not allowed." ||
-        error.message === "Mailbox access requires the account owner.")
+        error.message === "Mailbox access requires the account owner." ||
+        error.message === "Private agents do not support external access.")
     )
       return localizedMessage(error.message, t)
     if (error.status === 403 || error.status === 404) {

@@ -45,6 +45,9 @@ export function filePreviewDocument(origin: string, channel: string) {
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
     html,body{margin:0;color:#171717;font-family:system-ui,sans-serif}
     *{box-sizing:border-box}
+    @media not (forced-colors:active){
+      *{scrollbar-width:thin;scrollbar-color:#888 transparent}
+    }
     #preview{height:100vh;padding:16px;overflow:auto;overscroll-behavior:contain}
     a{pointer-events:none}
     img{max-width:100%}

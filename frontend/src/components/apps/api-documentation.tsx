@@ -158,7 +158,7 @@ export function ApplicationApiDocumentation({ applicationId, type }: Props) {
             <span className="sr-only">{t("正在加载")}</span>
           </div>
         ) : name ? (
-          <OpenAiApiReference applicationId={applicationId} />
+          <OpenAiApiReference applicationId={applicationId} type={type} />
         ) : (
           <section className="mx-auto max-w-md rounded-lg border bg-background p-5 shadow-xs sm:p-6">
             <span className="flex size-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
