@@ -614,3 +614,146 @@ class CliJobTests(unittest.TestCase):
             {**_FAILED, "started": True, "failure": "timeout"},
         )
         self.assertEqual(self.output.getvalue(), "")
+
+    def test_cli_job_and_provider_helper_edge_branches(self):
+        from unittest.mock import MagicMock
+
+        from sandbox.runtime import github_cli, notion_cli
+
+        # _validate_argv edge branches (non-list/null, two-word dida groups, bad action, bad operands)
+        with self.assertRaises(ValueError):
+            cli_job._validate_argv("dida", ["onlyone"])
+        with self.assertRaises(ValueError):
+            cli_job._validate_argv("dida", ["task", "get\0bad"])
+        cli_job._validate_argv("dida", ["task", "comment", "list", "--json"])
+        with self.assertRaises(ValueError):
+            cli_job._validate_argv("dida", ["task", "unknown-action"])
+        with self.assertRaises(ValueError):
+            cli_job._validate_argv("dida", ["task", "get", "--"])
+
+        # _read_profile edge branches (symlink folder, bad file, non-dict config.json)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            outside = home / "outside"
+            outside.mkdir()
+            (home / "config").symlink_to(outside)
+            (home / "data").mkdir()
+            with self.assertRaises(ValueError):
+                cli_job._read_profile(home)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "config").mkdir()
+            (home / "data").mkdir()
+            (home / "config/config.json").write_bytes(b"[]")
+            (home / "config/.machine_id").write_bytes(b"m")
+            (home / "data/master.key").write_bytes(b"k")
+            (home / "data/u.enc").write_bytes(b"d")
+            with self.assertRaises(ValueError):
+                cli_job._read_profile(home)
+
+            (home / "config/config.json").write_bytes(b"{}")
+            (home / "data/u.enc").write_bytes(b"")  # 0-byte profile file invalid
+            with self.assertRaises(ValueError):
+                cli_job._read_profile(home)
+
+        # _environment invalid token and invalid feishu brand
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            with self.assertRaises(ValueError):
+                cli_job._environment("dida", home, {"access_token": "bad token"}, False)
+            with self.assertRaises(ValueError):
+                cli_job._environment(
+                    "feishu",
+                    home,
+                    {"access_token": "tok", "brand": "unknown", "client_id": "app"},
+                    False,
+                )
+
+        # _limits directly with mocked rlimit
+        tasks = MagicMock()
+        with patch.object(cli_job.resource, "setrlimit") as setrlimit:
+            cli_job._limits(5, tasks)
+        setrlimit.assert_any_call(cli_job.resource.RLIMIT_CPU, (5, 6))
+        tasks.apply_in_child.assert_called_once()
+
+        # _unauthorized("github"), _invocation_error non-dict JSON & dida 401 JSON
+        self.assertFalse(cli_job._unauthorized("github", b"HTTP 401"))
+        self.assertEqual(cli_job._invocation_error("feishu", b"[1, 2]", b""), {})
+        self.assertEqual(
+            cli_job._invocation_error(
+                "dida", b'{"ok": false, "error": {"msg": "HTTP 401"}}', b""
+            ),
+            {"unauthorized": True},
+        )
+
+        # _payload non-dict/list and output limit overflow after JSON re-encoding
+        with self.assertRaises(TypeError):
+            cli_job._payload(b'"scalar"', "json", {})
+        with (
+            patch.object(cli_job, "_MAX_OUTPUT", 8),
+            self.assertRaises(cli_job._OutputLimit),
+        ):
+            cli_job._payload(b'{"key":"long-value"}', "json", {})
+
+        # _run with already expired deadline
+        with self.assertRaises(TimeoutError):
+            cli_job._run(["true"], Path("."), {}, 0.0, tasks, {})
+
+        # execute invalid timeout, invalid output mode, notion poll failure, _payload _OutputLimit
+        self.assertEqual(self.invoke("print('{}')", timeout=50), _FAILED)
+        self.assertEqual(self.invoke("print('{}')", _FEISHU, output="batch"), _FAILED)
+        self.assertEqual(
+            self.invoke(
+                f"""
+                if sys.argv[1:] == ['login', '--no-browser']:
+                    print({_NOTION_LOGIN!r})
+                else:
+                    sys.exit(1)
+                """,
+                _NOTION,
+                credentials={},
+                action="login",
+            ),
+            {**_FAILED, "started": True},
+        )
+        with patch.object(cli_job, "_payload", side_effect=cli_job._OutputLimit):
+            self.assertEqual(
+                self.invoke("print('{}')"),
+                {**_FAILED, "started": True, "failure": "output_limit"},
+            )
+
+        # github_cli edge branches
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            gh = home / "gh"
+            gh.mkdir()
+            (gh / "hosts.yml").write_bytes(b"")
+            with self.assertRaises(ValueError):
+                github_cli.login_result(home)
+            (gh / "hosts.yml").write_text(
+                "github.com:\n  user: u\n  oauth_token: 'bad token'\n"
+            )
+            with self.assertRaises(ValueError):
+                github_cli.login_result(home)
+
+        for bad_argv in (
+            ["api", "--method", "GET", "/repos/o/r/commits/1"],
+            ["api", "--method", "POST", "/repos/o/r/issues", "--raw-field", "title=ok", "--raw-field", "body=   "],
+            ["api", "--method", "GET", "/repos/o/r", "--raw-field", "page=1"],
+            ["api", "--method", "GET", "/repos/o/r/issues", "--raw-field", "page=1", "--raw-field", "per_page=10"],
+        ):
+            with self.subTest(bad_argv=bad_argv), self.assertRaises(ValueError):
+                github_cli.validate(bad_argv)
+        self.assertIsNone(github_cli.http_error(b"plain error without status"))
+
+        # notion_cli edge branches
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "auth.json").write_bytes(b"")
+            with self.assertRaises(ValueError):
+                notion_cli.login_result(home)
+            (home / "auth.json").write_text(json.dumps({"ws": "invalid token"}))
+            with self.assertRaises(ValueError):
+                notion_cli.login_result(home)
+        self.assertEqual(notion_cli.http_error(b"unrecognized stderr"), {})

@@ -18,6 +18,79 @@ class CommandLimitTests(unittest.TestCase):
             command._child_limits(5, Mock())
         limit.assert_any_call(command.resource.RLIMIT_NOFILE, (128, 128))
 
+    def test_kill_user_processes_and_stop_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp) / "proc"
+            proc.mkdir()
+            (proc / "self").mkdir()
+            # Zombie matching UID -> ignored
+            (proc / "100").mkdir()
+            (proc / "100/status").write_text(f"Uid:\t{command.UID}\t0\nState:\tZ (zombie)\n")
+            # Different UID -> ignored
+            (proc / "101").mkdir()
+            (proc / "101/status").write_text("Uid:\t0\t0\nState:\tS (sleeping)\n")
+            # Active matching UID -> killed
+            (proc / "102").mkdir()
+            (proc / "102/status").write_text(f"Uid:\t{command.UID}\t0\nState:\tS (sleeping)\n")
+            # Missing status file -> FileNotFoundError ignored
+            (proc / "103").mkdir()
+
+            killed = []
+
+            def fake_kill(pid, sig):
+                killed.append((pid, sig))
+                status = proc / str(pid) / "status"
+                if status.exists():
+                    status.unlink()
+
+            real_path = Path
+
+            def fake_path(arg, *rest):
+                return proc if arg == "/proc" and not rest else real_path(arg, *rest)
+
+            with (
+                patch.object(command, "Path", side_effect=fake_path),
+                patch.object(command.os, "kill", side_effect=fake_kill),
+                patch.object(command.time, "sleep"),
+            ):
+                command.kill_user_processes()
+            self.assertEqual(killed, [(102, command.signal.SIGKILL)])
+
+            # Persistent process raises RuntimeError after 5 sweeps
+            (proc / "200").mkdir()
+            (proc / "200/status").write_text(f"Uid:\t{command.UID}\t0\nState:\tR (running)\n")
+            with (
+                patch.object(command, "Path", side_effect=fake_path),
+                patch.object(command.os, "kill"),
+                patch.object(command.time, "sleep"),
+                self.assertRaisesRegex(RuntimeError, "could not be stopped"),
+            ):
+                command.kill_user_processes()
+
+            # stop_stale() requires root and kills stale /opt/nexaflow/job.py processes
+            with (
+                patch.object(command.os, "geteuid", return_value=1000),
+                self.assertRaisesRegex(RuntimeError, "requires root"),
+            ):
+                command.stop_stale()
+
+            (proc / "300").mkdir()
+            (proc / "300/cmdline").write_bytes(b"python\x00/opt/nexaflow/job.py\x00")
+            (proc / "301").mkdir()  # missing cmdline -> FileNotFoundError ignored
+            (proc / str(command.os.getpid())).mkdir(exist_ok=True)
+            stale_killed = []
+            with (
+                patch.object(command.os, "geteuid", return_value=0),
+                patch.object(command, "Path", side_effect=fake_path),
+                patch.object(
+                    command.os, "kill", side_effect=lambda p, s: stale_killed.append((p, s))
+                ),
+                patch.object(command, "kill_user_processes") as sweep,
+            ):
+                command.stop_stale()
+            self.assertEqual(stale_killed, [(300, command.signal.SIGKILL)])
+            sweep.assert_called_once()
+
 
 class CommandTests(unittest.TestCase):
     def setUp(self):
@@ -231,3 +304,179 @@ class CommandTests(unittest.TestCase):
             if child.is_dir() and not child.is_symlink()
         ]
         self.assertLessEqual(len(remaining), command.KEPT_EXPORT_DIRECTORIES)
+
+    def test_snapshot_usage_prune_restore_and_execute_edge_branches(self):
+        # _snapshot on missing dir / symlink and excluded file
+        self.assertEqual(command._snapshot(self.workspace / "missing"), {})
+        sample = self.workspace / "sample"
+        sample.mkdir(parents=True)
+        (sample / "keep.txt").write_bytes(b"1")
+        (sample / "skip.txt").write_bytes(b"2")
+        self.assertEqual(
+            set(command._snapshot(sample, excluded=frozenset({"skip.txt"}))),
+            {"keep.txt"},
+        )
+
+        # _workspace_usage ignores symlinks and OSError on lstat
+        (sample / "sym").symlink_to(sample / "keep.txt")
+        real_lstat = command.Path.lstat
+
+        def flaky_lstat(self_path):
+            if self_path.name == "skip.txt":
+                raise OSError("vanished")
+            return real_lstat(self_path)
+
+        with patch.object(command.Path, "lstat", flaky_lstat):
+            total, count = command._workspace_usage()
+        self.assertEqual((total, count), (1, 1))
+
+        # _prune_exports skips non-dir files, symlinks, and stat OSError
+        command.EXPORTS.mkdir(mode=0o700, exist_ok=True)
+        (command.EXPORTS / "plain.txt").write_bytes(b"x")
+        bad_dir = command.EXPORTS / "vanishing"
+        bad_dir.mkdir(mode=0o700)
+        real_stat = Path.stat
+
+        def flaky_stat(self_path, *args, **kwargs):
+            if self_path == bad_dir:
+                raise OSError("gone")
+            return real_stat(self_path, *args, **kwargs)
+
+        with patch.object(Path, "stat", flaky_stat):
+            command._prune_exports()
+
+        # restore_files validations
+        with (
+            patch.object(command.os, "geteuid", return_value=1000),
+            self.assertRaisesRegex(RuntimeError, "trusted supervisor"),
+        ):
+            command.restore_files({})
+        with self.assertRaisesRegex(ValueError, "Invalid project file role"):
+            command.restore_files({}, project_role="invalid")
+        with self.assertRaisesRegex(ValueError, "Invalid conversation files"):
+            command.restore_files([])
+        with (
+            patch.object(command, "MAX_FILE", 8),
+            self.assertRaisesRegex(ValueError, "transfer exceeds 5 MiB"),
+        ):
+            command.restore_files(
+                {
+                    "a.txt": base64.b64encode(b"12345").decode(),
+                    "b.txt": base64.b64encode(b"67890").decode(),
+                }
+            )
+        with (
+            patch.object(command, "MAX_WORKSPACE_BYTES", 2),
+            self.assertRaisesRegex(ValueError, "workspace size limit"),
+        ):
+            command.restore_files({"a.txt": base64.b64encode(b"12345").decode()})
+
+        # restore_files rejects symlink workspace and existing symlink file
+        sym_ws = self.workspace.parent / "sym_ws"
+        sym_ws.symlink_to(self.workspace)
+        with (
+            patch.object(command, "WORKSPACE", sym_ws),
+            self.assertRaisesRegex(ValueError, "Invalid workspace directory"),
+        ):
+            command.restore_files({"a.txt": base64.b64encode(b"x").decode()})
+
+        (self.workspace / "outputs").mkdir(exist_ok=True)
+        (self.workspace / "outputs/existing_link.txt").symlink_to(sample / "keep.txt")
+        with self.assertRaisesRegex(ValueError, "Invalid existing conversation file"):
+            command.restore_files({"existing_link.txt": base64.b64encode(b"x").decode()})
+
+        # execute() root check, symlink workspace, bad export mode, symlink project dir
+        with (
+            patch.object(command.os, "geteuid", return_value=1000),
+            self.assertRaisesRegex(RuntimeError, "requires root"),
+        ):
+            self.run_command("true")
+        with (
+            patch.object(command, "WORKSPACE", sym_ws),
+            self.assertRaisesRegex(ValueError, "Invalid workspace directory"),
+        ):
+            self.run_command("true")
+        command.EXPORTS.chmod(0o755)
+        try:
+            with self.assertRaisesRegex(ValueError, "Invalid export directory"):
+                self.run_command("true")
+        finally:
+            command.EXPORTS.chmod(0o700)
+
+        (self.workspace / "project").symlink_to(sample)
+        with self.assertRaisesRegex(ValueError, "Invalid project directory"):
+            command.execute(
+                {"command": "true", "timeout_seconds": 2, "project": True},
+                python_binary=sys.executable,
+            )
+        (self.workspace / "project").unlink()
+
+        # ProcessBudget exceeded branch in execute()
+        with patch.object(command.ProcessBudget, "exceeded", return_value=True):
+            res = self.run_command("sleep 0.5")
+        self.assertTrue(res["quota_exceeded"])
+        self.assertEqual(res["exit_code"], 125)
+        self.assertTrue(
+            any("process and thread budget" in w for w in res["warnings"]),
+            res["warnings"],
+        )
+
+        # Inspection deadline exceeded branch in execute()
+        real_monotonic = command.time.monotonic
+        offset = [0.0]
+
+        def slow_inspect(name, content, **_kwargs):
+            offset[0] = 20.0
+            return {
+                "schema_version": 1,
+                "validator": "test",
+                "status": "passed",
+                "format": "txt",
+                "sha256": "0" * 64,
+                "checks": ["size"],
+                "details": {},
+                "warnings": [],
+            }
+
+        with (
+            patch.object(
+                command.time, "monotonic", side_effect=lambda: real_monotonic() + offset[0]
+            ),
+            patch.object(command, "inspect_artifact", side_effect=slow_inspect),
+        ):
+            res = self.run_command("echo 1 > outputs/a.txt; echo 2 > outputs/b.txt")
+        self.assertTrue(
+            any("budget exceeded" in w for w in res["warnings"]),
+            res["warnings"],
+        )
+
+        # Project mode error paths: auto-create project dir, removed project dir, too many files, oversized file, ignored .git file
+        auto_res = command.execute(
+            {"command": "touch project/.git; printf ok > project/a.txt", "timeout_seconds": 2, "project": True},
+            python_binary=sys.executable,
+        )
+        self.assertTrue(auto_res["project_snapshot"])
+        self.assertEqual([c["relative_path"] for c in auto_res["project_changes"]], ["a.txt"])
+
+        removed = command.execute(
+            {"command": "rm -rf project", "timeout_seconds": 2, "project": True},
+            python_binary=sys.executable,
+        )
+        self.assertFalse(removed["project_snapshot"])
+        self.assertIn("removed or replaced", removed["project_error"])
+
+        with patch.object(command, "MAX_PROJECT_FILES", 1):
+            too_many = command.execute(
+                {"command": "echo 1 > project/a.txt; echo 2 > project/b.txt", "timeout_seconds": 2, "project": True},
+                python_binary=sys.executable,
+            )
+        self.assertFalse(too_many["project_snapshot"])
+        self.assertIn("64 files", too_many["project_error"])
+
+        with patch.object(command, "MAX_FILE", 4):
+            oversized = command.execute(
+                {"command": "rm -f project/b.txt; printf '12345678' > project/a.txt", "timeout_seconds": 2, "project": True},
+                python_binary=sys.executable,
+            )
+        self.assertFalse(oversized["project_snapshot"])
+        self.assertIn("5 MiB", oversized["project_error"])
