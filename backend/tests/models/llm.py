@@ -594,6 +594,33 @@ def test_edit_models_bound_to_agent() -> None:
         assert ModelTestHandler.calls[-1]["authorization"] == "Bearer updated-key-5678"
 
         speech_url = f"{models}/{speech_id}"
+        calls = len(ModelTestHandler.calls)
+        duplicate = client.patch(speech_url, headers=headers, json={"name": main.json()["name"]})
+        assert duplicate.status_code == 409, duplicate.text
+        renamed = client.patch(speech_url, headers=headers, json={"name": "Dictation"})
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["name"] == "Dictation"
+        assert renamed.json()["credential"] == speech.json()["credential"]
+        assert renamed.json()["meta"] == speech.json()["meta"]
+        assert len(ModelTestHandler.calls) == calls
+
+        # A full edit form also resubmits the unchanged URL without the key.
+        form = {
+            "visibility": "workspace",
+            "name": "Meeting notes",
+            "provider": "model_custom_provider",
+            "provider_type": "openai_compatible",
+            "model_type": "STT",
+            "model_name": "recording",
+            "credential": {"api_base": f"{base_url}/v1"},
+            "status": "active",
+            "request_params": {},
+        }
+        renamed = client.patch(speech_url, headers=headers, json=form)
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["name"] == "Meeting notes"
+        assert len(ModelTestHandler.calls) == calls
+
         replaced = client.patch(
             speech_url,
             headers=headers,
@@ -612,12 +639,15 @@ def test_edit_models_bound_to_agent() -> None:
         assert ModelTestHandler.calls[-1]["authorization"] == "Bearer speech-key-1234"
         ModelTestHandler.fail_next = True
         failed = client.patch(
-            speech_url, headers=headers, json={"credential": {"api_key": "wrong-key-9999"}}
+            speech_url,
+            headers=headers,
+            json={"name": "New name", "credential": {"api_key": "wrong-key-9999"}},
         )
         assert failed.status_code == 400, failed.text
         assert failed.json()["detail"] == "Model test failed with provider status 401: invalid credentials."
         assert ModelTestHandler.calls[-1]["authorization"] == "Bearer wrong-key-9999"
         unchanged = next(m for m in client.get(models, headers=headers).json() if m["id"] == speech_id)
+        assert unchanged["name"] == "Meeting notes"
         assert unchanged["credential"]["api_key"] == "****1234"
         for url in (agent_url, f"/api/v1/public/agents/{agent.json()['id']}"):
             count = len(ModelTestHandler.calls)
@@ -1050,6 +1080,20 @@ def main() -> None:
         assert ModelTestHandler.calls[-1]["path"] == "/v1/chat/completions"
         assert ModelTestHandler.calls[-1]["body"]["max_tokens"] == 4096
         assert ModelTestHandler.calls[-1]["body"]["enable_thinking"] is False
+
+        # JSON numbers and booleans are different provider parameters.
+        changed_params = {
+            **model_payload_response["request_params"],
+            "extra_body": {"enable_thinking": 0},
+        }
+        ModelTestHandler.fail_next = True
+        rejected = client.patch(
+            models_url(workspace_id, f"/{model_id}"),
+            headers=auth_headers(admin_token),
+            json={"name": "Renamed", "request_params": changed_params},
+        )
+        assert rejected.status_code == 400, rejected.text
+        assert ModelTestHandler.calls[-1]["body"]["enable_thinking"] is not False
 
         duplicate_model = client.post(
             models_url(workspace_id),

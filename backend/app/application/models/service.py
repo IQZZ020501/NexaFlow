@@ -6,6 +6,8 @@ recording, DTO assembly) on top of the LLM capability helpers in
 business-domain, audit, and API-schema imports.
 """
 
+import json
+
 from fastapi import HTTPException, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -377,6 +379,10 @@ async def update_registered_model(
             owner_id=model.created_by_user_id,
         )
 
+    if payload.model_fields_set == {"name"} and payload.name is not None:
+        model.name = name
+        return await _save_model_update(db, model, actor, {"name": name}, workspace_role)
+
     provider = payload.provider if payload.provider is not None else model.provider
     entry = provider_catalog_entry(provider)
     provider_type = (
@@ -390,10 +396,11 @@ async def update_registered_model(
     model_type = normalize_model_type(payload.model_type) if payload.model_type is not None else model.model_type
     validate_provider_support(entry, model_type)
     entry = model_credential_entry(entry, model_type)
+    current_limits = (model.meta or {}).get(MODEL_RATE_LIMITS_KEY) or {}
     rate_limits = (
         _model_rate_limits(model_type, payload.rate_limits)
         if "rate_limits" in payload.model_fields_set or model_type != "LLM"
-        else (model.meta or {}).get(MODEL_RATE_LIMITS_KEY, {})
+        else current_limits
     )
     raw_request_params = payload.request_params
     if raw_request_params is None:
@@ -457,6 +464,28 @@ async def update_registered_model(
         current_secrets=current_secrets,
         current_hints=current_hints,
     )
+    # Older forms send all fields even when only the display name changed.
+    # Compare JSON types too: Python considers True and 1 equal.
+    current_params = (model.meta or {}).get(MODEL_REQUEST_PARAMS_META_KEY, {})
+    if (
+        name != model.name
+        and not provider_changed
+        and model_type == model.model_type
+        and model_name == model.model_name
+        and config == current_config
+        and not changed_secrets
+        and payload.status in (None, model.status)
+        and payload.meta is None
+        and json.dumps(request_params, sort_keys=True) == json.dumps(current_params, sort_keys=True)
+        and image_inputs == image_input_override(model)
+        and all(
+            rate_limits.get(key) == current_limits.get(key)
+            for key in ModelRateLimits.model_fields
+        )
+    ):
+        model.name = name
+        return await _save_model_update(db, model, actor, {"name": name}, workspace_role)
+
     if not actor.is_global_admin and provider_type == "bedrock" and (
         not secrets.get("aws_access_key_id") or not secrets.get("aws_secret_access_key")
     ):
@@ -514,6 +543,16 @@ async def update_registered_model(
     if "request_params" in details:
         details["request_params"] = {"keys": sorted(request_params)}
 
+    return await _save_model_update(db, model, actor, details, workspace_role)
+
+
+async def _save_model_update(
+    db: AsyncSession,
+    model: RegisteredModel,
+    actor: User,
+    details: dict,
+    workspace_role: str | None,
+) -> RegisteredModelResponse:
     record_audit_log(
         db,
         actor,

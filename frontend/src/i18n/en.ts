@@ -2038,6 +2038,8 @@ export const en = {
   更新时间: "Updated at",
   未配置: "Not configured",
   模型已删除: "Model deleted",
+  模型已重命名: "Model renamed",
+  "仅修改名称不会发起模型测试。": "Changing only the display name skips the model test.",
   "模型测试通过，模型已更新": "Model test passed, model updated",
   "模型测试通过，模型已添加": "Model test passed, model added",
   "正在加载基础模型...": "Loading base models...",

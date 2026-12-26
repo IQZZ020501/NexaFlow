@@ -200,6 +200,32 @@ const EMPTY_MODEL_FORM: ModelForm = {
   status: "active",
 }
 
+function isModelRename(
+  form: ModelForm,
+  model: RegisteredModel,
+  fields: ModelCredentialField[]
+) {
+  const trimmedName = form.name.trim()
+  return (
+    Boolean(trimmedName) &&
+    trimmedName !== model.name &&
+    form.provider === model.provider &&
+    form.provider_type === model.provider_type &&
+    form.model_type === model.model_type &&
+    form.model_name === model.model_name &&
+    form.status === model.status &&
+    form.image_inputs === (model.image_inputs ?? null) &&
+    form.rpm === String(model.rate_limits?.rpm ?? "") &&
+    form.tpm === String(model.rate_limits?.tpm ?? "") &&
+    form.request_params_json === JSON.stringify(model.request_params ?? {}, null, 2) &&
+    fields.every(({ field, input_type, default_value }) =>
+      input_type === "PasswordInput"
+        ? !form.credential[field]?.trim()
+        : form.credential[field] === (model.credential[field] ?? String(default_value ?? ""))
+    )
+  )
+}
+
 /**
  * Manages workspace-registered language models, including browsing, searching, creating, editing, and deleting models.
  */
@@ -251,6 +277,8 @@ export function LlmPage() {
 
   const workspaceRole = getMembershipRole(me, selectedWorkspaceId)
   const canCreateShared = workspaceRole === "admin"
+  const editingModel = modelForm.id && models.find((model) => model.id === modelForm.id)
+  const renameOnly = !!editingModel && isModelRename(modelForm, editingModel, credentialFields)
 
   const reportError = React.useCallback(
     (error: unknown) => {
@@ -703,7 +731,7 @@ export function LlmPage() {
           token,
           selectedWorkspaceId,
           modelForm.id,
-          payload
+          renameOnly ? { name: modelForm.name.trim() } : payload
         )
         setModels((current) =>
           current.map((item) => (item.id === model.id ? model : item))
@@ -711,7 +739,9 @@ export function LlmPage() {
         notify(
           "success",
           t(
-            modelForm.model_type === "IMAGE"
+            renameOnly
+              ? "模型已重命名"
+              : modelForm.model_type === "IMAGE"
               ? "生图模型已更新"
               : "模型测试通过，模型已更新"
           )
@@ -1146,6 +1176,7 @@ export function LlmPage() {
 
       <ModelDialog
         form={modelForm}
+        renameOnly={renameOnly}
         providerCatalog={providerCatalog}
         baseModels={baseModels}
         credentialFields={credentialFields}
@@ -1325,6 +1356,7 @@ function ProviderIcon({
  */
 function ModelDialog({
   form,
+  renameOnly,
   canCreateShared,
   providerCatalog,
   baseModels,
@@ -1341,6 +1373,7 @@ function ModelDialog({
   onSubmit,
 }: {
   form: ModelForm
+  renameOnly: boolean
   canCreateShared: boolean
   providerCatalog: ModelProviderCatalog[]
   baseModels: BaseModelOption[]
@@ -1373,7 +1406,9 @@ function ModelDialog({
         <DialogHeader>
           <DialogTitle>{t(isEditing ? "编辑模型" : "接入模型")}</DialogTitle>
           <DialogDescription>
-            {form.model_type === "STT"
+            {renameOnly
+              ? t("仅修改名称不会发起模型测试。")
+              : form.model_type === "STT"
               ? t("保存前会发送一小段静音测试转写，供应商可能计费。无需使用麦克风。")
               : form.model_type === "IMAGE"
               ? t(
@@ -1782,7 +1817,7 @@ function ModelDialog({
             <p role="alert" className="pt-4 text-sm text-destructive [overflow-wrap:anywhere]">
               {saveError}
             </p>
-          ) : form.model_type !== "IMAGE" ? (
+          ) : !renameOnly && form.model_type !== "IMAGE" ? (
             <FieldDescription
               className="pt-4"
               role={isSaving ? "status" : undefined}
@@ -1804,7 +1839,7 @@ function ModelDialog({
             >
               {t("取消")}
             </Button>
-            <Button type="submit" disabled={isSaving || isCredentialFieldsLoading || (form.model_type === "STT" && !credentialFields.length)} aria-busy={isSaving}>
+            <Button type="submit" disabled={isSaving || isCredentialFieldsLoading || (!renameOnly && form.model_type === "STT" && !credentialFields.length)} aria-busy={isSaving}>
               {isSaving ? (
                 <LoaderCircleIcon
                   aria-hidden="true"
@@ -1812,7 +1847,7 @@ function ModelDialog({
                 />
               ) : null}
               {isSaving
-                ? t(form.model_type === "IMAGE" ? "保存中" : "测试并保存中...")
+                ? t(renameOnly || form.model_type === "IMAGE" ? "保存中" : "测试并保存中...")
                 : isEditing
                   ? t("保存")
                   : t("接入模型")}
