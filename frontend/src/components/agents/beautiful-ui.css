@@ -288,7 +288,7 @@ button.bui-tool-trigger:hover {
 button.bui-reasoning-trigger:hover {
   background: var(--bui-hover-2);
 }
-.bui-reasoning-trigger > svg {
+.bui-reasoning-trigger > svg:not(.text-destructive) {
   color: var(--bui-ink-3);
 }
 .bui-thinking-busy {

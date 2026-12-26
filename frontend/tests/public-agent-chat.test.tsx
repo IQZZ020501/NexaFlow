@@ -2217,6 +2217,9 @@ describe("PublicAgentChat", () => {
     )
     fireEvent.click(await screen.findByText("执行过程"))
     const group = screen.getByText("Query × 2").closest("button")!
+    expect(group.querySelector("use")?.getAttribute("href")).toBe(
+      "/process-icons.svg#mcp"
+    )
     expect(within(group).getByText("@ A")).toBeTruthy()
     expect(screen.getByText("@ B")).toBeTruthy()
     fireEvent.click(group)
@@ -2242,6 +2245,9 @@ describe("PublicAgentChat", () => {
     expect(screen.getAllByText("运行命令")).toHaveLength(2)
     expect(screen.getByText("命令失败，退出码 7")).toBeTruthy()
     expect(screen.getByText("运行命令 × 2")).toBeTruthy()
+    expect(
+      document.querySelectorAll('use[href="/process-icons.svg#terminal"]')
+    ).toHaveLength(3)
   })
 
   test("localizes integration errors in both the tool row and expanded output", async () => {
@@ -3718,6 +3724,9 @@ describe("PublicAgentChat", () => {
     expect(screen.getByText("工具")).toBeTruthy()
     expect(screen.queryByText("正在生成回答")).toBeNull()
     expect(screen.getAllByText("回答已生成")).toHaveLength(2)
+    expect(
+      process.querySelector('use[href="/process-icons.svg#chat"]')
+    ).toBeTruthy()
     expect(screen.getByText("什么是 NexaFlow？")).toBeTruthy()
     expect(
       (screen.getByLabelText("请输入问题") as HTMLTextAreaElement).value
@@ -3743,7 +3752,7 @@ describe("PublicAgentChat", () => {
     expect(
       screen
         .getByRole("button", { name: /搜索网页/ })
-        .querySelector(".lucide-search")
+        .querySelector('use[href="/process-icons.svg#search"]')
     ).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: /搜索网页/ }))
     expect(screen.getByText("web_search")).toBeTruthy()

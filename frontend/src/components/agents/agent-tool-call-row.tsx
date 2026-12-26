@@ -65,10 +65,10 @@ export function renderProcessSteps<T extends ProcessStep>(
         detail={t("完成")}
         icon={
           <BuiltinToolIcon
+            inProcess
             functionName={tool.tool_name}
             toolKind={tool.tool_kind}
             provider={tool.input?.provider}
-            className="size-3.5"
           />
         }
         statusIcon={<CircleCheckIcon className="size-3.5 shrink-0" />}

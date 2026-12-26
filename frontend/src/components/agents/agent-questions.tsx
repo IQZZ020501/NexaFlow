@@ -178,9 +178,9 @@ export function AnsweredQuestionStep({
       }
       icon={
         <BuiltinToolIcon
+          inProcess
           functionName={provider ? "connect_integration" : "ask_user"}
           provider={provider}
-          className="size-3.5"
         />
       }
       statusIcon={<CircleCheckIcon className="size-3.5" aria-hidden="true" />}

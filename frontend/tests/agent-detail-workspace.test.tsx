@@ -1764,7 +1764,14 @@ describe("AgentDetailWorkspace preview", () => {
         }],
       })]} />
     )
-    expect(screen.getByText(title)).toBeTruthy()
+    const row = screen.getByText(title).closest(".bui-reasoning-trigger")!
+    if (status === "failed") {
+      expect(row.querySelector(".text-destructive")).toBeTruthy()
+    } else {
+      expect(row.querySelector("use")?.getAttribute("href")).toBe(
+        "/process-icons.svg#compress"
+      )
+    }
     if (status === "running") expect(screen.queryByText("正在生成回答")).toBeNull()
   })
 
@@ -1853,12 +1860,17 @@ describe("AgentDetailWorkspace preview", () => {
     expect(screen.queryByText("Tool reasoning result")).toBeNull()
     expect(screen.queryByText("Reasoning line")).toBeNull()
     const reasoningStep = screen.getByRole("button", { name: "已完成分析" })
+    expect(reasoningStep.querySelector("use")?.getAttribute("href")).toBe(
+      "/process-icons.svg#brain"
+    )
     expect(reasoningStep.getAttribute("aria-expanded")).toBe("false")
     fireEvent.click(reasoningStep)
     const reasoning = screen.getByText("Tool reasoning result")
     const preparing = screen.getAllByText("search")[0]!
     expect(
-      preparing.closest("button")!.querySelector(".lucide-search")
+      preparing
+        .closest("button")!
+        .querySelector('use[href="/process-icons.svg#search"]')
     ).toBeTruthy()
     expect(
       reasoning.compareDocumentPosition(preparing) &
@@ -1910,6 +1922,9 @@ describe("AgentDetailWorkspace preview", () => {
     expect(screen.queryByText("First chunk")).toBeNull()
 
     const step = screen.getByRole("button", { name: "正在分析问题" })
+    expect(step.querySelector("use")?.getAttribute("href")).toBe(
+      "/process-icons.svg#brain"
+    )
     fireEvent.click(step)
     expect(screen.getByText("First chunk")).toBeTruthy()
     const streamed = {
@@ -2110,6 +2125,9 @@ describe("AgentDetailWorkspace preview", () => {
     expect(screen.getAllByText("读取工具结果")).toHaveLength(3)
     expect(screen.getByText("运行中")).toBeTruthy()
     const group = screen.getByRole("button", { name: /读取工具结果 × 2/ })
+    expect(group.querySelector("use")?.getAttribute("href")).toBe(
+      "/process-icons.svg#book"
+    )
     expect(group.getAttribute("aria-expanded")).toBe("false")
     expect(screen.queryByText("page-1")).toBeNull()
     fireEvent.click(group)
