@@ -431,8 +431,13 @@ button.bui-reasoning-trigger:hover {
   padding: 6px 4px;
   background: transparent;
   color: var(--bui-ink);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: 16px;
+  line-height: 24px;
+}
+@media (min-width: 48rem) {
+  .bui-prompt-input {
+    font-size: 14px;
+  }
 }
 .bui-prompt-input::placeholder {
   color: var(--bui-ink-3);
@@ -557,8 +562,6 @@ button.bui-reasoning-trigger:hover {
   min-height: 40px;
   padding: 4px 6px 0;
   color: var(--foreground);
-  font-size: 16px;
-  line-height: 24px;
 }
 .bui-prompt-bar:not([data-welcome]) .bui-prompt-files {
   order: 1;
@@ -595,8 +598,6 @@ button.bui-reasoning-trigger:hover {
   min-height: 48px;
   padding: 6px 8px;
   color: var(--foreground);
-  font-size: 16px;
-  line-height: 24px;
 }
 .bui-prompt-bar[data-welcome] .bui-prompt-input::placeholder {
   color: var(--muted-foreground);
@@ -820,9 +821,6 @@ button.bui-reasoning-trigger:hover {
 @media (max-width: 480px) {
   .bui-tool-source {
     display: none;
-  }
-  .bui-prompt-input {
-    font-size: 16px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
