@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Settings, User, get_db, get_settings, require_password_changed
 from app.api.v1.run_stream import RUN_STREAM_RESPONSES, run_stream_response
+from app.application.projects.chat import update_conversation_metadata
 from app.application.publications.service import (
     get_workspace_published_workflow_context,
 )
@@ -34,6 +35,7 @@ from app.application.workflows.definitions.service import (
     upload_public_workflow_files,
 )
 from app.schemas.agents.contracts import ConversationId, RunFeedbackRequest
+from app.schemas.projects import ChatConversationMetadata, ChatConversationUpdate
 from app.schemas.workflows.contracts import (
     ExternalWorkflowRunCreateRequest,
     ExternalWorkflowRunListResponse,
@@ -117,6 +119,20 @@ async def public_workflow_conversations(
 ) -> PublicWorkflowConversationListResponse:
     await get_workspace_published_workflow_context(db, workflow_id, user)
     return await list_public_workflow_conversations(db, workflow_id, user.id, conversation_id)
+
+
+@public_router.patch("/conversations/{conversation_id}")
+async def update_public_workflow_conversation(
+    workflow_id: str,
+    conversation_id: ConversationId,
+    payload: ChatConversationUpdate,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[User, Depends(require_password_changed)],
+) -> ChatConversationMetadata:
+    await get_workspace_published_workflow_context(db, workflow_id, user)
+    return await update_conversation_metadata(
+        db, workflow_id, user.id, conversation_id, payload
+    )
 
 
 @public_router.delete(

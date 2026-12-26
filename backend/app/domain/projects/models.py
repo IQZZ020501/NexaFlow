@@ -12,6 +12,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -148,6 +149,10 @@ class ChatConversation(Base):
     conversation_id: Mapped[str] = mapped_column(String(36), nullable=False)
     project_id: Mapped[str | None] = mapped_column(
         ForeignKey("chat_projects.id", ondelete="SET NULL")
+    )
+    title: Mapped[str | None] = mapped_column(String(100))
+    pinned: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now

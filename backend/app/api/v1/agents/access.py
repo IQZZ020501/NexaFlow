@@ -35,6 +35,7 @@ from app.application.agents import (
     upload_public_agent_files,
 )
 from app.application.agents.runs.session import answer_question, append_session_input
+from app.application.projects.chat import update_conversation_metadata
 from app.entities.identity.user import User
 from app.infra.config.settings import Settings
 from app.infra.db.session import get_db
@@ -57,6 +58,7 @@ from app.schemas.agents.contracts import (
 )
 from app.schemas.agents.skill_drafts import ConversationSkillDraft
 from app.schemas.memories import InterestDecisionRequest, InterestSuggestionsResponse
+from app.schemas.projects import ChatConversationMetadata, ChatConversationUpdate
 
 public_router = APIRouter(prefix="/public/agents/{agent_id}", tags=["public-agents"])
 
@@ -173,6 +175,18 @@ async def public_agent_conversations(
 ) -> PublicAgentConversationListResponse:
     await get_workspace_published_agent_context(db, agent_id, user)
     return await list_public_agent_conversations(db, agent_id, user.id, conversation_id)
+
+
+@public_router.patch("/conversations/{conversation_id}")
+async def update_public_agent_conversation(
+    agent_id: str,
+    conversation_id: ConversationId,
+    payload: ChatConversationUpdate,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[User, Depends(require_password_changed)],
+) -> ChatConversationMetadata:
+    await get_workspace_published_agent_context(db, agent_id, user)
+    return await update_conversation_metadata(db, agent_id, user.id, conversation_id, payload)
 
 
 @public_router.delete(

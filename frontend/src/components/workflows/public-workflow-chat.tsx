@@ -11,8 +11,6 @@ import {
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDotDashedIcon,
-  DownloadIcon,
-  EllipsisIcon,
   HistoryIcon,
   LoaderCircleIcon,
   MenuIcon,
@@ -39,19 +37,18 @@ import {
 } from "@/components/agents/agent-attachment-list"
 import { Button } from "@/components/ui/button"
 import {
-  ConversationActivity,
+  AttentionGroup,
+  groupConversations,
+  type UpdateConversation,
   useConversationHistory,
+  withActiveConversation,
 } from "@/components/apps/conversation-activity"
-import { ConversationHistoryButton } from "@/components/apps/conversation-history-button"
+import {
+  ConversationHistoryRow,
+  useConversationRename,
+} from "@/components/apps/conversation-history-row"
 import { CopyButton } from "@/components/ui/copy-button"
 import { SpeechInputButton } from "@/components/ui/speech-input-button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
 import {
   Dialog,
   DialogContent,
@@ -71,6 +68,7 @@ import {
   deletePublicWorkflowConversation,
   initializePublicWorkflow,
   listPublicWorkflowConversations,
+  updatePublicWorkflowConversation,
   listPublicWorkflowRuns,
   observePublicWorkflowRun,
   resolvePublicWorkflowToolApproval,
@@ -336,6 +334,7 @@ function ConversationHistory({
   conversationId,
   onNew,
   onSelect,
+  onUpdate,
   onDelete,
   onClose,
   deletingConversationId,
@@ -347,6 +346,7 @@ function ConversationHistory({
   conversationId: string | null
   onNew: () => void
   onSelect: (conversationId: string) => void
+  onUpdate: UpdateConversation<PublicWorkflowConversation>
   onDelete: (conversationId: string) => void
   onClose?: () => void
   deletingConversationId: string | null
@@ -354,6 +354,7 @@ function ConversationHistory({
   exportingConversationId: string | null
 }) {
   const { t } = useLanguage()
+  const { openRename, renameDialog } = useConversationRename(onUpdate)
   const [query, setQuery] = React.useState("")
   const filteredConversations = React.useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase()
@@ -361,11 +362,38 @@ function ConversationHistory({
     return conversations.filter((conversation) => {
       const question = conversationLabel(conversation.inputs, "")
       const result = conversationResult(conversation.outputs, "")
-      return `${question} ${result}`.toLocaleLowerCase().includes(normalized)
+      return `${conversation.title ?? ""} ${question} ${result}`
+        .toLocaleLowerCase()
+        .includes(normalized)
     })
   }, [conversations, query])
+  const { attention, history } = groupConversations(filteredConversations)
+
+  function row(item: PublicWorkflowConversation) {
+    const id = item.conversation_id
+    return (
+      <ConversationHistoryRow
+        key={id}
+        conversation={item}
+        fallbackTitle={conversationLabel(item.inputs, t("工作流运行"))}
+        getAnswer={() => conversationResult(item.outputs, "")}
+        appName={profile.name}
+        active={conversationId === id}
+        onSelect={onSelect}
+        showPreview={!onClose}
+        onPin={(pinned) => onUpdate(item, { pinned })}
+        onRename={(title, opener) => openRename(item, title, opener)}
+        onExport={onExport}
+        onDelete={onDelete}
+        busy={deletingConversationId === id || exportingConversationId === id}
+        disabled={Boolean(deletingConversationId || exportingConversationId)}
+      />
+    )
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
+      {renameDialog}
       <div className="flex min-h-16 items-center gap-3 border-b px-4 pt-[env(safe-area-inset-top)]">
         <span className="flex size-9 items-center justify-center rounded-lg bg-foreground text-background">
           <WorkflowIcon className="size-4" />
@@ -391,10 +419,6 @@ function ConversationHistory({
         </Button>
       </div>
       <div className="flex min-h-0 flex-1 flex-col px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-        <div className="flex items-center gap-2 px-2 py-2 text-xs font-medium text-muted-foreground">
-          <HistoryIcon className="size-3.5" />
-          <span className="flex-1">{t("历史记录")}</span>
-        </div>
         <div className="relative mb-2">
           <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <input
@@ -406,73 +430,16 @@ function ConversationHistory({
           />
         </div>
         <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
-          {filteredConversations.map((item) => (
-            <div
-              key={item.conversation_id}
-              className={`group flex items-center gap-1 rounded-md px-2 py-0.5 hover:bg-muted ${conversationId === item.conversation_id ? "bg-muted" : ""}`}
-            >
-              <ConversationHistoryButton
-                conversation={item}
-                title={conversationLabel(item.inputs, t("工作流运行"))}
-                getAnswer={() => conversationResult(item.outputs, "")}
-                appName={profile.name}
-                active={conversationId === item.conversation_id}
-                onSelect={onSelect}
-                showPreview={!onClose}
-              />
-              {conversationId !== item.conversation_id && (
-                <ConversationActivity status={item.status} />
-              )}
-              <DropdownMenu modal={false}>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    className="size-8 shrink-0 rounded-md p-0 text-muted-foreground sm:size-5"
-                    aria-label={t("更多")}
-                    title={t("更多")}
-                    onClick={(event) => event.stopPropagation()}
-                  >
-                    {deletingConversationId === item.conversation_id ||
-                    exportingConversationId === item.conversation_id ? (
-                      <LoaderCircleIcon className="animate-spin" />
-                    ) : (
-                      <EllipsisIcon />
-                    )}
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  side="bottom"
-                  align="center"
-                  sideOffset={4}
-                  className="w-36 min-w-0 rounded-md p-1"
-                >
-                  <DropdownMenuItem
-                    className="h-8 px-2 py-1 text-xs [&_svg]:size-3.5"
-                    disabled={Boolean(
-                      deletingConversationId || exportingConversationId
-                    )}
-                    onSelect={() => onExport(item.conversation_id)}
-                  >
-                    <DownloadIcon />
-                    {t("导出对话")}
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    className="h-8 px-2 py-1 text-xs"
-                    variant="destructive"
-                    disabled={Boolean(
-                      deletingConversationId || exportingConversationId
-                    )}
-                    onSelect={() => onDelete(item.conversation_id)}
-                  >
-                    {t("删除对话")}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
+          <AttentionGroup count={attention.length}>
+            {attention.map(row)}
+          </AttentionGroup>
+          {history.length || !attention.length ? (
+            <div className="flex items-center gap-2 px-2 py-2 text-xs font-medium text-muted-foreground">
+              <HistoryIcon className="size-3.5" />
+              <span className="flex-1">{t("历史记录")}</span>
             </div>
-          ))}
+          ) : null}
+          {history.map(row)}
           {!conversations.length ? (
             <p className="px-2 py-6 text-center text-xs text-muted-foreground">
               {t("暂无历史记录")}
@@ -514,13 +481,20 @@ export function PublicWorkflowChat({
   const [conversationId, setConversationId] = React.useState<string | null>(
     initialConversationId
   )
-  const { conversations, setConversations, rememberConversation } =
-    useConversationHistory(
-      workflowId,
-      token,
-      conversationId,
-      listPublicWorkflowConversations
-    )
+  const {
+    conversations,
+    setConversations,
+    rememberConversation,
+    refreshConversations,
+    updateConversation,
+    markRead,
+  } = useConversationHistory(
+    workflowId,
+    token,
+    conversationId,
+    listPublicWorkflowConversations,
+    updatePublicWorkflowConversation
+  )
   const [runs, setRuns] = React.useState<ExternalWorkflowRun[]>([])
   const [question, setQuestion] = React.useState("")
   const [composerGeneration, setComposerGeneration] = React.useState(0)
@@ -629,21 +603,27 @@ export function PublicWorkflowChat({
     }
   }, [conversationId, t, token, workflowId])
 
+  function currentConversation() {
+    const run =
+      runs.find((item) => !isTerminalRunStatus(item.status)) ?? runs[0]
+    if (!run) return
+    return {
+      conversation_id: run.conversation_id,
+      inputs: run.inputs,
+      outputs: run.outputs,
+      status: run.status,
+      run_count: runs.length,
+      created_at: run.created_at,
+      updated_at: run.updated_at,
+    }
+  }
+
   function selectConversation(nextId: string | null) {
     setHistoryOpen(false)
     if (nextId && nextId === conversationId) return
-    const run = runs.find((item) => !isTerminalRunStatus(item.status)) ?? runs[0]
-    if (run) {
-      rememberConversation({
-        conversation_id: run.conversation_id,
-        inputs: run.inputs,
-        outputs: run.outputs,
-        status: run.status,
-        run_count: runs.length,
-        created_at: run.created_at,
-        updated_at: run.updated_at,
-      })
-    }
+    const current = currentConversation()
+    if (current) rememberConversation(current)
+    if (nextId) markRead(nextId)
     setComposerGeneration((current) => current + 1)
     streamRef.current?.abort()
     streamRef.current = null
@@ -676,10 +656,9 @@ export function PublicWorkflowChat({
     setError(null)
     try {
       await deletePublicWorkflowConversation(workflowId, nextId, token)
-      const refreshed = await listPublicWorkflowConversations(workflowId, token)
-      setConversations(refreshed.items)
+      const refreshed = await refreshConversations()
       if (conversationId === nextId) {
-        selectConversation(refreshed.items[0]?.conversation_id ?? null)
+        selectConversation(refreshed[0]?.conversation_id ?? null)
       }
       notify("success", t("对话已删除"))
     } catch (reason) {
@@ -730,7 +709,8 @@ export function PublicWorkflowChat({
       }))
       downloadConversationMarkdown(
         conversation
-          ? conversationLabel(conversation.inputs, profile?.name ?? "")
+          ? conversation.title ||
+              conversationLabel(conversation.inputs, profile?.name ?? "")
           : profile?.name || t("对话记录"),
         messages
       )
@@ -810,10 +790,7 @@ export function PublicWorkflowChat({
         speakBrowserText(workflowSpeechText(run.outputs), language)
       }
       setFiles([])
-      const refreshed = await listPublicWorkflowConversations(workflowId, token)
-      if (!controller.signal.aborted) {
-        setConversations(refreshed.items)
-      }
+      await refreshConversations(controller.signal)
     } catch (reason) {
       if (
         !controller.signal.aborted &&
@@ -1023,8 +1000,7 @@ export function PublicWorkflowChat({
         },
         controller.signal
       )
-      const refreshed = await listPublicWorkflowConversations(workflowId, token)
-      setConversations(refreshed.items)
+      await refreshConversations()
     } catch (reason) {
       if (!(reason instanceof DOMException && reason.name === "AbortError")) {
         setError(getErrorMessage(reason, t))
@@ -1073,10 +1049,15 @@ export function PublicWorkflowChat({
 
   const historyProps = {
     profile,
-    conversations,
+    conversations: withActiveConversation(
+      conversations,
+      conversationId,
+      currentConversation()
+    ),
     conversationId,
     onNew: () => selectConversation(null),
     onSelect: selectConversation,
+    onUpdate: updateConversation,
     onDelete: handleDeleteConversation,
     deletingConversationId,
     onExport: handleExportConversation,

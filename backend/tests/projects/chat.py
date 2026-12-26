@@ -359,6 +359,30 @@ def main():
         assert all(
             item["project_id"] == pid and item["run_count"] == 0 for item in listing
         )
+        assert all(item["title"] is None and not item["pinned"] for item in listing)
+        target = f"/conversations/{c1}"
+        rename = {"title": "  Research notes  "}
+        assert client.patch(base + target, json=rename).status_code == 401
+        assert client.patch(
+            other_base + target, headers=headers, json=rename
+        ).status_code == 404
+        call("patch", target, expected=404, headers=other_headers, json=rename)
+        call("patch", "/conversations/unknown", expected=404, json=rename)
+        for invalid in (
+            {},
+            {"title": None},
+            {"title": "  "},
+            {"title": "a\nb"},
+            {"title": "a" * 101},
+            {"title": "a", "pinned": True},
+            {"pinned": "false"},
+            {"pinned": True, "project_id": None},
+        ):
+            call("patch", target, expected=422, json=invalid)
+        assert call("patch", target, json=rename) == {
+            "title": "Research notes", "pinned": False
+        }
+        call("patch", f"/conversations/{c2}", json={"pinned": True})
         run_json = call(
             "post",
             "/runs",
@@ -368,11 +392,16 @@ def main():
         # A background refresh is scoped to this member's requested chats,
         # including project conversations that have no runs yet.
         selected = {"conversation_id": [c1, "unknown"]}
+        assert call("patch", target, json={"pinned": True}) == {
+            "title": "Research notes", "pinned": True
+        }
         filtered = call("get", "/conversations", params=selected)
         assert filtered is not None
         rows = filtered["items"]
         assert [row["conversation_id"] for row in rows] == [c1]
         assert rows[0]["project_id"] == pid and rows[0]["run_count"] == 1
+        assert rows[0]["title"] == "Research notes" and rows[0]["pinned"] is True
+        assert rows[0]["question"] == "Read sources"
         assert call(
             "get", "/conversations", params=selected, headers=other_headers
         ) == {"items": []}
@@ -381,6 +410,7 @@ def main():
         rows = filtered["items"]
         assert [row["conversation_id"] for row in rows] == [c2]
         assert rows[0]["status"] == "empty"
+        assert rows[0]["pinned"] is True and rows[0]["title"] is None
         call("get", "/conversations", params={"conversation_id": "x" * 37}, expected=422)
         run = asyncio.run(stored_run(run_json["id"]))
         frozen = deepcopy(run.application_snapshot["chat_project"])
@@ -487,6 +517,8 @@ def main():
         )
         asyncio.run(finish(later_run.id))
         call("delete", f"/conversations/{c2}", expected=204)
+        call("delete", f"/conversations/{c2}", expected=404)
+        call("patch", f"/conversations/{c2}", expected=404, json=rename)
         assert len(call("get", path + "/files")["items"]) == 2
 
         call("put", path, json={**project, "archived": True})
@@ -610,6 +642,7 @@ def main():
         assert conversations
         history = conversations["items"][0]
         assert history["conversation_id"] == c1 and history.get("project_id") is None
+        assert history["pinned"] is True and history["title"] == "Research notes"
         failed = call("get", f"/runs/{paused.id}")
         assert failed and failed["status"] == "failed"
         assert asyncio.run(sources(run))[f"{pid}/notes/a.txt"] == b"original source"

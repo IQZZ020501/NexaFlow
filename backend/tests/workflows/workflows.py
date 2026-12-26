@@ -2348,6 +2348,20 @@ def test_workflow_api_definition_publish_run_and_audit() -> None:
             "result": "public-workflow"
         }
         conversation_id = public_payload["conversation_id"]
+        conversation_url = (
+            f"/api/v1/public/workflows/{workflow_id}/conversations/{conversation_id}"
+        )
+        item = public_conversations.json()["items"][0]
+        assert item["title"] is None and item["pinned"] is False
+        assert client.patch(
+            conversation_url, headers=headers, json={"pinned": True}
+        ).status_code == 404
+        assert client.patch(
+            conversation_url, headers=member_headers, json={"pinned": True}
+        ).json() == {"title": None, "pinned": True}
+        assert client.patch(
+            conversation_url, headers=member_headers, json={"title": "  Review  "}
+        ).json() == {"title": "Review", "pinned": True}
         for requested, expected in (
             (["other"], []),
             (["other", conversation_id], [conversation_id]),
@@ -2361,6 +2375,17 @@ def test_workflow_api_definition_publish_run_and_audit() -> None:
             assert [
                 item["conversation_id"] for item in filtered.json()["items"]
             ] == expected
+            if expected:
+                assert filtered.json()["items"][0] == {
+                    **item, "title": "Review", "pinned": True
+                }
+        assert client.patch(
+            conversation_url, headers=member_headers, json={"pinned": False}
+        ).json() == {"title": "Review", "pinned": False}
+        assert client.delete(conversation_url, headers=member_headers).status_code == 204
+        assert client.patch(
+            conversation_url, headers=member_headers, json={"pinned": True}
+        ).status_code == 404
 
         credential = client.post(
             f"/api/v1/workspaces/{workspace_id}/agents/{workflow_id}/api-credentials",

@@ -11,6 +11,7 @@ from pydantic import (
 )
 
 from app.schemas.identity.contracts import UserResponse
+from app.schemas.projects import ChatConversationMetadata
 from app.schemas.time import AppDateTime
 from app.schemas.tools.contracts import ToolRefSchema
 from app.schemas.tools.integrations import CliIntegrationProvider
@@ -618,7 +619,7 @@ class ExternalAgentRunListResponse(BaseModel):
 ConversationId = Annotated[str, StringConstraints(min_length=1, max_length=36)]
 
 
-class PublicAgentConversationResponse(BaseModel):
+class PublicAgentConversationResponse(ChatConversationMetadata):
     conversation_id: str
     project_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     question: str

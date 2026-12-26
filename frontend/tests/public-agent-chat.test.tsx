@@ -2500,6 +2500,19 @@ describe("PublicAgentChat", () => {
     await screen.findByRole("form", { name: "开始新对话" })
     sendMessage("生成 PPT")
     const group = await screen.findByRole("group", { name: question.question })
+    // The first Run is still streaming, before the next history refresh.
+    const sidebar = within(document.querySelector("aside")!)
+    expect(sidebar.getByText("等待回答")).toBeTruthy()
+    const handle = fetchHandler
+    fetchHandler = (url, init) =>
+      url.endsWith("/conversations/conv-1") && init?.method === "PATCH"
+        ? jsonResponse({ title: "汇报草稿", pinned: true })
+        : handle(url, init)
+    fireEvent.pointerDown(sidebar.getByRole("button", { name: "更多" }), {
+      button: 0,
+    })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "置顶对话" }))
+    await sidebar.findByLabelText("置顶")
     const choices = within(group).getAllByRole("radio") as HTMLInputElement[]
     expect(group.closest("details")).toBeNull()
     expect(choices.map((choice) => choice.value)).toEqual(question.options)
@@ -2521,6 +2534,9 @@ describe("PublicAgentChat", () => {
     expect(submit.disabled).toBe(true)
     finishAnswer(jsonResponse({ ...question, answer: "公司高管" }))
     await waitFor(() => expect(screen.queryByRole("radio")).toBeNull())
+    expect(sidebar.queryByText("需要处理")).toBeNull()
+    expect(sidebar.getByLabelText("置顶")).toBeTruthy()
+    expect(sidebar.getByRole("button", { name: "汇报草稿" })).toBeTruthy()
     const answered = screen.getByRole("button", { name: "已回答 · 公司高管" })
     expect(answered.closest("details")).toBeTruthy()
     expect(screen.queryByText("询问用户")).toBeNull()

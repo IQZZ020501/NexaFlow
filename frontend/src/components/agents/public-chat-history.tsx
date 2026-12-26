@@ -6,23 +6,27 @@ import {
   ArchiveRestoreIcon,
   BotIcon,
   ChevronDownIcon,
-  DownloadIcon,
   EllipsisIcon,
   FolderIcon,
   FolderMinusIcon,
   HistoryIcon,
-  LoaderCircleIcon,
   MessageSquarePlusIcon,
   PlusIcon,
   SearchIcon,
   Settings2Icon,
   SquarePenIcon,
-  Trash2Icon,
   XIcon,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { ConversationActivity } from "@/components/apps/conversation-activity"
-import { ConversationHistoryButton } from "@/components/apps/conversation-history-button"
+import {
+  AttentionGroup,
+  groupConversations,
+  type UpdateConversation,
+} from "@/components/apps/conversation-activity"
+import {
+  ConversationHistoryRow,
+  useConversationRename,
+} from "@/components/apps/conversation-history-row"
 import { IconButton } from "@/components/ui/icon-button"
 import {
   DropdownMenu,
@@ -112,6 +116,7 @@ export function PublicChatHistory({
   activeConversationId,
   onNew,
   onSelect,
+  onUpdate,
   onDelete,
   onClose,
   deletingConversationId,
@@ -135,6 +140,7 @@ export function PublicChatHistory({
   activeConversationId: string | null
   onNew: () => void
   onSelect: (id: string) => void
+  onUpdate: UpdateConversation<PublicAgentConversation>
   onDelete: (id: string) => void
   onClose?: () => void
   deletingConversationId: string | null
@@ -154,137 +160,108 @@ export function PublicChatHistory({
   onRetryProjects: () => void
 }) {
   const { t } = useLanguage()
+  const { openRename, renameDialog } = useConversationRename(onUpdate)
   const [query, setQuery] = React.useState("")
   const [expanded, setExpanded] = React.useState<Record<string, boolean>>({})
   const [showArchived, setShowArchived] = React.useState(false)
   const normalized = query.trim().toLocaleLowerCase()
-  const filtered = conversations.filter(
-    (item) =>
-      !normalized ||
-      `${item.question} ${item.result}`.toLocaleLowerCase().includes(normalized)
+  const projectsById = new Map(projects.map((project) => [project.id, project]))
+  const { attention, history } = groupConversations(
+    conversations.filter((item) => {
+      if (item.project_id) {
+        const project = projectsById.get(item.project_id)
+        if (!project && projectsPending) return false
+        if (
+          project?.archived &&
+          !showArchived &&
+          project.id !== activeProjectId
+        )
+          return false
+      }
+      return (
+        !normalized ||
+        `${item.title ?? ""} ${item.question} ${item.result}`
+          .toLocaleLowerCase()
+          .includes(normalized)
+      )
+    })
   )
-  const projectIds = new Set(projects.map((item) => item.id))
-  const ordinary = filtered.filter(
-    (item) =>
-      !item.project_id || (!projectsPending && !projectIds.has(item.project_id))
+  const ordinary = history.filter(
+    (item) => !item.project_id || !projectsById.has(item.project_id)
   )
   function selectProject(projectId: string) {
     setExpanded((current) => ({ ...current, [projectId]: true }))
     onSelectProject(projectId)
   }
-  function row(conversation: PublicAgentConversation, project?: ChatProject) {
-    const pending = Boolean(
-      deletingConversationId || exportingConversationId || projectBusy
-    )
+  function row(conversation: PublicAgentConversation) {
+    const id = conversation.conversation_id
     return (
-      <div
-        key={conversation.conversation_id}
-        className={`group flex min-w-0 items-center gap-1 rounded-md py-0.5 transition-colors hover:bg-muted ${project ? "px-1" : "px-2"} ${activeConversationId === conversation.conversation_id ? "bg-muted" : ""}`}
-      >
-        <ConversationHistoryButton
-          conversation={conversation}
-          title={conversation.question || t("新对话")}
-          getAnswer={() => conversation.result}
-          appName={profile?.name ?? t("Agent")}
-          projectName={project?.name}
-          active={activeConversationId === conversation.conversation_id}
-          onSelect={onSelect}
-          showPreview={!onClose}
-        />
-        {activeConversationId !== conversation.conversation_id && (
-          <ConversationActivity status={conversation.status} />
+      <ConversationHistoryRow
+        key={id}
+        conversation={conversation}
+        fallbackTitle={conversation.question || t("新对话")}
+        getAnswer={() => conversation.result}
+        appName={profile?.name ?? t("Agent")}
+        projectName={projectsById.get(conversation.project_id ?? "")?.name}
+        active={activeConversationId === id}
+        onSelect={onSelect}
+        showPreview={!onClose}
+        onPin={(pinned) => onUpdate(conversation, { pinned })}
+        onRename={(title, opener) => openRename(conversation, title, opener)}
+        onExport={onExport}
+        onDelete={onDelete}
+        busy={deletingConversationId === id || exportingConversationId === id}
+        disabled={Boolean(
+          deletingConversationId || exportingConversationId || projectBusy
         )}
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              className="size-8 shrink-0 rounded-md p-0 text-muted-foreground sm:size-5"
-              aria-label={t("更多")}
-              title={t("更多")}
-              disabled={pending}
-            >
-              {deletingConversationId === conversation.conversation_id ||
-              exportingConversationId === conversation.conversation_id ? (
-                <LoaderCircleIcon className="animate-spin" />
-              ) : (
-                <EllipsisIcon />
-              )}
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            side="right"
-            align="start"
-            sideOffset={6}
-            className="w-max max-w-48 min-w-40"
-          >
+      >
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuLabel className="text-xs">
+            {t("移入项目")}
+          </DropdownMenuLabel>
+          {projects
+            .filter(
+              (project) =>
+                !project.archived && project.id !== conversation.project_id
+            )
+            .map((project) => (
+              <DropdownMenuItem
+                key={project.id}
+                className="text-xs"
+                onSelect={() =>
+                  onMove(conversation.conversation_id, project.id)
+                }
+              >
+                <FolderIcon aria-hidden="true" />
+                <span className="truncate">{project.name}</span>
+              </DropdownMenuItem>
+            ))}
+          {!projects.some(
+            (project) =>
+              !project.archived && project.id !== conversation.project_id
+          ) ? (
+            <DropdownMenuItem className="text-xs" disabled>
+              <FolderIcon aria-hidden="true" />
+              {t("暂无可选项目")}
+            </DropdownMenuItem>
+          ) : null}
+          {conversation.project_id ? (
             <DropdownMenuItem
               className="text-xs"
-              disabled={pending}
-              onSelect={() => onExport(conversation.conversation_id)}
+              onSelect={() => onMove(conversation.conversation_id, null)}
             >
-              <DownloadIcon aria-hidden="true" />
-              {t("导出对话")}
+              <FolderMinusIcon aria-hidden="true" />
+              {t("移出项目")}
             </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuGroup>
-              <DropdownMenuLabel className="text-xs">
-                {t("移入项目")}
-              </DropdownMenuLabel>
-              {projects
-                .filter(
-                  (project) =>
-                    !project.archived && project.id !== conversation.project_id
-                )
-                .map((project) => (
-                  <DropdownMenuItem
-                    key={project.id}
-                    className="text-xs"
-                    onSelect={() =>
-                      onMove(conversation.conversation_id, project.id)
-                    }
-                  >
-                    <FolderIcon aria-hidden="true" />
-                    <span className="truncate">{project.name}</span>
-                  </DropdownMenuItem>
-                ))}
-              {!projects.some(
-                (project) =>
-                  !project.archived && project.id !== conversation.project_id
-              ) ? (
-                <DropdownMenuItem className="text-xs" disabled>
-                  <FolderIcon aria-hidden="true" />
-                  {t("暂无可选项目")}
-                </DropdownMenuItem>
-              ) : null}
-              {conversation.project_id ? (
-                <DropdownMenuItem
-                  className="text-xs"
-                  disabled={pending}
-                  onSelect={() => onMove(conversation.conversation_id, null)}
-                >
-                  <FolderMinusIcon aria-hidden="true" />
-                  {t("移出项目")}
-                </DropdownMenuItem>
-              ) : null}
-            </DropdownMenuGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              variant="destructive"
-              className="text-xs"
-              disabled={pending}
-              onSelect={() => onDelete(conversation.conversation_id)}
-            >
-              <Trash2Icon aria-hidden="true" className="text-destructive" />
-              {t("删除对话")}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
+          ) : null}
+        </DropdownMenuGroup>
+      </ConversationHistoryRow>
     )
   }
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
+      {renameDialog}
       <div className="flex min-h-16 items-center gap-3 border-b px-4 pt-[env(safe-area-inset-top)]">
         <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
           <BotIcon className="size-4" />
@@ -316,6 +293,9 @@ export function PublicChatHistory({
           />
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
+          <AttentionGroup count={attention.length}>
+            {attention.map(row)}
+          </AttentionGroup>
           <div className="flex items-center gap-2 px-2 py-2 text-xs font-medium text-muted-foreground sm:pr-0.5">
             <FolderIcon className="size-3.5" />
             <span className="flex-1">{t("项目")}</span>
@@ -345,7 +325,7 @@ export function PublicChatHistory({
                 project.id === activeProjectId
             )
             .map((project) => {
-              const items = filtered.filter(
+              const items = history.filter(
                 (item) => item.project_id === project.id
               )
               if (
@@ -415,12 +395,14 @@ export function PublicChatHistory({
                   {open ? (
                     <div className="mt-1 ml-3 space-y-0.5 border-l border-border/60 pl-2">
                       {items.length ? (
-                        items.map((item) => row(item, project))
-                      ) : (
+                        items.map(row)
+                      ) : !attention.some(
+                          (item) => item.project_id === project.id
+                        ) ? (
                         <p className="px-3 py-2 text-xs text-muted-foreground">
                           {t("暂无项目对话")}
                         </p>
-                      )}
+                      ) : null}
                     </div>
                   ) : null}
                 </section>
@@ -434,13 +416,15 @@ export function PublicChatHistory({
               {showArchived ? t("隐藏已归档项目") : t("显示已归档项目")}
             </button>
           ) : null}
-          <div className="mt-3 flex items-center gap-2 px-2 py-2 text-xs font-medium text-muted-foreground">
-            <HistoryIcon className="size-3.5" />
-            <span>{t("历史记录")}</span>
-          </div>
+          {ordinary.length || !attention.length ? (
+            <div className="mt-3 flex items-center gap-2 px-2 py-2 text-xs font-medium text-muted-foreground">
+              <HistoryIcon className="size-3.5" />
+              <span>{t("历史记录")}</span>
+            </div>
+          ) : null}
           <div className="space-y-0.5">
-            {ordinary.map((item) => row(item))}
-            {!ordinary.length ? (
+            {ordinary.map(row)}
+            {!ordinary.length && !attention.length ? (
               <p className="px-2 py-4 text-center text-xs text-muted-foreground">
                 {normalized ? t("暂无匹配的历史记录") : t("暂无历史记录")}
               </p>

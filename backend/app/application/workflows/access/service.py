@@ -35,6 +35,7 @@ from app.entities.runs import AgentRun
 from app.entities.workflows import WorkflowRunDetail
 from app.infra.config.settings import Settings
 from app.infra.db.repositories.agents import repository as agent_repository
+from app.infra.db.repositories.projects import chat as chat_repository
 from app.infra.db.repositories.workflows import repository as workflow_repository
 from app.infra.security.agent_rate_limit import (
     AgentRateLimitExceeded,
@@ -572,7 +573,11 @@ async def list_public_workflow_conversations(
     consumer_id: str,
     conversation_ids: list[str] | None = None,
 ) -> PublicWorkflowConversationListResponse:
-    await get_published_workflow_context(db, workflow_id)
+    context = await get_published_workflow_context(db, workflow_id)
+    conversations = await chat_repository.list_conversations(
+        db, context.agent.workspace_id, workflow_id, consumer_id, conversation_ids
+    )
+    metadata = {item.conversation_id: item for item in conversations}
     rows = await agent_repository.list_consumer_conversations(
         db, workflow_id, "public", consumer_id, conversation_ids
     )
@@ -587,9 +592,12 @@ async def list_public_workflow_conversations(
         detail = details.get(row.run_id)
         if detail is None:
             continue
+        conversation = metadata.get(row.conversation_id)
         items.append(
             PublicWorkflowConversationResponse(
                 conversation_id=row.conversation_id,
+                title=conversation.title if conversation else None,
+                pinned=conversation.pinned if conversation else False,
                 inputs=detail.inputs,
                 outputs=(
                     detail.outputs
@@ -622,6 +630,7 @@ async def delete_public_workflow_conversation(
         )
     if not deleted:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found.")
+    await chat_repository.delete_conversation(db, workflow_id, consumer_id, conversation_id)
     await db.commit()
 
 

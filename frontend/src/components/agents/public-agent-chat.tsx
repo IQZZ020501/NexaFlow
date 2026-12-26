@@ -10,7 +10,10 @@ import * as React from "react"
 import { mergeRunWaiting, resumeRunFromEvent } from "@/lib/run-waiting"
 import { createUuid } from "@/lib/uuid"
 import { useAutoFollowScroll } from "@/lib/use-auto-follow-scroll"
-import { useConversationHistory } from "@/components/apps/conversation-activity"
+import {
+  useConversationHistory,
+  withActiveConversation,
+} from "@/components/apps/conversation-activity"
 import { PublicChatHistory as ConversationHistory } from "@/components/agents/public-chat-history"
 import {
   EditChatProjectDialog,
@@ -84,6 +87,7 @@ import {
   initializePublicAgent,
   deletePublicAgentConversation,
   listPublicAgentConversations,
+  updatePublicAgentConversation,
   listPublicAgentRuns,
   listPublicAgentRunToolCalls,
   observePublicAgentRun,
@@ -803,13 +807,20 @@ export function PublicAgentChat({
   const [activeConversationId, setActiveConversationId] = React.useState<
     string | null
   >(initialConversationId)
-  const { conversations, setConversations, rememberConversation } =
-    useConversationHistory(
-      agentId,
-      token,
-      activeConversationId,
-      listPublicAgentConversations
-    )
+  const {
+    conversations,
+    setConversations,
+    rememberConversation,
+    refreshConversations,
+    updateConversation,
+    markRead,
+  } = useConversationHistory(
+    agentId,
+    token,
+    activeConversationId,
+    listPublicAgentConversations,
+    updatePublicAgentConversation
+  )
   const artifactPreview = useAgentArtifactPreview(
     `${agentId}:${activeConversationId ?? ""}`
   )
@@ -952,16 +963,6 @@ export function PublicAgentChat({
   React.useEffect(() => {
     return () => streamControllerRef.current?.abort()
   }, [agentId])
-
-  const refreshIdRef = React.useRef(0)
-  const refreshConversations = React.useCallback(async () => {
-    const currentToken = tokenRef.current
-    if (!currentToken) return []
-    const refreshId = ++refreshIdRef.current
-    const response = await listPublicAgentConversations(agentId, currentToken)
-    if (refreshId === refreshIdRef.current) setConversations(response.items)
-    return response.items
-  }, [agentId, setConversations])
 
   React.useEffect(() => {
     if (!isSessionRestored || !hasToken) return
@@ -1254,20 +1255,25 @@ export function PublicAgentChat({
     }
   }
 
-  function leaveConversation() {
-    const run = runs.find((item) => !isTerminalRunStatus(item.status)) ?? runs[0]
-    if (run && run.id !== activePlaceholderIdRef.current) {
-      rememberConversation({
-        conversation_id: run.conversation_id,
-        project_id: currentProjectId,
-        question: run.question,
-        result: run.result,
-        status: run.status,
-        run_count: runs.length,
-        created_at: run.created_at,
-        updated_at: run.updated_at,
-      })
+  function currentConversation(placeholderId?: string | null) {
+    const run =
+      runs.find((item) => !isTerminalRunStatus(item.status)) ?? runs[0]
+    if (!run || run.id === placeholderId) return
+    return {
+      conversation_id: run.conversation_id,
+      project_id: currentProjectId,
+      question: run.question,
+      result: run.result,
+      status: run.status,
+      run_count: runs.length,
+      created_at: run.created_at,
+      updated_at: run.updated_at,
     }
+  }
+
+  function leaveConversation() {
+    const current = currentConversation(activePlaceholderIdRef.current)
+    if (current) rememberConversation(current)
     cancelPublicAgentStream(streamControllerRef)
     activeRunIdRef.current = null
     activePlaceholderIdRef.current = null
@@ -1282,6 +1288,7 @@ export function PublicAgentChat({
       return
     }
     leaveConversation()
+    markRead(conversationId)
     setIsSending(false)
     setEditingRunId(null)
     setEditDraft("")
@@ -1393,7 +1400,10 @@ export function PublicAgentChat({
         createdAt: run.created_at,
       }))
       downloadConversationMarkdown(
-        conversation?.question || profile?.name || t("对话记录"),
+        conversation?.title ||
+          conversation?.question ||
+          profile?.name ||
+          t("对话记录"),
         messages
       )
     } catch (error) {
@@ -2024,7 +2034,11 @@ export function PublicAgentChat({
     isEmptyConversation && !currentProjectId && !headerDescription
   const historyProps = {
     profile,
-    conversations,
+    conversations: withActiveConversation(
+      conversations,
+      activeConversationId,
+      currentConversation()
+    ),
     activeConversationId,
     onNew: () => startNewConversation(null),
     projects: projectData.projects,
@@ -2044,6 +2058,7 @@ export function PublicAgentChat({
     projectsError: projectData.error,
     onRetryProjects: projectData.retry,
     onSelect: selectConversation,
+    onUpdate: updateConversation,
     onDelete: handleDeleteConversation,
     deletingConversationId,
     onExport: handleExportConversation,

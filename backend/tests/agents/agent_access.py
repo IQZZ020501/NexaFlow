@@ -1956,6 +1956,22 @@ def assert_http_external_access() -> None:
                 == public_run.json()["conversation_id"]
                 for item in conversations.json()["items"]
             )
+            # Legacy public runs need no pre-existing project membership.
+            conversation_id = public_run.json()["conversation_id"]
+            renamed = client.patch(
+                f"{public_base}/conversations/{conversation_id}",
+                headers=auth_headers(admin_token),
+                json={"title": "Public notes"},
+            )
+            assert renamed.status_code == 200, renamed.text
+            assert renamed.json() == {"title": "Public notes", "pinned": False}
+            refreshed = client.get(
+                f"{public_base}/conversations",
+                params={"conversation_id": conversation_id},
+                headers=auth_headers(admin_token),
+            ).json()["items"]
+            assert len(refreshed) == 1 and refreshed[0]["title"] == "Public notes"
+            assert refreshed[0]["question"] == "Public question"
 
             # ---- approve / reject tool calls (230, 254-255) ----
             approve_run = client.post(

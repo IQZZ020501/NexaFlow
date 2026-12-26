@@ -4,6 +4,9 @@ import { agentUploadForm } from "@/lib/agent-upload"
 import { requestRun } from "@/lib/api/run-request"
 import {
   listConversations,
+  updateConversation,
+  type ConversationMetadata,
+  type ConversationPatch,
   type ConversationFilter,
 } from "@/lib/api/public-conversations"
 import {
@@ -41,7 +44,7 @@ export type AgentRunAttachment = Omit<AgentUpload, "id" | "category"> & {
   category: "document" | "image"
 }
 
-export type PublicAgentConversation = {
+export type PublicAgentConversation = Partial<ConversationMetadata> & {
   conversation_id: string
   project_id?: string | null
   question: string
@@ -254,6 +257,22 @@ export function listPublicAgentConversations(
     publicAgentPath(agentId, "/conversations"),
     token,
     filter
+  )
+}
+
+export function updatePublicAgentConversation(
+  agentId: string,
+  conversationId: string,
+  token: AccessToken,
+  patch: ConversationPatch
+) {
+  return updateConversation(
+    publicAgentPath(
+      agentId,
+      `/conversations/${encodeURIComponent(conversationId)}`
+    ),
+    token,
+    patch
   )
 }
 

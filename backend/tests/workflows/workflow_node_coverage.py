@@ -2991,6 +2991,9 @@ def test_workflow_access_conversations_and_run_listing() -> None:
             "list_consumer_conversations",
             new=AsyncMock(return_value=[row, row_without_detail]),
         ), patch(
+            "app.application.workflows.access.service.chat_repository.list_conversations",
+            new=AsyncMock(return_value=[]),
+        ), patch(
             "app.application.workflows.access.service.workflow_repository."
             "list_run_details_for_external_conversations",
             new=AsyncMock(return_value=[detail]),

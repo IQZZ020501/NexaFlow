@@ -2607,6 +2607,13 @@ export const en = {
     "Create, rotate, or revoke credentials used for API access.",
   匿名用户: "Anonymous user",
   历史记录: "History",
+  需要处理: "Needs attention",
+  置顶对话: "Pin chat",
+  取消置顶: "Unpin chat",
+  重命名对话: "Rename chat",
+  对话名称: "Chat name",
+  "只更改对话名称，保留原始提问和回答。":
+    "Only the chat name changes. Your original questions and replies are preserved.",
   搜索历史记录: "Search history",
   暂无匹配的历史记录: "No matching history",
   删除对话: "Delete conversation",

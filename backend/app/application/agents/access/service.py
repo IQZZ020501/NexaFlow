@@ -1276,30 +1276,34 @@ async def list_public_agent_conversations(
     memberships = await chat_repository.list_conversations(
         db, context.agent.workspace_id, agent_id, consumer_id, conversation_ids
     )
-    projects_by_conversation = {
-        item.conversation_id: item.project_id for item in memberships
-    }
+    metadata = {item.conversation_id: item for item in memberships}
     rows = await agent_repository.list_consumer_conversations(
         db, agent_id, "public", consumer_id, conversation_ids
     )
-    items = [
-        PublicAgentConversationResponse(
-            conversation_id=row.conversation_id,
-            project_id=projects_by_conversation.get(row.conversation_id),
-            question=row.goal,
-            status=row.status,
-            result=clean_model_text(str(row.result or "")),
-            run_count=row.run_count,
-            created_at=row.created_at,
-            updated_at=row.updated_at,
+    items = []
+    for row in rows:
+        conversation = metadata.pop(row.conversation_id, None)
+        items.append(
+            PublicAgentConversationResponse(
+                conversation_id=row.conversation_id,
+                project_id=conversation.project_id if conversation else None,
+                title=conversation.title if conversation else None,
+                pinned=conversation.pinned if conversation else False,
+                question=row.goal,
+                status=row.status,
+                result=clean_model_text(str(row.result or "")),
+                run_count=row.run_count,
+                created_at=row.created_at,
+                updated_at=row.updated_at,
+            )
         )
-        for row in rows
-    ]
-    known = {item.conversation_id for item in items}
+    # Conversations created in a project may not have any runs yet.
     items.extend(
         PublicAgentConversationResponse(
             conversation_id=item.conversation_id,
             project_id=item.project_id,
+            title=item.title,
+            pinned=item.pinned,
             question="",
             status="empty",
             result="",
@@ -1307,8 +1311,7 @@ async def list_public_agent_conversations(
             created_at=item.created_at,
             updated_at=item.created_at,
         )
-        for item in memberships
-        if item.conversation_id not in known
+        for item in metadata.values()
     )
     items.sort(key=lambda item: item.updated_at.isoformat(), reverse=True)
     return PublicAgentConversationListResponse(items=items)
@@ -1323,9 +1326,6 @@ async def delete_public_agent_conversation(
     from app.infra.db.repositories.projects import chat as chat_repository
 
     await get_published_agent_context(db, agent_id, chat_user_id=consumer_id)
-    membership = await chat_repository.get_conversation(
-        db, agent_id, consumer_id, conversation_id
-    )
     deleted, active = await agent_repository.delete_consumer_conversation(
         db, agent_id, "public", consumer_id, conversation_id
     )
@@ -1334,11 +1334,12 @@ async def delete_public_agent_conversation(
             status.HTTP_409_CONFLICT,
             "Cannot delete a conversation while it is running.",
         )
-    if not deleted and membership is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found.")
-    await chat_repository.delete_conversation(
+    # Under the same application lock as metadata changes, also remove empty chats.
+    removed_metadata = await chat_repository.delete_conversation(
         db, agent_id, consumer_id, conversation_id
     )
+    if not deleted and not removed_metadata:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found.")
     await db.commit()
 
 

@@ -107,6 +107,25 @@ class MigrationTests(unittest.TestCase):
                     VALUES ('membership', 'existing', 'existing', 'former-user',
                             'conversation', 'project', CURRENT_TIMESTAMP)
                 """)
+                spec = importlib.util.spec_from_file_location(
+                    "chat_metadata",
+                    filename.with_name("202612260001_chat_conversation_metadata.py"),
+                )
+                metadata_migration = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(metadata_migration)
+                with patch.object(metadata_migration, "op", migration.op):
+                    metadata_migration.upgrade()
+                    self.assertEqual(
+                        connection.exec_driver_sql(
+                            "SELECT project_id, title, pinned FROM chat_conversations"
+                        ).one(),
+                        ("project", None, False),
+                    )
+                    metadata_migration.downgrade()
+                    self.assertEqual(
+                        connection.scalar(sa.text("SELECT project_id FROM chat_conversations")),
+                        "project",
+                    )
                 connection.exec_driver_sql("DELETE FROM chat_projects")
                 self.assertIsNone(
                     connection.scalar(

@@ -2,6 +2,9 @@ import type { RunWaiting, RunWaitingEvent } from "@/lib/api/agents"
 import { getApplicationModel } from "@/lib/api/application-model"
 import {
   listConversations,
+  updateConversation,
+  type ConversationMetadata,
+  type ConversationPatch,
   type ConversationFilter,
 } from "@/lib/api/public-conversations"
 import {
@@ -29,7 +32,7 @@ export type WorkflowUpload = {
   category: "document" | "image" | "audio"
 }
 
-export type PublicWorkflowConversation = {
+export type PublicWorkflowConversation = Partial<ConversationMetadata> & {
   conversation_id: string
   inputs: Record<string, unknown>
   outputs: Record<string, unknown>
@@ -191,6 +194,19 @@ export function cancelPublicWorkflowRun(
       method: "POST",
       token,
     }
+  )
+}
+
+export function updatePublicWorkflowConversation(
+  workflowId: string,
+  conversationId: string,
+  token: AccessToken,
+  patch: ConversationPatch
+) {
+  return updateConversation(
+    path(workflowId, `/conversations/${encodeURIComponent(conversationId)}`),
+    token,
+    patch
   )
 }
 

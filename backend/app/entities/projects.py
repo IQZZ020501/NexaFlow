@@ -67,4 +67,6 @@ class ChatConversation:
     owner_user_id: str = ""
     conversation_id: str = field(default_factory=new_id)
     project_id: str | None = None
+    title: str | None = None
+    pinned: bool = False
     created_at: datetime = field(default_factory=utc_now)

@@ -3,7 +3,10 @@
 import * as React from "react"
 import { BotIcon, FolderIcon, WorkflowIcon } from "lucide-react"
 
-import { activityLabel } from "@/components/apps/conversation-activity"
+import {
+  activityLabel,
+  attentionLabel,
+} from "@/components/apps/conversation-activity"
 import {
   Tooltip,
   TooltipContent,
@@ -140,6 +143,7 @@ export function ConversationHistoryButton({
   if (!showPreview) return button
 
   // Leave room for the row's menu and any background activity indicator.
+  const hasAttention = !!attentionLabel(preview.conversation)
   const showActivity = !active && activityLabel(preview.conversation.status)
   return (
     <TooltipProvider delayDuration={350} disableHoverableContent>
@@ -148,7 +152,7 @@ export function ConversationHistoryButton({
         <TooltipContent
           side="right"
           align="start"
-          sideOffset={showActivity ? 74 : 56}
+          sideOffset={hasAttention ? 142 : showActivity ? 74 : 56}
           alignOffset={-8}
           collisionPadding={12}
           className="pointer-events-none w-[19rem] max-w-[calc(100vw-1.5rem)] rounded-xl p-0 shadow-lg"
