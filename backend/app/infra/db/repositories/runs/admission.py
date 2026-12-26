@@ -313,10 +313,19 @@ async def allow_claim(db, run_id: str, now: datetime, limits: AdmissionLimits):
     eligible = await candidates(db, now, limits)
     if any(item.run_id == run_id for item in eligible):
         return True
+    dirty = False
+    if row.redispatched_at is not None:
+        # This delivery is being dropped because capacity was taken before
+        # claim; release the delivery stamp so the next wake can re-dispatch
+        # once a slot opens instead of waiting for the full lease window.
+        row.redispatched_at = None
+        dirty = True
     if row.wait_reason in {None, "worker"}:
         row.wait_reason = "run_capacity"
         row.state_version += 1
         record_waiting(db, row)
+        dirty = True
+    if dirty:
         await db.flush()
     return False
 
