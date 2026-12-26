@@ -911,6 +911,10 @@ async def _execute_claimed_agent_run(
         and knowledge_tool is None
         and all(
             item.execution_spec.get("builtin") == "shell"
+            or (
+                item.execution_spec.get("builtin") == "skill_guide"
+                and item.execution_spec.get("skill") == "skill-creator"
+            )
             for item in scope.tool_snapshots
         )
     )
