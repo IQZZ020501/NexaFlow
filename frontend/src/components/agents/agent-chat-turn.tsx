@@ -219,7 +219,13 @@ export function AgentChatTurn({
     <article className="space-y-4">
       <div className="flex items-start justify-end gap-2">
         <div className="flex max-w-[85%] min-w-0 flex-col items-end gap-1">
-          <RunAttachmentCards attachments={run.attachments} t={t} />
+          <RunAttachmentCards
+            attachments={run.attachments}
+            runId={run.id}
+            agentId={inConsole ? run.agent_id : agentId}
+            workspaceId={inConsole ? run.workspace_id : undefined}
+            t={t}
+          />
           {isEditing ? (
             <form
               className="w-full max-w-[min(32rem,100%)] rounded-2xl rounded-tr-md border bg-background p-2 shadow-sm"
@@ -266,13 +272,13 @@ export function AgentChatTurn({
                 </Button>
               </div>
             </form>
-          ) : (
+          ) : question ? (
             <div className="rounded-2xl rounded-tr-md bg-primary px-4 py-2.5 text-sm leading-6 [overflow-wrap:anywhere] break-words whitespace-pre-wrap text-primary-foreground">
               {question}
             </div>
-          )}
+          ) : null}
           <div className="flex items-start gap-1">
-            <CopyButton t={t} value={question} />
+            {question && <CopyButton t={t} value={question} />}
             {canEdit && !isEditing ? (
               <Button
                 type="button"

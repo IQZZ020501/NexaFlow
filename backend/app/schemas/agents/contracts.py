@@ -263,15 +263,28 @@ class AgentPermissionUpsertRequest(BaseModel):
 AgentApprovalMode = Literal["always_ask", "ask_risky", "full_access"]
 
 
-class AgentRunCreateRequest(BaseModel):
-    use_memory: bool = True
+class ExternalAgentRunCreateRequest(BaseModel):
     request_id: str | None = Field(
         default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$"
     )
     goal: str = Field(min_length=1, max_length=4000)
     conversation_id: str | None = Field(default=None, min_length=1, max_length=36)
+
+
+class _ChatRunCreateRequest(ExternalAgentRunCreateRequest):
+    goal: str = Field(max_length=4000)
+    use_memory: bool = True
     file_ids: list[str] = Field(default_factory=list)
     approval_mode: AgentApprovalMode = "always_ask"
+
+    @model_validator(mode="after")
+    def validate_message(self) -> "_ChatRunCreateRequest":
+        if not self.goal.strip() and not self.file_ids:
+            raise ValueError("Enter a message or paste text.")
+        return self
+
+
+class AgentRunCreateRequest(_ChatRunCreateRequest):
     preview: bool = Field(
         default=False,
         description="Deprecated compatibility field; runs are always durable.",
@@ -352,19 +365,8 @@ class RunFeedbackRequest(BaseModel):
     value: Literal["positive", "negative"] | None = None
 
 
-class ExternalAgentRunCreateRequest(BaseModel):
-    request_id: str | None = Field(
-        default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$"
-    )
-    goal: str = Field(min_length=1, max_length=4000)
-    conversation_id: str | None = Field(default=None, min_length=1, max_length=36)
-
-
-class PublicAgentRunCreateRequest(ExternalAgentRunCreateRequest):
-    use_memory: bool = True
+class PublicAgentRunCreateRequest(_ChatRunCreateRequest):
     from_suggestion: bool = False
-    file_ids: list[str] = Field(default_factory=list)
-    approval_mode: AgentApprovalMode = "always_ask"
 
 
 class AgentApiDocumentationResponse(BaseModel):

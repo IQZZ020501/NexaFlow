@@ -1,3 +1,31 @@
+import { createUuid } from "@/lib/uuid"
+
+export const MAX_AGENT_FILE_BYTES = 5 * 1024 * 1024
+
+export function isPastedTextFile(name: string, type: string, size: number) {
+  return (
+    type?.split(";")[0].toLowerCase() === "text/plain" &&
+    size > 0 &&
+    size <= MAX_AGENT_FILE_BYTES &&
+    /^pasted-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.txt$/.test(
+      name
+    )
+  )
+}
+
+export function isPastedTextUpload(file: File) {
+  return isPastedTextFile(agentUploadPath(file), file.type, file.size)
+}
+
+export function pastedTextFile(text: string, available: number) {
+  // The textarea's maxLength counts UTF-16 units. Count code points for the
+  // paste threshold so emoji don't become attachments twice as quickly.
+  if (!text || (text.length <= available && Array.from(text).length <= 2000)) {
+    return null
+  }
+  return new File([text], `pasted-${createUuid()}.txt`, { type: "text/plain" })
+}
+
 const relativePaths = new WeakMap<File, string>()
 const ignoredParts = new Set([
   ".git",
@@ -17,7 +45,7 @@ export function agentUploadPath(file: File) {
 
 export function isTextOnlyUpload(path: string, size: number) {
   return (
-    size > 5 * 1024 * 1024 &&
+    size > MAX_AGENT_FILE_BYTES &&
     !path.includes("/") &&
     !path.toLowerCase().endsWith(".zip")
   )

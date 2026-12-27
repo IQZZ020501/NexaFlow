@@ -5361,6 +5361,7 @@ describe("PublicAgentChat", () => {
     sendMessage("带附件发送")
 
     await screen.findByText("文件上传失败")
+    expect(screen.getByLabelText("移除 broken.txt")).toBeTruthy()
     expect(screen.queryByRole("alert")).toBeNull()
     // The failed upload aborts the send before any run is created.
     expect(
@@ -5525,6 +5526,98 @@ describe("PublicAgentChat", () => {
       )
     ).toBe(true)
     expect(createBodies[0]?.file_ids).toEqual(["f1"])
+  })
+
+  test("sends pasted text as a file and loads the full original on demand", async () => {
+    const text =
+      "  **原文**\r\n" + "你好".repeat(12000) + "\n<ruby>末尾</ruby>  "
+    let upload: File | undefined
+    const uploading = Promise.withResolvers<Response>()
+    let reads = 0
+    const bodies: Record<string, unknown>[] = []
+    const routes = agentFetchHandler({
+      conversations: { items: [] },
+      createRun: (body) => {
+        bodies.push(body)
+        return jsonResponse(
+          run({ status: "running", question: String(body.goal), result: "" }),
+          201
+        )
+      },
+      streamResponses: [
+        () =>
+          sseResponse([
+            {
+              type: "complete",
+              sequence: 1,
+              run: run({
+                id: "run-1",
+                status: "succeeded",
+                question: "",
+                result: "已读",
+                attachments: [
+                  {
+                    filename: upload!.name,
+                    content_type: "text/plain",
+                    category: "document",
+                    size_bytes: upload!.size,
+                  },
+                ],
+              }),
+            },
+          ]),
+      ],
+    })
+    fetchHandler = (url, init) => {
+      if (url.endsWith("/uploads")) {
+        if (!(init?.body instanceof FormData))
+          throw new Error("Expected multipart upload")
+        upload = init.body.get("files") as File
+        return uploading.promise
+      }
+      if (
+        url.endsWith("/public/agents/agent-1/runs/run-1/attachments/0/text")
+      ) {
+        reads++
+        return reads === 1 ? jsonResponse({}, 503) : jsonResponse({ text })
+      }
+      return routes(url, init)
+    }
+    renderPage(<PublicAgentChat agentId="agent-1" />)
+    const input = (await screen.findByLabelText(
+      "请输入问题"
+    )) as HTMLTextAreaElement
+    fireEvent.paste(input, { clipboardData: { getData: () => text } })
+    expect(input.value).toBe("")
+    expect(input.placeholder).toBe("请输入问题")
+    fireEvent.click(screen.getByText("显示更多"))
+    await waitFor(() =>
+      expect(document.querySelector("form pre")?.textContent).toBe(text)
+    )
+    expect(upload).toBeUndefined()
+    fireEvent.click(screen.getByText("收起"))
+    fireEvent.click(screen.getByLabelText("发送问题"))
+    expect(document.querySelector("form .bui-prompt-files")).toBeNull()
+    expect(screen.getByText("显示更多").closest("article")).toBeTruthy()
+    expect(input.value).toBe("")
+    uploading.resolve(jsonResponse([{ id: "paste-id" }]))
+    await screen.findByText("已读")
+    expect(
+      document.querySelector("article .rounded-tr-md.bg-primary")
+    ).toBeNull()
+    expect(upload?.type).toBe("text/plain")
+    expect(await upload?.text()).toBe(text)
+    expect(bodies[0]?.file_ids).toEqual(["paste-id"])
+    expect(bodies[0]?.goal).toBe("")
+    expect(reads).toBe(0)
+    fireEvent.click(screen.getByText("显示更多"))
+    fireEvent.click(await screen.findByText("重试"))
+    await waitFor(() =>
+      expect(document.querySelector("article pre")?.textContent).toBe(text)
+    )
+    expect(document.querySelector("ruby")).toBeNull()
+    fireEvent.click(screen.getByText("收起"))
+    expect(document.querySelector("article pre")).toBeNull()
   })
 
   test("appends pasted, dropped, and separately selected public attachments", async () => {

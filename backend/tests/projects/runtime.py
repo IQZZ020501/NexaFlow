@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 from tests.agents.agents import agent_model_server, agents_url, model_payload
 from tests.support import activate_admin, auth_headers, settings, test_client
 
-from app.application.agents.runs import service
+from app.application.agents.runs import memory, service
 from app.application.projects import runtime
 from app.application.projects import service as files_service
 from app.entities.defaults import new_id, utc_now
@@ -190,6 +190,61 @@ def main():
             ("console", base, headers),
             ("public", public, other_headers),
         ):
+            ordinary = upload(root, identity, [("ordinary.txt", b"ordinary file")])
+            for payload in (
+                {"goal": ""},
+                {"goal": "   "},
+                {"goal": "", "file_ids": ordinary},
+            ):
+                invalid = client.post(f"{root}/runs", headers=identity, json=payload)
+                assert invalid.status_code == 422, invalid.text
+            filename = "pasted-9af57c7e-6617-4b11-a139-752c208f265a.txt"
+            original = "  原文\r\n" + "内容" * 11_000 + "\n<end>  "
+            ids = upload(root, identity, [
+                ("other.txt", b"ordinary file"),
+                (filename, original.encode()),
+            ])
+            pasted = create(root, identity, f"paste-{scope}", ids, goal="")
+            assert pasted.goal == ""
+            field = "goal" if scope == "console" else "question"
+            detail = client.get(f"{root}/runs/{pasted.id}", headers=identity)
+            assert detail.json()[field] == ""
+            messages = service.execution_messages(pasted)
+            assert messages[-1]["role"] == "user"
+            assert filename in messages[-1]["content"]
+            assert "原文" in messages[-1]["content"]
+            history = memory._run_messages(replace(pasted, status="succeeded", result="done"))
+            assert "原文" in history[0]["content"]
+            assert history[-1] == {"role": "assistant", "content": "done"}
+            assert "<end>" not in pasted.attachment_context
+            assert asyncio.run(save(pasted, {filename: b"edited by agent"}))["project_saved"]
+            asyncio.run(finish(pasted.id))
+            path = f"{root}/runs/{pasted.id}/attachments"
+            preview = client.get(f"{path}/1/text", headers=identity)
+            assert preview.status_code == 200, preview.text
+            assert preview.json() == {"text": original}
+            assert "no-store" in preview.headers["cache-control"]
+            assert client.get(f"{path}/0/text", headers=identity).status_code == 404
+            assert client.get(f"{path}/2/text", headers=identity).status_code == 404
+            assert client.get(f"{path}/-1/text", headers=identity).status_code == 422
+            if scope == "public":
+                assert client.get(f"{path}/1/text", headers=headers).status_code == 404
+            else:
+                assert client.get(
+                    f"{public}/runs/{pasted.id}/attachments/1/text", headers=identity
+                ).status_code == 404
+
+            replay = client.post(f"{root}/runs/{pasted.id}/regenerate", headers=identity, json={})
+            assert replay.status_code == 200, replay.text
+            assert replay.json()[field] == ""
+            replay_id = replay.json()["id"]
+            assert "pasted_version_id" not in replay.json()["attachments"][1]
+            assert client.get(
+                f"{root}/runs/{replay_id}/attachments/1/text", headers=identity
+            ).json() == {"text": original}
+            asyncio.run(claim(replay_id))
+            asyncio.run(finish(replay_id))
+
             ids = upload(root, identity, html_files)
             html_run = create(root, identity, f"html-source-{scope}", ids)
             for filename, _content in html_files:

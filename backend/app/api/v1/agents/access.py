@@ -7,6 +7,7 @@ from fastapi import (
     HTTPException,
     Path,
     Query,
+    Response,
     UploadFile,
     status,
 )
@@ -36,6 +37,7 @@ from app.application.agents import (
 )
 from app.application.agents.runs.session import answer_question, append_session_input
 from app.application.projects.chat import update_conversation_metadata
+from app.application.projects.service import read_pasted_attachment
 from app.entities.identity.user import User
 from app.infra.config.settings import Settings
 from app.infra.db.session import get_db
@@ -297,6 +299,21 @@ async def get_public_agent_run(
         user.id,
     )
     return external_run_to_response(run)
+
+
+@public_router.get("/runs/{run_id}/attachments/{index}/text")
+async def public_agent_attachment_text(
+    agent_id: str,
+    run_id: str,
+    index: Annotated[int, Path(ge=0)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[User, Depends(require_password_changed)],
+    response: Response,
+) -> dict[str, str]:
+    await get_workspace_published_agent_context(db, agent_id, user)
+    run = await get_external_agent_run(db, agent_id, run_id, "public", user.id)
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"text": await read_pasted_attachment(db, run, index)}
 
 
 @public_router.post(

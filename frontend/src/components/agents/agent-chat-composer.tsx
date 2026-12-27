@@ -6,6 +6,11 @@ import { AgentSpeechInput, type SpeechTarget } from "./agent-speech-input"
 import { useSession } from "@/contexts/session-context"
 import type { TFunction } from "@/i18n"
 import type { Agent, AgentApprovalMode } from "@/lib/api/agents"
+import {
+  isPastedTextUpload,
+  MAX_AGENT_FILE_BYTES,
+  pastedTextFile,
+} from "@/lib/agent-upload"
 
 import { AgentApprovalModeMenu } from "./agent-approval-mode-menu"
 import {
@@ -16,6 +21,8 @@ import {
 import { AgentChatSubmitButton } from "./agent-chat-submit-button"
 import { AgentFilePicker } from "./agent-file-picker"
 import { AgentPromptBar, AgentPromptInput } from "./agent-prompt-bar"
+
+const MAX_QUESTION_LENGTH = 4000
 
 export type AgentChatComposerApi = {
   setDraft: (value: string) => void
@@ -87,6 +94,9 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
   const question = controlledQuestion ?? localQuestion
   const setQuestion = debug?.onControlledQuestionChange ?? setLocalQuestion
   const authorizing = debug?.authorizing ?? false
+  const hasInput =
+    !!question.trim() ||
+    (!isSending && !answering && files.some(isPastedTextUpload))
   const debugBlocked =
     !!debug &&
     (debug.isDirty || isRunsLoading || debug.agentStatus !== "active")
@@ -118,6 +128,40 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
   function addFiles(selected: File[]) {
     if (props.mode === "public") props.onClearSendError()
     setFiles((current) => appendAttachmentFiles(current, selected))
+  }
+
+  function handlePaste(event: React.ClipboardEvent<HTMLElement>) {
+    const clipboard = event.clipboardData
+    const pasted = transferredFiles(clipboard)
+    if (pasted.length) {
+      if (!isSending && !answering) {
+        event.preventDefault()
+        addFiles(pasted)
+      }
+      return
+    }
+    const input = event.currentTarget
+    const selected =
+      input instanceof HTMLTextAreaElement
+        ? input.selectionEnd - input.selectionStart
+        : window.getSelection()?.toString().length ?? 0
+    const available = MAX_QUESTION_LENGTH - question.length + selected
+    const text = clipboard.getData("text/plain")
+    if (isSending || answering) {
+      if (text.length > available) {
+        event.preventDefault()
+        notify("error", t("已达到输入字数上限。"))
+      }
+      return
+    }
+    const file = pastedTextFile(text, available)
+    if (!file) return
+    event.preventDefault()
+    if (file.size > MAX_AGENT_FILE_BYTES) {
+      notify("error", t("单个文件不能超过 5 MiB"))
+      return
+    }
+    addFiles([file])
   }
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -177,19 +221,13 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
         value={question}
         onValueChange={setQuestion}
         onLimit={() => notify("error", t("已达到输入字数上限。"))}
-        onPaste={(event) => {
-          if (isSending) return
-          const pasted = transferredFiles(event.clipboardData)
-          if (!pasted.length) return
-          event.preventDefault()
-          addFiles(pasted)
-        }}
+        onPaste={handlePaste}
         placeholder={placeholder}
         aria-label={inputLabel}
         enterKeyHint="send"
         autoComplete="off"
         disabled={authorizing || debugBlocked}
-        maxLength={4000}
+        maxLength={MAX_QUESTION_LENGTH}
         rows={1}
       />
       {files.length > 0 ? (
@@ -253,7 +291,7 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
           <AgentChatSubmitButton
             answering={answering}
             isRunning={isSending}
-            hasInput={!authorizing && Boolean(question.trim())}
+            hasInput={!authorizing && hasInput}
             sendDisabled={sendDisabled}
             onStop={onCancelAsk}
             t={t}

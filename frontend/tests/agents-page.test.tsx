@@ -4357,6 +4357,8 @@ describe("AgentsPage run flows", () => {
     fireEvent.click(await screen.findByRole("button", { name: "启用完全访问" }))
     fireEvent.change(textarea, { target: { value: "Analyze this report" } })
     fireEvent.click(screen.getByLabelText("发送问题"))
+    expect(screen.queryByLabelText("移除 report.pdf")).toBeNull()
+    expect(screen.getByText("report.pdf").closest("article")).toBeTruthy()
 
     await waitFor(() => expect(screen.getByText("Final answer")).toBeTruthy())
     await waitFor(() => expect(JSON.parse(runBody).file_ids).toEqual(["up-1"]))
@@ -4364,6 +4366,74 @@ describe("AgentsPage run flows", () => {
     expect(screen.getByText("report.pdf").closest("li")?.className).toContain(
       "max-w-[min(22rem,78vw)]"
     )
+  })
+
+  test("keeps the existing draft and makes long pastes independently removable", async () => {
+    await renderDetail({ agent: makeAgent(), initialView: "settings" })
+    const input = (await screen.findByLabelText(
+      "向 Agent 提问"
+    )) as HTMLTextAreaElement
+    const paste = (text: string) =>
+      fireEvent.paste(input, { clipboardData: { getData: () => text } })
+    expect(paste("你".repeat(2000))).toBe(true)
+    expect(paste("你".repeat(1800000))).toBe(false)
+    expect(screen.queryByText("显示更多")).toBeNull()
+    fireEvent.change(input, { target: { value: "a".repeat(3999) } })
+    input.setSelectionRange(0, 6)
+    expect(paste("短文本")).toBe(true)
+    input.setSelectionRange(3999, 3999)
+    expect(paste("短文本")).toBe(false)
+    expect(paste("你".repeat(2001))).toBe(false)
+    expect(input.value).toBe("a".repeat(3999))
+    fireEvent.click(screen.getByLabelText("移除 粘贴的文本 1.txt"))
+    fireEvent.click(screen.getByText("显示更多"))
+    await waitFor(() =>
+      expect(document.querySelector("form pre")?.textContent).toBe(
+        "你".repeat(2001)
+      )
+    )
+    fireEvent.click(screen.getByLabelText("移除 粘贴的文本 1.txt"))
+    expect(screen.queryByText("显示更多")).toBeNull()
+    expect(input.value).toBe("a".repeat(3999))
+  })
+
+  test("opens the original pasted file from a saved preview conversation", async () => {
+    const text = "正文内容".repeat(1001)
+    const saved = makeRun({
+      goal: "",
+      attachments: [
+        {
+          filename: "pasted-9af57c7e-6617-4b11-a139-752c208f265a.txt",
+          category: "document",
+          size_bytes: new Blob([text]).size,
+          content_type: "text/plain",
+        },
+      ],
+    })
+    const path = `/api/v1/workspaces/${WS}/agents/agent-1/runs`
+    await renderDetail({
+      initialView: "settings",
+      initialConversationId: saved.conversation_id,
+      extraRoutes: [
+        {
+          method: "GET",
+          pathname: path,
+          exact: true,
+          respond: () => jsonResponse([saved]),
+        },
+        {
+          method: "GET",
+          pathname: `${path}/${saved.id}/attachments/0/text`,
+          exact: true,
+          respond: () => jsonResponse({ text }),
+        },
+      ],
+    })
+    fireEvent.click(await screen.findByText("显示更多"))
+    await waitFor(() =>
+      expect(document.querySelector("article pre")?.textContent).toBe(text)
+    )
+    expect(screen.queryByLabelText("移除 粘贴的文本 1.txt")).toBeNull()
   })
 
   test("appends pasted, dropped, and separately selected preview attachments", async () => {

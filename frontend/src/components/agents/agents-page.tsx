@@ -48,6 +48,7 @@ import { WorkflowCreateDialog } from "@/components/agents/workflow-create-dialog
 import { AgentDetailWorkspace } from "@/components/agents/agent-detail-workspace"
 import type { AgentChatComposerApi } from "@/components/agents/agent-chat-composer"
 import { runAttachmentFromFile } from "@/components/agents/agent-attachment-list"
+import { isPastedTextUpload } from "@/lib/agent-upload"
 import { AgentPermissionsDialog } from "@/components/agents/agent-permissions-dialog"
 import {
   ResourceBulkMoveBar,
@@ -1626,11 +1627,12 @@ export function AgentsPage({
       return
     }
     const nextQuestion = (suggestedQuestion ?? draftText ?? "").trim()
+    const outgoingFiles = suggestedQuestion ? [] : agentFiles
     if (
       !token ||
       !selectedWorkspaceId ||
       !selectedAgent ||
-      !nextQuestion ||
+      (!nextQuestion && !outgoingFiles.some(isPastedTextUpload)) ||
       isRunsLoading ||
       isAsking ||
       selectedAgent.status !== "active"
@@ -1647,7 +1649,10 @@ export function AgentsPage({
       "",
       appViewPath(selectedAgent.id, "agent", "settings", conversationId)
     )
-    if (!suggestedQuestion) composerApiRef.current?.setDraft("")
+    if (!suggestedQuestion) {
+      composerApiRef.current?.setDraft("")
+      setAgentFiles([])
+    }
     setPendingQuestion(nextQuestion)
     setIsAsking(true)
     const askAbortController = new AbortController()
@@ -1659,7 +1664,7 @@ export function AgentsPage({
       requested_by_user_id: me?.user.id ?? "",
       conversation_id: conversationId,
       goal: nextQuestion,
-      attachments: suggestedQuestion ? [] : agentFiles.map(runAttachmentFromFile),
+      attachments: outgoingFiles.map(runAttachmentFromFile),
       model_id: selectedAgent.model_id,
       model_name:
         models.find((m) => m.id === selectedAgent.model_id)?.name ?? "",
@@ -1708,15 +1713,14 @@ export function AgentsPage({
       { once: true }
     )
     try {
-      const uploaded =
-        !suggestedQuestion && agentFiles.length
-          ? await uploadAgentFiles(
-              token,
-              selectedWorkspaceId,
-              selectedAgent.id,
-              agentFiles
-            )
-          : []
+      const uploaded = outgoingFiles.length
+        ? await uploadAgentFiles(
+            token,
+            selectedWorkspaceId,
+            selectedAgent.id,
+            outgoingFiles
+          )
+        : []
       await streamAgentRun(
         token,
         selectedWorkspaceId,
@@ -1750,7 +1754,6 @@ export function AgentsPage({
         approvalMode
       )
       askBatcher.flushNow()
-      if (!suggestedQuestion) setAgentFiles([])
     } catch (error) {
       askBatcher.flushNow()
       const userCancelled = askAbortController.signal.aborted
@@ -1760,6 +1763,9 @@ export function AgentsPage({
       )
       if (!liveRunId && isCurrentConversation) {
         if (!suggestedQuestion) composerApiRef.current?.setDraft(nextQuestion)
+        if (outgoingFiles.length) {
+          setAgentFiles((current) => [...outgoingFiles, ...current])
+        }
         setRuns((current) =>
           current.filter((run) => run.id !== placeholderRun.id)
         )

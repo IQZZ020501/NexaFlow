@@ -366,6 +366,19 @@ export function createPublicAgentRun(
   )
 }
 
+export function getPublicAgentAttachmentText(
+  agentId: string,
+  token: AccessToken,
+  runId: string,
+  index: number,
+  signal: AbortSignal
+) {
+  return request<{ text: string }>(
+    publicAgentPath(agentId, `/runs/${runId}/attachments/${index}/text`),
+    { token, signal }
+  )
+}
+
 /**
  * Uploads files for a public agent.
  *
