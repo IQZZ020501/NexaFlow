@@ -6,6 +6,7 @@ from fastapi import (
     Depends,
     File,
     Form,
+    Path,
     Query,
     Request,
     Response,
@@ -59,6 +60,7 @@ from app.application.agents.runs.session import (
     answer_question,
     send_agent_session_input,
 )
+from app.application.projects.service import read_pasted_attachment
 from app.application.workflows.definitions.service import (
     clone_application,
     export_application,
@@ -659,6 +661,22 @@ async def get_workspace_agent_run(
         context.user,
         context.membership_role,
     )
+
+
+@router.get("/{agent_id}/runs/{run_id}/attachments/{index}/text")
+async def workspace_agent_attachment_text(
+    agent_id: str,
+    run_id: str,
+    index: Annotated[int, Path(ge=0)],
+    context: Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    response: Response,
+) -> dict[str, str]:
+    run = await get_agent_run_entity(
+        db, context.workspace.id, agent_id, run_id, context.user, context.membership_role
+    )
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"text": await read_pasted_attachment(db, run, index)}
 
 
 @router.post("/{agent_id}/runs/{run_id}/cancel", response_model=AgentRunResponse)

@@ -214,6 +214,17 @@ short command leases. A worker reconnects by ID; the command watchdog renews the
 takeover it stops the previous command's processes before starting work. Native
 TTL follows the Run deadline plus 60 seconds. Terminal/cancelled Runs close their
 guests; minute-level maintenance recovers expired, orphaned and pending cleanup.
+Run cleanup atomically claims a 60-second database lease using the session's
+holder fields. Once deletion is confirmed, the holder clears the sandbox ID
+and keeps the session in `closing` until Redis acknowledges capacity release.
+Maintenance retries interrupted releases without repeating the deletion.
+Replacement attempts clear the previous ID when recording the create intent.
+An unknown creation retains its slot until native expiry.
+The caller waits at most 10 seconds within its remaining deadline, while the
+background deletion has a 30-second limit. Maintenance can take over an expired
+cleanup lease after a worker exits. Cleanup logs include the sandbox, host, Run,
+stage, elapsed time and failure type. Direct lifecycle DELETE requests carry an
+`X-Request-ID` that links to the control plane's Docker operation timings.
 Standalone Tool tests keep using ephemeral guests; Run bash commands, artifact
 renderers and pinned Skill scripts share a single Run execution guest.
 

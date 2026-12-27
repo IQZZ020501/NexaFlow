@@ -430,7 +430,7 @@ class OpenSandboxExecution:
     ):
         if not record.sandbox_id and not allow_create:
             raise ExecutionNotStarted("Run sandbox no longer exists.")
-        if not record.sandbox_id and record.creation_pending:
+        if record.creation_pending:
             # Keep the unknown guest accounted for, but do not repeatedly queue
             # commands that cannot recover this session before its native TTL.
             raise ExecutionNotStarted(
@@ -480,12 +480,15 @@ class OpenSandboxExecution:
                 self._sessions.pop(record.id, None)
                 self._capacity_slots.pop(self._sandbox_key(record.sandbox_id), None)
                 self._scope_slots.pop(self._sandbox_key(record.sandbox_id), None)
-                await self.capacity.release(
-                    record.capacity_token, self._record_scope(record)
-                )
                 if not allow_create:
                     await lifecycle.record_closed(self, record)
                     raise ExecutionNotStarted("Run sandbox no longer exists.") from exc
+                # A replacement reuses this session's reservation. Legacy slots
+                # have a distinct token for each guest.
+                if not record.capacity_reservation:
+                    await self.capacity.release(
+                        record.capacity_token, self._record_scope(record)
+                    )
                 sandbox = None
                 reset = True
         if sandbox is None:
@@ -742,6 +745,7 @@ class OpenSandboxExecution:
                     scope=scope,
                     capacity_token=slot,
                     capacity_reservation=capacity_scope.reservation,
+                    sandbox_id=None,
                     creation_pending=True,
                 )
             except BaseException:
@@ -848,10 +852,19 @@ class OpenSandboxExecution:
         # The SDK reconnects via guest ports and logs even an expected 404
         # from kill_sandbox. Use the idempotent lifecycle endpoint directly.
         base = self.settings.opensandbox_url.rstrip("/")
+        request_id = uuid4().hex
+        log_event(
+            logger, logging.INFO, "OpenSandbox DELETE started.",
+            sandbox_id=sandbox_id, request_id=request_id,
+            host_id=self.settings.opensandbox_host_id,
+        )
         response = await _sandbox_http_client().delete(
             f"{base}/v1/sandboxes/{quote(sandbox_id, safe='')}",
-            headers={"OPEN-SANDBOX-API-KEY": self.settings.opensandbox_api_key},
-            timeout=lifecycle.CLEANUP_TIMEOUT_SECONDS,
+            headers={
+                "OPEN-SANDBOX-API-KEY": self.settings.opensandbox_api_key,
+                "X-Request-ID": request_id,
+            },
+            timeout=lifecycle.CLEANUP_REQUEST_TIMEOUT_SECONDS,
         )
         if response.status_code != 404:
             response.raise_for_status()

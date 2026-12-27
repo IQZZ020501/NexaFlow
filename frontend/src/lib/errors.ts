@@ -293,6 +293,7 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
     "上传路径不能同时是文件和文件夹",
   "Agent upload is empty.": "文件为空（0 字节），请选择有内容的文件",
   "Agent upload could not be read.": "无法读取该文件。",
+  "Enter a message or paste text.": "请输入问题或粘贴文本。",
   "Agent uploads are too large.": "文件超过大小限制，请缩小后重试",
   "Conversation upload exceeds its size limit.":
     "文件超过大小限制，请缩小后重试",

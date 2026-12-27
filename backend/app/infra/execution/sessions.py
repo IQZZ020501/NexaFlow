@@ -15,6 +15,16 @@ from app.infra.execution.placement import host_fingerprint, require_host
 from app.infra.execution.profile import require_execution_profile
 from app.ports.execution import ExecutionBusy, ExecutionNotStarted
 
+CLEANUP_LEASE_SECONDS = 60
+
+
+def _capacity_lock_key(settings):
+    return (
+        "nexaflow:execution-placement"
+        if settings.opensandbox_hosts
+        else settings.opensandbox_url
+    )
+
 
 class SessionStore:
     async def current_network_rules(self) -> dict[str, str]:
@@ -24,12 +34,7 @@ class SessionStore:
     async def admit(self, settings, session, scope, reserve, *, intent=None):
         """Serialize admission and persist intent before any external creation."""
         async with get_session_factory()() as db:
-            await repository.lock_capacity(
-                db,
-                "nexaflow:execution-placement"
-                if settings.opensandbox_hosts
-                else settings.opensandbox_url,
-            )
+            await repository.lock_capacity(db, _capacity_lock_key(settings))
             now = await database_now(db)
             if session is not None:
                 info = await repository.run_for_execution(
@@ -54,6 +59,8 @@ class SessionStore:
                     session.holder,
                     capacity_token=token,
                     capacity_reservation=reservation,
+                    # A lost replacement reply must not leave the old ID usable.
+                    sandbox_id=None,
                     creation_pending=True,
                 )
                 if not saved:
@@ -64,6 +71,7 @@ class SessionStore:
         if session is not None:
             session.capacity_token = token
             session.capacity_reservation = reservation
+            session.sandbox_id = None
             session.creation_pending = True
         return token
 
@@ -95,7 +103,7 @@ class SessionStore:
                 and repository.aware(session.holder_expires_at) <= now
             )
             if session and session.state == "closing":
-                if session.creation_pending and not session.sandbox_id:
+                if session.creation_pending:
                     raise ExecutionNotStarted(
                         "Previous sandbox creation could not be confirmed. "
                         "Execution is unavailable for this Run; continue with other tools."
@@ -297,21 +305,37 @@ class SessionStore:
             await db.commit()
 
     async def closing(self, session, *, owned=False):
+        """Claim cleanup before external I/O, including for a missing guest."""
+        holder = uuid4().hex
         async with get_session_factory()() as db:
-            if owned:
-                changed = await repository.update_owned(
-                    db, session, session.holder, state="closing"
-                )
-            else:
-                await repository.mark_closing(db, session.id)
-                changed = True
+            now = await database_now(db)
+            until = now + timedelta(seconds=CLEANUP_LEASE_SECONDS)
+            changed = await repository.claim_cleanup(
+                db, session, holder, until, now, owned=owned
+            )
             await db.commit()
-            return changed
+        if changed:
+            session.state = "closing"
+            session.holder = holder
+            session.holder_expires_at = until
+        return changed
+
+    async def confirm_deleted(self, settings, session):
+        """Drain concurrent capacity restores before removing the guest from them."""
+        async with get_session_factory()() as db:
+            await repository.lock_capacity(db, _capacity_lock_key(settings))
+            changed = await repository.confirm_deleted(db, session)
+            await db.commit()
+        if changed:
+            session.sandbox_id = None
+            session.creation_pending = False
+        return changed
 
     async def closed(self, session):
         async with get_session_factory()() as db:
-            await repository.mark_closed(db, session.id)
+            changed = await repository.mark_closed(db, session)
             await db.commit()
+            return changed
 
     async def for_run(self, workspace_id, run_id, host_id=None):
         async with get_session_factory()() as db:

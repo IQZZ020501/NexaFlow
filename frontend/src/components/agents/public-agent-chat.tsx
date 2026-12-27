@@ -1,4 +1,5 @@
 "use client"
+import { AgentChatIcon } from "./agent-chat-icon"
 import { AgentChatTurn } from "./agent-chat-turn"
 import {
   AgentConversationStarters,
@@ -40,12 +41,7 @@ import {
   mergeAgentProcessSnapshot,
 } from "@/lib/agent-process-stream"
 import { useRouter } from "next/navigation"
-import {
-  BotIcon,
-  CircleAlertIcon,
-  LoaderCircleIcon,
-  MenuIcon,
-} from "lucide-react"
+import { CircleAlertIcon, LoaderCircleIcon, MenuIcon } from "lucide-react"
 
 import { feedbackConfirmationLabel } from "@/components/app/run-action-bar"
 import {
@@ -54,6 +50,7 @@ import {
 } from "@/components/agents/agent-chat-composer"
 import { InterestSuggestionPrompt } from "@/components/agents/interest-suggestion-prompt"
 import { useAgentFileDrop } from "@/components/agents/use-agent-file-drop"
+import { isPastedTextUpload } from "@/lib/agent-upload"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { Button } from "@/components/ui/button"
 import {
@@ -1786,10 +1783,15 @@ export function PublicAgentChat({
       return
     }
     const nextQuestion = (suggestedQuestion ?? draftText ?? "").trim()
+    const outgoingFiles = suggestedQuestion ? [] : files
     const currentProfile = profile
-    if (!nextQuestion || isSending || !token || !currentProfile) return
+    if (!nextQuestion && !outgoingFiles.some(isPastedTextUpload)) return
+    if (isSending || !token || !currentProfile) return
     followOutput()
-    if (!suggestedQuestion) composerApiRef.current?.setDraft("")
+    if (!suggestedQuestion) {
+      composerApiRef.current?.setDraft("")
+      setFiles([])
+    }
     setSendError(null)
     setIsSending(true)
     const controller = new AbortController()
@@ -1802,7 +1804,7 @@ export function PublicAgentChat({
       id: placeholderId,
       conversation_id: activeConversationId ?? "",
       question: nextQuestion,
-      attachments: suggestedQuestion ? [] : files.map(runAttachmentFromFile),
+      attachments: outgoingFiles.map(runAttachmentFromFile),
       status: "queued",
       waiting: { reason: "worker" },
       result: "",
@@ -1835,10 +1837,9 @@ export function PublicAgentChat({
       once: true,
     })
     try {
-      const uploaded =
-        !suggestedQuestion && files.length
-          ? await uploadPublicAgentFiles(agentId, token, files)
-          : []
+      const uploaded = outgoingFiles.length
+        ? await uploadPublicAgentFiles(agentId, token, outgoingFiles)
+        : []
       let conversationIdForRun = activeConversationId
       if (!conversationIdForRun && currentProjectId) {
         if (!currentProject || currentProject.archived)
@@ -1900,12 +1901,17 @@ export function PublicAgentChat({
       )
       askBatcher.flushNow()
       if (controller.signal.aborted) return
-      if (!suggestedQuestion) setFiles([])
       // The completed answer is interactive even while history catches up.
       void refreshConversations().catch(() => undefined)
     } catch (error) {
       askBatcher.flushNow()
-      if (!controller.signal.aborted) {
+      if (
+        !controller.signal.aborted &&
+        streamControllerRef.current === controller
+      ) {
+        if (liveRunId === placeholderId && outgoingFiles.length) {
+          setFiles((current) => [...outgoingFiles, ...current])
+        }
         const message = getErrorMessage(error, t)
         setRuns((current) =>
           current.map((run) =>
@@ -2097,7 +2103,7 @@ export function PublicAgentChat({
               <span
                 className={`hidden size-9 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground ${isEmptyConversation ? "sm:max-lg:flex" : "sm:flex"}`}
               >
-                <BotIcon className="size-4" />
+                <AgentChatIcon className="size-4" />
               </span>
               <div className="min-w-0 flex-1">
                 <h1 className="truncate text-sm font-semibold">

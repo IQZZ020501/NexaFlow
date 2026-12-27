@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import logging
 import os
 import re
 import tempfile
@@ -16,7 +17,7 @@ from dataclasses import replace
 from datetime import timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import httpx
 import tests.support  # noqa: F401
@@ -31,6 +32,7 @@ from app.entities.defaults import utc_now
 from app.entities.execution import ExecutionRun, ExecutionSession
 from app.infra.execution.network import DENIED_NETWORKS, validate_egress_domain
 from app.infra.execution.profile import execution_profile, require_execution_profile
+from app.infra.execution.sessions import CLEANUP_LEASE_SECONDS
 from app.infra.sandbox import client
 from app.ports.execution import (
     ExecutionBusy,
@@ -87,6 +89,7 @@ class FakeSessionStore:
                 record,
                 capacity_token=token,
                 capacity_reservation=reservation,
+                sandbox_id=None,
                 creation_pending=True,
             )
         return token
@@ -140,18 +143,42 @@ class FakeSessionStore:
 
     async def release(self, record):
         row = self.row(record)
-        if row.holder == record.holder:
+        if row.holder == record.holder and row.state in {"creating", "ready"}:
             row.holder = None
 
-    async def closing(self, record, *, owned=False):
+    async def confirm_deleted(self, settings, record):
         row = self.row(record)
-        if owned and row.holder != record.holder:
+        if row.state != "closing" or row.holder != record.holder:
             return False
-        row.state = "closing"
+        row.sandbox_id = record.sandbox_id = None
+        row.creation_pending = record.creation_pending = False
         return True
 
     async def closed(self, record):
-        self.row(record).state = "closed"
+        row = self.row(record)
+        if row.state != "closing" or row.holder != record.holder:
+            return False
+        row.state = "closed"
+        row.holder = None
+        row.holder_expires_at = None
+        return True
+
+    async def closing(self, record, *, owned=False):
+        row = self.row(record)
+        if row.state == "closed" or row.sandbox_id != record.sandbox_id:
+            return False
+        if owned:
+            if row.state not in {"creating", "ready"} or row.holder != record.holder:
+                return False
+        elif row.state == "closing" and row.holder and row.holder_expires_at:
+            if row.holder_expires_at > utc_now():
+                return False
+        row.state = record.state = "closing"
+        row.holder = record.holder = os.urandom(16).hex()
+        row.holder_expires_at = record.holder_expires_at = (
+            utc_now() + timedelta(seconds=CLEANUP_LEASE_SECONDS)
+        )
+        return True
 
     async def reservation_held(self, identity):
         return False
@@ -738,10 +765,15 @@ async def assert_capacity_bounds_live_sandboxes():
             FakeRedis.failure = RedisError("offline")
             await platform.close_session("tenant-a", "run-capacity")
             held.destroy.assert_awaited_once()
-            # An unreleased slot is left to expire with the sandbox's TTL.
+            # A failed Redis release stays recoverable even after guest deletion.
             assert _host_slots(FakeRedis) == 1
+            row = FakeSessionStore.records[("tenant-a", "run-capacity", "run", "")]
+            assert row.state == "closing" and row.sandbox_id is None
             FakeRedis.failure = None
-            FakeRedis.reset()
+            row.holder_expires_at = utc_now() - timedelta(seconds=1)
+            await platform.close_session("tenant-a", "run-capacity")
+            assert row.state == "closed" and _host_slots(FakeRedis) == 0
+            held.destroy.assert_awaited_once()
             assert await platform.execute(
                 {"code": "print(2)"}, timeout_seconds=5, max_output_bytes=1000
             ) == {"ok": True}
@@ -1336,7 +1368,7 @@ async def assert_late_cleanup_timeout_is_consumed():
 
     with (
         patch.object(platform, "_delete_sandbox", side_effect=slow_delete) as delete,
-        patch.object(lifecycle.logger, "warning") as warning,
+        patch.object(lifecycle, "log_event") as event,
         patch.object(loop, "call_exception_handler") as report,
     ):
         assert not await lifecycle.destroy_sandbox(platform, "slow", deadline=loop.time())
@@ -1344,7 +1376,11 @@ async def assert_late_cleanup_timeout_is_consumed():
         await asyncio.sleep(0)  # Let the DELETE fail after the caller timed out.
         await asyncio.sleep(0)  # Run the cleanup task's completion callbacks.
         delete.assert_awaited_once_with("slow")
-        warning.assert_called_once()
+        warnings = [call for call in event.call_args_list if call.args[1] == logging.WARNING]
+        assert len(warnings) == 2
+        assert warnings[0].kwargs["stage"] == "delete"
+        assert warnings[1].kwargs["error_type"] == "ReadTimeout"
+        assert warnings[1].kwargs["elapsed_ms"] >= 0
         platform.capacity.release.assert_not_awaited()
         report.assert_not_called()
 
@@ -1369,9 +1405,13 @@ async def assert_uncached_cleanup_uses_control_plane_only():
             await lifecycle.close_record(platform, row)
         connect.assert_not_awaited()
         client.delete.assert_awaited_once_with(
-            url, headers={"OPEN-SANDBOX-API-KEY": platform.settings.opensandbox_api_key},
-            timeout=lifecycle.CLEANUP_TIMEOUT_SECONDS,
+            url, headers={
+                "OPEN-SANDBOX-API-KEY": platform.settings.opensandbox_api_key,
+                "X-Request-ID": ANY,
+            },
+            timeout=lifecycle.CLEANUP_REQUEST_TIMEOUT_SECONDS,
         )
+        assert len(client.delete.await_args.kwargs["headers"]["X-Request-ID"]) == 32
         assert row.state == ("closing" if code == 503 else "closed")
         assert platform.capacity.release.await_count == (0 if code == 503 else 1)
 

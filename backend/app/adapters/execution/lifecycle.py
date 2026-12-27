@@ -13,10 +13,13 @@ from app.adapters.execution.capacity import CapacityScope
 from app.infra.db.repositories.execution.sessions import aware
 from app.infra.execution.placement import host_fingerprint, require_host
 from app.infra.execution.profile import execution_profile
+from app.infra.observability.logger import log_event
 from app.ports.execution import ExecutionError
 
 logger = logging.getLogger(__name__)
 CLEANUP_TIMEOUT_SECONDS = 10.0
+CLEANUP_REQUEST_TIMEOUT_SECONDS = 30.0
+_pending_cleanups: set[asyncio.Task] = set()
 
 
 async def _matches_checkpoint(platform, record, digest):
@@ -195,86 +198,121 @@ async def close_record(platform, record, *, owned=False, deadline=None):
     if not await platform.store.closing(record, owned=owned):
         return
     cached = platform._sessions.pop(record.id, None)
+    # Older workers may have left the missing guest's ID on a pending replacement.
+    if record.creation_pending and aware(record.expires_at) > datetime.now(UTC):
+        return
     if not record.sandbox_id:
-        if record.creation_pending and aware(record.expires_at) > datetime.now(UTC):
-            return
         await record_closed(platform, record)
         return
     if cached is not None and cached.sandbox.id != record.sandbox_id:
         await cached.sandbox.close()
         cached = None
-    key = platform._sandbox_key(record.sandbox_id)
-    platform._capacity_slots[key] = record.capacity_token
-    platform._scope_slots[key] = platform._record_scope(record)
     guest = cached.sandbox if cached else record.sandbox_id
-    if await destroy_sandbox(platform, guest, deadline=deadline):
-        await record_closed(platform, record)
+    await destroy_sandbox(platform, guest, deadline=deadline, record=record)
 
 
 async def record_closed(platform, record):
-    await platform.store.closed(record)
-    if not record.sandbox_id and record.capacity_token:
-        await platform.capacity.release(
-            record.capacity_token, platform._record_scope(record)
-        )
-    if (
-        record.capacity_reservation
-        and not await platform.store.reservation_held(record.capacity_reservation["id"])
-        and not await platform.store.for_run(record.workspace_id, record.run_id)
-    ):
-        await platform.capacity.release_reservation(
-            record.capacity_reservation["id"], platform._record_scope(record)
-        )
+    # Keep the cleanup lease and token durable until Redis acknowledges release.
+    # A new holder can retry without issuing a second DELETE.
+    if not record.capacity_token:
+        return await platform.store.closed(record)
+    if not await platform.store.confirm_deleted(platform.settings, record):
+        return False
+    scope = platform._record_scope(record)
+    if not await platform.capacity.release(record.capacity_token, scope):
+        raise ExecutionError("Sandbox capacity release is pending.")
+    if record.capacity_reservation:
+        identity = record.capacity_reservation["id"]
+        if not await platform.store.reservation_held(identity):
+            if not await platform.capacity.release_reservation(identity, scope):
+                raise ExecutionError("Sandbox reservation release is pending.")
+    return await platform.store.closed(record)
 
 
-async def destroy_sandbox(platform, sandbox: Sandbox | str, *, deadline=None) -> bool:
-    sandbox_id = sandbox if isinstance(sandbox, str) else sandbox.id
-    key = platform._sandbox_key(sandbox_id)
-    slot = platform._capacity_slots.get(key)
-    scope = platform._scope_slots.get(key)
-
-    async def destroy() -> None:
-        try:
+async def _delete_guest(platform, sandbox):
+    # Bound the background request below the lease, even for cached SDK handles.
+    try:
+        async with asyncio.timeout(CLEANUP_REQUEST_TIMEOUT_SECONDS):
             if isinstance(sandbox, str):
                 await platform._delete_sandbox(sandbox)
             else:
                 await sandbox.destroy()
+    except Exception as exc:
+        if not _sandbox_is_missing(exc):
+            raise
+
+
+async def destroy_sandbox(
+    platform, sandbox: Sandbox | str, *, deadline=None, record=None
+) -> bool:
+    sandbox_id = sandbox if isinstance(sandbox, str) else sandbox.id
+    key = platform._sandbox_key(sandbox_id)
+    slot = platform._capacity_slots.get(key)
+    scope = platform._scope_slots.get(key)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    context = {
+        "sandbox_id": sandbox_id,
+        "host_id": platform.settings.opensandbox_host_id,
+    }
+    if record is not None:
+        context.update(session_id=record.id, agent_run_id=record.run_id)
+
+    async def destroy() -> bool:
+        deleted_at = None
+        try:
+            await _delete_guest(platform, sandbox)
+            deleted_at = loop.time()
+            context["delete_ms"] = round((deleted_at - started) * 1000)
+            if record is not None:
+                closed = await record_closed(platform, record)
+            else:
+                if scope and scope.reservation.get("ephemeral"):
+                    await platform.store.release_admission(scope.reservation["id"])
+                await platform.capacity.release(slot, scope)
+                closed = True
         except Exception as exc:
-            if not _sandbox_is_missing(exc):
-                raise
-        if scope and scope.reservation.get("ephemeral"):
-            await platform.store.release_admission(scope.reservation["id"])
-        await platform.capacity.release(slot, scope)
+            log_event(
+                logger, logging.WARNING, "OpenSandbox cleanup failed.",
+                **context,
+                stage="delete" if deleted_at is None else "finalize",
+                elapsed_ms=round((loop.time() - started) * 1000),
+                error_type=type(exc).__name__,
+                status_code=getattr(exc, "status_code", None)
+                or getattr(getattr(exc, "response", None), "status_code", None),
+            )
+            return False
+        finished = loop.time()
+        log_event(
+            logger, logging.INFO, "OpenSandbox cleanup completed.",
+            **context,
+            outcome="closed" if closed else "superseded",
+            finalize_ms=round((finished - deleted_at) * 1000),
+            elapsed_ms=round((finished - started) * 1000),
+        )
+        return closed
 
     cleanup = asyncio.create_task(destroy())
+    # Keep the task alive even if the foreground caller times out or is cancelled.
+    _pending_cleanups.add(cleanup)
+    cleanup.add_done_callback(_consume_cleanup)
     try:
         remaining = CLEANUP_TIMEOUT_SECONDS
         if deadline is not None:
-            remaining = min(
-                remaining, max(0, deadline - asyncio.get_running_loop().time())
-            )
-        # Leave cleanup running on timeout or cancellation. A cancelled shield
-        # reports late failures to the event loop even when we consume them.
+            remaining = min(remaining, max(0, deadline - loop.time()))
         done, _ = await asyncio.wait({cleanup}, timeout=remaining)
-        if not done:
-            raise TimeoutError
-        cleanup.result()
-    except asyncio.CancelledError:
-        cleanup.add_done_callback(_consume_cleanup)
-        raise
-    except Exception:
-        # A late successful destruction releases the slot in destroy().
-        # Otherwise retain the distributed reservation until TTL or recovery.
-        logger.warning(
-            "OpenSandbox cleanup deferred to native TTL",
-            extra={"sandbox_id": sandbox_id},
+        if done:
+            return cleanup.result()
+        log_event(
+            logger, logging.WARNING, "OpenSandbox cleanup continues in background.",
+            **context,
+            stage="finalize" if "delete_ms" in context else "delete",
+            elapsed_ms=round((loop.time() - started) * 1000),
         )
-        cleanup.add_done_callback(_consume_cleanup)
         return False
     finally:
         platform._capacity_slots.pop(key, None)
         platform._scope_slots.pop(key, None)
-    return True
 
 
 def _sandbox_is_missing(exc: BaseException) -> bool:
@@ -292,5 +330,6 @@ def _sandbox_is_missing(exc: BaseException) -> bool:
 
 
 def _consume_cleanup(task):
+    _pending_cleanups.discard(task)
     if not task.cancelled():
         task.exception()

@@ -1630,8 +1630,9 @@ class ExecutionLifecycleGapTests(unittest.TestCase):
             # 6. record_closed: no sandbox_id with capacity_token releases token
             rec_no_sb = replace(rec, sandbox_id=None, capacity_token="tok-release", capacity_reservation={})
             with (
-                patch.object(platform.store, "closed", AsyncMock()),
-                patch.object(platform.capacity, "release", AsyncMock()) as mock_cap_rel,
+                patch.object(platform.store, "confirm_deleted", AsyncMock(return_value=True)),
+                patch.object(platform.store, "closed", AsyncMock(return_value=True)),
+                patch.object(platform.capacity, "release", AsyncMock(return_value=True)) as mock_cap_rel,
             ):
                 await lifecycle_mod.record_closed(platform, rec_no_sb)
             mock_cap_rel.assert_awaited_once()

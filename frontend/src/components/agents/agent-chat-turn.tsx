@@ -1,13 +1,7 @@
 "use client"
 
 import * as React from "react"
-import {
-  BotIcon,
-  LoaderCircleIcon,
-  PencilIcon,
-  SendIcon,
-  UserIcon,
-} from "lucide-react"
+import { LoaderCircleIcon, PencilIcon, SendIcon, UserIcon } from "lucide-react"
 
 import { RunActionBar } from "@/components/app/run-action-bar"
 import { Button } from "@/components/ui/button"
@@ -18,6 +12,7 @@ import type { ExternalAgentRun } from "@/lib/api/public-agents"
 import { getErrorMessage } from "@/lib/errors"
 import { withAgentAnswerLinks } from "@/lib/tool-display"
 import { RunAttachmentCards } from "./agent-attachment-list"
+import { AgentChatIcon } from "./agent-chat-icon"
 import {
   AgentExecutionProcess,
   isAnswerEvent,
@@ -117,7 +112,7 @@ export function AgentChatTurn({
     return (
       <div className="flex items-start gap-3">
         <span className="mt-0.5 hidden size-8 shrink-0 items-center justify-center rounded-lg bg-foreground text-background shadow-sm sm:flex">
-          <BotIcon className="size-4" />
+          <AgentChatIcon className="size-4" />
         </span>
         <div className="min-w-0 flex-1">
           <div className="rounded-2xl rounded-tl-md border bg-background p-3 shadow-xs sm:p-4">
@@ -224,7 +219,13 @@ export function AgentChatTurn({
     <article className="space-y-4">
       <div className="flex items-start justify-end gap-2">
         <div className="flex max-w-[85%] min-w-0 flex-col items-end gap-1">
-          <RunAttachmentCards attachments={run.attachments} t={t} />
+          <RunAttachmentCards
+            attachments={run.attachments}
+            runId={run.id}
+            agentId={inConsole ? run.agent_id : agentId}
+            workspaceId={inConsole ? run.workspace_id : undefined}
+            t={t}
+          />
           {isEditing ? (
             <form
               className="w-full max-w-[min(32rem,100%)] rounded-2xl rounded-tr-md border bg-background p-2 shadow-sm"
@@ -271,13 +272,13 @@ export function AgentChatTurn({
                 </Button>
               </div>
             </form>
-          ) : (
+          ) : question ? (
             <div className="rounded-2xl rounded-tr-md bg-primary px-4 py-2.5 text-sm leading-6 [overflow-wrap:anywhere] break-words whitespace-pre-wrap text-primary-foreground">
               {question}
             </div>
-          )}
+          ) : null}
           <div className="flex items-start gap-1">
-            <CopyButton t={t} value={question} />
+            {question && <CopyButton t={t} value={question} />}
             {canEdit && !isEditing ? (
               <Button
                 type="button"

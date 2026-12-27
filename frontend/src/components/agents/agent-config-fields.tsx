@@ -4,7 +4,6 @@ import type { AccessToken } from "@/lib/api-client"
 
 import * as React from "react"
 import {
-  BotIcon,
   BrainCircuitIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -19,6 +18,7 @@ import {
 import { AgentPromptEditor } from "./agent-prompt-editor"
 import { AgentGuidanceFields } from "./agent-guidance"
 import { AgentAdvancedSettings } from "./agent-advanced-settings"
+import { AgentChatIcon } from "./agent-chat-icon"
 import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 import { ToolPicker } from "@/components/tools/tool-picker"
 import { Badge } from "@/components/ui/badge"
@@ -40,6 +40,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { ResourceCardIcon } from "@/components/ui/resource-card"
 import { useSession } from "@/contexts/session-context"
 import { generateAgentInstructions } from "@/lib/api/agents"
 import type { KnowledgeBase } from "@/lib/api/knowledge"
@@ -305,9 +306,9 @@ export function AgentConfigFields({
       <FieldGroup className="gap-3">
         <section className="rounded-xl border bg-background p-4 shadow-xs">
           <div className="mb-4 flex items-center gap-3">
-            <span className="flex size-9 items-center justify-center rounded-lg bg-foreground text-background">
-              <BotIcon className="size-4" />
-            </span>
+            <ResourceCardIcon tone="violet">
+              <AgentChatIcon className="size-4" />
+            </ResourceCardIcon>
             <div>
               <h3 className="text-sm font-semibold">{t("基本信息")}</h3>
               <p className="text-xs text-muted-foreground">

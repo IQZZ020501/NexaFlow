@@ -1,4 +1,5 @@
 "use client"
+import { AgentChatIcon } from "./agent-chat-icon"
 import { AgentChatTurn } from "./agent-chat-turn"
 import {
   AgentConversationStarters,
@@ -18,7 +19,6 @@ import { useAutoFollowScroll } from "@/lib/use-auto-follow-scroll"
 import { LazyModelIcon as ModelIcon } from "@/components/llm/lazy-model-icon"
 import {
   ArrowLeftIcon,
-  BotIcon,
   DatabaseIcon,
   LoaderCircleIcon,
   MessageSquareIcon,
@@ -41,6 +41,7 @@ import { useAgentFileDrop } from "@/components/agents/use-agent-file-drop"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { DisabledButtonHint } from "@/components/ui/disabled-button-hint"
+import { ResourceCardIcon } from "@/components/ui/resource-card"
 import type { TFunction } from "@/i18n"
 import type { AgentDetailView } from "@/lib/agent-views"
 import type {
@@ -437,9 +438,9 @@ export function AgentDetailWorkspace({
           >
             <ArrowLeftIcon />
           </Button>
-          <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-foreground text-background shadow-sm">
-            <BotIcon className="size-5" />
-          </span>
+          <ResourceCardIcon tone="violet" className="size-10">
+            <AgentChatIcon className="size-5" />
+          </ResourceCardIcon>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="max-w-52 truncate text-base font-semibold sm:max-w-none">

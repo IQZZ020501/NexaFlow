@@ -392,7 +392,8 @@ def execution_messages(
                 ),
             }
         )
-    messages.append({"role": "user", "content": run.goal})
+    if run.goal:
+        messages.append({"role": "user", "content": run.goal})
     return messages
 
 
@@ -1844,6 +1845,10 @@ async def prepare_agent_run(
         run.application_snapshot["project"] = await conversation_run_snapshot(
             db, run, input_files or []
         )
+        if not run.goal and not any(
+            item.get("pasted_version_id") for item in run.application_snapshot["attachments"]
+        ):
+            raise HTTPException(422, "Enter a message or paste text.")
     if persist:
         try:
             run = await persist_queued_run(db, run, runtime_settings)

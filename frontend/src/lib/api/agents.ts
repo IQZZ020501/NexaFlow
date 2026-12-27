@@ -765,6 +765,20 @@ export function createAgentRun(
   )
 }
 
+export function getAgentAttachmentText(
+  token: AccessToken,
+  workspaceId: string,
+  agentId: string,
+  runId: string,
+  index: number,
+  signal: AbortSignal
+) {
+  return request<{ text: string }>(
+    agentsPath(workspaceId, `/${agentId}/runs/${runId}/attachments/${index}/text`),
+    { token, signal }
+  )
+}
+
 export function uploadAgentFiles(
   token: AccessToken,
   workspaceId: string,
