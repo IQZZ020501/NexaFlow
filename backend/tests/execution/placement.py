@@ -139,7 +139,8 @@ async def check(redis_url):
                 )
                 await db.commit()
             assert not await platform.store.release_due()
-            await sessions.SessionStore().closed(record)
+            assert await sessions.SessionStore().closing(record)
+            assert await sessions.SessionStore().closed(record)
             await platform._release_due()
             temporary, temp_scope = await create_run("temporary-" + label)
             assert await platform.store.select(config, temp_scope, platform._reserve) == first
@@ -228,7 +229,8 @@ async def check(redis_url):
                 )
                 await db.commit()
             assert await platform.store.release_due() == []
-            await sessions.SessionStore().closed(record)
+            assert await sessions.SessionStore().closing(record)
+            assert await sessions.SessionStore().closed(record)
             due = await platform.store.release_due()
             assert len(due) == 1 and due[0].run_id == a.id
             await SandboxCapacity(first).release_reservation(

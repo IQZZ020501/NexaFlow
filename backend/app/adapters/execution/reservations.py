@@ -305,10 +305,10 @@ async def release_member(capacity, scope):
                 reservation["owner"],
             )
     except (RedisError, OSError):
-        # Retaining capacity is safe; the native expiry remains the upper bound.
-        return
+        return False
     if reservation.get("ephemeral"):
-        await release_reservation(capacity, reservation["id"], scope)
+        return await release_reservation(capacity, reservation["id"], scope)
+    return True
 
 
 async def release_reservation(capacity, reservation_id, scope):
@@ -329,5 +329,7 @@ async def release_reservation(capacity, reservation_id, scope):
             from app.infra.execution.wakeup import notify_capacity_released
 
             await notify_capacity_released(capacity)
+        # Another member may still own the bundle. The script keeps it intact.
+        return True
     except (RedisError, OSError):
-        return
+        return False

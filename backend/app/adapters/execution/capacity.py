@@ -252,15 +252,14 @@ class SandboxCapacity:
 
     async def release(
         self, token: str | None, scope: CapacityScope | None = None
-    ) -> None:
+    ) -> bool:
         if token is None:
-            return
+            return True
         scope = scope or CapacityScope()
         if scope.reservation:
             from app.adapters.execution.reservations import release_member
 
-            await release_member(self, scope)
-            return
+            return await release_member(self, scope)
         try:
             async with self._redis() as redis:
                 released = await redis.zrem(self.key, token)
@@ -274,8 +273,10 @@ class SandboxCapacity:
                 from app.infra.execution.wakeup import notify_capacity_released
 
                 await notify_capacity_released(self)
+            return True
         except (RedisError, OSError):
-            logger.warning("OpenSandbox capacity slot release deferred to expiry")
+            logger.warning("OpenSandbox capacity slot release deferred")
+            return False
 
     async def discard_waiter(self, reservation_id):
         if not self.limit and not self.memory_limit and not self.cpu_limit:
@@ -289,7 +290,7 @@ class SandboxCapacity:
     async def release_reservation(self, reservation_id: str, scope: CapacityScope):
         from app.adapters.execution.reservations import release_reservation
 
-        await release_reservation(self, reservation_id, scope)
+        return await release_reservation(self, reservation_id, scope)
 
     async def restore(self, records):
         from app.adapters.execution.reservations import restore_capacity

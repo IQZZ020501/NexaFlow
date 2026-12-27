@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import or_, select, text, update
+from sqlalchemy import and_, case, or_, select, text, update
 
 from app.domain.agents.models import (
     AGENT_RUN_ACTIVE_STATUSES,
@@ -96,7 +96,9 @@ async def capacity_records(db, now):
                 Row.state != "closed",
                 Row.expires_at > now,
                 or_(
-                    Row.capacity_token.is_not(None),
+                    # A confirmed deletion awaits Redis release only. Restoring
+                    # the old owner here would undo a successful release.
+                    and_(Row.capacity_token.is_not(None), Row.state != "closing"),
                     Row.sandbox_id.is_not(None),
                     Row.creation_pending.is_(True),
                 ),
@@ -173,16 +175,16 @@ async def for_run(db, workspace_id, run_id):
 async def mark_closing(db, session_id):
     await db.execute(
         update(Row)
-        .where(Row.id == session_id, Row.state != "closed")
-        .values(state="closing")
+        .where(Row.id == session_id, Row.state.in_(("creating", "ready")))
+        .values(state="closing", holder=None, holder_expires_at=None)
     )
 
 
 async def close_runs(db, run_ids):
     await db.execute(
         update(Row)
-        .where(Row.run_id.in_(run_ids), Row.state != "closed")
-        .values(state="closing")
+        .where(Row.run_id.in_(run_ids), Row.state.in_(("creating", "ready")))
+        .values(state="closing", holder=None, holder_expires_at=None)
     )
 
 
@@ -199,16 +201,69 @@ async def previous_session(db, workspace_id, run_id, purpose, owner_key):
     )
 
 
-async def mark_closed(db, session_id):
-    await db.execute(
+def _cleanup_available(now):
+    # A command holder is fenced on entry to closing. Once closing, only
+    # an unclaimed or expired cleanup may be picked up by another worker.
+    return or_(
+        Row.state != "closing",
+        Row.holder.is_(None),
+        Row.holder_expires_at.is_(None),
+        Row.holder_expires_at <= now,
+    )
+
+
+async def claim_cleanup(db, session, holder, until, now, *, owned=False):
+    available = (
+        and_(
+            Row.state.in_(("creating", "ready")),
+            Row.holder.is_not(None),
+            Row.holder == session.holder,
+        )
+        if owned
+        else _cleanup_available(now)
+    )
+    result = await db.execute(
         update(Row)
-        .where(Row.id == session_id)
+        .where(
+            Row.id == session.id,
+            Row.state != "closed",
+            Row.sandbox_id == session.sandbox_id,
+            Row.creation_pending == session.creation_pending,
+            available,
+        )
+        .values(state="closing", holder=holder, holder_expires_at=until)
+    )
+    return result.rowcount == 1
+
+
+def _owned_cleanup(session):
+    return update(Row).where(
+        Row.id == session.id,
+        Row.state == "closing",
+        Row.holder.is_not(None),
+        Row.holder == session.holder,
+        Row.sandbox_id == session.sandbox_id,
+        Row.creation_pending == session.creation_pending,
+    )
+
+
+async def confirm_deleted(db, session):
+    result = await db.execute(
+        _owned_cleanup(session).values(sandbox_id=None, creation_pending=False)
+    )
+    return result.rowcount == 1
+
+
+async def mark_closed(db, session):
+    result = await db.execute(
+        _owned_cleanup(session)
         .values(
             state="closed",
             holder=None,
             holder_expires_at=None,
         )
     )
+    return result.rowcount == 1
 
 
 async def reclaimable(db, now):
@@ -218,6 +273,7 @@ async def reclaimable(db, now):
             .outerjoin(AgentRunState, AgentRunState.run_id == Row.run_id)
             .where(
                 Row.state != "closed",
+                _cleanup_available(now),
                 or_(
                     Row.state == "closing",
                     Row.expires_at <= now,
@@ -236,7 +292,10 @@ async def tracked_sessions(db, host_id=None):
     return dict(
         (
             await db.execute(
-                select(Row.id, Row.sandbox_id).where(
+                # Pending replacements from earlier workers may retain a stale ID.
+                select(
+                    Row.id, case((Row.creation_pending, None), else_=Row.sandbox_id)
+                ).where(
                     Row.state != "closed",
                     *([Row.host_id == host_id] if host_id else []),
                 )
