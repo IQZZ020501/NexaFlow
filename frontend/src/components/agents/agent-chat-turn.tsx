@@ -1,13 +1,7 @@
 "use client"
 
 import * as React from "react"
-import {
-  BotIcon,
-  LoaderCircleIcon,
-  PencilIcon,
-  SendIcon,
-  UserIcon,
-} from "lucide-react"
+import { LoaderCircleIcon, PencilIcon, SendIcon, UserIcon } from "lucide-react"
 
 import { RunActionBar } from "@/components/app/run-action-bar"
 import { Button } from "@/components/ui/button"
@@ -18,6 +12,7 @@ import type { ExternalAgentRun } from "@/lib/api/public-agents"
 import { getErrorMessage } from "@/lib/errors"
 import { withAgentAnswerLinks } from "@/lib/tool-display"
 import { RunAttachmentCards } from "./agent-attachment-list"
+import { AgentChatIcon } from "./agent-chat-icon"
 import {
   AgentExecutionProcess,
   isAnswerEvent,
@@ -117,7 +112,7 @@ export function AgentChatTurn({
     return (
       <div className="flex items-start gap-3">
         <span className="mt-0.5 hidden size-8 shrink-0 items-center justify-center rounded-lg bg-foreground text-background shadow-sm sm:flex">
-          <BotIcon className="size-4" />
+          <AgentChatIcon className="size-4" />
         </span>
         <div className="min-w-0 flex-1">
           <div className="rounded-2xl rounded-tl-md border bg-background p-3 shadow-xs sm:p-4">

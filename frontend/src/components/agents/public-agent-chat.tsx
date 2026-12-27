@@ -1,4 +1,5 @@
 "use client"
+import { AgentChatIcon } from "./agent-chat-icon"
 import { AgentChatTurn } from "./agent-chat-turn"
 import {
   AgentConversationStarters,
@@ -40,12 +41,7 @@ import {
   mergeAgentProcessSnapshot,
 } from "@/lib/agent-process-stream"
 import { useRouter } from "next/navigation"
-import {
-  BotIcon,
-  CircleAlertIcon,
-  LoaderCircleIcon,
-  MenuIcon,
-} from "lucide-react"
+import { CircleAlertIcon, LoaderCircleIcon, MenuIcon } from "lucide-react"
 
 import { feedbackConfirmationLabel } from "@/components/app/run-action-bar"
 import {
@@ -2097,7 +2093,7 @@ export function PublicAgentChat({
               <span
                 className={`hidden size-9 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground ${isEmptyConversation ? "sm:max-lg:flex" : "sm:flex"}`}
               >
-                <BotIcon className="size-4" />
+                <AgentChatIcon className="size-4" />
               </span>
               <div className="min-w-0 flex-1">
                 <h1 className="truncate text-sm font-semibold">

@@ -16,7 +16,6 @@ import { LazyModelIcon as ModelIcon } from "@/components/llm/lazy-model-icon"
 import dynamic from "next/dynamic"
 import { useParams, useRouter } from "next/navigation"
 import {
-  BotIcon,
   CopyIcon,
   CopyPlusIcon,
   DownloadIcon,
@@ -26,7 +25,6 @@ import {
   PencilIcon,
   PlusIcon,
   ShieldCheckIcon,
-  SparklesIcon,
   Trash2Icon,
   WorkflowIcon,
 } from "lucide-react"
@@ -44,6 +42,7 @@ import {
   ApplicationImport,
   downloadApplication,
 } from "@/components/agents/application-transfer"
+import { AgentChatIcon } from "@/components/agents/agent-chat-icon"
 import { AgentConfigFields } from "@/components/agents/agent-config-fields"
 import { WorkflowCreateDialog } from "@/components/agents/workflow-create-dialog"
 import { AgentDetailWorkspace } from "@/components/agents/agent-detail-workspace"
@@ -2279,9 +2278,9 @@ export function AgentsPage({
             </div>
           ) : agents.length === 0 ? (
             <div className="mx-auto flex min-h-[320px] max-w-xl flex-col items-center justify-center gap-4 p-6 text-center">
-              <span className="flex size-14 items-center justify-center rounded-lg bg-muted">
-                <BotIcon className="size-5 text-muted-foreground" />
-              </span>
+              <ResourceCardIcon tone="violet" className="size-14">
+                <AgentChatIcon className="size-5" />
+              </ResourceCardIcon>
               <div className="flex flex-col gap-2">
                 <p className="text-base font-semibold">{t("还没有应用")}</p>
                 <p className="text-sm leading-6 text-muted-foreground">
@@ -2334,7 +2333,7 @@ export function AgentsPage({
                             {agent.app_type === "workflow" ? (
                               <WorkflowIcon className="size-5" />
                             ) : (
-                              <SparklesIcon className="size-5" />
+                              <AgentChatIcon className="size-5" />
                             )}
                           </ResourceCardIcon>
                           <div className="min-w-0">
@@ -2653,7 +2652,7 @@ export function AgentsPage({
             >
               <span className="flex items-center gap-2.5">
                 <ResourceCardIcon tone="violet" className="size-8">
-                  <BotIcon className="size-4" />
+                  <AgentChatIcon className="size-4" />
                 </ResourceCardIcon>
                 <span className="text-sm font-semibold">{t("Agent")}</span>
               </span>

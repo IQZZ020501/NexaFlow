@@ -1,8 +1,9 @@
 "use client"
 
 import * as React from "react"
-import { BotIcon, FolderIcon, WorkflowIcon } from "lucide-react"
+import { FolderIcon, WorkflowIcon } from "lucide-react"
 
+import { AgentChatIcon } from "@/components/agents/agent-chat-icon"
 import {
   activityLabel,
   attentionLabel,
@@ -79,7 +80,7 @@ function ConversationPreview({
   const [now] = React.useState(Date.now)
   const locale = languageLocales[language]
   const timestamp = formatUpdateTime(conversation.updated_at, now, locale)
-  const AppIcon = "inputs" in conversation ? WorkflowIcon : BotIcon
+  const AppIcon = "inputs" in conversation ? WorkflowIcon : AgentChatIcon
   const answer = answerPreview(getAnswer())
   return (
     <>
