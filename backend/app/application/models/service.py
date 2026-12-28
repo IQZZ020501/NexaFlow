@@ -42,6 +42,11 @@ from app.entities.models import RegisteredModel
 from app.infra.config.settings import Settings
 from app.infra.db.repositories.governance.model_limits import MODEL_RATE_LIMITS_KEY
 from app.infra.db.repositories.models import registry as model_repository
+from app.infra.models.output import (
+    CONTEXT_WINDOW_KEYS,
+    DETECTED_CONTEXT_WINDOW_KEY,
+    configured_context_window_tokens,
+)
 from app.infra.runtime.validation import normalize_name
 from app.ports.llm import (
     DEFAULT_MODEL_REQUEST_PARAMS,
@@ -68,6 +73,31 @@ def _model_rate_limits(model_type: str, limits: ModelRateLimits | None) -> dict:
             "Model rate limits are supported for LLMs.",
         )
     return limits.model_dump() if limits else {}
+
+
+def _model_metadata(
+    model_type: str,
+    payload: RegisteredModelCreateRequest | RegisteredModelUpdateRequest,
+    current: dict | None = None,
+    *,
+    reset_window: bool = False,
+) -> dict:
+    meta = dict(payload.meta if payload.meta is not None else (current or {}))
+    if "context_window_tokens" in payload.model_fields_set or reset_window:
+        # Clearing the override must also clear every older spelling.
+        for key in CONTEXT_WINDOW_KEYS:
+            meta.pop(key, None)
+        if payload.context_window_tokens is not None:
+            if model_type != "LLM":
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    "Context window settings are supported for LLMs only.",
+                )
+            meta["context_window_tokens"] = payload.context_window_tokens
+    elif current and payload.meta is not None:
+        # Replacing unrelated metadata leaves the local model setting intact.
+        meta.update({key: current[key] for key in CONTEXT_WINDOW_KEYS if key in current})
+    return meta
 
 
 def model_to_response(
@@ -105,6 +135,11 @@ def model_to_response(
         request_params=request_params if isinstance(request_params, dict) else {},
         rate_limits=ModelRateLimits.model_validate(configured_limits or {}),
         image_inputs=image_input_override(model),
+        context_window_tokens=(
+            configured_context_window_tokens(model.meta or {})
+            if model.model_type == "LLM"
+            else None
+        ),
         created_by_user_id=model.created_by_user_id,
         created_at=model.created_at,
         updated_at=model.updated_at,
@@ -258,6 +293,7 @@ async def create_registered_model(
     validate_provider_support(entry, model_type)
     entry = model_credential_entry(entry, model_type)
     rate_limits = _model_rate_limits(model_type, payload.rate_limits)
+    meta = _model_metadata(model_type, payload)
     raw_request_params = payload.request_params
     if (
         "request_params" not in payload.model_fields_set
@@ -294,6 +330,8 @@ async def create_registered_model(
         connection_credentials = await member_connection_credentials(
             provider_type, connection_credentials, request_params
         )
+    # Only the configured endpoint can supply a detected deployment limit.
+    meta.pop(DETECTED_CONTEXT_WINDOW_KEY, None)
     capabilities = await test_registered_model(
         provider_type,
         connection_credentials,
@@ -315,7 +353,7 @@ async def create_registered_model(
         model_name=model_name,
         status=ACTIVE_STATUS,
         meta={
-            **payload.meta,
+            **meta,
             MODEL_REQUEST_PARAMS_META_KEY: request_params,
             **capabilities,
             PUBLIC_ENDPOINT_POLICY: restricted_connection,
@@ -367,6 +405,10 @@ async def update_registered_model(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "Model visibility cannot be changed. Create a separate model instead.",
         )
+    # An older client may send just the window inside meta. AliasChoices has
+    # already extracted it, so this isn't a replacement of unrelated metadata.
+    if payload.meta and all(key in CONTEXT_WINDOW_KEYS for key in payload.meta):
+        payload = payload.model_copy(update={"meta": None})
     details = payload.model_dump(exclude_unset=True)
     name = normalize_name(payload.name) if payload.name is not None else model.name
     if name != model.name:
@@ -379,9 +421,19 @@ async def update_registered_model(
             owner_id=model.created_by_user_id,
         )
 
-    if payload.model_fields_set == {"name"} and payload.name is not None:
+    local_changes: dict[str, str | int | None] = {}
+    if payload.name is not None:
+        local_changes["name"] = name
+    if "context_window_tokens" in payload.model_fields_set:
+        local_changes["context_window_tokens"] = payload.context_window_tokens
+    if (
+        local_changes
+        and payload.meta is None
+        and payload.model_fields_set - {"meta"} <= local_changes.keys()
+    ):
+        model.meta = _model_metadata(model.model_type, payload, model.meta)
         model.name = name
-        return await _save_model_update(db, model, actor, {"name": name}, workspace_role)
+        return await _save_model_update(db, model, actor, local_changes, workspace_role)
 
     provider = payload.provider if payload.provider is not None else model.provider
     entry = provider_catalog_entry(provider)
@@ -429,6 +481,16 @@ async def update_registered_model(
         )
 
     provider_changed = provider != model.provider or provider_type != model.provider_type
+    meta = _model_metadata(
+        model_type,
+        payload,
+        model.meta,
+        reset_window=(
+            provider_changed
+            or model_type != model.model_type
+            or model_name != model.model_name
+        ),
+    )
     image_inputs = payload.image_inputs
     if (
         "image_inputs" not in payload.model_fields_set
@@ -464,11 +526,11 @@ async def update_registered_model(
         current_secrets=current_secrets,
         current_hints=current_hints,
     )
-    # Older forms send all fields even when only the display name changed.
+    # Full forms can also change just the display name or local context window.
     # Compare JSON types too: Python considers True and 1 equal.
     current_params = (model.meta or {}).get(MODEL_REQUEST_PARAMS_META_KEY, {})
     if (
-        name != model.name
+        (name != model.name or meta != (model.meta or {}))
         and not provider_changed
         and model_type == model.model_type
         and model_name == model.model_name
@@ -483,8 +545,9 @@ async def update_registered_model(
             for key in ModelRateLimits.model_fields
         )
     ):
+        model.meta = meta
         model.name = name
-        return await _save_model_update(db, model, actor, {"name": name}, workspace_role)
+        return await _save_model_update(db, model, actor, local_changes, workspace_role)
 
     if not actor.is_global_admin and provider_type == "bedrock" and (
         not secrets.get("aws_access_key_id") or not secrets.get("aws_secret_access_key")
@@ -501,6 +564,8 @@ async def update_registered_model(
         connection_credentials = await member_connection_credentials(
             provider_type, connection_credentials, request_params
         )
+    # Never carry over a previous endpoint's limit after a new connection test.
+    meta.pop(DETECTED_CONTEXT_WINDOW_KEY, None)
     capabilities = await test_registered_model(
         provider_type,
         connection_credentials,
@@ -519,7 +584,7 @@ async def update_registered_model(
     if payload.status is not None:
         model.status = validate_status(payload.status)
     model.meta = {
-        **(payload.meta if payload.meta is not None else (model.meta or {})),
+        **meta,
         MODEL_REQUEST_PARAMS_META_KEY: request_params,
         **capabilities,
         PUBLIC_ENDPOINT_POLICY: restricted_connection,

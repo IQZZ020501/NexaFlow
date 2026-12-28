@@ -22,7 +22,7 @@ MAX_MEMORY_TURN_CHARS = 6000
 MAX_MEMORY_RUNS = 50
 RECENT_MEMORY_RUNS = 6
 MAX_SUMMARY_CHARS = 12000
-DEFAULT_CONTEXT_WINDOW_TOKENS = 32768
+DEFAULT_CONTEXT_WINDOW_TOKENS = 65_536
 CONTEXT_OUTPUT_RESERVE_TOKENS = 4096
 CONTEXT_SAFETY_RATIO = 0.8
 SUMMARY_INPUT_RATIO = 0.6
@@ -141,7 +141,6 @@ def _configured_context_window(model: Any, chat_model: Any) -> int:
         context_window_tokens(
             metadata if isinstance(metadata, dict) else {},
             getattr(chat_model, "profile", None),
-            minimum=4096,
         )
         or DEFAULT_CONTEXT_WINDOW_TOKENS
     )

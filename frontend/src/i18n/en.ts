@@ -872,6 +872,10 @@ export const en = {
     "Retrieval model test failed (HTTP {value}). {reason}",
   "模型调用失败（HTTP {value}）。{reason}": "Model request failed (HTTP {value}). {reason}",
   "模型测试失败（HTTP {value}）\n{reason}": "Model test failed (HTTP {value})\n{reason}",
+  "当前模型的上下文空间不足，无法容纳 Agent 指令、工具和本次输入。请检查模型上下文长度或减少加载的工具。":
+    "The model’s context window is too small for the Agent instructions, tools, and current input. Check the model’s context length or load fewer tools.",
+  "当前模型的上下文空间不足，无法压缩对话。请缩短输入或检查模型上下文长度。":
+    "The model’s context window is too small to compact the conversation. Shorten your input or check the model’s context length.",
   "模型测试失败。{reason}": "Model test failed. {reason}",
   操作失败: "Operation failed",
   "相似度必须是 0 到 1 之间的数字":
@@ -2089,6 +2093,8 @@ export const en = {
   模型已删除: "Model deleted",
   模型已重命名: "Model renamed",
   "仅修改名称不会发起模型测试。": "Changing only the display name skips the model test.",
+  "仅修改上下文长度或名称不会发起模型测试。": "Changing only the context length or display name skips the model test.",
+  模型设置已更新: "Model settings updated",
   "模型测试通过，模型已更新": "Model test passed, model updated",
   "模型测试通过，模型已添加": "Model test passed, model added",
   "正在加载基础模型...": "Loading base models...",
@@ -3117,6 +3123,10 @@ export const en = {
   图片输入: "Image input",
   支持: "Supported",
   不支持: "Not supported",
+  "自动（{value} Token）": "Auto ({value} tokens)",
+  "留空自动识别。无法获取或识别时，Agent 默认使用 65,536 Token。接入第三方服务时，可按实际限制填写 4,096–2,000,000。":
+    "Leave blank for automatic detection. If the limit is unknown, the Agent uses 65,536 tokens. For third-party services, you can enter the actual limit (4,096–2,000,000).",
+  "只有语言模型可以设置上下文长度。": "Only language models support context length settings.",
   额外请求参数: "Extra request parameters",
   "以 JSON 对象传入模型接口参数；供应商扩展参数可放在 extra_body 中。":
     "Pass model API parameters as JSON; put provider extensions in extra_body.",

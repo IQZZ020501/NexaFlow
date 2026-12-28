@@ -12,16 +12,19 @@ CATALOG = {
         "LLM": [
             {
                 "name": "glm-5.3",
+                "context_window_tokens": 1_000_000,
                 "desc": "GLM 5.3",
                 "model_type": "LLM"
             },
             {
                 "name": "glm-5.3-flash",
+                "context_window_tokens": 1_000_000,
                 "desc": "GLM 5.3 Flash",
                 "model_type": "LLM"
             },
             {
                 "name": "glm-5.2",
+                "context_window_tokens": 1_000_000,
                 "desc": "GLM 5.2",
                 "model_type": "LLM"
             }

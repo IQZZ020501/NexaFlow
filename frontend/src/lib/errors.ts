@@ -494,6 +494,7 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Agent model returned invalid tool call identifiers.":
     "模型返回的工具调用标识缺失或重复，无法执行该调用。",
   "Model context window exceeded.": "对话内容超过模型上下文限制，请新建对话",
+  "Context window settings are supported for LLMs only.": "只有语言模型可以设置上下文长度。",
   "Agent returned an empty response.": "Agent 未返回结果",
   "This conversation already has an active run.":
     "此对话已有任务运行中，请稍后重试",
@@ -538,12 +539,18 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
     "子任务已达到时间、轮次或消息上限",
   "Insufficient budget to collect another task. Finish directly.": "剩余执行次数不足，无法分配子任务",
   "Workflow model tool call limit reached.": "已达到工具调用次数上限",
-  "Agent compacted context exceeds the model window.":
-    "对话内容超过模型上下文限制，请新建对话",
   "Agent context cannot fit the current interaction.":
-    "对话内容超过模型上下文限制，请新建对话",
+    "当前模型的上下文空间不足，无法容纳 Agent 指令、工具和本次输入。请检查模型上下文长度或减少加载的工具。",
+  "Agent tool declarations cannot fit the compaction input.":
+    "当前模型的上下文空间不足，无法容纳 Agent 指令、工具和本次输入。请检查模型上下文长度或减少加载的工具。",
+  "Agent compacted context exceeds the model window.":
+    "当前模型的上下文空间不足，无法压缩对话。请缩短输入或检查模型上下文长度。",
   "Agent context cannot fit the compaction instructions.":
-    "对话内容超过模型上下文限制，请新建对话",
+    "当前模型的上下文空间不足，无法压缩对话。请缩短输入或检查模型上下文长度。",
+  "Agent context has no room for useful structured memory.":
+    "当前模型的上下文空间不足，无法压缩对话。请缩短输入或检查模型上下文长度。",
+  "Agent context memory cannot fit without discarding retained details.":
+    "当前模型的上下文空间不足，无法压缩对话。请缩短输入或检查模型上下文长度。",
   "Agent model configuration changed after run creation.":
     "应用配置或授权已变更，请保存后重新运行",
   "Agent knowledge configuration changed after run creation.":

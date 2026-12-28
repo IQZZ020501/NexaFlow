@@ -38,6 +38,7 @@ from app.adapters.llm.runtime import (
 from app.domain.agents.runtime import AgentToolResult, create_agent_tool, run_agent
 from app.domain.knowledge.models import KnowledgeBase
 from app.domain.models.registered import RegisteredModel
+from app.domain.models.runtime import build_model_runtime_snapshot
 from app.infra.db.session import get_session_factory
 
 MEMBER_PASSWORD = "Member@12345."
@@ -75,9 +76,18 @@ def test_registered_chat_model_uses_configured_timeout() -> None:
 
 class ModelTestHandler(BaseHTTPRequestHandler):
     calls: ClassVar[list[dict]] = []
+    model_list_requests: ClassVar[list[str]] = []
+    model_list: ClassVar[list[dict]] = []
     fail_next: ClassVar[bool] = False
     reject_stream_usage: ClassVar[bool] = False
     recording = b"\x01\x00" * 1600
+
+    def do_GET(self) -> None:
+        ModelTestHandler.model_list_requests.append(self.path)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"data": ModelTestHandler.model_list}).encode())
 
     def do_POST(self) -> None:
         length = int(self.headers.get("content-length", "0"))
@@ -216,6 +226,8 @@ class ModelTestHandler(BaseHTTPRequestHandler):
 @contextmanager
 def model_test_server() -> Iterator[str]:
     ModelTestHandler.calls = []
+    ModelTestHandler.model_list_requests = []
+    ModelTestHandler.model_list = []
     ModelTestHandler.fail_next = False
     ModelTestHandler.reject_stream_usage = False
     server = HTTPServer(("127.0.0.1", 0), ModelTestHandler)
@@ -525,6 +537,171 @@ async def assert_active_knowledge_model_preserved(
         assert knowledge_base is not None
         assert knowledge_base.embedding_model_id == model_id
         assert await db.get(RegisteredModel, model_id) is not None
+
+
+def test_auto_context_window() -> None:
+    from app.application.agents.runs.memory import _configured_context_window
+
+    async def runtime_window(model_id):
+        async with get_session_factory()() as db:
+            model = await db.get(RegisteredModel, model_id)
+            chat = build_registered_chat_model(model, settings())
+            return _configured_context_window(model, chat), build_model_runtime_snapshot(model)
+
+    with test_client() as client, model_test_server() as base:
+        admin, workspace_id = activate_admin(client)
+        headers = auth_headers(admin)
+        models = models_url(workspace_id)
+        key = "detected_context_window_tokens"
+        ModelTestHandler.model_list = [
+            {"id": "another-model", "context_length": 1_048_576},
+            {"id": "deepseek-flash", "max_model_len": 8192},
+        ]
+        payload = {
+            **model_payload(base),
+            "model_name": "deepseek-flash",
+            "meta": {key: 999999},
+        }
+        created = client.post(models, headers=headers, json=payload)
+        assert created.status_code == 201, created.text
+        model = created.json()
+        model_id = model["id"]
+        target = f"{models}/{model_id}"
+        assert model["context_window_tokens"] is None
+        assert model["meta"][key] == 8192
+        assert key not in model["request_params"]
+        window, initial = asyncio.run(runtime_window(model_id))
+        assert window == 8192
+        assert initial["context_window_tokens"] == window
+        for changes, expected in [
+            ({"name": "Renamed"}, 8192),
+            ({"context_window_tokens": 16384}, 16384),
+            ({"context_window_tokens": None}, 8192),
+        ]:
+            updated = client.patch(target, headers=headers, json=changes)
+            assert updated.status_code == 200, updated.text
+            assert asyncio.run(runtime_window(model_id))[0] == expected
+        assert len(ModelTestHandler.calls) == 1
+        assert ModelTestHandler.model_list_requests == ["/v1/models"]
+
+        ModelTestHandler.model_list = [{"id": "new-model", "context_length": 131072}]
+        changed = client.patch(target, headers=headers, json={"model_name": "new-model"})
+        assert changed.json()["meta"][key] == 131072
+        assert asyncio.run(runtime_window(model_id))[0] == 131072
+        ModelTestHandler.model_list = []
+        changed = client.patch(
+            target,
+            headers=headers,
+            json={"model_name": "another-deployment", "meta": {key: 999999}},
+        )
+        assert changed.status_code == 200, changed.text
+        assert key not in changed.json()["meta"]
+        assert asyncio.run(runtime_window(model_id))[0] == 65_536
+        ModelTestHandler.fail_next = True
+        failed = client.patch(target, headers=headers, json={"model_name": "invalid"})
+        assert failed.status_code == 400, failed.text
+        assert ModelTestHandler.model_list_requests == ["/v1/models"] * 3
+
+
+def test_context_window_settings() -> None:
+    async def snapshot(model_id: str) -> dict:
+        async with get_session_factory()() as db:
+            model = await db.get(RegisteredModel, model_id)
+            assert model is not None
+            return build_model_runtime_snapshot(model)
+
+    async def seed_legacy_window(model_id: str, key: str) -> None:
+        async with get_session_factory()() as db:
+            model = await db.get(RegisteredModel, model_id)
+            assert model is not None
+            model.meta = {**model.meta, key: "32768"}
+            await db.commit()
+
+    with test_client() as client, model_test_server() as base_url:
+        admin, workspace_id = activate_admin(client)
+        headers = auth_headers(admin)
+        models = models_url(workspace_id)
+        payload = {
+            **model_payload(base_url),
+            "context_window_tokens": 65_536,
+            "image_inputs": True,
+            "request_params": {"max_tokens": 1024},
+            "rate_limits": {"rpm": 20},
+        }
+        for value in (True, "8192", 8192.0, 4095, 2_000_001):
+            rejected = client.post(
+                models, headers=headers, json={**payload, "context_window_tokens": value}
+            )
+            assert rejected.status_code == 422, rejected.text
+        vision = client.post(
+            models,
+            headers=headers,
+            json={**payload, "model_type": "VISION", "rate_limits": None},
+        )
+        assert vision.status_code == 422, vision.text
+        assert not ModelTestHandler.calls
+
+        created = client.post(models, headers=headers, json=payload)
+        assert created.status_code == 201, created.text
+        registered = created.json()
+        model_id = registered["id"]
+        url = f"{models}/{model_id}"
+        assert registered["context_window_tokens"] == 65_536
+        assert registered["meta"]["context_window_tokens"] == 65_536
+        frozen = asyncio.run(snapshot(model_id))
+        assert frozen["context_window_tokens"] == 65_536
+        asyncio.run(assert_registered_model_runtime_call(model_id, "LLM"))
+        assert all(
+            "context_window_tokens" not in call["body"] for call in ModelTestHandler.calls
+        )
+
+        calls = len(ModelTestHandler.calls)
+        invalid = client.patch(url, headers=headers, json={"context_window_tokens": 4095})
+        assert invalid.status_code == 422, invalid.text
+        form = {
+            **{key: value for key, value in payload.items() if key != "meta"},
+            "credential": {"api_base": base_url},
+            "context_window_tokens": 2_000_000,
+        }
+        for changes in (form, {"name": "New name", "context_window_tokens": 4096}):
+            updated = client.patch(url, headers=headers, json=changes)
+            assert updated.status_code == 200, updated.text
+            assert updated.json()["context_window_tokens"] == changes["context_window_tokens"]
+            assert updated.json()["meta"] == {
+                **registered["meta"],
+                "context_window_tokens": changes["context_window_tokens"],
+            }
+            assert asyncio.run(snapshot(model_id))["fingerprint"] != frozen["fingerprint"]
+        cleared = client.patch(url, headers=headers, json={"context_window_tokens": None})
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["context_window_tokens"] is None
+        assert "context_window_tokens" not in cleared.json()["meta"]
+        automatic = asyncio.run(snapshot(model_id))
+        assert "context_window_tokens" not in automatic
+
+        for key in ("context_window", "max_input_tokens"):
+            asyncio.run(seed_legacy_window(model_id, key))
+            legacy = client.get(models, headers=headers)
+            assert legacy.json()[0]["context_window_tokens"] == 32768
+            assert asyncio.run(snapshot(model_id))["context_window_tokens"] == 32768
+            cleared = client.patch(url, headers=headers, json={"context_window_tokens": None})
+            assert cleared.status_code == 200, cleared.text
+            assert cleared.json()["context_window_tokens"] is None
+            assert key not in cleared.json()["meta"]
+            assert cleared.json()["meta"]["source"] == "test"
+            assert asyncio.run(snapshot(model_id)) == automatic
+        assert len(ModelTestHandler.calls) == calls
+
+        legacy_input = client.patch(
+            url, headers=headers, json={"meta": {"context_window": 32768}}
+        )
+        assert legacy_input.json()["meta"]["context_window_tokens"] == 32768
+        assert legacy_input.json()["meta"]["source"] == "test"
+        assert len(ModelTestHandler.calls) == calls
+        unrelated = client.patch(url, headers=headers, json={"meta": {"source": "new"}})
+        assert unrelated.json()["context_window_tokens"] == 32768
+        replaced = client.patch(url, headers=headers, json={"model_name": "deepseek-flash"})
+        assert replaced.json()["context_window_tokens"] is None
 
 
 def test_edit_models_bound_to_agent() -> None:
@@ -1213,6 +1390,8 @@ def main() -> None:
         assert "model.update" in actions
         assert "model.delete" in actions
 
+    test_auto_context_window()
+    test_context_window_settings()
     test_edit_models_bound_to_agent()
     test_delete_model_with_active_knowledge_reference()
 

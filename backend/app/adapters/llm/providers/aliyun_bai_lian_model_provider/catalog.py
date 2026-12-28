@@ -14,16 +14,19 @@ CATALOG = {
         "LLM": [
             {
                 "name": "qwen3.8-max",
+                "context_window_tokens": 1_000_000,
                 "desc": "Qwen 3.8 Max",
                 "model_type": "LLM"
             },
             {
                 "name": "qwen3.7-plus",
+                "context_window_tokens": 1_000_000,
                 "desc": "Qwen 3.7 Plus",
                 "model_type": "LLM"
             },
             {
                 "name": "qwen3.8-flash",
+                "context_window_tokens": 1_000_000,
                 "desc": "Qwen 3.8 Flash",
                 "model_type": "LLM"
             },

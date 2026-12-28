@@ -4,6 +4,10 @@ from collections.abc import Mapping
 from typing import Any
 
 DEFAULT_MODEL_OUTPUT_TOKENS = 16_384
+CONTEXT_WINDOW_KEYS = ("context_window_tokens", "context_window", "max_input_tokens")
+DETECTED_CONTEXT_WINDOW_KEY = "detected_context_window_tokens"
+MIN_CONTEXT_WINDOW_TOKENS = 4096
+MAX_CONTEXT_WINDOW_TOKENS = 2_000_000
 OUTPUT_KEYS = (
     "max_tokens",
     "max_completion_tokens",
@@ -89,28 +93,48 @@ def normalize_output_parameters(
     return {**normalized, **limit}
 
 
-def context_window_tokens(
-    metadata: Mapping[str, Any],
-    profile: Any,
-    *,
-    minimum: int = 1,
+def _window_tokens(
+    source: Mapping[str, Any], keys: tuple[str, ...], *, minimum: int
 ) -> int | None:
-    candidates = [
-        metadata.get(key)
-        for key in ("context_window_tokens", "context_window", "max_input_tokens")
-    ]
-    if isinstance(profile, Mapping):
-        candidates.extend(
-            profile.get(key)
-            for key in ("max_input_tokens", "context_window", "context_window_tokens")
-        )
-    for candidate in candidates:
+    for key in keys:
+        candidate = source.get(key)
         if candidate is None or isinstance(candidate, bool):
             continue
         try:
             value = int(candidate)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         if value >= minimum:
-            return min(value, 2_000_000)
+            return min(value, MAX_CONTEXT_WINDOW_TOKENS)
     return None
+
+
+def configured_context_window_tokens(metadata: Mapping[str, Any]) -> int | None:
+    """Read the registered override, including legacy metadata keys."""
+    return _window_tokens(
+        metadata, CONTEXT_WINDOW_KEYS, minimum=MIN_CONTEXT_WINDOW_TOKENS
+    )
+
+
+def registered_context_window_tokens(metadata: Mapping[str, Any]) -> int | None:
+    """The manual override takes precedence over the last connection test."""
+    return configured_context_window_tokens(metadata) or _window_tokens(
+        metadata, (DETECTED_CONTEXT_WINDOW_KEY,), minimum=1
+    )
+
+
+def profile_context_window_tokens(profile: Any) -> int | None:
+    # A provider can have a smaller window than the manual registration minimum.
+    if not isinstance(profile, Mapping):
+        return None
+    return _window_tokens(
+        profile,
+        ("max_input_tokens", "context_window", "context_window_tokens"),
+        minimum=1,
+    )
+
+
+def context_window_tokens(metadata: Mapping[str, Any], profile: Any) -> int | None:
+    return registered_context_window_tokens(metadata) or profile_context_window_tokens(
+        profile
+    )

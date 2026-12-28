@@ -24,6 +24,7 @@ from langchain_aws import BedrockEmbeddings, BedrockRerank, ChatBedrockConverse
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import LanguageModelInput
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.language_models.model_profile import ModelProfile
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
@@ -72,7 +73,10 @@ from app.adapters.llm.response_limits import (
 if TYPE_CHECKING:
     from app.entities.models import RegisteredModel
 from app.infra.config.settings import Settings
-from app.infra.models.output import normalize_output_parameters
+from app.infra.models.output import (
+    normalize_output_parameters,
+    profile_context_window_tokens,
+)
 from app.infra.models.output import output_limit as model_output_limit
 from app.infra.observability.errors import log_error
 from app.infra.observability.logger import get_logger
@@ -100,6 +104,26 @@ logger = get_logger(__name__)
 
 MODEL_REQUEST_TIMEOUT_SECONDS = 60
 STREAM_USAGE_SUPPORTED_META_KEY = "stream_usage_supported"
+# DeepSeek publishes MMDD releases of these families. Match only a complete ID.
+# https://api-docs.deepseek.com/updates/
+DEEPSEEK_1M_MODELS = {
+    "deepseek-flash",
+    "deepseek-v4-flash",
+    "deepseek-v4-flash-vision-exp",
+    "deepseek-v4.1-flash",
+    "deepseek-v4-pro",
+}
+CATALOG_CONTEXT_WINDOWS = {
+    (provider["provider"], item["name"].casefold()): item["context_window_tokens"]
+    for provider in PROVIDER_CATALOG
+    for item in provider["models"].get("LLM", [])
+    if "context_window_tokens" in item
+}
+RUNTIME_PROVIDERS = {
+    provider["provider"]
+    for provider in PROVIDER_CATALOG
+    if provider["integration"]["model_catalog"] == "runtime_discovered"
+}
 CATALOG_VISION_MODELS = {
     (provider["provider"], item["name"])
     for provider in PROVIDER_CATALOG
@@ -869,6 +893,40 @@ def _build_registered_chat_model(
     )
 
 
+def _provider_context_window(model: RegisteredModel, chat: BaseChatModel) -> int | None:
+    if model.provider_type == "ollama":
+        num_ctx = getattr(chat, "num_ctx", None)
+        return num_ctx if type(num_ctx) is int and num_ctx > 0 else None
+    # Local runtimes can serve the same model with different context limits.
+    if model.provider in RUNTIME_PROVIDERS:
+        return None
+    name = model.model_name.casefold()
+    catalog_limit = CATALOG_CONTEXT_WINDOWS.get((model.provider, name))
+    if catalog_limit is not None or model.provider_type not in {
+        "deepseek", "openai_compatible"
+    }:
+        return catalog_limit
+    prefix, _, suffix = name.partition("/")
+    if prefix in {"deepseek", "deepseek-ai"}:
+        name = suffix
+    if name in DEEPSEEK_1M_MODELS:
+        return 1_048_576
+    family, _, release = name.rpartition("-")
+    if (
+        family in DEEPSEEK_1M_MODELS
+        and len(release) == 4
+        and release.isascii()
+        and release.isdigit()
+    ):
+        try:
+            # A leap year also accepts a February 29 release.
+            datetime(2000, int(release[:2]), int(release[2:]))
+        except ValueError:
+            return None
+        return 1_048_576
+    return None
+
+
 def build_registered_chat_model(
     model: RegisteredModel,
     settings: Settings,
@@ -879,7 +937,7 @@ def build_registered_chat_model(
     from app.infra.models.metering import MeteredChatModel
 
     chat = _build_registered_chat_model(model, settings, "LLM", timeout=timeout)
-    profile = chat.profile or {}
+    profile: ModelProfile = chat.profile.copy() if chat.profile else {}
     image_inputs = image_input_override(model)
     if (
         image_inputs is None
@@ -888,7 +946,13 @@ def build_registered_chat_model(
     ):
         image_inputs = True
     if image_inputs is not None:
-        chat.profile = {**profile, "image_inputs": image_inputs}
+        profile["image_inputs"] = image_inputs
+    if profile_context_window_tokens(profile) is None:
+        window = _provider_context_window(model, chat)
+        if window is not None:
+            profile["max_input_tokens"] = window
+    if profile:
+        chat.profile = profile
     return MeteredChatModel(chat, model, admission=admission_limits(settings))
 
 

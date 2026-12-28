@@ -218,6 +218,14 @@ def validate_member_model_connection(provider_type, credentials, request_params)
     return validate_member_connection(provider_type, credentials, request_params)
 
 
+async def discover_context_window(
+    provider_type: str, credentials: dict[str, str], model_name: str
+) -> int | None:
+    from app.adapters.llm.context_discovery import discover_context_window as discover
+
+    return await discover(provider_type, credentials, model_name)
+
+
 def test_model_connection(
     provider_type: str,
     credentials: dict[str, str],
@@ -265,6 +273,7 @@ __all__ = [
     "build_vision_model",
     "build_embeddings",
     "build_reranker",
+    "discover_context_window",
     "extract_image_text",
     "generate_image",
     "normalize_finish_reason",

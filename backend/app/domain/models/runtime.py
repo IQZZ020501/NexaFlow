@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from app.entities.models import RegisteredModel
+from app.infra.models.output import registered_context_window_tokens
 from app.ports.llm import (
     DEFAULT_MODEL_REQUEST_PARAMS,
     MODEL_REQUEST_PARAMS_META_KEY,
@@ -49,10 +50,14 @@ def build_model_runtime_snapshot(model: RegisteredModel) -> dict[str, Any]:
         "request_params": request_params if isinstance(request_params, dict) else {},
         "stream_usage_supported": meta.get("stream_usage_supported") is True,
     }
-    # Omit automatic detection to preserve fingerprints of existing runs.
+    # Omit absent overrides and limits to preserve existing run fingerprints.
     image_inputs = image_input_override(model)
     if image_inputs is not None:
         payload["image_inputs_override"] = image_inputs
+    if model.model_type == "LLM":
+        window = registered_context_window_tokens(meta)
+        if window is not None:
+            payload["context_window_tokens"] = window
     return {**payload, "fingerprint": _canonical_hash(payload)}
 
 
