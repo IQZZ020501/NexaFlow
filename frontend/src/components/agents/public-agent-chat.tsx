@@ -78,7 +78,11 @@ import {
   sessionInputsAfterAnswerHandoff,
   splitAgentSessionEvents,
 } from "@/lib/agent-session-handoff"
-import type { AgentApprovalMode, AgentToolCall } from "@/lib/api/agents"
+import type {
+  AgentApprovalMode,
+  AgentIntegrationSelection,
+  AgentToolCall,
+} from "@/lib/api/agents"
 import {
   cancelPublicAgentRun,
   initializePublicAgent,
@@ -1531,6 +1535,7 @@ export function PublicAgentChat({
       return
     }
     setRegeneratingRunId(runId)
+    setSendError(null)
     const previous = runsRef.current.find((run) => run.id === runId)
     let replacementId = runId
     const controller = new AbortController()
@@ -1591,7 +1596,10 @@ export function PublicAgentChat({
           ) {
             restorePrevious()
           }
-          if (event.type === "error") {
+          if (
+            event.type === "error" ||
+            (event.type === "complete" && event.run.status === "failed")
+          ) {
             setSendError(
               event.run.error
                 ? getErrorMessage(new Error(event.run.error), t)
@@ -1705,7 +1713,7 @@ export function PublicAgentChat({
     setRuns,
     sessionInputBusyRef,
     composerApiRef,
-    (runId, questionId, answer) => {
+    (runId, questionId, answer, generation) => {
       if (!token || projectUnavailable) return
       setSendError(null)
       followOutput()
@@ -1714,7 +1722,8 @@ export function PublicAgentChat({
         token,
         runId,
         questionId,
-        answer
+        answer,
+        generation
       )
     },
     (error) => setSendError(getErrorMessage(error, t))
@@ -1770,7 +1779,8 @@ export function PublicAgentChat({
   async function handleAsk(
     event?: React.FormEvent<HTMLFormElement>,
     suggestedQuestion?: string,
-    draftText?: string
+    draftText?: string,
+    integration?: AgentIntegrationSelection
   ) {
     event?.preventDefault()
     if (projectUnavailable) {
@@ -1897,7 +1907,7 @@ export function PublicAgentChat({
         conversationIdForRun,
         uploaded.map((item) => item.id),
         approvalMode,
-        { fromSuggestion: Boolean(suggestedQuestion) }
+        { fromSuggestion: Boolean(suggestedQuestion), integration }
       )
       askBatcher.flushNow()
       if (controller.signal.aborted) return
@@ -1909,6 +1919,9 @@ export function PublicAgentChat({
         !controller.signal.aborted &&
         streamControllerRef.current === controller
       ) {
+        if (liveRunId === placeholderId && integration) {
+          composerApiRef.current?.setDraft(nextQuestion, integration)
+        }
         if (liveRunId === placeholderId && outgoingFiles.length) {
           setFiles((current) => [...outgoingFiles, ...current])
         }
@@ -1976,9 +1989,17 @@ export function PublicAgentChat({
   const handleClearSendError = React.useCallback(() => {
     setSendError(null)
   }, [])
-  const handleSubmitDraft = React.useCallback((draftText: string) => {
-    void actionHandlersRef.current.handleAsk(undefined, undefined, draftText)
-  }, [])
+  const handleSubmitDraft = React.useCallback(
+    (draftText: string, integration?: AgentIntegrationSelection) => {
+      void actionHandlersRef.current.handleAsk(
+        undefined,
+        undefined,
+        draftText,
+        integration
+      )
+    },
+    []
+  )
   const handleSelectSuggestion = React.useCallback((suggested: string) => {
     void actionHandlersRef.current.handleAsk(undefined, suggested)
   }, [])
@@ -2219,7 +2240,10 @@ export function PublicAgentChat({
                 ) : null}
                 {isEmptyConversation && <AgentConversationWelcome />}
                 <AgentChatComposer
+                  key={agentId}
                   mode="public"
+                  integrations={profile.integrations}
+                  integrationWorkspaceId={profile.workspace_id}
                   modelName={profile.model_name}
                   isEmptyConversation={isEmptyConversation}
                   speech={
@@ -2230,6 +2254,7 @@ export function PublicAgentChat({
                   composerApiRef={composerApiRef}
                   files={files}
                   setFiles={setFiles}
+                  authorizing={!!waiting?.questions?.at(-1)?.integration}
                   answering={!!waiting}
                   isSending={isSending || !!waiting}
                   isRunsLoading={isRunsLoading}

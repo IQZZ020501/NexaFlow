@@ -1134,7 +1134,7 @@ describe("PublicAgentChat regeneration", () => {
       })
     )
     await waitFor(() =>
-      expect(screen.getByText("请求失败")).toBeTruthy()
+      expect(screen.getByText("资源不存在或无权访问")).toBeTruthy()
     )
     await waitFor(() =>
       expect(screen.getByText("Original answer")).toBeTruthy()

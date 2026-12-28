@@ -1,6 +1,6 @@
 # 模型供应商接入
 
-更新时间：2026-12-25。
+更新时间：2026-12-28。
 
 NexaFlow 当前提供 22 个供应商目录项，但不会为每家供应商安装一套重复的客户端。运行时保留两类稳定契约：有成熟原生客户端的供应商使用其官方 Python SDK；明确提供 OpenAI 兼容接口的供应商复用官方 `openai` Python SDK。这样既使用厂商支持的协议，又避免把只用于控制台、训练或部署的 SDK 引入在线推理进程。
 
@@ -14,7 +14,7 @@ NexaFlow 当前提供 22 个供应商目录项，但不会为每家供应商安�
 
 ## 保存前的连接测试
 
-仅修改模型的显示名称时，NexaFlow 不会向供应商发送测试请求，也不会更改基础模型、凭据或应用绑定。
+仅修改显示名称、LLM 上下文长度或同时修改这两项时，NexaFlow 会直接保存，跳过供应商连接测试。基础模型、凭据和应用绑定保持不变。
 
 接入对话、视觉、向量、重排和语音转文字模型，或编辑这些模型的其他配置时，NexaFlow 会用本次填写的配置向供应商发送测试请求。测试通过后才保存。失败时，错误提示和编辑表单会显示可识别的原因或错误码，方便修改后重试。已有模型的配置保持不变。
 
@@ -59,6 +59,37 @@ NexaFlow 当前提供 22 个供应商目录项，但不会为每家供应商安�
 
 仓库只直接声明运行时确实导入的厂商 SDK：`openai`、`anthropic`、`boto3` / `botocore`、`google-genai` 和 `ollama`；此外还声明并导入矩阵中实际使用的 `langchain-*` 适配器与 `langgraph`。矩阵中其他厂商 SDK 只在需要其非兼容能力时才应引入，不能仅为“每家一个包”增加在线依赖。
 
+## LLM 上下文长度
+
+在「模型」页接入或编辑 LLM 时，「上下文长度」留空即为自动。第三方网关或本地部署可能限制窗口，可以按实际服务上限填写 4,096 到 2,000,000 之间的整数。此设置只用于 NexaFlow 的本地预算计算，无法扩大上游服务的实际容量。
+
+注册和更新接口的顶层字段为 `context_window_tokens`，清空时传 `null`。手动值随模型配置计入运行快照指纹，不会写入发给供应商的请求参数。旧版元数据中的 `context_window` 和 `max_input_tokens` 仍可读取。切换供应商、模型类型或基础模型时，未指定新值就恢复自动。
+
+Agent 历史压缩、轮次准备和注册 LLM 的请求预算按以下顺序取值。
+
+1. 手动填写的上下文长度。
+2. 最近一次连接测试中，当前服务为该模型报告的窗口。Ollama 显式设置了 `num_ctx` 时直接使用该设置。
+3. SDK 的模型信息，以及下表列出的供应商和模型 ID。DeepSeek 已知系列支持有效的四位月日版本后缀，如 `deepseek-v4.1-flash-1214`。vLLM 等自建运行时不会仅凭 DeepSeek 的型号推断部署窗口。
+
+仍无法确定时，Agent 按 **65,536 Token** 准备上下文。该默认值只影响 Agent 的本地估算，无法保证第三方服务支持这一容量。服务上限较小时请手动填写实际值。
+
+接入或重新测试 LLM 成功后，DeepSeek 和 OpenAI 兼容接口会尝试读取配置地址下的 `GET /models`，Ollama 则读取 `GET /api/ps` 中当前已加载模型的信息。只采纳匹配模型的正整数窗口，同一模型有多个上限时取最小值。查询最多用时 1.5 秒，受连接测试总时限和 1 MiB 响应限制约束。查询失败、缺少字段或未找到对应模型时，仍可保存模型。推理时不会请求模型列表。
+
+服务报告的值存入 `meta.detected_context_window_tokens`，与手动设置分开保存。编辑页留空时可查看上次获取的值。清空手动设置后立即恢复使用自动值。旧模型在下次连接测试时获取服务信息，已有配置无需迁移。
+
+| 自动识别的补充来源 | 模型 | 上下文长度（Token） |
+| --- | --- | ---: |
+| [DeepSeek 版本记录](https://api-docs.deepseek.com/zh-cn/updates/)及[模型规格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) | V4 Flash、V4.1 Flash（含 `-1017`、`-1214`）、V4 Pro（含 `-0813`），支持目录中带 `deepseek/` 和 `deepseek-ai/` 前缀的兼容接口 ID | 1,048,576 |
+| [Kimi](https://platform.kimi.com/docs/pricing/chat) | `kimi-k3` | 1,048,576 |
+| [Kimi](https://platform.kimi.com/docs/api/models-overview) | `kimi-k2.7-code`、`kimi-k2.6` | 262,144 |
+| [百炼](https://help.aliyun.com/zh/model-studio/text-generation-model) | `qwen3.8-max`、`qwen3.7-plus`、`qwen3.8-flash` | 1,000,000 |
+| 智谱 AI | [GLM-5.2](https://docs.bigmodel.cn/cn/guide/models/text/glm-5.2)、[GLM-5.3](https://docs.bigmodel.cn/cn/guide/models/text/glm-5.3)、[GLM-5.3-Flash](https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash) | 1,000,000 |
+| [Amazon Bedrock](https://docs.aws.amazon.com/nova/latest/userguide/what-is-nova.html) | `amazon.nova-premier-v1:0` | 1,000,000 |
+
+上表按 2026-12-28 核对的文档和 SDK 整理。仅标注 1M 且没有具体整数的型号保守按 1,000,000 计算。识别时保留发送给供应商的原模型名。
+
+Agent 每轮输入估算包含系统指令、工具定义和对话内容。输入预算为窗口的 80% 再扣除最多 4,096 Token 的输出预留。若首轮就超限，检查模型的上下文长度和已加载的工具，缩短过长的指令或输入。仅新建对话无法减少固定指令和工具占用。
+
 ## 单次输出预算
 
 注册 LLM 的主调用默认最多输出 **16,384 Token**。在模型页的请求参数中可按模型覆盖，例如：
@@ -72,8 +103,7 @@ NexaFlow 当前提供 22 个供应商目录项，但不会为每家供应商安�
 同一模型的较小配置也不会被单次调用放大。输出预算与月度额度、TPM 开关独立：
 启用或关闭额度不会把默认值切换到 4096，逐请求预留使用最终传给供应商的同一个输出预算。
 
-已知的 SDK 模型 `profile.max_output_tokens` 会继续收窄预算；模型元数据中的
-`context_window_tokens` / `context_window` / `max_input_tokens` 或 SDK profile 提供窗口时，
+已知的 SDK 模型 `profile.max_output_tokens` 会继续收窄预算。已知上下文长度时，
 还会按包含工具 Schema 的保守输入估算限制剩余输出空间。未知型号不按名称猜测能力，
 应在注册时显式配置其支持的输出上限。输入估算不是供应商的精确 tokenizer，供应商的实际限制仍生效。
 Bedrock 的 `reasoningConfig.maxReasoningEffort=high` 模式不支持显式输出上限，

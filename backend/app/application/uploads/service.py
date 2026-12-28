@@ -704,18 +704,18 @@ async def _resolve_agent_file_text(
     )
     sections: list[str] = []
     remaining = AGENT_ATTACHMENT_CONTEXT_LIMIT
-    try:
-        for item in ordered:
-            if (
-                not item.size_bytes
-                or item.id in viewable
-                or "/" in item.filename
-                or Path(item.filename).suffix.lower() == ".zip"
-                or Path(item.filename).suffix.lower()
-                not in EXTRACTABLE_DOCUMENT_EXTENSIONS
-            ):
-                continue
-            if Path(item.filename).suffix.lower() == ".html":
+    for item in ordered:
+        extension = Path(item.filename).suffix.lower()
+        if (
+            not item.size_bytes
+            or item.id in viewable
+            or "/" in item.filename
+            or extension == ".zip"
+            or extension not in EXTRACTABLE_DOCUMENT_EXTENSIONS
+        ):
+            continue
+        try:
+            if extension == ".html":
                 # HTML attachments are editable source, including scripts and styles.
                 extracted = await asyncio.to_thread(
                     with_local_file, storage, item.object_key, read_import_text,
@@ -728,16 +728,21 @@ async def _resolve_agent_file_text(
                     image_text_extractor=image_text_extractor,
                     supported_extensions=EXTRACTABLE_DOCUMENT_EXTENSIONS,
                 )
-            text = extracted[: min(AGENT_FILE_TEXT_LIMIT, remaining)]
-            sections.append(f"--- {item.filename} ---\n{text}")
-            remaining -= len(text)
-            if remaining <= 0:
-                break
-    except (KnowledgePipelineError, OSError, UnicodeError) as exc:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "Agent attachment text could not be extracted.",
-        ) from exc
+        except (KnowledgePipelineError, OSError, UnicodeError) as exc:
+            detail = "Agent attachment text could not be extracted."
+            no_text = "Document has no extractable text."
+            if isinstance(exc, KnowledgePipelineError) and str(exc) == no_text:
+                detail = (
+                    "Agent PDF attachment has no extractable text."
+                    if extension == ".pdf"
+                    else no_text
+                )
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail) from exc
+        text = extracted[: min(AGENT_FILE_TEXT_LIMIT, remaining)]
+        sections.append(f"--- {item.filename} ---\n{text}")
+        remaining -= len(text)
+        if remaining <= 0:
+            break
     if viewable:
         sections.append(
             "Use view_image on the uploaded images in /workspace/project/ to examine them."

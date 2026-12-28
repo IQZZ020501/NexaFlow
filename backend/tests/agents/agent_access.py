@@ -521,10 +521,14 @@ def assert_external_run_to_response() -> None:
         goal="goal",
         result="",
         events=[],
-        last_error="Provider returned status 402: Insufficient Balance",
+        last_error="Provider returned status 402: Insufficient Balance (request_id: private-id)",
     )
     response = external_run_to_response(failed)
-    assert response.error == "Provider returned status 402"
+    assert response.error == "Provider returned status 402: insufficient quota."
+    failed.last_error = "Provider returned status 402"
+    assert external_run_to_response(failed).error == response.error
+    failed.last_error = "Provider returned status 429: insufficient quota."
+    assert external_run_to_response(failed).error == failed.last_error
 
     # dict input; "question" fallback (335-336, 346-354).
     as_dict = {

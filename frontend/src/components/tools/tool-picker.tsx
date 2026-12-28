@@ -2,7 +2,6 @@
 
 import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
-import Image from "next/image"
 import {
   LoaderCircleIcon,
   NetworkIcon,
@@ -14,6 +13,7 @@ import {
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { IntegrationScopePicker } from "@/components/tools/integration-scope-picker"
 import { BuiltinToolIcon } from "@/components/tools/builtin-tool-icon"
 import {
   Dialog,
@@ -32,7 +32,12 @@ import {
   type ToolSummary,
 } from "@/lib/api/tools"
 import { getErrorMessage } from "@/lib/errors"
-import { integrationCatalog, integrationSourceName } from "@/lib/integrations"
+import type { AgentIntegration } from "@/lib/api/agents"
+import {
+  listIntegrationCatalog,
+  type IntegrationCapability,
+} from "@/lib/api/integrations"
+import { integrationCatalog, integrationToolName } from "@/lib/integrations"
 import { toolDisplayDescription } from "@/lib/tool-display"
 import {
   groupTools,
@@ -51,6 +56,8 @@ type ToolPickerProps = {
   workspaceId: string
   value: ToolRef[]
   onChange: (value: ToolRef[]) => void
+  integrations?: AgentIntegration[]
+  onIntegrationsChange?: (value: AgentIntegration[]) => void
 }
 
 const toolKinds = [
@@ -74,38 +81,20 @@ function ToolPickerIcon({
   tool?: ToolSummary
   unavailable?: boolean
 }) {
-  const name =
-    tool?.kind === "integration"
-      ? integrationSourceName(tool.source.name)
-      : null
-  const integration = integrationCatalog.find((entry) => entry.name === name)
-
   return (
     <span
       className={cn(
         "flex size-9 shrink-0 items-center justify-center rounded-lg",
-        !integration &&
-          (unavailable
-            ? "bg-muted text-muted-foreground"
-            : "bg-sky-500/10 text-sky-700 dark:text-sky-400")
+        unavailable
+          ? "bg-muted text-muted-foreground"
+          : "bg-sky-500/10 text-sky-700 dark:text-sky-400"
       )}
     >
-      {integration ? (
-        <Image
-          src={integration.icon}
-          alt=""
-          aria-hidden="true"
-          width={24}
-          height={24}
-          className="size-6 shrink-0 object-contain"
-        />
-      ) : (
-        <BuiltinToolIcon
-          functionName={tool?.function_name}
-          fallback={tool?.kind === "mcp" ? NetworkIcon : undefined}
-          className="size-4"
-        />
-      )}
+      <BuiltinToolIcon
+        functionName={tool?.function_name}
+        fallback={tool?.kind === "mcp" ? NetworkIcon : undefined}
+        className="size-4"
+      />
     </span>
   )
 }
@@ -127,9 +116,16 @@ export function ToolPicker({
   workspaceId,
   value,
   onChange,
+  integrations = [],
+  onIntegrationsChange,
 }: ToolPickerProps) {
   const { t } = useLanguage()
   const [tools, setTools] = React.useState<ToolSummary[]>([])
+  const includeIntegrations = Boolean(onIntegrationsChange)
+  const [capabilities, setCapabilities] = React.useState<
+    IntegrationCapability[]
+  >([])
+  const [catalogError, setCatalogError] = React.useState<string | null>(null)
   const [search, setSearch] = React.useState("")
   const [category, setCategory] = React.useState<ToolCategory>("all")
   const [isLoading, setIsLoading] = React.useState(false)
@@ -144,8 +140,28 @@ export function ToolPicker({
     setIsLoading(true)
     setError(null)
     try {
-      const items = await listAllTools(token, workspaceId)
-      if (requestId === requestRef.current) setTools(items)
+      const [items, catalog] = await Promise.allSettled([
+        listAllTools(token, workspaceId),
+        includeIntegrations ? listIntegrationCatalog(token, workspaceId) : [],
+      ])
+      if (requestId !== requestRef.current) return
+      if (items.status === "rejected") throw items.reason
+      setTools(items.value)
+      setCapabilities(
+        catalog.status === "fulfilled"
+          ? catalog.value.filter(
+              (item) =>
+                integrationCatalog.some(
+                  (entry) => entry.provider === item.provider
+                ) && item.operations.length > 0
+            )
+          : []
+      )
+      setCatalogError(
+        catalog.status === "rejected"
+          ? getErrorMessage(catalog.reason, t)
+          : null
+      )
     } catch (nextError) {
       if (requestId === requestRef.current) {
         setTools([])
@@ -154,7 +170,7 @@ export function ToolPicker({
     } finally {
       if (requestId === requestRef.current) setIsLoading(false)
     }
-  }, [token, t, workspaceId])
+  }, [includeIntegrations, token, t, workspaceId])
 
   React.useEffect(() => {
     if (!open) return
@@ -179,9 +195,7 @@ export function ToolPicker({
   const query = search.trim().toLowerCase()
   const usableTools = tools.filter(
     (tool) =>
-      (tool.kind === "builtin" ||
-        tool.kind === "mcp" ||
-        tool.kind === "integration") &&
+      (tool.kind === "builtin" || tool.kind === "mcp") &&
       isToolUsable(tool) &&
       tool.function_name !== "inline_python" &&
       tool.function_name !== "create_artifact" &&
@@ -206,6 +220,44 @@ export function ToolPicker({
     }))
     .filter((group) => group.entries.length > 0)
   const visibleTools = groups.flatMap((group) => group.entries)
+  const showIntegrations = category === "all" || category === "integration"
+  const visibleIntegrations = showIntegrations
+    ? capabilities.filter(({ provider, operations }) => {
+        if (!query) return true
+        const info = integrationCatalog.find(
+          (entry) => entry.provider === provider
+        )!
+        return (
+          `${provider} ${t(info.name)} ${t(info.description)}`
+            .toLowerCase()
+            .includes(query) ||
+          operations.some(({ name }) =>
+            (integrationToolName(`${provider}_${name}`, t) ?? name)
+              .toLowerCase()
+              .includes(query)
+          )
+        )
+      })
+    : []
+  const optionCount = visibleTools.length + visibleIntegrations.length
+
+  function navigate(
+    event: React.KeyboardEvent<HTMLInputElement>,
+    index: number
+  ) {
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return
+    event.preventDefault()
+    const nextIndex =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? optionCount - 1
+          : event.key === "ArrowDown"
+            ? (index + 1) % optionCount
+            : (index - 1 + optionCount) % optionCount
+    optionRefs.current[nextIndex]?.focus()
+  }
+
   const unavailableBindings = value.filter((reference) => {
     const tool = catalogById.get(reference.tool_id)
     return (
@@ -278,7 +330,9 @@ export function ToolPicker({
             <div className="min-w-0 pt-0.5">
               <DialogTitle>{t("选择工具")}</DialogTitle>
               <DialogDescription className="mt-1.5 leading-5">
-                {t("选择有使用权限且已发布的工具。")}
+                {t(
+                  "选择工具和允许的操作。使用个人集成时，每位用户需授权自己的账号。"
+                )}
               </DialogDescription>
             </div>
           </div>
@@ -293,7 +347,7 @@ export function ToolPicker({
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key !== "ArrowDown" || !visibleTools.length) return
+                if (event.key !== "ArrowDown" || !optionCount) return
                 event.preventDefault()
                 optionRefs.current[0]?.focus()
               }}
@@ -324,10 +378,12 @@ export function ToolPicker({
                   {t(toolCategoryLabels[kind])}
                   <span aria-hidden="true" className="text-[11px] opacity-65">
                     {kind === "all"
-                      ? catalogGroups.length
-                      : catalogGroups.filter(
-                          (group) => group.tools[0]!.kind === kind
-                        ).length}
+                      ? catalogGroups.length + capabilities.length
+                      : kind === "integration"
+                        ? capabilities.length
+                        : catalogGroups.filter(
+                            (group) => group.tools[0]!.kind === kind
+                          ).length}
                   </span>
                 </button>
               ))}
@@ -469,24 +525,7 @@ export function ToolPicker({
                               toggle(entry)
                               return
                             }
-                            if (
-                              !["ArrowDown", "ArrowUp", "Home", "End"].includes(
-                                event.key
-                              )
-                            ) {
-                              return
-                            }
-                            event.preventDefault()
-                            const nextIndex =
-                              event.key === "Home"
-                                ? 0
-                                : event.key === "End"
-                                  ? visibleTools.length - 1
-                                  : event.key === "ArrowDown"
-                                    ? (index + 1) % visibleTools.length
-                                    : (index - 1 + visibleTools.length) %
-                                      visibleTools.length
-                            optionRefs.current[nextIndex]?.focus()
+                            navigate(event, index)
                           }}
                         />
                         <ToolPickerIcon tool={tool} />
@@ -497,11 +536,7 @@ export function ToolPicker({
                             </span>
                             {tool.kind !== "builtin" ? (
                               <Badge variant="outline" className="text-[10px]">
-                                {t(
-                                  tool.kind === "integration"
-                                    ? "集成"
-                                    : "MCP 工具"
-                                )}
+                                {t("MCP 工具")}
                               </Badge>
                             ) : null}
                             {hasNewVersion ? (
@@ -545,7 +580,55 @@ export function ToolPicker({
                 </section>
               ))}
 
-              {!visibleUnavailableBindings.length && !visibleTools.length ? (
+              {showIntegrations && catalogError ? (
+                <div role="alert" className="p-2 text-sm text-destructive">
+                  {t("集成加载失败")} · {catalogError}
+                  <Button
+                    type="button"
+                    variant="link"
+                    onClick={() => void load()}
+                  >
+                    {t("重试")}
+                  </Button>
+                </div>
+              ) : null}
+              {onIntegrationsChange && visibleIntegrations.length > 0 && (
+                <section aria-label={t("集成")} className="space-y-2">
+                  <h3 className="px-1 pt-2 text-xs font-medium text-muted-foreground">
+                    {t("集成")} {visibleIntegrations.length}
+                  </h3>
+                  {visibleIntegrations.map((capability, offset) => {
+                    const index = visibleTools.length + offset
+                    const { provider } = capability
+                    return (
+                      <IntegrationScopePicker
+                        key={provider}
+                        capability={capability}
+                        selected={
+                          integrations.find(
+                            (item) => item.provider === provider
+                          )?.operations ?? []
+                        }
+                        inputRef={(element) => {
+                          optionRefs.current[index] = element
+                        }}
+                        onNavigate={(event) => navigate(event, index)}
+                        onChange={(operations) => {
+                          const next = integrations.filter(
+                            (item) => item.provider !== provider
+                          )
+                          if (operations.length)
+                            next.push({ provider, operations })
+                          onIntegrationsChange(next)
+                        }}
+                      />
+                    )
+                  })}
+                </section>
+              )}
+              {!visibleUnavailableBindings.length &&
+              !optionCount &&
+              !(showIntegrations && catalogError) ? (
                 <div className="flex min-h-48 items-center justify-center rounded-xl border border-dashed bg-muted/20 p-6 text-sm text-muted-foreground">
                   {query ? t("没有匹配的工具") : t("暂无可用工具")}
                 </div>
@@ -557,14 +640,15 @@ export function ToolPicker({
         <DialogFooter className="shrink-0 flex-col border-t bg-muted/20 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <p className="text-xs text-muted-foreground">
             {t("已选择 {value} 个工具", {
-              value: toolBindingGroups(
-                value.filter((reference) => {
-                  const tool = catalogById.get(reference.tool_id)
-                  return !tool || isRegularAgentTool(tool)
-                }),
-                tools,
-                t
-              ).length,
+              value:
+                toolBindingGroups(
+                  value.filter((reference) => {
+                    const tool = catalogById.get(reference.tool_id)
+                    return !tool || isRegularAgentTool(tool)
+                  }),
+                  tools,
+                  t
+                ).length + integrations.length,
             })}
           </p>
           <Button

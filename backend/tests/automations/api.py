@@ -100,7 +100,7 @@ def _simple_workflow_graph() -> dict:
 
 def _seed_model(client, admin_token: str, workspace_id: str) -> str:
     with patch(
-        "app.application.models.registry.test_model_connection",
+        "app.application.models.service.test_registered_model",
         return_value={"ok": True},
     ):
         resp = client.post(

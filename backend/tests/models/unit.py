@@ -29,6 +29,7 @@ from app.application.models.registry import (
     normalize_model_type,
     normalize_provider_credentials,
     normalize_url_credential,
+    provider_catalog_entry,
     validate_status,
 )
 
@@ -92,6 +93,30 @@ def test_image_model_registration_skips_paid_connection_tests() -> None:
     from app.application.models.registry import run_model_test
 
     assert run_model_test("openai_compatible", {}, "gpt-image-1", "IMAGE") == {}
+
+
+def test_optional_window_lookup_respects_the_connection_deadline() -> None:
+    from app.application.models import registry
+
+    async def stalled(*args):
+        await asyncio.sleep(10)
+
+    result = {"stream_usage_supported": True}
+    with (
+        patch.object(registry, "run_model_test", return_value=result),
+        patch.object(registry, "discover_context_window", side_effect=stalled) as lookup,
+    ):
+        assert asyncio.run(
+            registry.test_registered_model(
+                "openai_compatible", {}, "unknown", "LLM", timeout_seconds=0.1
+            )
+        ) == result
+        assert asyncio.run(
+            registry.test_registered_model(
+                "ollama", {}, "local", "LLM", {"num_ctx": 8192}, timeout_seconds=1
+            )
+        ) == result
+        lookup.assert_awaited_once_with("openai_compatible", {}, "unknown")
 
 
 def test_model_probe_error_keeps_safe_provider_detail() -> None:
@@ -372,6 +397,130 @@ def test_registered_image_inputs() -> None:
             )
             model = build_registered_chat_model(registered, settings)
             assert accepts_image_inputs(model) is expected, (provider, name, override)
+
+
+def test_registered_context_windows() -> None:
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    from app.adapters.llm.runtime import build_registered_chat_model
+    from app.application.agents.runs.memory import _configured_context_window
+    from app.domain.agents.runtime.context import AgentContextManager
+
+    settings = tests.support.settings()
+    credentials = {
+        "api_base": "https://example.invalid/v1",
+        "api_key": "test",
+        "region_name": "us-east-1",
+        "aws_access_key_id": "test",
+        "aws_secret_access_key": "test",
+    }
+    tool = {
+        "name": "lookup",
+        "description": "t" * 21_000,
+        "parameters": {"type": "object", "properties": {}},
+    }
+    messages = [SystemMessage(content="s" * 8_000), HumanMessage(content="hello")]
+    with patch(
+        "app.adapters.llm.runtime._registered_model_credentials", return_value=credentials
+    ):
+        for provider, name, expected in [
+            ("model_deepseek_provider", "deepseek-v4.1-flash-1214", 1_048_576),
+            ("model_deepseek_provider", "deepseek-v4.1-flash-1017", 1_048_576),
+            ("model_deepseek_provider", "DeepSeek-V4-Pro-0813", 1_048_576),
+            ("model_deepseek_provider", "deepseek-v4.1-flash-0227", 1_048_576),
+            ("model_custom_provider", "deepseek/deepseek-v4-pro-0725", 1_048_576),
+            ("model_custom_provider", "deepseek-v4.1-flash", 1_048_576),
+            ("model_tencent_cloud_provider", "deepseek/deepseek-flash", 1_048_576),
+            ("model_siliconflow_provider", "deepseek-ai/DeepSeek-V4-Flash", 1_048_576),
+            ("model_wenxin_provider", "deepseek-v4-pro", 1_048_576),
+            ("model_custom_provider", "custom/deepseek-v4-pro", 65_536),
+            ("model_deepseek_provider", "deepseek-v4.1-flash-1214-small", 65_536),
+            ("model_deepseek_provider", "deepseek-v4.1-flash-0231", 65_536),
+            ("model_deepseek_provider", "deepseek-v3", 65_536),
+            ("model_vllm_provider", "deepseek-ai/DeepSeek-V4-Flash", 65_536),
+            ("model_kimi_provider", "kimi-k3", 1_048_576),
+            ("model_kimi_provider", "kimi-k2.7-code", 262_144),
+            ("model_zhipu_provider", "glm-5.3-flash", 1_000_000),
+            ("aliyun_bai_lian_model_provider", "qwen3.8-max", 1_000_000),
+            ("model_custom_provider", "kimi-k3", 65_536),
+            ("model_aws_bedrock_provider", "amazon.nova-premier-v1:0", 1_000_000),
+        ]:
+            registered = SimpleNamespace(
+                provider_type=provider_catalog_entry(provider)["provider_type"],
+                provider=provider,
+                model_name=name,
+                meta={},
+            )
+            chat = build_registered_chat_model(registered, settings)
+            bound = chat.bind_tools([tool])
+            window = _configured_context_window(registered, bound)
+            assert window == expected, (name, window)
+            if name in {"deepseek-v4.1-flash-1214", "deepseek-v3"}:
+                assert chat.model.model_name == name
+                context = AgentContextManager(chat, window)
+                old_budget = AgentContextManager(chat, 32_768).budget
+                assert context.tokens(messages, [tool]) > old_budget
+                prepared, _ = asyncio.run(context.prepare(messages, [tool]))
+                assert prepared == messages
+                assert not (bound.profile or {}).get("image_inputs")
+            registered.meta = {"context_window_tokens": 49_152}
+            assert _configured_context_window(registered, bound) == 49_152
+
+        for num_ctx in (2048, 8192, 65536):
+            registered = SimpleNamespace(
+                provider_type="ollama",
+                provider="model_ollama_provider",
+                model_name="local",
+                meta={"request_params": {"num_ctx": num_ctx}},
+            )
+            chat = build_registered_chat_model(registered, settings)
+            bound = chat.bind_tools([tool])
+            assert _configured_context_window(registered, bound) == num_ctx
+
+
+def test_context_window_priority_and_request_budget() -> None:
+    from langchain_core.messages import HumanMessage
+    from langchain_core.messages.utils import count_tokens_approximately
+
+    from app.adapters.llm import runtime
+    from app.application.agents.runs.memory import _configured_context_window
+    from app.infra.models import metering
+
+    registered = SimpleNamespace(
+        id="model",
+        workspace_id="workspace",
+        provider="model_deepseek_provider",
+        provider_type="deepseek",
+        model_name="deepseek-v4.1-flash-1214",
+        meta={},
+    )
+    settings = tests.support.settings()
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    with (
+        patch.object(runtime, "_build_registered_chat_model") as build,
+        patch.object(metering, "get_session_factory", return_value=lambda: session),
+        patch.object(metering.tokens, "reserve", AsyncMock()),
+    ):
+        for profile, detected, override, expected in [
+            (None, None, None, 1_048_576),
+            ({"max_input_tokens": 8192}, None, None, 8192),
+            ({"max_input_tokens": 8192}, 2048, None, 2048),
+            ({"max_input_tokens": 8192}, 16384, 4096, 4096),
+        ]:
+            registered.meta = {
+                "context_window_tokens": override,
+                "detected_context_window_tokens": detected,
+            }
+            build.return_value = SimpleNamespace(profile=profile)
+            chat = runtime.build_registered_chat_model(registered, settings)
+            assert _configured_context_window(registered, chat) == expected
+            messages = [HumanMessage(content="test")]
+            _, params = asyncio.run(chat._reserve(messages, {"max_tokens": 2_000_000}))
+            assert params == {
+                "max_tokens": expected
+                - count_tokens_approximately(messages, chars_per_token=1.0)
+            }
 
 
 def test_metered_chat_preserves_context_window_through_binding() -> None:
@@ -809,12 +958,15 @@ def main() -> None:
     test_embedding_rate_limit_preserves_provider_retry_headers()
     test_embedding_cooldown_shares_waits_and_falls_back_locally()
     test_metered_chat_preserves_context_window_through_binding()
+    test_registered_context_windows()
+    test_context_window_priority_and_request_budget()
     test_registered_image_inputs()
     test_reasoning_content_round_trips_in_chat_history()
     test_chat_adapters_normalize_sync_async_and_stream_finish_reasons()
     test_model_type_normalization()
     test_siliconflow_embedding_catalog_includes_existing_bge_model()
     test_registered_model_connection_test_has_a_hard_deadline()
+    test_optional_window_lookup_respects_the_connection_deadline()
     test_image_model_registration_skips_paid_connection_tests()
     test_model_probe_error_keeps_safe_provider_detail()
     test_status_validation()

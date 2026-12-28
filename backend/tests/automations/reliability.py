@@ -574,7 +574,7 @@ def test_frozen_config_and_recovery() -> None:
 
 
 def test_published_agent_integration() -> None:
-    """Shared chat and the caller's schedule use the same published binding."""
+    """Shared chat and the caller's own schedule reuse only that caller's grant."""
     from tests.agents.agents import StreamingProvider
     from tests.agents.interactive import _call, _current, _drive
     from tests.support import create_active_user
@@ -604,12 +604,13 @@ def test_published_agent_integration() -> None:
     ):
         await check_connection()
         assert (provider, operation) == ("dida", "list_projects")
-        assert grant["access_token"] == "fixture-" + publisher_id
+        assert grant["access_token"] == "fixture-" + caller_id
         return {"projects": ["Published demo"]}
 
     with (
         test_client() as client,
         patch("app.application.agents.access.service.enqueue_prepared_agent_run"),
+        patch("app.application.agents.runs.session.enqueue_prepared_agent_run"),
         patch("app.application.automations.service.enqueue_prepared_agent_run"),
     ):
         token, workspace_id = activate_admin(client)
@@ -654,20 +655,48 @@ def test_published_agent_integration() -> None:
             json={"goal": "List Dida projects", "approval_mode": "ask_risky"},
         )
         chat.raise_for_status()
-        job = client.post(
-            f"{base}/automations",
-            headers=caller,
-            json={
-                "name": "My schedule",
-                "target_app_id": agent_id,
-                "trigger_type": "daily",
-                "trigger_config": {"hour": 9, "minute": 0},
-                "input_config": {"mode": "text", "text": "List Dida projects"},
-                "approval_mode": "ask_risky",
-            },
-        )
+        chat_id = chat.json()["id"]
+        member_run = asyncio.run(_current(chat_id))
+        assert read.tool_id not in str(member_run.application_snapshot)
+        assert personal.tool_id not in str(member_run.tool_snapshots)
+        assert _drive(chat_id, StreamingProvider(
+            [_call("connect_integration", {"provider": "dida"})], [[]]
+        )) == "awaiting_input"
+        public_run = f"/api/v1/public/agents/{agent_id}/runs/{chat_id}"
+        (question,) = client.get(public_run, headers=caller).json()["questions"]
+        assert question["operations"] == ["list_projects"]
+        answer = {"question_id": question["id"], "answer": "connect", "connection_generation": 1}
+        schedule = {
+            "name": "My schedule",
+            "target_app_id": agent_id,
+            "trigger_type": "daily",
+            "trigger_config": {"hour": 9, "minute": 0},
+            "input_config": {"mode": "text", "text": "List Dida projects"},
+            "approval_mode": "ask_risky",
+        }
+        blocked = client.post(f"{base}/automations", headers=caller, json=schedule)
+        assert blocked.status_code == 409 and "Authorize" in blocked.text
+        client.post(f"{public_run}/answers", headers=caller, json=answer).raise_for_status()
+        job = client.post(f"{base}/automations", headers=caller, json=schedule)
         job.raise_for_status()
         assert job.json()["owner_user_id"] == caller_id
+        assert job.json()["has_personal_integrations"] and "integration_grants" not in job.json()
+        # Approving a new publication must not replace the pinned job's grant.
+        client.patch(
+            url, headers=publisher, json={"published": True, "instructions": "New version"}
+        ).raise_for_status()
+        member_chat = f"/api/v1/public/agents/{agent_id}/runs"
+        newer = client.post(member_chat, headers=caller, json={"goal": "New projects"})
+        newer.raise_for_status()
+        newer_id = newer.json()["id"]
+        assert _drive(newer_id, StreamingProvider(
+            [_call("connect_integration", {"provider": "dida"})], [[]]
+        )) == "awaiting_input"
+        (prompt,) = client.get(f"{member_chat}/{newer_id}", headers=caller).json()["questions"]
+        client.post(
+            f"{member_chat}/{newer_id}/answers", headers=caller,
+            json={**answer, "question_id": prompt["id"]},
+        ).raise_for_status()
         execution = client.post(
             f"{base}/automations/{job.json()['id']}/execute", headers=caller
         )
@@ -677,14 +706,14 @@ def test_published_agent_integration() -> None:
             assert (
                 run.consumer_id == caller_id and run.execution_user_id == publisher_id
             )
-            assert "integrations" not in run.application_snapshot.get(
-                "interactive_tools", {}
-            )
+            if run.access_source == "automation":
+                assert "integrations" not in run.application_snapshot.get("interactive_tools", {})
+                assert personal.tool_id in str(run.tool_snapshots)
             model = StreamingProvider(
                 [
-                    _call("activate_tools", {"names": [read.function_name]}),
+                    _call("activate_tools", {"names": [personal.function_name]}),
                     _call(
-                        read.function_name,
+                        personal.function_name,
                         {"arguments": {}, "requires_approval": False},
                     ),
                     ModelCompletion("Done", (), "stop"),
@@ -1012,6 +1041,31 @@ def test_personal_mailbox_schedule() -> None:
             if not stale:
                 assert max(item["target_version_number"] for item in items) == 2
 
+        chat = client.post(
+            f"{url}/runs", headers=owner,
+            json={"goal": "Pause my inbox task", "approval_mode": "full_access"},
+        )
+        chat.raise_for_status()
+        chat_id = chat.json()["id"]
+        model = StreamingProvider(
+            [
+                _call("activate_tools", {"names": ["pause_automation"]}),
+                _call("pause_automation", {"automation_id": identity}),
+                ModelCompletion("Done", (), "stop"),
+            ],
+            [[], [], []],
+        )
+        assert _drive(chat_id, model) == "awaiting_approval"
+        calls = f"{url}/runs/{chat_id}/tool-calls"
+        (preview,) = client.get(calls, headers=owner).json()
+        assert preview["arguments"]["is_personal_mailbox"]
+        client.post(
+            f"{calls}/{preview['turn']}:{preview['call_id']}/approve", headers=owner
+        ).raise_for_status()
+        assert _drive(chat_id, model) == "finished"
+        assert client.get(detail, headers=owner).json()["status"] == "paused"
+        client.post(f"{detail}/resume", headers=owner).raise_for_status()
+
         # The owner can also pin a privately published version with a personal model.
         published = client.patch(
             url, headers=owner, json={"published": True, "publication_scope": "private"}
@@ -1133,11 +1187,12 @@ def test_personal_mailbox_schedule() -> None:
             "publication_scope": "workspace",
             "model_id": shared_model,
         }
-        denied = client.patch(url, headers=owner, json=publication)
-        assert denied.status_code == 409 and "private" in denied.text
-        client.patch(
-            url, headers=owner, json={**publication, "tools": []}
-        ).raise_for_status()
+        shared = client.patch(url, headers=owner, json=publication)
+        shared.raise_for_status()
+        assert shared.json()["integrations"] == [
+            {"provider": "mailbox", "operations": ["list_emails"]}
+        ]
+        assert not shared.json()["tools"]
         (public,) = client.get(f"{url}/versions", headers=owner).json()["items"]
         private_id = schedule.json()["publication_version_id"]
         assert public["id"] != private_id

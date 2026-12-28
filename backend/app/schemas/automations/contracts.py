@@ -178,6 +178,7 @@ class AutomationResponse(BaseModel):
     publication_scope_changed: bool = Field(default=False, exclude_if=lambda value: not value)
     workflow_version_id: str | None
     target_version_number: int
+    has_personal_integrations: bool = Field(default=False, exclude_if=lambda value: not value)
     is_personal_mailbox: bool = Field(default=False, exclude_if=lambda value: not value)
     approval_mode: AgentApprovalMode
     trigger_type: AutomationTriggerType

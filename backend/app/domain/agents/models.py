@@ -193,6 +193,9 @@ class Agent(Base):
     interaction_config: Mapped[dict[str, Any]] = mapped_column(
         JSON, nullable=False, default=dict, server_default="{}"
     )
+    integration_operations: Mapped[dict[str, list[str]]] = mapped_column(
+        JSON, nullable=False, default=dict, server_default="{}"
+    )
     instructions: Mapped[str] = mapped_column(Text, nullable=False)
     model_id: Mapped[str] = mapped_column(ForeignKey("model.id"), nullable=False, index=True)
     image_model_id: Mapped[str | None] = mapped_column(

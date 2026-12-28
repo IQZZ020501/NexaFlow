@@ -74,6 +74,18 @@ class IntegrationConnection(Base):
     )
 
 
+class AgentIntegrationConsent(Base):
+    __tablename__ = "agent_integration_consents"
+
+    connection_id: Mapped[str] = mapped_column(
+        ForeignKey("integration_connections.id", ondelete="CASCADE"), primary_key=True
+    )
+    agent_id: Mapped[str] = mapped_column(
+        ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    scope_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+
+
 class IntegrationAuthorization(Base):
     __tablename__ = "integration_authorizations"
 

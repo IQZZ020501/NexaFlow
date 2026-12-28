@@ -12,16 +12,19 @@ CATALOG = {
         "LLM": [
             {
                 "name": "kimi-k3",
+                "context_window_tokens": 1_048_576,
                 "desc": "Kimi K3",
                 "model_type": "LLM"
             },
             {
                 "name": "kimi-k2.7-code",
+                "context_window_tokens": 262_144,
                 "desc": "Kimi K2.7 Code",
                 "model_type": "LLM"
             },
             {
                 "name": "kimi-k2.6",
+                "context_window_tokens": 262_144,
                 "desc": "Kimi K2.6",
                 "model_type": "LLM"
             }

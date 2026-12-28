@@ -114,7 +114,10 @@ async def answer_question(
         raise HTTPException(409, "This question is no longer awaiting an answer.")
     await require_open_chat_wait(db, current)
     if previous.get("integration"):
-        await answer_integration(db, current, actor_id, previous, payload.answer, settings)
+        await answer_integration(
+            db, current, actor_id, previous, payload.answer, settings,
+            connection_generation=payload.connection_generation,
+        )
     if not await repository.answer_agent_question(
         db, current.id, payload.question_id, payload.answer, utc_now(),
         tool_name="connect_integration" if previous.get("integration") else "ask_user",

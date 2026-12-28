@@ -193,6 +193,10 @@ async def _read_draft(
                     if not is_agent_implicit_tool(workspace_id, ref.tool_id)
                 ],
                 "skills": skills[agent_id],
+                "integrations": [
+                    {"provider": provider, "operations": names}
+                    for provider, names in agent.integration_operations.items()
+                ],
             }
         )
     draft = ApplicationDraft.model_validate(config, from_attributes=True)

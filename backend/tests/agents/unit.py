@@ -1384,12 +1384,44 @@ def test_validate_agent_permission_only_accepts_view() -> None:
     expect_http_error(lambda: validate_agent_permission("edit"), 422)
 
 def test_safe_agent_error_classification() -> None:
-    from app.application.agents.tools.builder import safe_agent_error
+    from app.application.agents.tools.builder import (
+        run_to_response,
+        safe_agent_error,
+        safe_agent_run_error,
+    )
     from app.domain.agents.runtime import AgentRunnerError
-    from app.ports.llm import ModelProviderError, ModelProviderStatusError
+    from app.entities.runs import AgentRun
+    from app.ports.llm import (
+        ModelProviderError,
+        ModelProviderStatusError,
+        ModelProviderTimeoutError,
+        ModelQuotaExceeded,
+    )
 
-    status_error = ModelProviderStatusError(429, "rate limited")
-    assert safe_agent_error(status_error) == "Provider returned status 429"
+    for code, detail, reason in (
+        (402, '{"code": "insufficient_balance_error", "message": "Insufficient Balance"}', "insufficient quota"),
+        (402, "", "insufficient quota"),
+        (429, "insufficient_quota", "insufficient quota"),
+        (429, "rate limited", "rate limit"),
+        (401, "", "invalid credentials"),
+        (403, "", "access denied"),
+        (404, "", "model not found"),
+        (400, "context_length_exceeded", "context length exceeded"),
+        (400, "incorrect_api_key", "invalid credentials"),
+        (400, "", "provider rejected the request"),
+        (504, "", "request timed out"),
+        (503, "", "service unavailable"),
+    ):
+        status_error = ModelProviderStatusError(code, detail + " secret-value")
+        expected = f"Provider returned status {code}: {reason}."
+        assert safe_agent_error(status_error) == expected
+        assert safe_agent_run_error(expected) == expected
+    assert safe_agent_run_error("Provider returned status 402") == "Provider returned status 402: insufficient quota."
+    assert safe_agent_run_error("Provider returned status 40299: secret-value") == "Agent model request failed."
+    saved = AgentRun(status="failed", last_error="Provider returned status 402: secret-value")
+    assert run_to_response(saved).last_error == "Provider returned status 402: insufficient quota."
+    assert safe_agent_error(ModelProviderTimeoutError("private")) == "Agent model response timed out."
+    assert safe_agent_error(ModelProviderError("Model request failed.")) == "Model request failed."
 
     runner_error = AgentRunnerError("planning failed")
     assert safe_agent_error(runner_error) == str(runner_error)
@@ -1397,8 +1429,6 @@ def test_safe_agent_error_classification() -> None:
     provider_error = ModelProviderError("boom")
     assert safe_agent_error(provider_error) == "Agent model request failed."
     assert safe_agent_error(ValueError("other")) == "Agent execution failed."
-    from app.ports.llm import ModelQuotaExceeded
-
     assert safe_agent_error(ModelQuotaExceeded()) == "Workspace monthly token quota exceeded."
 
 

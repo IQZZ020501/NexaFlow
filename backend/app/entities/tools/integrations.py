@@ -24,6 +24,13 @@ class IntegrationConnection:
 
 
 @dataclass(slots=True)
+class AgentIntegrationConsent:
+    connection_id: str
+    agent_id: str
+    scope_hash: str
+
+
+@dataclass(slots=True)
 class IntegrationAuthorization:
     id: str = field(default_factory=new_id)
     connection_id: str = ""

@@ -33,12 +33,10 @@ export function AgentPublicationDialog({
   const current = agent.published
     ? (agent.publication_scope ?? "workspace")
     : null
-  const canPublishToWorkspace =
-    canManagePublishing && !agent.is_personal_mailbox
   const [selection, setSelection] = React.useState<AgentPublicationScope>(
     current ?? "private"
   )
-  const scope = canPublishToWorkspace ? selection : "private"
+  const scope = canManagePublishing ? selection : "private"
   const unchanged = current === scope && !agent.has_unpublished_changes
 
   async function submit(next: AgentPublicationScope | null) {
@@ -81,7 +79,7 @@ export function AgentPublicationDialog({
                   className="mt-1 size-3.5 shrink-0 accent-primary"
                   aria-label={label}
                   aria-describedby={`publication-${value}-hint`}
-                  disabled={!isPrivate && !canPublishToWorkspace}
+                  disabled={!isPrivate && !canManagePublishing}
                   checked={scope === value}
                   onChange={() => setSelection(value)}
                 />
@@ -95,11 +93,13 @@ export function AgentPublicationDialog({
                       ? t(
                           "仅你本人登录后可使用。支持定时任务，不支持 API、网站嵌入或 Webhook。"
                         )
-                      : agent.is_personal_mailbox
-                        ? t("绑定个人邮箱的 Agent 只能私有发布。")
-                        : canManagePublishing
-                          ? t("当前工作空间的所有成员登录后均可使用。")
-                          : t("仅工作空间管理员可发布到工作空间。")}
+                      : !canManagePublishing
+                        ? t("仅工作空间管理员可发布到工作空间。")
+                        : agent.integrations?.length
+                          ? t(
+                              "工作空间成员登录后均可使用。个人集成由每位成员授权自己的账号。"
+                            )
+                          : t("当前工作空间的所有成员登录后均可使用。")}
                   </span>
                 </span>
               </label>

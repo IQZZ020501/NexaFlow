@@ -642,7 +642,11 @@ describe("WorkflowDetailWorkspace coverage", () => {
             {
               type: "error",
               sequence: 1,
-              run: makeRun({ id: "run-regen", status: "failed" }),
+              run: makeRun({
+                id: "run-regen",
+                status: "failed",
+                last_error: "Workflow HTTP write outcome is unknown.",
+              }),
             },
           ])
         }
@@ -809,6 +813,9 @@ describe("WorkflowDetailWorkspace coverage", () => {
     )
     regenFailStream = true
     fireEvent.click(regenBtn)
+    await waitFor(() =>
+      expect(notifications).toContainEqual(["error", "HTTP 写入结果不确定，请先核对远端状态。"])
+    )
     await within(drawer).findByText("Final answer text")
 
     // Blank question submit shows validation error, typing clears it (L801-805, L1754-1798)

@@ -47,6 +47,7 @@ import type { AgentDetailView } from "@/lib/agent-views"
 import type {
   Agent,
   AgentApprovalMode,
+  AgentIntegrationSelection,
   AgentPublicationScope,
   AgentRun,
   AgentToolCall,
@@ -112,7 +113,11 @@ type AgentDetailWorkspaceProps = {
   onSave: (event: React.FormEvent<HTMLFormElement>) => void
   onPublish: (scope: AgentPublicationScope | null) => Promise<boolean>
   onViewChange: (view: AgentDetailView) => void
-  onAsk: (event: React.FormEvent<HTMLFormElement>, draftText?: string) => void
+  onAsk: (
+    event: React.FormEvent<HTMLFormElement>,
+    draftText?: string,
+    integration?: AgentIntegrationSelection
+  ) => void
   onAskSuggestedQuestion?: (question: string) => void
   onCancelAsk: () => void | Promise<void>
   onNewConversation: () => void
@@ -698,7 +703,7 @@ export function AgentDetailWorkspace({
                               }),
                               tools,
                               t
-                            ).length
+                            ).length + (form.integrations?.length ?? 0)
                           }
                         </span>
                       </div>
@@ -838,7 +843,10 @@ export function AgentDetailWorkspace({
                         <AgentConversationWelcome compact />
                       )}
                       <AgentChatComposer
+                        key={agent.id}
                         mode="debug"
+                        integrations={agent.integrations}
+                        integrationWorkspaceId={workspaceId}
                         modelName={selectedModel?.name}
                         isEmptyConversation={isEmptyConversation}
                         controlledQuestion={question}

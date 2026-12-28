@@ -2513,9 +2513,12 @@ describe("PublicAgentChat", () => {
     })
     fireEvent.click(await screen.findByRole("menuitem", { name: "置顶对话" }))
     await sidebar.findByLabelText("置顶")
-    const choices = within(group).getAllByRole("radio") as HTMLInputElement[]
+    const choices = within(group).getAllByRole("checkbox") as HTMLInputElement[]
     expect(group.closest("details")).toBeNull()
     expect(choices.map((choice) => choice.value)).toEqual(question.options)
+    expect(within(group).getByRole("checkbox", { name: "1、公司高管" })).toBe(
+      choices[0]
+    )
     const submit = within(group).getByRole("button", {
       name: "提交回答",
     }) as HTMLButtonElement
@@ -2524,8 +2527,12 @@ describe("PublicAgentChat", () => {
     fireEvent.click(choices[1])
     expect(choices[1].checked).toBe(true)
     fireEvent.click(within(group).getByText("公司高管"))
-    expect(choices[1].checked).toBe(false)
+    expect(choices[1].checked).toBe(true)
     expect(choices[0].checked).toBe(true)
+    expect(within(group).getByText("已选择 2 项")).toBeTruthy()
+    fireEvent.click(within(group).getByText("2"))
+    expect(choices[1].checked).toBe(false)
+    expect(within(group).getByText("已选择 1 项")).toBeTruthy()
     expect(submit.disabled).toBe(false)
     expect(answers).toEqual([])
     fireEvent.click(submit)
@@ -2533,7 +2540,11 @@ describe("PublicAgentChat", () => {
     await waitFor(() => expect(answers).toHaveLength(1))
     expect(submit.disabled).toBe(true)
     finishAnswer(jsonResponse({ ...question, answer: "公司高管" }))
-    await waitFor(() => expect(screen.queryByRole("radio")).toBeNull())
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("group", { name: question.question })
+      ).toBeNull()
+    )
     expect(sidebar.queryByText("需要处理")).toBeNull()
     expect(sidebar.getByLabelText("置顶")).toBeTruthy()
     expect(sidebar.getByRole("button", { name: "汇报草稿" })).toBeTruthy()
@@ -2603,11 +2614,138 @@ describe("PublicAgentChat", () => {
     expect(screen.queryByText("调用输入")).toBeNull()
   })
 
-  test("keeps a restored selection available to retry after a failed answer", async () => {
+  test("keeps a selected mailbox operation for retry and clears it after sending one public message", async () => {
+    const submitted: Record<string, unknown>[] = []
+    const agent = agentFetchHandler({
+      profile: {
+        ...PROFILE,
+        workspace_id: "ws-1",
+        integrations: [{ provider: "mailbox", operations: ["read_email"] }],
+      },
+      createRun(body) {
+        submitted.push(body)
+        if (submitted.length === 1)
+          return jsonResponse({ detail: "Please retry" }, 409)
+        return jsonResponse(
+          run({
+            id: `run-${submitted.length}`,
+            question: String(body.goal),
+            result: `Reply ${submitted.length}`,
+          }),
+          201
+        )
+      },
+    })
+    fetchHandler = (url, init) =>
+      url === "/api/v1/workspaces/ws-1/integrations"
+        ? jsonResponse([
+            { provider: "mailbox", status: "connected", configured: true },
+          ])
+        : agent(url, init)
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    const add = await screen.findByRole("button", { name: "添加" })
+    fireEvent.keyDown(add, { key: "ArrowDown" })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "邮箱" }))
+    fireEvent.click(await screen.findByRole("button", { name: "阅读邮件" }))
+    expect(screen.getByText("邮箱 · 阅读邮件")).toBeTruthy()
+    expect(submitted).toHaveLength(0)
+
+    sendMessage("Read my email")
+    await screen.findByDisplayValue("Read my email")
+    expect(screen.getByText("邮箱 · 阅读邮件")).toBeTruthy()
+    fireEvent.click(screen.getByLabelText("发送问题"))
+    await screen.findByText("Reply 2")
+    expect(screen.queryByLabelText("移除集成工具")).toBeNull()
+    sendMessage("Hello")
+    await screen.findByText("Reply 3")
+    expect(submitted).toHaveLength(3)
+    for (const request of submitted.slice(0, 2)) {
+      expect(request.goal).toBe("Read my email")
+      expect(request.integration).toEqual({
+        provider: "mailbox",
+        operation: "read_email",
+      })
+    }
+    expect(submitted[2].goal).toBe("Hello")
+    expect(submitted[2]).not.toHaveProperty("integration")
+  })
+
+  test("shared mailbox consent reloads a changed account and only resumes on explicit confirmation", async () => {
     const question = {
       id: "q1",
-      question: "需要几页？",
-      options: ["五页", "十页"],
+      question: "mailbox",
+      integration: "mailbox" as const,
+      operations: ["list_emails", "read_email"],
+      consumer_id: "u-1",
+      workspace_id: "ws-1",
+      options: [],
+      answer: null,
+    }
+    const answers: unknown[] = []
+    const agent = agentFetchHandler({
+      conversations: { items: [conversation("conv-1", "查看邮件")] },
+      history: {
+        items: [
+          run({ status: "awaiting_input", result: "", questions: [question] }),
+        ],
+      },
+      streamResponses: [() => new Promise<Response>(() => undefined)],
+      answer(body) {
+        answers.push(body)
+        return answers.length === 1
+          ? jsonResponse(
+              {
+                detail:
+                  "Integration connection has changed. Confirm the account again.",
+              },
+              409
+            )
+          : jsonResponse({ ...question, answer: body.answer })
+      },
+    })
+    fetchHandler = (url, init) =>
+      url === "/api/v1/workspaces/ws-1/integrations"
+        ? jsonResponse([
+            {
+              provider: "mailbox",
+              status: "connected",
+              generation: answers.length + 1,
+              mailbox_email: answers.length
+                ? "second@example.org"
+                : "first@example.org",
+            },
+          ])
+        : agent(url, init)
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    await screen.findByText("first@example.org")
+    expect(
+      screen.getByLabelText("请在上方确认是否使用集成").hasAttribute("disabled")
+    ).toBe(true)
+    expect(screen.queryByLabelText("邮箱授权码")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "允许并继续" }))
+    await screen.findByText("集成连接已变更，请重新确认账号。")
+    await screen.findByText("second@example.org")
+    expect(screen.queryByText("first@example.org")).toBeNull()
+    expect(answers).toHaveLength(1)
+    fireEvent.click(screen.getByRole("button", { name: "允许并继续" }))
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "允许并继续" })).toBeNull()
+    )
+    expect(answers).toEqual([
+      { question_id: "q1", answer: "connect", connection_generation: 1 },
+      { question_id: "q1", answer: "connect", connection_generation: 2 },
+    ])
+  })
+
+  test("retries a restored question with choices in display order and the user's note", async () => {
+    const question = {
+      id: "q1",
+      question: "需要哪些格式？",
+      options: ["Word", "PDF", "Markdown"],
       answer: null,
     }
     const answers: unknown[] = []
@@ -2629,24 +2767,47 @@ describe("PublicAgentChat", () => {
     renderPage(
       <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
     )
-    const option = (await screen.findByRole("radio", {
-      name: "十页",
-    })) as HTMLInputElement
-    const submit = screen.getByRole("button", {
+    const form = within(
+      await screen.findByRole("group", { name: question.question })
+    )
+    const word = form.getByRole("checkbox", { name: "1、Word" })
+    const markdown = form.getByRole("checkbox", { name: "3、Markdown" })
+    const note = form.getByRole("textbox", {
+      name: "输入你的想法",
+    }) as HTMLTextAreaElement
+    const submit = form.getByRole("button", {
       name: "提交回答",
     }) as HTMLButtonElement
-    fireEvent.click(option)
+    fireEvent.click(markdown)
+    fireEvent.click(word)
+    fireEvent.change(note, { target: { value: "  保留目录\n附上来源  " } })
+    expect(answers).toEqual([])
     fireEvent.click(submit)
     expect(await screen.findByText("服务暂不可用")).toBeTruthy()
-    expect(option.checked).toBe(true)
+    expect(form.getAllByRole("checkbox", { checked: true })).toEqual([
+      word,
+      markdown,
+    ])
+    expect(note.value).toBe("  保留目录\n附上来源  ")
     expect(submit.disabled).toBe(false)
     fireEvent.click(submit)
-    await waitFor(() => expect(screen.queryByRole("radio")).toBeNull())
+    await waitFor(() =>
+      expect(screen.queryByLabelText("输入你的想法")).toBeNull()
+    )
     expect(screen.queryByText("服务暂不可用")).toBeNull()
-    expect(answers).toEqual([
-      { question_id: "q1", answer: "十页" },
-      { question_id: "q1", answer: "十页" },
-    ])
+    const body = {
+      question_id: "q1",
+      answer: "Word\nMarkdown\n\n保留目录\n附上来源",
+    }
+    expect(answers).toEqual([body, body])
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "已回答 · Word Markdown 保留目录 附上来源",
+      })
+    )
+    expect(
+      screen.getByText("Word Markdown 保留目录 附上来源").textContent
+    ).toBe(body.answer)
   })
 
   test.each(["queued", "running", "awaiting_approval"] as const)(
@@ -2799,6 +2960,54 @@ describe("PublicAgentChat", () => {
     } finally {
       configure({ reactStrictMode: false })
     }
+  })
+
+  test("a shared mailbox write asks for confirmation with the actual recipient before dispatch", async () => {
+    const requests: string[] = []
+    fetchHandler = agentFetchHandler(
+      {
+        conversations: { items: [conversation("conv-1", "发送邮件")] },
+        streamResponses: [() => sseStreamResponse(new ReadableStream())],
+        history: {
+          items: [
+            run({
+              status: "awaiting_approval",
+              result: "",
+              approval_mode: "full_access",
+            }),
+          ],
+        },
+        toolCalls: () =>
+          jsonResponse([
+            {
+              ...TOOL_CALL,
+              tool_kind: "integration",
+              tool_name: "mailbox_send_email",
+              server_name: "Mailbox",
+              arguments: {
+                to: "team@example.org",
+                subject: "周报",
+                body: "本周进度",
+              },
+            },
+          ]),
+      },
+      requests
+    )
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    await screen.findByText(/team@example.org/)
+    expect(screen.getByText(/本周进度/)).toBeTruthy()
+    expect(requests.some((request) => request.endsWith("/approve"))).toBe(false)
+    fireEvent.click(screen.getByRole("button", { name: "批准并执行" }))
+    await waitFor(() =>
+      expect(
+        requests.some((request) =>
+          request.endsWith("/tool-calls/call-1/approve")
+        )
+      ).toBe(true)
+    )
   })
 
   test("reviews the published Agent schedule and approves the exact turn", async () => {
@@ -3922,6 +4131,39 @@ describe("PublicAgentChat", () => {
 
     await waitFor(() => expect(screen.getByText("模型超时")).toBeTruthy())
     expect(screen.getAllByText("模型超时")).toHaveLength(1)
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  test("shows a streamed provider HTTP 402 once in the failed reply without exposing the upstream detail", async () => {
+    const question = "Summarize the report"
+    fetchHandler = agentFetchHandler({
+      streamResponses: [
+        () =>
+          sseResponse([
+            {
+              type: "error",
+              sequence: 1,
+              run: run({
+                question,
+                status: "failed",
+                result: "",
+                error: "Provider returned status 402: insufficient quota.",
+              }),
+            },
+          ]),
+      ],
+    })
+    renderPage(<PublicAgentChat agentId="agent-1" />)
+    await screen.findByRole("form", { name: "开始新对话" })
+    sendMessage(question)
+
+    const reason = await screen.findByText(/余额或额度不足/)
+    expect(reason.textContent).toContain("HTTP 402")
+    expect(reason.closest("article")?.textContent).toContain(question)
+    expect(screen.queryByText(/^(请求失败|请求错误)$/)).toBeNull()
+    expect(
+      screen.queryByText(/Provider returned status|insufficient quota/)
+    ).toBeNull()
     expect(screen.queryByRole("alert")).toBeNull()
   })
 
@@ -5190,7 +5432,7 @@ describe("PublicAgentChat", () => {
     )
   })
 
-  test("reports failures while observing a resumed run", async () => {
+  test("reports access denial while observing a resumed run", async () => {
     fetchHandler = agentFetchHandler({
       conversations: { items: [conversation("conv-1", "第一个会话")] },
       history: {
@@ -5220,7 +5462,7 @@ describe("PublicAgentChat", () => {
     fireEvent.click(screen.getByRole("button", { name: "批准并执行" }))
 
     await waitFor(() =>
-      expect(screen.getByRole("alert").textContent).toContain("请求失败")
+      expect(screen.getByRole("alert").textContent).toContain("资源不存在或无权访问")
     )
   })
 

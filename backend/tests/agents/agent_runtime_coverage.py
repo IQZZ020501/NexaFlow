@@ -1465,7 +1465,7 @@ def assert_memory_pure_functions() -> None:
 
     # _configured_context_window: bool candidate skipped (line 111), default (118)
     model = SimpleNamespace(meta={"context_window_tokens": True})
-    assert _configured_context_window(model, SimpleNamespace(profile={})) == 32768
+    assert _configured_context_window(model, SimpleNamespace(profile={})) == 65_536
     # valid candidate wins
     model = SimpleNamespace(meta={"context_window_tokens": 8192})
     assert _configured_context_window(model, SimpleNamespace(profile={})) == 8192

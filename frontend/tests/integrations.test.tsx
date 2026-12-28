@@ -12,7 +12,7 @@ import {
 } from "@/components/tools/integrations-page"
 import { LanguageProvider } from "@/contexts/language-provider"
 import type { Integration } from "@/lib/api/integrations"
-import type { AgentToolCall } from "@/lib/api/agents"
+import type { AgentIntegration, AgentToolCall } from "@/lib/api/agents"
 import type { ToolSummary } from "@/lib/api/tools"
 import { translate } from "./helpers/translations"
 import {  type Language, type TFunction } from "@/i18n"
@@ -279,7 +279,7 @@ test.each(["qq.com", "foxmail.com", "163.com", "126.com"])(
     expect(
       (screen.getByLabelText("邮箱授权码") as HTMLInputElement).value
     ).toBe("")
-    expect(screen.getByText(/重新创建相关自动化/)).toBeTruthy()
+    expect(screen.getByText(/需再次授权 Agent 使用此邮箱/)).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "取消" }))
     expect(requests).toHaveLength(2)
   }
@@ -1128,7 +1128,7 @@ test.each([
     operations: ["read_email", "send_email"],
     icon: "/integration-icons/mailbox.svg",
   },
-])("selects installed operations as one capability with its icon", async ({
+])("selects allowed operations independently of an installed account", async ({
   provider,
   name,
   label,
@@ -1159,8 +1159,17 @@ test.each([
       can_manage: true,
     })
   )
-  withFetch(() => jsonResponse(tools))
+  withFetch((url) => url.endsWith(`/workspaces/${workspace}/integrations/catalog`)
+    ? jsonResponse([{
+        provider,
+        operations: operations.map((name, index) => ({
+          name, description: "", write: index === 1,
+        })),
+      }])
+    : jsonResponse(tools)
+  )
   const changed = mock(() => {})
+  const scopesChanged = mock(() => {})
   renderPage(
     <ToolPicker
       open
@@ -1169,17 +1178,77 @@ test.each([
       workspaceId={workspace}
       value={[]}
       onChange={changed}
+      onIntegrationsChange={scopesChanged}
     />
   )
   const checkbox = await screen.findByRole("checkbox", { name: label })
   expect(screen.getAllByRole("checkbox")).toHaveLength(1)
   expect(document.querySelector(`img[src="${icon}"]`)).toBeTruthy()
   fireEvent.click(checkbox)
-  expect(changed).toHaveBeenCalledWith([
-    { tool_id: "operation-0", version_id: "version-0" },
-    { tool_id: "operation-1", version_id: "version-1" },
-  ])
+  expect(scopesChanged).toHaveBeenCalledWith([{ provider, operations }])
+  expect(changed).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole("button", { name: "仅选只读操作" }))
+  expect(scopesChanged).toHaveBeenLastCalledWith([{ provider, operations: [operations[0]] }])
   expect(screen.queryByText(tools[1]!.display_name)).toBeNull()
+})
+
+test("recovers the operation catalog and clears only the selected provider", async () => {
+  let offline = true
+  withFetch((url) => {
+    if (!url.endsWith("/integrations/catalog")) return jsonResponse([])
+    if (offline) return jsonResponse({ detail: "offline" }, 503)
+    return jsonResponse([
+      {
+        provider: "github",
+        operations: [{ name: "list_repos", write: false, description: "" }],
+      },
+      {
+        provider: "mailbox",
+        operations: [
+          { name: "read_email", write: false, description: "" },
+          { name: "move_email", write: true, description: "" },
+        ],
+      },
+    ])
+  })
+  function Picker() {
+    const [value, setValue] = React.useState<AgentIntegration[]>([
+      { provider: "github", operations: ["list_repos"] },
+    ])
+    return (
+      <ToolPicker
+        open
+        onOpenChange={() => {}}
+        token="token"
+        workspaceId={workspace}
+        value={[]}
+        onChange={() => {}}
+        integrations={value}
+        onIntegrationsChange={setValue}
+      />
+    )
+  }
+  renderPage(<Picker />)
+  expect((await screen.findByRole("alert")).textContent).toContain("集成加载失败")
+  offline = false
+  fireEvent.click(screen.getByRole("button", { name: "重试" }))
+  const github = await screen.findByRole("checkbox", { name: "GitHub" })
+  const mailbox = screen.getByRole("checkbox", { name: "邮箱" })
+  fireEvent.keyDown(github, { key: "ArrowDown" })
+  expect(document.activeElement).toBe(mailbox)
+  fireEvent.keyDown(mailbox, { key: "Enter" })
+  expect(screen.getByText("已选择 2 个工具")).toBeTruthy()
+  fireEvent.click(screen.getByRole("checkbox", { name: "移动邮件" }))
+  expect((mailbox as HTMLInputElement).indeterminate).toBe(true)
+  fireEvent.click(screen.getByRole("button", { name: "清空" }))
+  expect(screen.getByText("已选择 1 个工具")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "全选" }))
+  fireEvent.click(mailbox)
+  expect((github as HTMLInputElement).checked).toBe(true)
+  expect((mailbox as HTMLInputElement).checked).toBe(false)
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "移动邮件" } })
+  expect(screen.queryByRole("checkbox", { name: "GitHub" })).toBeNull()
+  expect(screen.getByRole("checkbox", { name: "邮箱" })).toBeTruthy()
 })
 
 test("integration operation labels follow all three interface languages", () => {
@@ -1289,7 +1358,7 @@ test("installed Dida accounts replace the old catalog without repeating authoriz
   fireEvent.click(dida.getByRole("button", { name: "更新工具" }))
   await waitFor(() =>
     expect(notifications).toEqual([
-      ["success", "工具已更新，请在 Agent 中取消并重新勾选此集成，然后保存。"],
+      ["success", "集成工具已更新"],
     ])
   )
   expect(requests.filter((request) => request.method === "POST")).toEqual([
@@ -1320,7 +1389,7 @@ test("installed Tencent accounts can update tools without starting platform auth
   fireEvent.click(meeting.getByRole("button", { name: "更新工具" }))
   await waitFor(() =>
     expect(notifications).toEqual([
-      ["success", "工具已更新，请在 Agent 中取消并重新勾选此集成，然后保存。"],
+      ["success", "集成工具已更新"],
     ])
   )
   expect(requests.filter((request) => request.method === "POST")).toEqual([

@@ -10,6 +10,7 @@ import httpx
 import httpx2
 from fastapi import HTTPException
 
+from app.adapters.llm.context_discovery import discover_context_window
 from app.adapters.llm.network import (
     PUBLIC_ENDPOINT_CREDENTIAL,
     PublicAsyncBackend,
@@ -19,7 +20,7 @@ from app.adapters.llm.network import (
     public_client,
     validate_member_connection,
 )
-from app.adapters.llm.response_limits import ResponseBudget
+from app.adapters.llm.response_limits import MAX_PROBE_BYTES, ResponseBudget
 from app.adapters.llm.runtime import (
     build_chat_model,
     build_embeddings,
@@ -27,6 +28,7 @@ from app.adapters.llm.runtime import (
     test_model_connection,
 )
 from app.application.models.registry import test_registered_model
+from app.infra.models.output import MAX_CONTEXT_WINDOW_TOKENS
 from app.ports.llm import ModelProviderError
 
 
@@ -454,6 +456,182 @@ class ModelNetworkTests(unittest.TestCase):
         self.assertFalse(google_chat.client._api_client.vertexai)
         google_chat.client.close()
         asyncio.run(google_chat.client.aio.aclose())
+
+
+class ContextDiscoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def lookup(
+        self, response, *, provider="openai_compatible", name="chat", path=""
+    ):
+        requests = []
+
+        def handle(request):
+            requests.append(request)
+            if isinstance(response, BaseException):
+                raise response
+            return response
+
+        client = httpx.AsyncClient(
+            transport=httpx.MockTransport(handle), follow_redirects=True
+        )
+        credentials = {
+            "api_base": f"https://models.example:8443{path}",
+            "api_key": "test-key",
+            PUBLIC_ENDPOINT_CREDENTIAL: "true",
+        }
+        with patch(
+            "app.adapters.llm.context_discovery.public_async_client",
+            return_value=client,
+        ):
+            window = await discover_context_window(provider, credentials, name)
+        self.assertTrue(client.is_closed)
+        self.assertEqual(len(requests), 1)
+        request = requests[0]
+        self.assertEqual(request.method, "GET")
+        self.assertEqual(request.content, b"")
+        self.assertEqual(request.headers["accept-encoding"], "identity")
+        return window, request
+
+    async def test_exact_id_same_origin_and_conservative_limits(self):
+        response = httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "CHAT", "context_length": 512},
+                    {"id": "chat-pro", "max_model_len": 1024},
+                    {"id": "chat", "context_length": 131072, "max_model_len": 65536},
+                    {"id": "chat", "top_provider": {"context_length": 32768}},
+                ]
+            },
+        )
+        window, request = await self.lookup(response, path="/custom/v2/")
+        self.assertEqual(window, 32768)
+        self.assertEqual(
+            str(request.url), "https://models.example:8443/custom/v2/models"
+        )
+        self.assertEqual(request.headers["authorization"], "Bearer test-key")
+
+        for field in (
+            "max_model_len",
+            "max_input_tokens",
+            "context_window",
+            "context_window_tokens",
+        ):
+            result, request = await self.lookup(
+                httpx.Response(200, json={"data": [{"id": "chat", field: 3_000_000}]}),
+                provider="deepseek",
+            )
+            self.assertEqual(result, MAX_CONTEXT_WINDOW_TOKENS)
+            self.assertEqual(str(request.url), "https://models.example:8443/v1/models")
+
+    async def test_ollama_loaded_instances_prefer_exact_tag_and_preserve_small_windows(
+        self,
+    ):
+        models = [
+            {"model": "chat:latest", "context_length": 8192},
+            {"name": "chat:8b", "context_length": 2048},
+        ]
+        for name, expected in (("chat", 8192), ("chat:8b", 2048), ("chat:7b", None)):
+            window, request = await self.lookup(
+                httpx.Response(200, json={"models": models}),
+                provider="ollama",
+                name=name,
+            )
+            self.assertEqual(window, expected)
+            self.assertEqual(str(request.url), "https://models.example:8443/api/ps")
+            self.assertNotIn("authorization", request.headers)
+        models.append({"model": "chat", "context_length": 1024})
+        result, _ = await self.lookup(
+            httpx.Response(200, json={"models": models}), provider="ollama"
+        )
+        self.assertEqual(result, 1024)
+
+    async def test_unavailable_invalid_or_oversized_catalog_returns_none(self):
+        class Oversized(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b" " * MAX_PROBE_BYTES
+                yield b'{"data":[{"id":"chat","context_length":8192}]}'
+                raise AssertionError("Reader did not stop at the size limit.")
+
+        for response in (
+            httpx.Response(302, headers={"location": "https://other.example/"}),
+            httpx.Response(404),
+            httpx.Response(200, stream=Oversized()),
+            httpx.Response(
+                200, headers={"content-encoding": "gzip"}, stream=Oversized()
+            ),
+            httpx.Response(200, headers={"content-length": str(MAX_PROBE_BYTES + 1)}),
+            httpx.Response(200, content=b"not json"),
+            httpx.Response(200, json={"error": {"message": "failed"}}),
+            httpx.Response(200, json={"data": {}}),
+            httpx.Response(
+                200,
+                json={
+                    "data": [
+                        None,
+                        {"id": "other", "context_length": 12345},
+                        {
+                            "id": "chat",
+                            "max_tokens": 4096,
+                            "max_output_tokens": 512,
+                            "usage": {"total_tokens": 1024},
+                            "context_length": True,
+                            "context_window": 4096.0,
+                            "max_input_tokens": "8192",
+                            "max_model_len": 0,
+                            "context_window_tokens": -1,
+                        },
+                    ]
+                },
+            ),
+            httpx.ReadTimeout("timeout"),
+            ModelProviderError("private address"),
+        ):
+            window, _ = await self.lookup(response)
+            self.assertIsNone(window)
+        with self.assertRaises(asyncio.CancelledError):
+            await self.lookup(asyncio.CancelledError())
+
+    async def test_deadline_includes_body_reads(self):
+        class Stalled(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'{"data":'
+                await asyncio.sleep(1)
+                raise AssertionError("Reader ignored the discovery deadline.")
+
+        with patch("app.adapters.llm.context_discovery._TIMEOUT", 0.01):
+            result, _ = await self.lookup(httpx.Response(200, stream=Stalled()))
+        self.assertIsNone(result)
+
+    async def test_private_provider_without_key_and_unsupported_endpoints(self):
+        async def handler(request):
+            self.assertNotIn("authorization", request.headers)
+            return httpx.Response(
+                200, json={"data": [{"id": "chat", "context_length": 8192}]}
+            )
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with patch(
+            "app.adapters.llm.context_discovery.httpx.AsyncClient", return_value=client
+        ) as create:
+            for provider, base in (
+                ("anthropic", "https://models.example"),
+                ("deepseek", ""),
+                ("ollama", "https://user:pass@models.example"),
+                ("openai_compatible", "https://models.example?token=invalid"),
+                ("openai_compatible", "https://models.example#frag"),
+                ("openai_compatible", "https://models.example\\bad"),
+            ):
+                self.assertIsNone(
+                    await discover_context_window(provider, {"api_base": base}, "chat")
+                )
+            create.assert_not_called()
+            result = await discover_context_window(
+                "openai_compatible", {"api_base": "http://localhost:8000"}, "chat"
+            )
+            self.assertEqual(result, 8192)
+            create.assert_called_once_with(
+                timeout=1.5, trust_env=False, follow_redirects=False
+            )
 
 
 class SpeechConnectionTests(unittest.IsolatedAsyncioTestCase):

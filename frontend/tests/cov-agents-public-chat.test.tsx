@@ -840,7 +840,7 @@ describe("PublicAgentChat delete, export, projects, feedback, regenerate & error
         initialProfile={PROFILE}
       />
     )
-    expect(await screen.findByText(/Public Agent stream failed|请求失败/)).toBeTruthy()
+    expect(await screen.findByText("输入参数无效，请检查后重试")).toBeTruthy()
   })
 
   test("handles cancel before run id, follow-up failure, and tool call decision error", async () => {

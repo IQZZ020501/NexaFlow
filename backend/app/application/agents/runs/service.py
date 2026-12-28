@@ -25,6 +25,7 @@ from app.application.agents.runs.snapshots import (
 )
 from app.application.agents.tools.builder import (
     run_to_response,
+    safe_agent_run_error,
 )
 from app.application.agents.tools.runtime import mcp_timeout_message
 from app.application.governance.service import enforce_workspace_run_quota
@@ -48,6 +49,11 @@ from app.domain.agents.approval import (
     AgentApprovalMode,
     can_manage_automations,
     normalize_agent_approval_mode,
+)
+from app.domain.agents.integrations import (
+    authorized_integrations,
+    integration_operations,
+    matches_integration_selection,
 )
 from app.domain.agents.model_settings import validate_agent_model_settings
 from app.domain.agents.models import (
@@ -83,6 +89,7 @@ from app.domain.tools.catalog.sandbox import (
     build_network_shell_tool,
 )
 from app.domain.tools.catalog.service import build_shell_tool
+from app.domain.tools.integrations.guides import integration_manifest
 from app.domain.tools.runtime import (
     TOOL_APPROVAL_EACH_CALL,
     is_mailbox_tool,
@@ -109,9 +116,14 @@ from app.infra.execution.profile import execution_profile, sandbox_resource_prof
 from app.ports.tools import ToolRuntimeResult
 from app.schemas.agent_skills.contracts import AgentSkillDefinition
 from app.schemas.agents.automation import AUTOMATION_TOOL_INPUTS
-from app.schemas.agents.contracts import AgentRunResponse, AgentToolCallResponse
+from app.schemas.agents.contracts import (
+    AgentIntegrationSelection,
+    AgentRunResponse,
+    AgentToolCallResponse,
+)
 
 AGENT_EVENT_PAGE_SIZE = 200
+INTEGRATION_UNAVAILABLE = "Selected integration tool is unavailable. Choose another one."
 
 
 def _require_agent_run_application(agent: Agent) -> None:
@@ -285,6 +297,24 @@ def execution_messages(
             ),
         },
     ]
+    selection = run.application_snapshot.get("interactive_tools", {}).get(
+        "selected_integration"
+    )
+    if selection and any(
+        q.get("integration") == selection["provider"] and q.get("answer") == "cancel"
+        for q in run.checkpoint.get("harness", {}).get("questions", [])
+    ):
+        messages[0]["content"] += (
+            "The user declined the selected integration. Continue without it and do not "
+            "request access again. Explain any resulting limitations.\n"
+        )
+    elif selection:
+        messages[0]["content"] += (
+            f"User selection for this message: {json.dumps(selection, separators=(',', ':'))}. "
+            "Use only this integration and selected operation, if specified. For missing "
+            "access call connect_integration alone. Respect refusals. Follow the user's "
+            "request and approval rules. Selection alone never requests or approves a write.\n"
+        )
     if can_delegate(run) and supports_subagent_messages(run):
         messages[0]["content"] += (
             "\nFor substantial parallel read-only work (e.g. costs vs reliability), "
@@ -693,6 +723,7 @@ async def validate_regeneration_source(
             origin=origin,
             workspace_id=source.workspace_id,
             execution_user_id=source.execution_user_id,
+            consumer_id=source.consumer_id,
             access_source=source.access_source,
             private_publication=private,
         )
@@ -1370,6 +1401,7 @@ async def prepare_agent_run(
     attachment_context: str = "",
     attachments: list[dict[str, Any]] | None = None,
     allow_pinned_publication: bool = False,
+    schedule_grants: dict[str, str] | None = None,
     authorized_by_parent: bool = False,
     settings: Settings | None = None,
     approval_mode: AgentApprovalMode = DEFAULT_AGENT_APPROVAL_MODE,
@@ -1378,6 +1410,7 @@ async def prepare_agent_run(
     input_files: list[dict] | None = None,
     use_memory: bool = True,
     from_suggestion: bool = False,
+    integration: AgentIntegrationSelection | None = None,
     responses: dict | None = None,
     api_memory: dict | None = None,
 ) -> tuple[AgentRun, Any]:
@@ -1403,6 +1436,13 @@ async def prepare_agent_run(
     """
     if access_source not in {"console", "public", "api", "automation"}:
         raise ValueError("Invalid Agent run access source.")
+    if integration and (
+        access_source not in {"console", "public"}
+        or authorized_by_parent
+        or (access_source == "public" and publication_version is None)
+        or (access_source == "console" and (publication or publication_version))
+    ):
+        raise HTTPException(422, INTEGRATION_UNAVAILABLE)
     if (responses or api_memory) and (
         access_source != "api" or authorized_by_parent or not publication_version
     ):
@@ -1493,6 +1533,8 @@ async def prepare_agent_run(
     )
     runtime_settings = settings or Settings.from_env(require_bootstrap=False)
     execution_enabled = runtime_settings.execution_enabled
+    if integration and not execution_enabled and integration.provider != "mailbox":
+        raise HTTPException(422, INTEGRATION_UNAVAILABLE)
     restricted_operations: dict[str, set[str]] | None = (
         {}
         if execution_enabled
@@ -1531,6 +1573,26 @@ async def prepare_agent_run(
             agent.id,
         )
     tool_snapshots = configurable_agent_tools(workspace_id, tool_snapshots)
+    # Legacy shared versions contain the publisher's concrete snapshots. Recover
+    # only their operation names. Never run them or look up the publisher's account.
+    contracts = {}
+    if publication_version:
+        contracts = publication_version.resource_snapshot.get("integrations", {})
+    elif not publication and not authorized_by_parent:
+        contracts = integration_manifest(agent.integration_operations)
+    if not (personal_mailbox or private) and (
+        publication or authorized_by_parent or actor.id != agent.created_by_user_id
+    ):
+        legacy = integration_operations({}, tool_snapshots)
+        if legacy and access_source in {"public", "console"} and not authorized_by_parent:
+            contracts = {**integration_manifest(legacy), **contracts}
+        if legacy and access_source == "automation":
+            raise HTTPException(409, "Republish the Agent and authorize your personal integrations.")
+        tool_snapshots = [t for t in tool_snapshots if t.kind != "integration"]
+    if authorized_by_parent or access_source == "api":
+        contracts = {}
+    if not execution_enabled and access_source != "automation":
+        contracts = {key: value for key, value in contracts.items() if key == "mailbox"}
     skill_knowledge_base_ids: list[str] = []
     implicit_tool_refs: dict[str, ToolRef] = {}
     if execution_enabled:
@@ -1594,6 +1656,8 @@ async def prepare_agent_run(
     )
     tools_by_id = {item.tool_id: item for item in tool_snapshots}
     for implicit_tool in implicit_tools:
+        if implicit_tool.kind == "integration":
+            raise HTTPException(409, "Personal integrations cannot be granted by a Skill.")
         existing = tools_by_id.get(implicit_tool.tool_id)
         if existing is not None and existing.version_id != implicit_tool.version_id:
             raise HTTPException(
@@ -1646,6 +1710,7 @@ async def prepare_agent_run(
             origin="agent",
             workspace_id=workspace_id,
             execution_user_id=actor.id,
+            consumer_id=consumer_id,
             access_source=access_source,
             mcp_calls=mcp_calls,
             private_publication=private,
@@ -1683,11 +1748,57 @@ async def prepare_agent_run(
             tool_snapshots,
             skill_snapshots,
         )
+        if contracts:
+            resource_snapshot["integrations"] = contracts
         snapshot_hash = agent_publication_hash(
             configuration_snapshot,
             resource_snapshot,
         )
         configuration_source = "legacy" if publication is not None else "draft"
+    # Legacy owner bindings already have concrete tools. Only resolve stored
+    # consents for portable contracts, keeping the configuration hash intact.
+    portable_contracts = contracts
+    if restricted_operations:
+        contracts = {**integration_manifest(restricted_operations), **contracts}
+    selection = integration.model_dump(exclude_none=True) if integration else None
+    if integration:
+        provider = integration.provider
+        contract = contracts.get(provider)
+        if contract is None:
+            contract = integration_manifest(integration_operations({}, tool_snapshots)).get(provider)
+        operations = contract["operations"] if contract else []
+        if not operations or (integration.operation and integration.operation not in operations):
+            raise HTTPException(422, INTEGRATION_UNAVAILABLE)
+        # Consent covers the full declared provider scope. Only this Run's tool
+        # list is narrowed to the specific operation selected in the composer.
+        contracts = {provider: contract}
+        portable_contracts = contracts if provider in portable_contracts else {}
+        tool_snapshots = [
+            tool
+            for tool in tool_snapshots
+            if tool.kind != "integration"
+            or (
+                matches_integration_selection(tool, selection)
+                and tool.execution_spec["operation"] in operations
+            )
+        ]
+    if portable_contracts:
+        personal_tools, _ = await authorized_integrations(
+            db, workspace_id, agent.id, consumer_id, portable_contracts, snapshot_hash,
+            pins=(schedule_grants or {}) if access_source == "automation" else None,
+            settings=runtime_settings,
+        )
+        for snapshot in personal_tools:
+            if not matches_integration_selection(snapshot, selection):
+                continue
+            failure = await preflight_tool_snapshot(
+                db, snapshot, origin="agent", workspace_id=workspace_id,
+                execution_user_id=actor.id, consumer_id=consumer_id,
+                access_source=access_source, private_publication=private,
+            )
+            if failure:
+                raise HTTPException(409, _tool_preflight_detail(snapshot, failure, access_source))
+            tool_snapshots.append(snapshot)
     if conversation_id is None:
         if access_source != "console":
             conversation_id = new_id()
@@ -1750,8 +1861,10 @@ async def prepare_agent_run(
             actor.id if access_source == "console" else None,
             shell=execution_enabled,
             published_chat=access_source == "public" and publication_version is not None,
-            restricted_operations=restricted_operations,
+            integrations=contracts,
         )
+        if selection:
+            execution_snapshot["interactive_tools"]["selected_integration"] = selection
         if private:
             execution_snapshot["interactive_tools"].pop("subagents", None)
     config = configuration_snapshot.get("interaction_config", {})
@@ -1988,6 +2101,13 @@ async def stream_agent_run(
                             if event.get("type") in LIVE_EVENT_TYPES:
                                 yield {**event, "live_sequence": live_cursor}
                     if terminal_event is not None:
+                        # Old terminal events bypass run_to_response during replay.
+                        payload = terminal_event.get("run")
+                        if isinstance(payload, dict) and isinstance(payload.get("last_error"), str):
+                            terminal_event["run"] = {
+                                **payload,
+                                "last_error": safe_agent_run_error(payload["last_error"]),
+                            }
                         yield terminal_event
                     else:
                         if current.status != run_status:
@@ -2039,6 +2159,7 @@ async def create_agent_run(
     approval_mode: AgentApprovalMode = DEFAULT_AGENT_APPROVAL_MODE,
     request_id: str | None = None,
     use_memory: bool = True,
+    integration: AgentIntegrationSelection | None = None,
 ) -> Any:
     from app.application.agents.runs.requests import replay_run_request
 
@@ -2055,6 +2176,7 @@ async def create_agent_run(
             "conversation_id": conversation_id,
             "file_ids": file_ids or [],
             "approval_mode": approval_mode,
+            **({"integration": integration.model_dump(exclude_none=True)} if integration else {}),
             **({"use_memory": False} if not use_memory else {}),
         },
     )
@@ -2097,6 +2219,7 @@ async def create_agent_run(
         request_hash=fingerprint,
         input_files=input_files,
         use_memory=use_memory,
+        integration=integration,
     )
     await enqueue_prepared_agent_run(
         run.id,

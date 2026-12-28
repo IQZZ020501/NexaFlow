@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
 
 import { TopBar } from "@/components/app/top-bar"
+import { AnalyticsRankingPanel } from "@/components/system/workspace-analytics-insights"
 import { LanguageProvider } from "@/contexts/language-provider"
 import {
   WorkspaceAnalyticsPage,
@@ -347,10 +348,10 @@ describe("workspace analytics", () => {
     expect(screen.getByText("12.5 秒")).toBeTruthy()
     expect(screen.queryByText(/毫秒/)).toBeNull()
     expect(screen.getByText("公开/API 调用")).toBeTruthy()
-    const frequentQuestion = screen.getByText("How do I deploy?")
-    expect(frequentQuestion).toBeTruthy()
-    expect(frequentQuestion.className).toContain("truncate")
-    expect(frequentQuestion.getAttribute("title")).toBe("How do I deploy?")
+    const questions = screen.getByRole("region", { name: "高频问题" })
+    expect(within(questions).getByText("How do I deploy?")).toBeTruthy()
+    expect(within(questions).getByText("3")).toBeTruthy()
+    expect(questions.textContent).not.toContain("2026-08-04")
     expect(screen.getByText("时段活跃曲线")).toBeTruthy()
     expect(screen.getByText("按自然日统计顶层运行")).toBeTruthy()
     expect(document.querySelectorAll("[data-slot='chart']")).toHaveLength(7)
@@ -358,15 +359,12 @@ describe("workspace analytics", () => {
     const rankingCard = screen
       .getByText("使用排行")
       .closest<HTMLElement>("[data-slot='card']")!
-    const questionsCard =
-      frequentQuestion.closest<HTMLElement>("[data-slot='card']")!
-    expect(rankingCard.parentElement?.className).toContain("xl:grid-cols-2")
+    const questionsCard = questions.closest<HTMLElement>("[data-slot='card']")!
     expect(questionsCard.parentElement).toBe(rankingCard.parentElement)
-    for (const card of [rankingCard, questionsCard]) {
-      expect(card.classList.contains("xl:row-span-2")).toBe(true)
-      expect(card.classList.contains("xl:grid")).toBe(true)
-      expect(card.classList.contains("xl:grid-rows-subgrid")).toBe(true)
-    }
+    expect(rankingCard.parentElement?.className).toContain("xl:grid-cols-2")
+    expect(rankingCard.parentElement?.className).toContain("items-start")
+    expect(within(rankingCard).getByText("66.7%")).toBeTruthy()
+    expect(within(rankingCard).getByText("0%")).toBeTruthy()
     const statusSection = screen.getByText("运行状态").closest("section")!
     const succeededRow = within(statusSection)
       .getByText("运行成功")
@@ -375,7 +373,8 @@ describe("workspace analytics", () => {
     expect(within(succeededRow).getByText("50%")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "团队" }))
     expect(screen.getByText("Analytics Team")).toBeTruthy()
-    expect(screen.getByText("单日最高 3")).toBeTruthy()
+    expect(within(rankingCard).getByText("3")).toBeTruthy()
+    expect(within(rankingCard).getByText("7")).toBeTruthy()
     expect(requests).toHaveLength(1)
     const url = new URL(requests[0], "http://app.local")
     expect(url.pathname).toBe("/api/v1/workspaces/ws-1/analytics")
@@ -532,14 +531,17 @@ describe("workspace analytics", () => {
       .getAllByText("Token 消耗")[0]
       .closest<HTMLElement>("[data-slot='card']")!
     expect(within(tokenCard).getByText("1.23M")).toBeTruthy()
-    // Ranking rows reuse the same units for applications, users and匿名调用.
-    expect(screen.getByText("Tokens 2.5B")).toBeTruthy()
+    const ranking = screen.getByRole("table", { name: "使用排行" })
+    expect(
+      within(ranking).getByRole("columnheader", { name: "Token 消耗" })
+    ).toBeTruthy()
+    expect(within(ranking).getByText("2.5B").title).toBe("2,500,000,000")
     expect(screen.getByText("运行 2 次，Tokens 250K")).toBeTruthy()
     // The per-run average keeps the same units (2,500,000 / 100 runs).
     expect(screen.getByText("25K")).toBeTruthy()
 
     fireEvent.click(screen.getByRole("button", { name: "用户" }))
-    expect(await screen.findByText("Tokens 12.3K")).toBeTruthy()
+    expect(within(ranking).getByText("12.3K").title).toBe("12,340")
   })
 
   test("formats trend values with token units and plain run counts", () => {
@@ -670,18 +672,60 @@ describe("workspace analytics", () => {
     })
   })
 
-  test("switches ranking views and loads frequent questions ten at a time", async () => {
+  test("keeps run and success metrics on phones and handles empty and zero rankings", () => {
+    const { happyDOM } = window as unknown as {
+      happyDOM: { setViewport: (size: { width: number }) => void }
+    }
+    const width = window.innerWidth
+    happyDOM.setViewport({ width: 375 })
+    try {
+      renderPage(
+        <AnalyticsRankingPanel
+          data={{
+            ...analytics.rankings,
+            users: [],
+            applications: [
+              {
+                ...analytics.rankings.applications[0],
+                total_tokens: 0,
+                success_rate: null,
+              },
+            ],
+          }}
+          locale="zh-CN"
+        />
+      )
+      const table = screen.getByRole("table", { name: "使用排行" })
+      expect(within(table).getAllByRole("columnheader")).toHaveLength(3)
+      expect(within(table).getByText("运行 3 次")).toBeTruthy()
+      expect(within(table).getByText("成功率 —")).toBeTruthy()
+      expect(within(table).getByText("0")).toBeTruthy()
+      expect(table.querySelector<HTMLElement>("[style]")?.style.width).toBe(
+        "0%"
+      )
+      fireEvent.click(screen.getByRole("button", { name: "用户" }))
+      expect(screen.getByText("暂无数据")).toBeTruthy()
+    } finally {
+      cleanup()
+      happyDOM.setViewport({ width })
+    }
+  })
+
+  test("wraps long questions, shows the ranking metric and loads ten questions at a time", async () => {
+    const longQuestion = "长期项目".repeat(48)
     const longAnalytics: WorkspaceAnalytics = {
       ...analytics,
       frequent_questions: Array.from({ length: 12 }, (_, index) => ({
-        question: `Question ${index + 1}`,
-        count: index + 3,
+        question: index === 0 ? longQuestion : `Question ${index + 1}`,
+        count: 14 - index,
         latest_at: `2026-08-${String(index + 1).padStart(2, "0")}T00:00:00Z`,
       })),
     }
     handler = () => jsonResponse(longAnalytics)
     renderPage(<WorkspaceAnalyticsPage />)
-    await waitFor(() => expect(screen.getByText("Question 1")).toBeTruthy())
+    const question = await screen.findByText(longQuestion)
+    expect(question.classList.contains("wrap-anywhere")).toBe(true)
+    expect(question.classList.contains("truncate")).toBe(false)
     expect(requests).toHaveLength(1)
     expect(screen.getByText("Question 10")).toBeTruthy()
     expect(screen.queryByText("Question 11")).toBeNull()
@@ -689,16 +733,29 @@ describe("workspace analytics", () => {
     const rankingCard = screen
       .getByText("使用排行")
       .closest<HTMLElement>("[data-slot='card']")!
+    const sortedMetric = () =>
+      rankingCard.querySelector('[aria-sort="descending"]')?.textContent
+    expect(sortedMetric()).toBe("Token 消耗")
+    expect(
+      within(rankingCard).getByRole("columnheader", { name: "成功率" })
+    ).toBeTruthy()
     fireEvent.click(within(rankingCard).getByRole("button", { name: "用户" }))
     expect(within(rankingCard).getByText("NexaFlow Admin")).toBeTruthy()
+    expect(sortedMetric()).toBe("Token 消耗")
+    expect(within(rankingCard).queryByText("成功率")).toBeNull()
+    expect(within(rankingCard).queryByText("公开/API 调用")).toBeNull()
     fireEvent.click(within(rankingCard).getByRole("button", { name: "团队" }))
     expect(within(rankingCard).getByText("Analytics Team")).toBeTruthy()
+    expect(sortedMetric()).toBe("单日最高")
     fireEvent.click(
       within(rankingCard).getByRole("button", { name: "应用 / 工作流" })
     )
     expect(within(rankingCard).getByText("Support Agent")).toBeTruthy()
 
     const questions = screen.getByRole("region", { name: "高频问题" })
+    expect(
+      questions.querySelector('[aria-sort="descending"]')?.textContent
+    ).toBe("出现次数")
     Object.defineProperty(questions, "scrollHeight", {
       configurable: true,
       value: 1_000,

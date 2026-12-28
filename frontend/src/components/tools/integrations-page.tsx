@@ -194,10 +194,7 @@ export function IntegrationsCatalog({
       const result = await syncIntegrationTools(token, workspaceId, provider)
       if (!active.current) return
       replaceIntegration(result)
-      notify(
-        "success",
-        t("工具已更新，请在 Agent 中取消并重新勾选此集成，然后保存。")
-      )
+      notify("success", t("集成工具已更新"))
     } catch (nextError) {
       if (active.current) notify("error", getErrorMessage(nextError, t))
     } finally {
@@ -223,7 +220,7 @@ export function IntegrationsCatalog({
               (entry) => entry.provider !== "mailbox" && !entry.configured
             )
               ? "除邮箱外，其他集成需要 OpenSandbox，请联系管理员启用。"
-              : "连接你的第三方账号，为 Agent 安装所需的集成。"
+              : "在此管理你的个人账号连接。首次使用时，分别确认每个 Agent 的访问范围。"
           )}
         </p>
       </div>

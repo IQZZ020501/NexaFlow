@@ -12,6 +12,8 @@ from tests import support
 from tests.support import activate_admin, auth_headers, create_active_user, test_client
 from tests.tools.integrations import saved_snapshot
 
+from app.application.agents.tools.runtime import UnifiedAgentToolRuntime
+from app.application.tools.runtime.integration_access import integration_run
 from app.application.tools.runtime.service import (
     execute_tool_invocation,
     preflight_tool_snapshot,
@@ -22,10 +24,11 @@ from app.domain.tools.integrations import service
 from app.domain.tools.integrations.guides import integration_manifest
 from app.domain.tools.integrations.mailbox_catalog import MAILBOX_OPERATIONS
 from app.domain.tools.runtime import tool_snapshot_payload
-from app.entities.agents import Agent
+from app.entities.agents import Agent, AgentPublicationVersion
 from app.entities.defaults import utc_now
 from app.entities.runs import AgentRun
 from app.infra.db.repositories.agents import repository as runs
+from app.infra.db.repositories.artifacts import repository as artifacts
 from app.infra.db.repositories.tools import integrations, repository
 from app.infra.db.session import get_session_factory
 from app.infra.security.agent_rate_limit import AuthRateLimitExceeded
@@ -85,7 +88,7 @@ async def seed_run(workspace, user, snapshots):
 
 
 async def preflight(
-    snapshot, workspace_id, user_id, *, source="console", origin="agent"
+    snapshot, workspace_id, user_id, *, source="console", origin="agent", consumer=None
 ):
     async with get_session_factory()() as db:
         return await preflight_tool_snapshot(
@@ -95,6 +98,7 @@ async def preflight(
             workspace_id=workspace_id,
             access_source=source,
             execution_user_id=user_id,
+            consumer_id=consumer,
         )
 
 
@@ -106,7 +110,7 @@ async def queue(snapshot, run, args):
         root_run_id=run.id,
         origin="agent",
         access_source=run.access_source,
-        execution_user_id=run.execution_user_id,
+        execution_user_id=run.consumer_id,
         invocation_id=key,
         idempotency_key=key,
         deadline_at=utc_now() + timedelta(seconds=30),
@@ -133,6 +137,122 @@ async def approve(invocation, actor_id):
         await db.commit()
 
 
+async def exercise_shared_dispatch(seed, tools, publisher, settings):
+    """The publisher owns the Agent but has no mailbox installed."""
+    user = seed.consumer_id
+    read = tools["read_email"]
+    send = tools["send_email"]
+    scope = {
+        "mailbox": {"operations": ["download_attachment", "read_email", "send_email"]}
+    }
+    assert not await preflight(
+        read, seed.workspace_id, publisher, source="public", consumer=user
+    )
+    assert await preflight(
+        read, seed.workspace_id, user, source="public", consumer=publisher
+    )
+    async with get_session_factory()() as db:
+        original = await runs.get_agent_by_id(db, seed.agent_id)
+        agent = Agent(
+            workspace_id=seed.workspace_id,
+            name="Shared inbox assistant",
+            model_id=original.model_id,
+            created_by_user_id=publisher,
+        )
+        await runs.save_agent(db, agent)
+        version = await runs.create_agent_publication_version(
+            db,
+            AgentPublicationVersion(
+                workspace_id=seed.workspace_id,
+                agent_id=agent.id,
+                resource_snapshot={"integrations": scope},
+                published_by_user_id=publisher,
+            ),
+        )
+        agent.published_by_user_id = publisher
+        agent.current_published_version_id = version.id
+        agent.published = True
+        agent.published_at = utc_now()
+        await runs.save_agent(db, agent)
+        question = {"id": "consent", "integration": "mailbox", "answer": "connect"}
+        grant = {"question_id": "consent", "tools": seed.tool_snapshots}
+        run = replace(
+            seed,
+            agent_id=agent.id,
+            id=str(uuid4()),
+            root_run_id="",
+            access_source="public",
+            status="running_v2",
+            requested_by_user_id=None,
+            execution_user_id=publisher,
+            configuration_source="published",
+            agent_publication_version_id=version.id,
+            application_snapshot={
+                "interactive_tools": {"integrations": scope},
+                "resources": version.resource_snapshot,
+                "approval_mode": "full_access",
+            },
+            tool_snapshots=[],
+            checkpoint={
+                "harness": {
+                    "questions": [question],
+                    "integration_grants": {"mailbox": grant},
+                }
+            },
+        )
+        await runs.save_agent_run(db, run)
+        await db.commit()
+
+    async def execute(invocation):
+        return await execute_tool_invocation(
+            invocation.id, settings, str(uuid4()), run_worker_task_id="worker"
+        )
+
+    with patch.object(provider, "call_mailbox", return_value={"ok": True}) as call:
+        runtime = UnifiedAgentToolRuntime(
+            run, [read], "worker", settings, asyncio.Event()
+        )
+        result = await runtime.before(
+            1, {"id": "read", "name": read.function_name}, {}, MESSAGE
+        )
+        assert not result.is_error, result
+        call.assert_awaited_once_with(ACCOUNT, "read_email", MESSAGE)
+        call.reset_mock()
+        assert not (await execute(await queue(tools["list_folders"], run, {}))).ok
+        pending = await queue(send, run, OUTGOING)
+        await approve(pending, publisher)
+        assert (await execute(pending)).error_code == "approval_required"
+        call.assert_not_awaited()
+        pending = await queue(send, run, OUTGOING)
+        await approve(pending, user)
+        assert (await execute(pending)).ok
+        call.assert_awaited_once_with(ACCOUNT, "send_email", OUTGOING)
+        call.return_value = {"filename": "private.txt", "content": b"member data"}
+        result = await execute(
+            await queue(
+                tools["download_attachment"], run, {**MESSAGE, "attachment_id": "1"}
+            )
+        )
+        assert result.ok, result
+        artifact_id = result.data["artifacts"][0]["artifact_id"]
+        async with get_session_factory()() as db:
+            assert await artifacts.conversation_file_contents(
+                db, run, [artifact_id]
+            ) == {
+                artifact_id: b"member data",
+            }
+            assert not await artifacts.conversation_file_contents(
+                db, replace(run, consumer_id=publisher), [artifact_id]
+            )
+
+    # Even an otherwise valid snapshot must be in a committed, matching grant.
+    async with get_session_factory()() as db:
+        question["answer"] = "cancel"
+        await runs.save_agent_run(db, run)
+        await db.commit()
+        assert not await integration_run(db, pending, send)
+
+
 async def exercise_ledger(workspace, user, other, source_id, settings):
     tools = {
         op["name"]: await saved_snapshot(workspace, user, source_id, op["name"])
@@ -148,6 +268,7 @@ async def exercise_ledger(workspace, user, other, source_id, settings):
     for source in ("public", "api"):
         assert await preflight(read, workspace, user, source=source)
     run = await seed_run(workspace, user, tools.values())
+    await exercise_shared_dispatch(run, tools, other, settings)
 
     async def execute(invocation):
         return await execute_tool_invocation(
@@ -322,8 +443,20 @@ def main():
         first = asyncio.run(connection(workspace, user))
         assert ACCOUNT["password"] not in first.secrets_ciphertext
         assert service.unseal(first.secrets_ciphertext, settings) == ACCOUNT
-        verify.side_effect = provider.IntegrationProviderError(ACCOUNT["password"])
-        assert connect().status_code == 422
+        for reason, unauthorized, detail in (
+            ("imap_authentication", True, "Mailbox IMAP authentication failed."),
+            ("smtp_authentication", True, "Mailbox SMTP authentication failed."),
+            (None, True, "Mailbox authentication failed."),
+            ("connection", False, "Mailbox connection failed."),
+            ("timeout", False, "Mailbox verification timed out."),
+            ("tls_verification", False, "Mailbox TLS verification failed."),
+            ("unknown", False, "Mailbox verification failed."),
+        ):
+            verify.side_effect = provider.IntegrationProviderError(
+                ACCOUNT["password"], reason=reason, unauthorized=unauthorized
+            )
+            failed = connect()
+            assert failed.status_code == 422 and failed.json()["detail"] == detail
         assert asyncio.run(connection(workspace, user)) == first
         verify.side_effect = provider.IntegrationProviderError(
             "denied", reason="server_denied"

@@ -16,6 +16,7 @@ from app.domain.knowledge.bases.permissions import (
 )
 from app.domain.knowledge.storage.cleanup import create_knowledge_storage_cleanup
 from app.domain.models.access import can_use_model
+from app.domain.models.errors import provider_error_reason
 from app.entities.identity.user import User
 from app.entities.knowledge import KnowledgeBase
 from app.entities.models import RegisteredModel
@@ -372,9 +373,10 @@ def run_knowledge_model_test(
                 reranker_model,
             ).rerank(payload.query, payload.documents)
     except ModelProviderStatusError as exc:
+        reason = provider_error_reason(exc.message, status_code=exc.status_code)
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            f"Knowledge model test failed with provider status {exc.status_code}.",
+            f"Knowledge model test failed with provider status {exc.status_code}: {reason}.",
         ) from exc
     except ModelProviderError as exc:
         raise HTTPException(

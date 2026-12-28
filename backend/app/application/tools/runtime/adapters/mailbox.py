@@ -5,9 +5,8 @@ import mimetypes
 from pathlib import PurePosixPath
 
 from app.application.artifacts.service import create_generated_artifact
+from app.application.tools.runtime.integration_access import integration_run
 from app.application.tools.runtime.ownership import require_ownership
-from app.domain.agents.access.permissions import private_run_allowed
-from app.domain.agents.models import AGENT_RUN_RUNNING_STATUSES
 from app.domain.artifacts.services import (
     MAX_ARTIFACT_BYTES,
     artifact_format_from_filename,
@@ -15,7 +14,6 @@ from app.domain.artifacts.services import (
 from app.domain.tools.integrations.mailbox import allowed
 from app.domain.tools.integrations.mailbox_catalog import MAILBOX_REVISION
 from app.entities.defaults import to_app_timezone
-from app.infra.db.repositories.agents import repository as runs
 from app.infra.db.repositories.artifacts import repository as artifacts
 from app.infra.db.session import get_session_factory
 from app.ports import integrations
@@ -105,10 +103,6 @@ async def invoke_mailbox(
     spec = snapshot.execution_spec
     if (
         spec.get("mailbox_revision") != MAILBOX_REVISION
-        or context.origin != "agent"
-        or context.access_source not in {"console", "automation", "public"}
-        or not context.run_id
-        or snapshot.bound_by_user_id != context.execution_user_id
         or (
             snapshot.effect == "external_write"
             and context.approval_required is not True
@@ -118,25 +112,8 @@ async def invoke_mailbox(
     args = dict(arguments)
     attachments = args.pop("attachments", [])
     async with get_session_factory()() as db:
-        run = await runs.get_agent_run_by_id(db, context.run_id)
-        if (
-            not run
-            or run.workspace_id != context.workspace_id
-            or run.access_source != context.access_source
-            or run.status not in AGENT_RUN_RUNNING_STATUSES
-            or run.parent_run_id
-            or run.depth
-            or run.execution_user_id != context.execution_user_id
-            or run.consumer_id != run.execution_user_id
-        ):
-            raise IntegrationProviderError("Mailbox access requires the account owner.")
-        if (
-            run.access_source == "public"
-            or run.application_snapshot.get("resources", {}).get("publication_scope") == "private"
-        ):
-            if not await private_run_allowed(db, run):
-                raise IntegrationProviderError("Mailbox access requires the account owner.")
-        elif run.requested_by_user_id != run.execution_user_id:
+        run = await integration_run(db, context, snapshot)
+        if run is None:
             raise IntegrationProviderError("Mailbox access requires the account owner.")
         if not await allowed(db, account):
             raise IntegrationProviderError("Mailbox server is not allowed.")

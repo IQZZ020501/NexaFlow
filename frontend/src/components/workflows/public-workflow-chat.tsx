@@ -817,6 +817,7 @@ export function PublicWorkflowChat({
       return
     }
     setRegeneratingRunId(runId)
+    setError(null)
     const previous = runs.find((run) => run.id === runId)
     let replacementId = runId
     const controller = new AbortController()
@@ -849,6 +850,13 @@ export function PublicWorkflowChat({
             ["failed", "cancelled"].includes(streamEvent.run.status)
           ) {
             restorePrevious()
+            if (streamEvent.run.status === "failed") {
+              setError(
+                streamEvent.run.error
+                  ? workflowErrorMessage(streamEvent.run.error, t)
+                  : t("工作流运行失败。")
+              )
+            }
           }
         },
         controller.signal
@@ -1242,7 +1250,8 @@ export function PublicWorkflowChat({
                                 content={result}
                                 className="text-sm leading-6"
                               />
-                            ) : run.status === "failed" ? (
+                            ) : null}
+                            {run.status === "failed" ? (
                               <p className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
                                 {run.error
                                   ? workflowErrorMessage(run.error, t)

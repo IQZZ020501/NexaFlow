@@ -14,6 +14,7 @@ class Agent:
     app_type: str = "agent"
     description: str = ""
     interaction_config: dict[str, Any] = field(default_factory=dict)
+    integration_operations: dict[str, list[str]] = field(default_factory=dict)
     instructions: str = ""
     model_id: str = ""
     image_model_id: str | None = None

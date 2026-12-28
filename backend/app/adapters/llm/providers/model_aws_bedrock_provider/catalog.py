@@ -56,6 +56,7 @@ CATALOG = {
             },
             {
                 "name": "amazon.nova-premier-v1:0",
+                "context_window_tokens": 1_000_000,
                 "desc": "Amazon Nova Premier",
                 "model_type": "LLM"
             },

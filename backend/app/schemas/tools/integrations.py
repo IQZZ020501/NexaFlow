@@ -10,6 +10,17 @@ CliIntegrationProvider = Literal[
 IntegrationProvider = CliIntegrationProvider | Literal["mailbox"]
 
 
+class IntegrationOperation(BaseModel):
+    name: str
+    description: str
+    write: bool
+
+
+class IntegrationCatalogEntry(BaseModel):
+    provider: IntegrationProvider
+    operations: list[IntegrationOperation]
+
+
 class MailboxConnectRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -42,6 +53,7 @@ class IntegrationResponse(BaseModel):
     provider: IntegrationProvider
     status: Literal["disconnected", "connected", "reauthorization_required"]
     configured: bool
+    generation: int | None = Field(default=None, exclude_if=lambda value: value is None)
     mailbox_email: str | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

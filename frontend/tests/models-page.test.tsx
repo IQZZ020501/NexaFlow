@@ -236,6 +236,7 @@ describe("LlmPage", () => {
     )
     fireEvent.submit(dialog.querySelector("form")!)
     await waitFor(() => expect(submitted?.visibility).toBe("personal"))
+    expect(submitted?.context_window_tokens).toBeNull()
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   })
 
@@ -439,6 +440,7 @@ describe("LlmPage", () => {
     const dialog = within(await screen.findByRole("dialog"))
     await dialog.findByPlaceholderText("留空则保留当前凭据")
     expect(dialog.getByText("语音转文字")).toBeTruthy()
+    expect(dialog.queryByLabelText("上下文长度")).toBeNull()
     fireEvent.pointerDown(dialog.getByLabelText("供应商"), { button: 0 })
     fireEvent.click(await screen.findByRole("menuitem", { name: "OpenAI" }))
     const key = await dialog.findByLabelText("API Key")
@@ -460,6 +462,7 @@ describe("LlmPage", () => {
         credential: { api_key: "replacement-key" },
       }),
     ])
+    expect(writes[0]).not.toHaveProperty("context_window_tokens")
   })
 
   test("lets a disabled speech model switch away from an unsupported provider", async () => {
@@ -662,6 +665,192 @@ describe("LlmPage", () => {
     finish(jsonResponse(speech))
     await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true))
     expect(notify).toHaveBeenCalledWith("success", "模型测试通过，模型已更新")
+  })
+
+  test("keeps the LLM context length separate from provider parameters and clears it on request", async () => {
+    const previousFetch = globalThis.fetch
+    const notify = mock(() => undefined)
+    session.notify = notify
+    const writes: Partial<RegisteredModel>[] = []
+    let current = model({ id: "model-context" })
+    globalThis.fetch = (async (input, init) => {
+      if (
+        String(input).includes("/models") &&
+        (init?.method === "POST" || init?.method === "PATCH")
+      ) {
+        const payload = JSON.parse(String(init.body))
+        writes.push(payload)
+        current = { ...current, ...payload }
+        return jsonResponse(current)
+      }
+      return previousFetch(input, init)
+    }) as typeof fetch
+    renderPage(<LlmPage />)
+    await screen.findByText("Alpha")
+    fireEvent.click(screen.getByRole("button", { name: "接入模型" }))
+    fireEvent.click(await screen.findByRole("button", { name: /Custom/ }))
+    const create = within(await screen.findByRole("dialog"))
+    fireEvent.change(create.getByLabelText("名称"), {
+      target: { value: "Gamma" },
+    })
+    fireEvent.change(create.getByRole("textbox", { name: "基础模型" }), {
+      target: { value: "gamma-chat" },
+    })
+    const params = { temperature: 0.5 }
+    fireEvent.change(create.getByLabelText("额外请求参数"), {
+      target: { value: JSON.stringify(params) },
+    })
+    const field = create.getByLabelText("上下文长度") as HTMLInputElement
+    expect(field.value).toBe("")
+    expect(field.placeholder).toBe("自动")
+    for (const value of ["4095", "4096.5", "2000001"]) {
+      fireEvent.change(field, { target: { value } })
+      expect(field.checkValidity()).toBe(false)
+    }
+    for (const value of ["4096", "2000000", "65536"]) {
+      fireEvent.change(field, { target: { value } })
+      expect(field.checkValidity()).toBe(true)
+    }
+    fireEvent.click(create.getByRole("button", { name: "接入模型" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(writes[0]?.context_window_tokens).toBe(65536)
+    expect(writes[0]?.request_params).toEqual(params)
+
+    const card = screen
+      .getByText("Gamma")
+      .closest<HTMLElement>("[data-slot='resource-card']")!
+    fireEvent.click(within(card).getByRole("button", { name: "编辑" }))
+    const edit = within(await screen.findByRole("dialog"))
+    const saved = edit.getByLabelText("上下文长度") as HTMLInputElement
+    expect(saved.value).toBe("65536")
+    fireEvent.change(edit.getByLabelText("名称"), {
+      target: { value: "Delta" },
+    })
+    expect(edit.getByText("仅修改名称不会发起模型测试。")).toBeTruthy()
+    fireEvent.change(saved, { target: { value: "" } })
+    expect(edit.queryByText("仅修改名称不会发起模型测试。")).toBeNull()
+    expect(edit.queryByText(/连接测试受系统超时限制/)).toBeNull()
+    fireEvent.click(edit.getByRole("button", { name: "保存" }))
+    await screen.findByText("Delta")
+    expect(writes[1]).toEqual({ name: "Delta", context_window_tokens: null })
+    expect(notify).toHaveBeenCalledWith("success", "模型设置已更新")
+
+    fireEvent.click(within(card).getByRole("button", { name: "编辑" }))
+    const reopened = within(await screen.findByRole("dialog"))
+    const automatic = reopened.getByLabelText("上下文长度") as HTMLInputElement
+    expect(automatic.value).toBe("")
+    const requestParams = reopened.getByLabelText(
+      "额外请求参数"
+    ) as HTMLTextAreaElement
+    expect(requestParams.value).toBe(JSON.stringify(params, null, 2))
+    fireEvent.change(automatic, { target: { value: "8192" } })
+    fireEvent.click(reopened.getByRole("button", { name: "保存" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(writes[2]).toEqual({ context_window_tokens: 8192 })
+
+    fireEvent.click(within(card).getByRole("button", { name: "编辑" }))
+    const fullEdit = within(await screen.findByRole("dialog"))
+    fireEvent.change(fullEdit.getByLabelText("每分钟请求上限"), {
+      target: { value: "30" },
+    })
+    fireEvent.click(fullEdit.getByRole("button", { name: "保存" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(writes[3]).toMatchObject({
+      context_window_tokens: 8192,
+      request_params: params,
+      rate_limits: { rpm: 30, tpm: null },
+    })
+  })
+
+  test("shows the detected context only for the original connection and never submits it", async () => {
+    const previousFetch = globalThis.fetch
+    const endpoint = "https://models.example.com/v1"
+    const configured = model({
+      credential: { api_base: endpoint },
+      meta: { detected_context_window_tokens: 131072 },
+    })
+    let submitted: Partial<RegisteredModel> | undefined
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(String(input), "https://nexaflow.example")
+      if (url.pathname.endsWith("/models")) return jsonResponse([configured])
+      if (url.pathname.endsWith("/credential-form")) {
+        return jsonResponse([
+          { field: "api_base", input_type: "TextInput", required: true },
+        ])
+      }
+      if (init?.method === "PATCH") {
+        submitted = JSON.parse(String(init.body))
+        return jsonResponse({ ...configured, ...submitted })
+      }
+      return previousFetch(input, init)
+    }) as typeof fetch
+    renderPage(<LlmPage />)
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
+    const dialog = within(await screen.findByRole("dialog"))
+    const api = await dialog.findByLabelText("API URL")
+    const base = dialog.getByRole("textbox", { name: "基础模型" })
+    const context = dialog.getByLabelText("上下文长度") as HTMLInputElement
+    expect(context.value).toBe("")
+    expect(context.placeholder).toBe("自动（131,072 Token）")
+    expect(dialog.getByText(/Agent 默认使用 65,536 Token/)).toBeTruthy()
+    fireEvent.change(api, { target: { value: "https://other.example.com/v1" } })
+    expect(context.placeholder).toBe("自动")
+    fireEvent.change(api, { target: { value: endpoint } })
+    fireEvent.change(base, { target: { value: "other-chat" } })
+    expect(context.placeholder).toBe("自动")
+    fireEvent.change(base, { target: { value: configured.model_name } })
+    fireEvent.change(context, { target: { value: "8192" } })
+    expect(context.placeholder).toBe("自动")
+    fireEvent.change(context, { target: { value: "" } })
+    expect(context.placeholder).toBe("自动（131,072 Token）")
+    fireEvent.click(dialog.getByRole("button", { name: "保存" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(submitted?.context_window_tokens).toBeNull()
+    expect(submitted?.request_params).toEqual({})
+    expect(submitted).not.toHaveProperty("meta")
+  })
+
+  test("resets the context length when typing or selecting a different base model", async () => {
+    const previousFetch = globalThis.fetch
+    const configured = model({
+      context_window_tokens: 8192,
+      image_inputs: true,
+      meta: { detected_context_window_tokens: -1 },
+    })
+    let submitted: Partial<RegisteredModel> | undefined
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(String(input), "https://nexaflow.example")
+      if (url.pathname.endsWith("/models")) return jsonResponse([configured])
+      if (init?.method === "PATCH") {
+        submitted = JSON.parse(String(init.body))
+        return jsonResponse({ ...configured, ...submitted })
+      }
+      return previousFetch(input, init)
+    }) as typeof fetch
+    renderPage(<LlmPage />)
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
+    const dialog = within(await screen.findByRole("dialog"))
+    const base = dialog.getByRole("textbox", { name: "基础模型" })
+    const context = dialog.getByLabelText("上下文长度") as HTMLInputElement
+    const images = dialog.getByRole("button", { name: "图片输入" })
+    fireEvent.change(base, { target: { value: "alpha-chat " } })
+    expect(context.value).toBe("8192")
+    expect(images.textContent).toBe("支持")
+    fireEvent.change(base, { target: { value: "other-chat" } })
+    expect(context.value).toBe("")
+    expect(images.textContent).toBe("支持")
+
+    fireEvent.change(context, { target: { value: "16384" } })
+    fireEvent.pointerDown(dialog.getByRole("button", { name: "基础模型" }), {
+      button: 0,
+    })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "alpha-chat" }))
+    expect(context.value).toBe("")
+    expect(context.placeholder).toBe("自动")
+    expect(images.textContent).toBe("支持")
+    fireEvent.click(dialog.getByRole("button", { name: "保存" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(submitted).toEqual({ context_window_tokens: null })
   })
 
   test("saves image input overrides and restores automatic detection", async () => {

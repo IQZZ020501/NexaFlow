@@ -31,12 +31,14 @@ function serverDomain(email: string) {
 
 export function MailboxDialog({
   integration,
+  inChat = false,
   token,
   workspaceId,
   onClose,
   onConnected,
 }: {
   integration: Integration
+  inChat?: boolean
   token: AccessToken
   workspaceId: string
   onClose: () => void
@@ -105,9 +107,11 @@ export function MailboxDialog({
           <DialogTitle>{t(rebind ? "重新绑定邮箱" : "绑定邮箱")}</DialogTitle>
           <DialogDescription>
             {t(
-              rebind
-                ? "绑定成功后，需重新勾选邮箱并保存 Agent，再重新创建相关自动化。"
-                : "绑定邮箱的 Agent 只能私有发布。保存后也可直接在自动化中设置定时任务。"
+              inChat
+                ? "绑定成功后，此 Agent 将获得刚才列出的权限，并继续当前任务。"
+                : rebind
+                  ? "重新绑定后，需再次授权 Agent 使用此邮箱。"
+                  : "邮箱仅绑定到你在此工作空间的个人账号。首次使用时，请确认每个 Agent 的访问范围。"
             )}
           </DialogDescription>
         </DialogHeader>
@@ -239,7 +243,9 @@ export function MailboxDialog({
               {pending && (
                 <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" />
               )}
-              {t(pending ? "正在验证邮箱…" : "验证并绑定")}
+              {t(
+                pending ? "正在验证邮箱…" : inChat ? "验证并授权" : "验证并绑定"
+              )}
             </Button>
           </DialogFooter>
         </form>

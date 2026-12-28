@@ -372,10 +372,10 @@ export const en = {
   重新绑定邮箱: "Reconnect mailbox",
   重新绑定: "Reconnect",
   邮箱已绑定: "Mailbox connected",
-  "绑定成功后，需重新勾选邮箱并保存 Agent，再重新创建相关自动化。":
-    "After reconnecting, select the mailbox again, save your Agent, and recreate its mailbox automations.",
-  "绑定邮箱的 Agent 只能私有发布。保存后也可直接在自动化中设置定时任务。":
-    "Agents with a mailbox can only be published privately. You can also schedule a saved draft in Automations.",
+  "重新绑定后，需再次授权 Agent 使用此邮箱。":
+    "After reconnecting, grant access to this mailbox again for each Agent.",
+  "邮箱仅绑定到你在此工作空间的个人账号。首次使用时，请确认每个 Agent 的访问范围。":
+    "Only your personal account in this workspace can use this mailbox. Review each Agent’s permissions on first use.",
   邮箱地址: "Email address",
   "收信 imap.{domain}:993 · 发信 smtp.{domain}:465，均使用 SSL/TLS。":
     "Incoming imap.{domain}:993 · Outgoing smtp.{domain}:465. Both use SSL/TLS.",
@@ -402,8 +402,18 @@ export const en = {
     "This mail server is not allowed. Check the hostname or contact your administrator.",
   "邮箱设置无效，请检查后重试。": "Check your mailbox settings and try again.",
   "仅限邮箱绑定者本人使用。": "Only the mailbox owner can use this connection.",
-  "邮箱连接已变更，请重新勾选邮箱并保存 Agent。":
-    "The mailbox connection has changed. Select the mailbox again and save your Agent.",
+  "邮箱连接已变更，请重新授权并发起新任务。":
+    "Your mailbox connection has changed. Authorize access again and start a new task.",
+  "收件服务（IMAP）认证失败，请检查是否已开启 IMAP 并核对邮箱授权码。":
+    "Incoming mail (IMAP) authentication failed. Check that IMAP is enabled and verify your app password.",
+  "发件服务（SMTP）认证失败，请检查是否已开启 SMTP 并核对邮箱授权码。":
+    "Outgoing mail (SMTP) authentication failed. Check that SMTP is enabled and verify your app password.",
+  "无法连接邮箱服务器，请检查服务器地址、端口和网络。":
+    "Could not connect to the mail server. Check the server address, port and network.",
+  "邮箱验证超时，请检查网络后重试。":
+    "Mailbox verification timed out. Check your network and try again.",
+  "邮箱服务器的 TLS 证书验证失败，请核对服务器地址或联系管理员。":
+    "The mail server’s TLS certificate could not be verified. Check the server address or contact an administrator.",
   "邮箱认证失败，请检查授权码并重新绑定。": "Mailbox authentication failed.",
   "邮箱服务器拒绝了请求。": "Mailbox request rejected.",
   "邮箱操作失败，请检查服务器连接和授权。": "Mailbox operation failed.",
@@ -508,8 +518,7 @@ export const en = {
   读取腾讯会议纪要: "Read Tencent meeting minutes",
   读取腾讯实时会议纪要: "Read live Tencent meeting minutes",
   更新工具: "Update tools",
-  "工具已更新，请在 Agent 中取消并重新勾选此集成，然后保存。":
-    "Tools updated. Uncheck and reselect this integration in your Agent, then save.",
+  集成工具已更新: "Integration tools updated",
   "集成参数无效，请检查资源标识、时间和操作参数。":
     "Invalid integration arguments. Check the resource identifier, times, and operation parameters.",
   "管理会议、受邀成员和录制，读取纪要、转写及参会报告，查询通讯录并执行会中控制。":
@@ -644,8 +653,8 @@ export const en = {
   "卸载 {name}？": "Uninstall {name}?",
   "卸载后将清除本地授权信息，并停止使用此账号执行新的工具调用。":
     "Uninstalling removes stored credentials and stops new tool calls using this account.",
-  "连接你的第三方账号，为 Agent 安装所需的集成。":
-    "Connect your accounts to install the integrations your Agent needs.",
+  "在此管理你的个人账号连接。首次使用时，分别确认每个 Agent 的访问范围。":
+    "Manage your connected accounts here. Review each Agent’s permissions on first use.",
   搜索集成: "Search integrations",
   已安装: "Installed",
   需要重新认证: "Reauthorization required",
@@ -845,8 +854,6 @@ export const en = {
     "The retrieval model test failed. Check the connection settings and retry.",
   "绑定的技能授权已失效，请重新配置":
     "Authorization for a bound Skill has expired. Update the configuration.",
-  "检索模型测试失败，模型服务返回状态码 {value}":
-    "The retrieval model test failed with provider status {value}",
   "认证失败，请检查供应商的访问凭据。": "Authentication failed. Check your provider credentials.",
   "当前账号没有调用此模型的权限。": "Your account lacks permission to use this model.",
   "找不到模型或接口，请检查模型名称和 API URL。": "Model or endpoint not found. Check the model name and API URL.",
@@ -854,12 +861,21 @@ export const en = {
   "供应商限制了调用频率，请稍后重试。": "The provider rate limit was reached. Try again later.",
   "无法连接模型服务，请检查 API URL 和网络。": "Cannot connect to the model service. Check the API URL and network.",
   "请检查供应商是否支持该语音模型。": "Check whether the provider supports this speech model.",
+  "模型返回的工具调用标识缺失或重复，无法执行该调用。":
+    "The model returned missing or duplicate tool call IDs. The call could not run.",
   "模型响应格式不正确，请检查接口和模型类型。": "Invalid model response. Check the endpoint and model type.",
   "模型响应超出测试限制，请检查接口和模型参数。": "The response exceeded the test limits. Check the endpoint and model parameters.",
   "供应商拒绝了请求，请检查模型和请求参数。": "The provider rejected the request. Check the model and request parameters.",
   "语音服务拒绝了转写请求，请核对凭据和模型权限。": "The speech service rejected the request. Check credentials and model access.",
   "模型服务暂时不可用，请稍后重试。": "The model service is temporarily unavailable. Try again later.",
+  "检索模型测试失败（HTTP {value}）。{reason}":
+    "Retrieval model test failed (HTTP {value}). {reason}",
+  "模型调用失败（HTTP {value}）。{reason}": "Model request failed (HTTP {value}). {reason}",
   "模型测试失败（HTTP {value}）\n{reason}": "Model test failed (HTTP {value})\n{reason}",
+  "当前模型的上下文空间不足，无法容纳 Agent 指令、工具和本次输入。请检查模型上下文长度或减少加载的工具。":
+    "The model’s context window is too small for the Agent instructions, tools, and current input. Check the model’s context length or load fewer tools.",
+  "当前模型的上下文空间不足，无法压缩对话。请缩短输入或检查模型上下文长度。":
+    "The model’s context window is too small to compact the conversation. Shorten your input or check the model’s context length.",
   "模型测试失败。{reason}": "Model test failed. {reason}",
   操作失败: "Operation failed",
   "相似度必须是 0 到 1 之间的数字":
@@ -935,6 +951,12 @@ export const en = {
   "我确认此工具只读，允许子任务调用": "I confirm this tool is read-only and allow subtasks to call it",
   "仅完全访问模式下的子任务可使用此授权。请先核实工具行为，调用可能产生费用。工具版本变更后需重新授权。": "This grant applies only to subtasks in full access mode. Verify the tool’s behavior first. Calls may incur charges. A new tool version requires fresh consent.",
   "此 MCP 工具不符合子任务只读调用条件。": "This MCP tool is not eligible for read-only delegation.",
+  "工具授权已撤销，请联系应用负责人。": "Tool access was revoked. Contact the application owner.",
+  "工具使用策略已变更，请重新检查工具设置。": "The tool policy has changed. Review the tool settings.",
+  "工具策略不允许从当前入口调用该工具。": "The tool policy does not allow this tool to run from here.",
+  "工具已停用，请联系应用负责人。": "The tool is disabled. Contact the application owner.",
+  "此工具不支持在 Agent 中使用。": "This tool cannot run in an Agent.",
+  "“{name}”无法运行。{reason}": "“{name}” cannot run. {reason}",
   "工具定义已变更，请重新打开设置。": "The tool definition has changed. Reopen settings.",
   "Tavily 深度研究": "Tavily deep research",
   "工具 {name} 调用超时。": "The call to {name} timed out.",
@@ -1401,11 +1423,9 @@ export const en = {
   "按成员所属团队统计，展示单日最高运行次数":
     "Grouped by team membership and ranked by peak daily runs",
   单日最高: "Peak day",
-  "单日最高 {runs}": "Peak day {runs}",
   暂无团队使用数据: "No team usage data",
   高频问题: "Frequent questions",
-  "仅展示当前工作空间内出现至少 3 次的问题":
-    "Only questions appearing at least three times in this workspace are shown",
+  "至少出现 3 次": "Asked at least 3 times",
   出现次数: "Occurrences",
   最近出现: "Last seen",
   暂无达到阈值的高频问题: "No frequent questions meet the threshold",
@@ -1799,8 +1819,36 @@ export const en = {
   工具分类: "Tool categories",
   全部工具: "All tools",
   已选但不可用: "Selected but unavailable",
-  "选择有使用权限且已发布的工具。":
-    "Select published tools you have permission to use.",
+  "选择工具和允许的操作。使用个人集成时，每位用户需授权自己的账号。": "Select tools and the operations they can perform. Each user authorizes their own accounts for personal integrations.",
+  "工作空间成员登录后均可使用。个人集成由每位成员授权自己的账号。": "All signed-in workspace members can use this Agent. Each member authorizes their own accounts for personal integrations.",
+  "使用当前用户的账号": "Uses the signed-in user’s account",
+  "仅选只读操作": "Select read-only",
+  "只读操作": "Read-only operations",
+  "写入操作": "Write operations",
+  "集成加载失败": "Could not load integrations",
+  "使用个人集成的 Agent 不支持 Webhook，请改用定时触发。":
+    "Agents with personal integrations cannot use webhooks. Choose a scheduled trigger.",
+  "请重新发布 Agent，并在对话中授权个人集成。":
+    "Republish the Agent and authorize your personal integrations in chat.",
+  "Skill 无法授权个人集成，请在 Agent 设置中选择集成。":
+    "Skills cannot grant access to personal integrations. Select integrations in Agent settings.",
+  "请先在已发布的 Agent 对话中授权任务所需的个人集成。":
+    "Authorize the integrations this task needs in the published Agent chat before scheduling.",
+  "集成授权请求已失效，请重新发起任务。":
+    "This integration authorization request is no longer valid. Start a new task.",
+  "所选集成工具不在本次任务的授权范围内，请重新选择。":
+    "The selected integration tool is outside this task’s authorized scope. Choose another tool.",
+  "集成授权已失效，请重新发起任务并授权。":
+    "Integration authorization is no longer valid. Start a new task and authorize the integration again.",
+  "本次任务缺少集成授权，请重新发起任务并授权。":
+    "This task lacks integration authorization. Start a new task and authorize the integration.",
+  "无法发起集成授权，请检查所选集成后重新发起任务。":
+    "Could not request integration access. Check the selected integration and start a new task.",
+  "仅任务发起人可以授权此集成。":
+    "Only the task owner can authorize this integration.",
+  "集成操作无效，请在 Agent 设置中重新选择。":
+    "Invalid integration operations. Select them again in Agent settings.",
+  "清空": "Clear",
   "按名称、描述或来源搜索工具": "Search tools by name, description, or source",
   工具已不可用或授权已撤销:
     "This tool is unavailable or your permission was revoked",
@@ -2043,6 +2091,8 @@ export const en = {
   模型已删除: "Model deleted",
   模型已重命名: "Model renamed",
   "仅修改名称不会发起模型测试。": "Changing only the display name skips the model test.",
+  "仅修改上下文长度或名称不会发起模型测试。": "Changing only the context length or display name skips the model test.",
+  模型设置已更新: "Model settings updated",
   "模型测试通过，模型已更新": "Model test passed, model updated",
   "模型测试通过，模型已添加": "Model test passed, model added",
   "正在加载基础模型...": "Loading base models...",
@@ -2225,6 +2275,15 @@ export const en = {
   "保留文档标题和段落结构，表格会在预览阶段转换为 Markdown。":
     "Titles and paragraph structure are kept; tables become Markdown in the preview.",
   选择文件: "Select files",
+  "移除集成工具": "Remove integration tool",
+  "所选集成工具不可用，请重新选择。":
+    "The selected integration tool is unavailable. Choose another one.",
+  "本次仅使用所选集成或操作。连接账号后，如需授权 Agent，发送消息时会请你确认。":
+    "Only the selected integration or action will be available for this request. After connecting your account, you’ll be asked to confirm any permissions the Agent needs when you send your message.",
+  "连接账号": "Connect account",
+  "本次使用{name}": "Use {name} for this request",
+  "指定操作（可选）": "Choose a specific action (optional)",
+  "{summary} 等 {count} 项操作": "{summary} and more ({count} actions)",
   选择文件夹: "Select folder",
   选择文件或文件夹: "Select files or a folder",
   "选择 CSV 或 XLSX 文件": "Select CSV or XLSX files",
@@ -2401,6 +2460,19 @@ export const en = {
   "请选择允许或跳过本次集成授权。":
     "Choose whether to allow or skip this integration.",
   "连接集成": "Connect integration",
+  验证并授权: "Verify and allow access",
+  "绑定成功后，此 Agent 将获得刚才列出的权限，并继续当前任务。":
+    "Connecting your mailbox will grant this Agent the listed permissions and resume the task.",
+  "允许此 Agent 使用你的{name}吗？":
+    "Allow this Agent to use your {name} account?",
+  "允许后，此 Agent 可在「{workspace}」的对话和你的个人定时任务中使用你的账号执行以下操作。":
+    "Allow this Agent to perform the following actions with your account in “{workspace}” chats and your personal scheduled tasks.",
+  "集成连接已变更，请重新确认账号。":
+    "The connection has changed. Confirm your account again.",
+  "邮件和附件可能发送给模型处理。发送或修改邮件仍需你逐次批准。":
+    "The model may process messages and attachments. Sending or changing email still requires your approval each time.",
+  "此 Agent 后续可在上述范围内使用你的账号，工具调用仍遵循对话的审批设置。":
+    "This Agent may use these permissions in future tasks. Your chat approval settings still apply.",
   "允许本次任务使用{name}吗？": "Allow this task to use {name}?",
   "如需安装或登录，将打开授权页面。集成会保留在当前工作空间的个人账号下。":
     "If needed, an authorization page will open for installation or sign-in. The integration stays installed for your account in this workspace.",
@@ -2414,7 +2486,11 @@ export const en = {
   "输入你的回答": "Enter your answer",
   "提交回答": "Send answer",
   "已回答 · {answer}": "Answered · {answer}",
-  "也可以在下方输入回答": "You can also type your answer below",
+  "{number}、{option}": "{number}. {option}",
+  "输入你的想法": "Share your thoughts",
+  "可多选，也可输入你的想法": "Select any or type here",
+  "回答最多 {value} 个字符（含所选项）":
+    "Limit your answer to {value} characters, including selections.",
   "该问题已结束，请查看最新消息": "This question has closed. Check the latest message.",
   等待工具调用确认: "Waiting for tool approval",
   "等待可用执行名额": "Waiting for execution capacity",
@@ -2787,6 +2863,11 @@ export const en = {
   运行失败: "Failed",
   "重排内容必须包含非空文本。": "Rerank content must contain non-empty text.",
   "工作流模型请求失败。": "Workflow model request failed.",
+  "工作流运行超时。": "The workflow timed out.",
+  "工作流已达到执行步骤上限。": "The workflow reached its step limit.",
+  "工作流已达到模型 Token 用量上限。": "The workflow reached its model token limit.",
+  "工作流所需的知识库不可用，请检查知识库状态和授权。":
+    "The workflow’s knowledge base is unavailable. Check its status and permissions.",
   "工作流模型请求超时。": "Workflow model request timed out.",
   "工作流节点执行失败。": "Workflow node execution failed.",
   "工作流执行失败。": "Workflow execution failed.",
@@ -3040,6 +3121,10 @@ export const en = {
   图片输入: "Image input",
   支持: "Supported",
   不支持: "Not supported",
+  "自动（{value} Token）": "Auto ({value} tokens)",
+  "留空自动识别。无法获取或识别时，Agent 默认使用 65,536 Token。接入第三方服务时，可按实际限制填写 4,096–2,000,000。":
+    "Leave blank for automatic detection. If the limit is unknown, the Agent uses 65,536 tokens. For third-party services, you can enter the actual limit (4,096–2,000,000).",
+  "只有语言模型可以设置上下文长度。": "Only language models support context length settings.",
   额外请求参数: "Extra request parameters",
   "以 JSON 对象传入模型接口参数；供应商扩展参数可放在 extra_body 中。":
     "Pass model API parameters as JSON; put provider extensions in extra_body.",
@@ -3724,6 +3809,10 @@ export const en = {
   "绑定的应用版本已不存在，请重新选择":
     "The pinned application version is missing. Choose another version.",
   "事件队列已满，请稍后重试": "The event queue is full. Try again later.",
+  "请填写任务提示词，或为 Webhook 配置提取路径或提示词模板。":
+    "Enter a task prompt or set a Webhook extraction path or prompt template.",
+  "Webhook 提取路径最多 200 个字符，只能使用英文字母、数字、下划线、短横线和点，例如 data.payload。":
+    "Use at most 200 characters for the Webhook path. Use only English letters, numbers, underscores, hyphens and dots, as in data.payload.",
   "任务输入超过4000字符，请缩短提示词或提取范围":
     "The task input exceeds 4,000 characters. Shorten the prompt or mapping.",
   "输入参数无效，请检查后重试":
@@ -3773,6 +3862,19 @@ export const en = {
     "This conversation already has an active run. Try again later.",
   "请先停止正在执行的任务，再进行删除": "Stop the active run before deleting",
   "任务已结束，请发送新消息": "The run has finished. Send a new message.",
+  "该工具调用已不再等待审批，请查看最新状态。":
+    "This tool call is no longer awaiting approval. Check its current status.",
+  "只能编辑最新一条消息。": "Only the latest message can be edited.",
+  "编辑后的消息不能为空。": "The edited message cannot be empty.",
+  "只能重新生成已成功完成的回答。": "Only a successfully completed reply can be regenerated.",
+  "原发布版本已不可用，请刷新页面并重新发起任务。":
+    "The original published version is unavailable. Refresh the page and start a new task.",
+  "发布版本已变更，请刷新页面后重试。":
+    "The published version has changed. Refresh the page and try again.",
+  "已达到任务轮数上限，追加消息未处理，请在新任务中重新发送。":
+    "The task reached its turn limit. Your follow-up was not processed. Resend it in a new task.",
+  "Agent 无法访问所需的知识库，请联系应用负责人检查授权。":
+    "The Agent cannot access the required knowledge base. Ask the application owner to check permissions.",
   "已达到最大对话轮数，请新建任务":
     "The turn limit was reached. Start a new run.",
   已达到工具调用次数上限: "The tool call limit was reached",
@@ -3810,6 +3912,8 @@ export const en = {
   分段重叠长度必须小于分段长度: "Chunk overlap must be smaller than chunk size",
   "请先生成文档分段预览，再建立索引":
     "Generate document chunk previews before indexing",
+  "PDF 中没有可提取的文字。请上传带文字层的 PDF，或在知识库导入时开启“识别 PDF 扫描页”。":
+    "No text could be extracted from this PDF. Upload a PDF with a text layer or enable “Recognize scanned PDF pages” when importing it into a knowledge base.",
   "文档中没有可提取的文本，请检查文件内容":
     "The document has no extractable text. Check the file content.",
   "文档内容提取失败，请检查文件是否损坏":
@@ -3829,6 +3933,14 @@ export const en = {
   请先选择要上传的文件: "Select files to upload first",
   "MCP 服务地址无效或无法解析，请检查配置":
     "The MCP server address is invalid or cannot be resolved. Check the configuration.",
+  "无法连接 MCP 服务，请检查服务地址和网络。":
+    "Could not connect to the MCP server. Check the server address and network.",
+  "MCP 服务请求超时，请检查服务状态和网络。":
+    "The MCP request timed out. Check the server status and network.",
+  "MCP 服务认证失败（HTTP 401），请检查凭据或重新授权。":
+    "MCP authentication failed (HTTP 401). Check your credentials or authorize again.",
+  "MCP 服务拒绝访问（HTTP 403），请检查账号权限。":
+    "The MCP server denied access (HTTP 403). Check your account permissions.",
   "MCP 服务不可用，请检查配置后重试":
     "The MCP service is unavailable. Check the configuration and try again.",
   "MCP 授权已失效，请重新连接":

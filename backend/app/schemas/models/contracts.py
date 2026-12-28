@@ -1,9 +1,23 @@
 from datetime import date
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import AliasChoices, AliasPath, BaseModel, Field, StrictBool
 
+from app.infra.models.output import (
+    CONTEXT_WINDOW_KEYS,
+    MAX_CONTEXT_WINDOW_TOKENS,
+    MIN_CONTEXT_WINDOW_TOKENS,
+)
 from app.schemas.time import AppDateTime
+
+ContextWindowTokens = Annotated[
+    int,
+    Field(strict=True, ge=MIN_CONTEXT_WINDOW_TOKENS, le=MAX_CONTEXT_WINDOW_TOKENS),
+]
+_CONTEXT_WINDOW_INPUT = AliasChoices(
+    "context_window_tokens",
+    *(AliasPath("meta", key) for key in CONTEXT_WINDOW_KEYS),
+)
 
 
 class ModelTypeOptionResponse(BaseModel):
@@ -77,6 +91,7 @@ class RegisteredModelResponse(BaseModel):
     request_params: dict[str, Any]
     rate_limits: ModelRateLimits = Field(default_factory=ModelRateLimits)
     image_inputs: bool | None = None
+    context_window_tokens: ContextWindowTokens | None = None
     created_by_user_id: str
     created_at: AppDateTime
     updated_at: AppDateTime
@@ -94,6 +109,9 @@ class RegisteredModelCreateRequest(BaseModel):
     request_params: dict[str, Any] = Field(default_factory=dict)
     rate_limits: ModelRateLimits | None = None
     image_inputs: StrictBool | None = None
+    context_window_tokens: ContextWindowTokens | None = Field(
+        default=None, validation_alias=_CONTEXT_WINDOW_INPUT
+    )
 
 
 class RegisteredModelUpdateRequest(BaseModel):
@@ -108,4 +126,7 @@ class RegisteredModelUpdateRequest(BaseModel):
     request_params: dict[str, Any] | None = None
     rate_limits: ModelRateLimits | None = None
     image_inputs: StrictBool | None = None
+    context_window_tokens: ContextWindowTokens | None = Field(
+        default=None, validation_alias=_CONTEXT_WINDOW_INPUT
+    )
     status: str | None = Field(default=None, min_length=1, max_length=20)

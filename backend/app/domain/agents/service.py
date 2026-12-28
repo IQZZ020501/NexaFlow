@@ -25,6 +25,12 @@ from app.domain.agents.access.publications import (
     normalized_interaction_config,
     publication_from_snapshots,
 )
+from app.domain.agents.integrations import (
+    connected_tools,
+    integration_operations,
+    publication_resources,
+    selected_operations,
+)
 from app.domain.agents.model_settings import (
     get_agent_model,
     validate_agent_model_bindings,
@@ -50,6 +56,7 @@ from app.domain.tools.access.bindings import (
 )
 from app.domain.tools.catalog.service import get_tool_catalog_detail, stable_catalog_id
 from app.domain.tools.catalog.visibility import INTERACTIVE_SANDBOX_TOOLS
+from app.domain.tools.integrations.guides import integration_manifest
 from app.domain.tools.mcp.service import resolve_mcp_tools
 from app.domain.tools.runtime import is_mailbox_tool
 from app.domain.uploads.service import queue_upload_cleanups
@@ -64,12 +71,14 @@ from app.entities.workflows import WorkflowDefinition
 from app.infra.db.repositories.agents import repository as agent_repository
 from app.infra.db.repositories.identity import users as user_repository
 from app.infra.db.repositories.models import registry as model_repository
+from app.infra.db.repositories.tools import integrations
 from app.infra.db.repositories.tools import repository as tools_repository
 from app.infra.db.repositories.workflows import repository as workflow_repository
 from app.infra.runtime.validation import normalize_name
 from app.schemas.agent_skills.contracts import AgentSkillDefinition
 from app.schemas.agents.contracts import (
     AgentCreateRequest,
+    AgentIntegration,
     AgentMcpToolRef,
     AgentResponse,
     AgentUpdateRequest,
@@ -171,6 +180,7 @@ def agent_to_response(
     actor: User,
     *,
     has_unpublished_changes: bool,
+    publication_version: AgentPublicationVersion | None = None,
     tool_snapshots: list[ToolSnapshot] | None = None,
     creator: User | None = None,
     tool_group_count: int = 0,
@@ -180,6 +190,9 @@ def agent_to_response(
     creator_id = skill_creator_tool_id(agent.workspace_id)
     if agent.app_type == "agent" and any(item.tool_id == creator_id for item in tools):
         tool_group_count = max(0, tool_group_count - 1)
+    legacy_integrations = [t for t in tool_snapshots or [] if t.kind == "integration"]
+    legacy_ids = {t.tool_id for t in legacy_integrations}
+    operations = integration_operations(agent.integration_operations, legacy_integrations)
     return AgentResponse(
         id=agent.id,
         workspace_id=agent.workspace_id,
@@ -195,19 +208,35 @@ def agent_to_response(
         tools=[
             {"tool_id": item.tool_id, "version_id": item.version_id}
             for item in tools
-            if not is_agent_implicit_tool(agent.workspace_id, item.tool_id, agent.app_type)
+            if item.tool_id not in legacy_ids
+            and not is_agent_implicit_tool(agent.workspace_id, item.tool_id, agent.app_type)
+        ],
+        integrations=[
+            AgentIntegration.model_validate({"provider": provider, "operations": names})
+            for provider, names in operations.items()
         ],
         skills=[{"skill_id": item.skill_id, "version_id": item.version_id} for item in skills],
-        tool_group_count=tool_group_count,
+        tool_group_count=tool_group_count + len(operations) - len({t.source_id for t in legacy_integrations}),
         is_personal_mailbox=(
             _personal_mailbox_candidate(agent, actor)
-            and any(is_mailbox_tool(t) for t in tool_snapshots or [])
+            and "mailbox" in operations
         ),
         mcp_tools=legacy_mcp_tools,
         status=agent.status,
         published=agent.published,
         publication_scope=agent.publication_scope,
         current_published_version_id=agent.current_published_version_id,
+        has_published_integrations=bool(
+            publication_version
+            and publication_version.agent_id == agent.id
+            and (
+                publication_version.resource_snapshot.get("integrations")
+                or any(
+                    tool.get("kind") == "integration"
+                    for tool in publication_version.resource_snapshot.get("tools", [])
+                )
+            )
+        ),
         has_unpublished_changes=has_unpublished_changes,
         published_by_user_id=agent.published_by_user_id,
         published_at=agent.published_at,
@@ -371,19 +400,12 @@ async def agent_has_unpublished_changes(
     db: AsyncSession,
     agent: Agent,
     knowledge_base_ids: list[str],
+    version: AgentPublicationVersion | None,
 ) -> bool:
     if not agent.published:
         return False
     if agent.app_type == "workflow":
         return await _workflow_has_unpublished_changes(db, agent)
-    if agent.current_published_version_id is None:
-        return True
-    version = await agent_repository.get_agent_publication_version(
-        db,
-        agent.workspace_id,
-        agent.current_published_version_id,
-        include_private=agent.publication_scope == "private",
-    )
     if version is None or version.agent_id != agent.id:
         return True
     try:
@@ -434,6 +456,9 @@ def _agent_has_unpublished_changes(
         knowledge_base_ids,
         configurable_agent_tools(agent.workspace_id, tools),
         skills,
+    )
+    publication_resources(
+        resources, agent.integration_operations, keep_owner_tools=agent.publication_scope == "private"
     )
     if agent.publication_scope == "private":
         resources["publication_scope"] = "private"
@@ -654,6 +679,7 @@ async def list_agents(
             )
         except HTTPException:
             agent_skills = None
+        version = publication_versions.get(agent.current_published_version_id or "")
         responses.append(
             agent_to_response(
                 agent,
@@ -663,6 +689,7 @@ async def list_agents(
                 skill_ref_map[agent.id],
                 actor,
                 creator=creators.get(agent.created_by_user_id),
+                publication_version=version,
                 tool_snapshots=tool_snapshot_map[agent.id],
                 tool_group_count=tool_group_counts[agent.id],
                 has_unpublished_changes=(
@@ -676,9 +703,7 @@ async def list_agents(
                     else _agent_has_unpublished_changes(
                         agent,
                         bindings[agent.id],
-                        publication_versions.get(
-                            agent.current_published_version_id or ""
-                        ),
+                        version,
                         tool_snapshot_map[agent.id],
                         agent_skills,
                     )
@@ -704,7 +729,7 @@ async def get_agent_response(
     )
     skill_ref_map = await list_agent_skill_ref_map(db, agent.workspace_id, [agent.id])
     snapshots = None
-    if tool_bindings[agent.id] and _personal_mailbox_candidate(agent, actor):
+    if tool_bindings[agent.id] and agent.app_type == "agent":
         snapshots = (
             await resolve_application_tool_snapshot_map(db, agent.workspace_id, [agent.id])
         )[agent.id]
@@ -714,6 +739,12 @@ async def get_agent_response(
         bindings[agent.id],
         actor,
     )
+    version = None
+    if agent.published and agent.current_published_version_id:
+        version = await agent_repository.get_agent_publication_version(
+            db, agent.workspace_id, agent.current_published_version_id,
+            include_private=agent.publication_scope == "private",
+        )
     return agent_to_response(
         agent,
         [knowledge_base.id for knowledge_base in knowledge_bases],
@@ -723,10 +754,9 @@ async def get_agent_response(
         actor,
         tool_snapshots=snapshots,
         tool_group_count=tool_group_counts[agent.id],
+        publication_version=version,
         has_unpublished_changes=await agent_has_unpublished_changes(
-            db,
-            agent,
-            bindings[agent.id],
+            db, agent, bindings[agent.id], version
         ),
     )
 
@@ -778,6 +808,8 @@ async def create_agent(
             actor,
             workspace_role,
         )
+    if payload.integrations and any(t.kind == "integration" for t in tool_snapshots):
+        raise HTTPException(422, "Invalid Agent integration operations.")
     knowledge_bases = await resolve_agent_knowledge_bases(
         db,
         workspace_id,
@@ -791,6 +823,7 @@ async def create_agent(
         app_type=payload.app_type,
         description=payload.description.strip(),
         interaction_config=payload.interaction_config.model_dump(mode="json"),
+        integration_operations=selected_operations(payload.integrations, payload.app_type),
         instructions=payload.instructions.strip() or DEFAULT_AGENT_INSTRUCTIONS,
         model_id=model.id,
         image_model_id=image_model_id,
@@ -840,6 +873,7 @@ async def create_agent(
             agent.name,
             {
                 "model_id": model.id,
+                "integrations": agent.integration_operations,
                 "knowledge_base_ids": [item.id for item in knowledge_bases],
                 "tools": [
                     {"tool_id": item.tool_id, "version_id": item.version_id}
@@ -984,6 +1018,8 @@ async def prepare_agent_version(
         )
         tools_by_id = {item.tool_id: item for item in publication_tools}
         for skill_tool in skill_tools:
+            if skill_tool.kind == "integration":
+                raise HTTPException(409, "Personal integrations cannot be granted by a Skill.")
             existing = tools_by_id.get(skill_tool.tool_id)
             if existing is not None and existing.version_id != skill_tool.version_id:
                 raise HTTPException(
@@ -992,6 +1028,16 @@ async def prepare_agent_version(
                 )
             tools_by_id[skill_tool.tool_id] = skill_tool
         publication_tools = list(tools_by_id.values())
+    if personal_mailbox and agent.integration_operations:
+        # Unpublished schedules belong to the designer, who explicitly chose
+        # this operation set. Pin the current connection in the private snapshot.
+        for provider, contract in integration_manifest(
+            agent.integration_operations
+        ).items():
+            connection = await integrations.connection(db, agent.workspace_id, actor.id, provider)
+            if connection is None:
+                raise HTTPException(409, "Finish connecting this account before continuing.")
+            publication_tools.extend(await connected_tools(db, connection, contract))
     if personal_mailbox or private:
         if personal_mailbox and not any(is_mailbox_tool(tool) for tool in publication_tools):
             raise HTTPException(
@@ -1005,8 +1051,6 @@ async def prepare_agent_version(
             consumer_id=actor.id,
             execution_user_id=actor.id,
         )
-    elif any(is_mailbox_tool(tool) for tool in publication_tools):
-        raise HTTPException(409, "Mailbox agents can only be published privately.")
     configuration = build_agent_configuration_snapshot(agent)
     resources = build_agent_resource_snapshot(
         publication_bindings,
@@ -1015,6 +1059,8 @@ async def prepare_agent_version(
     )
     if personal_mailbox:
         resources["personal_mailbox"] = True
+    else:
+        publication_resources(resources, agent.integration_operations, keep_owner_tools=private)
     if private:
         resources["publication_scope"] = "private"
     return AgentPublicationVersion(
@@ -1204,6 +1250,19 @@ async def update_agent(
             or set(payload.knowledge_base_ids) != set(current_bindings)
         )
 
+    if payload.integrations is not None:
+        operations = selected_operations(payload.integrations, agent.app_type)
+        configuration_changed = configuration_changed or operations != agent.integration_operations
+        agent.integration_operations = operations
+        if payload.tools is None and payload.mcp_tools is None and current_tool_bindings:
+            # A scope-only PATCH must also retire old account-specific bindings.
+            kept = []
+            for binding in current_tool_bindings:
+                tool = await tools_repository.get_tool(db, agent.workspace_id, binding.tool_id)
+                if not tool or tool.kind != "integration":
+                    kept.append(ToolRefSchema(tool_id=binding.tool_id, version_id=binding.version_id))
+            if len(kept) != len(current_tool_bindings):
+                payload = payload.model_copy(update={"tools": kept})
     if payload.tools is not None or payload.mcp_tools is not None:
         tool_snapshots = await resolve_requested_agent_tools(
             db,
@@ -1214,6 +1273,8 @@ async def update_agent(
             workspace_role,
             agent.app_type,
         )
+        if agent.integration_operations and any(t.kind == "integration" for t in tool_snapshots):
+            raise HTTPException(422, "Invalid Agent integration operations.")
         await sync_application_tool_bindings(
             db,
             agent.workspace_id,

@@ -485,16 +485,21 @@ def test_run_knowledge_model_test_branches() -> None:
         assert response_without_reranker.reranker_model_id is None
         build_reranker.assert_not_called()
 
-        build_embeddings.return_value.embed_query = Mock(
-            side_effect=ModelProviderStatusError(status_code=401)
-        )
-        try:
-            kb_service.run_knowledge_model_test(model, None, request, settings)
-        except HTTPException as exc:
-            assert exc.status_code == 400
-            assert "401" in exc.detail
-        else:
-            raise AssertionError("provider status error must map to 400")
+        for code, message, reason in (
+            (401, "private-value", "invalid credentials"),
+            (402, "", "insufficient quota"),
+            (429, "insufficient_quota private-value", "insufficient quota"),
+        ):
+            build_embeddings.return_value.embed_query = Mock(
+                side_effect=ModelProviderStatusError(code, message)
+            )
+            try:
+                kb_service.run_knowledge_model_test(model, None, request, settings)
+            except HTTPException as exc:
+                assert exc.status_code == 400
+                assert exc.detail == f"Knowledge model test failed with provider status {code}: {reason}."
+            else:
+                raise AssertionError("provider status error must map to 400")
 
         build_embeddings.return_value.embed_query = Mock(
             side_effect=ModelProviderError("boom")

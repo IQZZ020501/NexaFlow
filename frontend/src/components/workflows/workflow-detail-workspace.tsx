@@ -594,6 +594,14 @@ export function WorkflowDetailWorkspace({
             ["failed", "cancelled"].includes(event.run.status)
           ) {
             onFailure()
+            if (event.run.status === "failed") {
+              notify(
+                "error",
+                event.run.last_error
+                  ? workflowErrorMessage(event.run.last_error, t)
+                  : t("工作流运行失败。")
+              )
+            }
           }
         },
         controller.signal
@@ -604,7 +612,7 @@ export function WorkflowDetailWorkspace({
         }
       })
     },
-    [agent.id, applyRunEvent, reportError, workspaceId]
+    [agent.id, applyRunEvent, notify, reportError, t, workspaceId]
   )
   const loadExecutionsRef = React.useRef(loadExecutions)
   const observeRunRef = React.useRef(observeRun)

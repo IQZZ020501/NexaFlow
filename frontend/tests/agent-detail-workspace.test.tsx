@@ -537,13 +537,17 @@ describe("AgentDetailWorkspace header and navigation", () => {
     ).toBe(true)
   })
 
-  test("only allows private publication for mailbox drafts", () => {
-    renderPage(<Harness agent={makeAgent({ is_personal_mailbox: true })} />)
+  test("allows administrators to share mailbox capabilities without sharing accounts", () => {
+    renderPage(<Harness agent={makeAgent({
+      is_personal_mailbox: true,
+      integrations: [{ provider: "mailbox", operations: ["read_email"] }],
+    })} />)
     fireEvent.click(screen.getByRole("button", { name: "发布" }))
     expect(screen.getByRole("radio", { name: "私有", checked: true })).toBeTruthy()
-    expect(screen.getByRole("radio", { name: "工作空间" }).hasAttribute("disabled")).toBe(true)
+    fireEvent.click(screen.getByRole("radio", { name: "工作空间" }))
+    expect(screen.getByRole("radio", { name: "工作空间", checked: true })).toBeTruthy()
     const dialog = within(screen.getByRole("dialog"))
-    expect(dialog.getByText("绑定个人邮箱的 Agent 只能私有发布。")).toBeTruthy()
+    expect(dialog.getByText(/个人集成由每位成员授权自己的账号/)).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "取消" }))
     expect(screen.queryByRole("dialog")).toBeNull()
   })
@@ -1556,6 +1560,22 @@ describe("AgentDetailWorkspace preview", () => {
     })
     renderPage(<Harness activeView="settings" runs={[run]} />)
     expect(screen.getByText("Agent 回答超时")).toBeTruthy()
+  })
+
+  test("shows the localized HTTP 402 reason once in a saved reply with a status-only error", async () => {
+    const run = makeRun({
+      status: "failed",
+      result: "",
+      last_error: "Provider returned status 402",
+    })
+    await act(async () =>
+      renderPage(<Harness activeView="settings" runs={[run]} />)
+    )
+    const reason = screen.getByText(/余额或额度不足/)
+    expect(reason.textContent).toContain("HTTP 402")
+    expect(reason.closest("article")?.textContent).toContain(run.goal)
+    expect(screen.queryByText(/^(请求失败|请求错误)$/)).toBeNull()
+    expect(screen.queryByText(/Provider returned status/)).toBeNull()
   })
 
   test.each(["running", "succeeded"] as const)(

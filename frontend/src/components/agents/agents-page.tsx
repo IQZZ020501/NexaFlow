@@ -128,6 +128,7 @@ import {
   updateAgent,
   type Agent,
   type AgentApprovalMode,
+  type AgentIntegrationSelection,
   type AgentInteractionConfig,
   type AgentPermission,
   type AgentPublicationScope,
@@ -192,6 +193,7 @@ export type AgentFormState = {
   instructions: string
   knowledgeBaseIds: string[]
   tools: ToolRef[]
+  integrations?: Agent["integrations"]
   skills?: AgentSkillRef[]
   status: Agent["status"]
 }
@@ -246,6 +248,7 @@ function formFromAgent(agent: Agent): AgentFormState {
     instructions: agent.instructions,
     knowledgeBaseIds: [...agent.knowledge_base_ids],
     tools: (agent.tools ?? []).map((tool) => ({ ...tool })),
+    integrations: structuredClone(agent.integrations ?? []),
     skills: (agent.skills ?? []).map((skill) => ({ ...skill })),
     status: agent.status,
   }
@@ -283,6 +286,10 @@ export function isAgentListLoading(
 }
 
 export function isAgentFormDirty(form: AgentFormState, agent: Agent) {
+  const operations = (integrations: Agent["integrations"]) =>
+    (integrations ?? []).flatMap(({ provider, operations }) =>
+      operations.map((operation) => `${provider}:${operation}`)
+    )
   const formTools = form.tools.map(
     (tool) => `${tool.tool_id}:${tool.version_id}`
   )
@@ -307,6 +314,7 @@ export function isAgentFormDirty(form: AgentFormState, agent: Agent) {
     (form.appType === "agent" &&
       (!sameValues(form.knowledgeBaseIds, agent.knowledge_base_ids) ||
         !sameValues(formTools, agentTools) ||
+        !sameValues(operations(form.integrations), operations(agent.integrations)) ||
         !sameValues(formSkills, agentSkills)))
   )
 }
@@ -1137,7 +1145,7 @@ export function AgentsPage({
     setRuns,
     sessionInputBusyRef,
     composerApiRef,
-    (runId, questionId, answer) => {
+    (runId, questionId, answer, generation) => {
       if (!token || !selectedWorkspaceId || !selectedAgent) return
       return answerAgentQuestion(
         token,
@@ -1145,7 +1153,8 @@ export function AgentsPage({
         selectedAgent.id,
         runId,
         questionId,
-        answer
+        answer,
+        generation
       )
     },
     reportError
@@ -1269,6 +1278,7 @@ export function AgentsPage({
           )?.id ||
           null,
         instructions: form.instructions,
+        integrations: form.appType === "agent" ? form.integrations : undefined,
         knowledge_base_ids:
           form.appType === "workflow" ? [] : form.knowledgeBaseIds,
         status: form.status,
@@ -1353,8 +1363,7 @@ export function AgentsPage({
       !token ||
       !selectedWorkspaceId ||
       !selectedAgent?.can_edit ||
-      (scope === "workspace" &&
-        (!canManagePublishing || selectedAgent.is_personal_mailbox)) ||
+      (scope === "workspace" && !canManagePublishing) ||
       (scope === null &&
         selectedAgent.publication_scope !== "private" &&
         !canManagePublishing) ||
@@ -1618,7 +1627,8 @@ export function AgentsPage({
   async function handleAsk(
     event?: React.FormEvent<HTMLFormElement>,
     suggestedQuestion?: string,
-    draftText?: string
+    draftText?: string,
+    integration?: AgentIntegrationSelection
   ) {
     event?.preventDefault()
     if (waiting) return answerDraft(draftText)
@@ -1751,7 +1761,8 @@ export function AgentsPage({
         askAbortController.signal,
         conversationId,
         uploaded.map((item) => item.id),
-        approvalMode
+        approvalMode,
+        integration
       )
       askBatcher.flushNow()
     } catch (error) {
@@ -1762,7 +1773,8 @@ export function AgentsPage({
         conversationId
       )
       if (!liveRunId && isCurrentConversation) {
-        if (!suggestedQuestion) composerApiRef.current?.setDraft(nextQuestion)
+        if (!suggestedQuestion)
+          composerApiRef.current?.setDraft(nextQuestion, integration)
         if (outgoingFiles.length) {
           setAgentFiles((current) => [...outgoingFiles, ...current])
         }
@@ -1879,6 +1891,14 @@ export function AgentsPage({
               ["failed", "cancelled"].includes(event.run.status)
             ) {
               restorePrevious()
+              if (event.run.status === "failed") {
+                notify(
+                  "error",
+                  event.run.last_error
+                    ? getErrorMessage(new Error(event.run.last_error), t)
+                    : t("回答失败，请稍后重试。")
+                )
+              }
             }
           },
           controller.signal
@@ -2182,7 +2202,9 @@ export function AgentsPage({
             workspaceId={selectedWorkspaceId}
             canManagePublishing={canManagePublishing}
             notify={notify}
-            onAsk={(event, draftText) => void handleAsk(event, undefined, draftText)}
+            onAsk={(event, draftText, integration) =>
+              void handleAsk(event, undefined, draftText, integration)
+            }
             onAskSuggestedQuestion={askSuggested}
             onCancelAsk={handleCancelAsk}
             onRegenerateRun={regenerateRun}
@@ -2510,7 +2532,7 @@ export function AgentsPage({
                                         (agent.mcp_tools ?? []).map(
                                           (tool) => tool.server_id
                                         )
-                                      ).size
+                                      ).size + (agent.integrations?.length ?? 0)
                                     )
                             }
                           />

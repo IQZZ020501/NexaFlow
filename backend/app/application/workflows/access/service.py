@@ -30,6 +30,7 @@ from app.domain.agents.approval import is_responses_run
 from app.domain.agents.models import agent_run_display_status
 from app.domain.agents.runtime import safe_event_value
 from app.domain.applications.admission import waiting_state
+from app.domain.models.errors import safe_provider_status_error
 from app.entities.identity.user import User
 from app.entities.runs import AgentRun
 from app.entities.workflows import WorkflowRunDetail
@@ -57,12 +58,53 @@ from app.schemas.workflows.contracts import (
     WorkflowRunCreateRequest,
 )
 
+# Only fixed diagnostics can be shared with callers. Arbitrary node exceptions
+# can contain private configuration, rendered inputs or external service data.
+_PUBLIC_FAILURES = frozenset({
+    "Run queue wait deadline exceeded.",
+    "Workspace monthly token quota exceeded.",
+    "Workflow deadline exceeded.",
+    "Workflow step limit exceeded.",
+    "Workflow model token budget exceeded.",
+    "Workflow model tool call limit reached.",
+    "Workflow node output exceeds 256 KiB.",
+    "Workflow output exceeds 256 KiB.",
+    "Workflow model request failed.",
+    "Workflow model request timed out.",
+    "Workflow model is unavailable.",
+    "Workflow reranker model is unavailable.",
+    "Workflow knowledge base is unavailable.",
+    "Workflow knowledge search failed.",
+    "Workflow document content is unavailable.",
+    "Workflow condition did not match a branch.",
+    "Workflow HTTP domain is not allowed.",
+    "Workflow HTTP request failed.",
+    "Workflow HTTP response is invalid.",
+    "Workflow HTTP response exceeds 128 KiB.",
+    "Workflow HTTP write outcome is unknown.",
+    "Workflow HTTP request exceeds its limit.",
+    "Workflow HTTP query parameters must be scalar.",
+    "Model request failed.",
+    "Model response was invalid.",
+    "Model context window exceeded.",
+    "Agent model response timed out.",
+    "Agent run timed out.",
+    "Tool invocation deadline expired.",
+    "Tool outcome is uncertain. Check the external service before retrying.",
+})
+
+
+def _public_failure(error: object, fallback: str) -> str:
+    if not isinstance(error, str):
+        return fallback
+    if error in _PUBLIC_FAILURES:
+        return error
+    return safe_provider_status_error(error) or fallback
+
 
 def _external_error(status_value: str, error: str | None = None) -> str | None:
-    if status_value == "failed" and error == "Run queue wait deadline exceeded.":
-        return error
     if status_value == "failed":
-        return "Workflow run failed."
+        return _public_failure(error, "Workflow run failed.")
     if status_value == "cancelled":
         return "Workflow run was cancelled."
     return None
@@ -111,6 +153,17 @@ def _safe_progress_value(value: Any) -> dict[str, Any]:
     return sanitized if isinstance(sanitized, dict) else {}
 
 
+def _progress_result(status: str, error: object, outputs: Any) -> dict[str, Any]:
+    values = _safe_progress_value(outputs)
+    message = None
+    if status == "failed":
+        message = _public_failure(error, "Workflow node failed.")
+        # Retry and error-branch events also carry the exception in outputs.
+        if "error" in values:
+            values["error"] = message
+    return {"error": message, "outputs": values}
+
+
 def _external_progress(
     execution: Any,
     detail: Any = None,
@@ -122,10 +175,11 @@ def _external_progress(
         node_title=_node_title(detail, node_id) if detail is not None else None,
         node_type=execution.node_type,
         status=execution.status,
-        error=("Workflow node failed." if execution.status == "failed" else None),
         duration_ms=execution.duration_ms,
         inputs=_safe_progress_value(getattr(execution, "inputs", {})),
-        outputs=_safe_progress_value(getattr(execution, "outputs", {})),
+        **_progress_result(
+            execution.status, getattr(execution, "error", None), getattr(execution, "outputs", {})
+        ),
     )
 
 
@@ -184,7 +238,9 @@ def _external_run_from_payload(payload: dict[str, Any]) -> ExternalWorkflowRunRe
         outputs=payload.get("outputs") or {},
         status=str(payload.get("status") or ""),
         waiting=payload.get("waiting"),
-        error=_external_error(str(payload.get("status") or ""), payload.get("error")),
+        error=_external_error(
+            str(payload.get("status") or ""), payload.get("last_error") or payload.get("error")
+        ),
         progress=[],
         created_at=payload["created_at"],
         started_at=payload.get("started_at"),
@@ -334,7 +390,7 @@ async def create_external_workflow_run(
         status=run.status,
         waiting=run.waiting,
         pending_form=run.pending_form,
-        error=_external_error(run.status),
+        error=_external_error(run.status, run.last_error),
         progress=[],
         created_at=run.created_at,
         started_at=run.started_at,
@@ -705,13 +761,10 @@ async def stream_external_workflow_run(
                     "node_title": str(event.get("node_title") or "") or None,
                     "node_type": str(event.get("node_type") or "variable"),
                     "status": event.get("status", "failed"),
-                    "error": (
-                        "Workflow node failed."
-                        if event.get("status") == "failed"
-                        else None
-                    ),
                     "duration_ms": event.get("duration_ms"),
                     "inputs": _safe_progress_value(event.get("inputs")),
-                    "outputs": _safe_progress_value(event.get("outputs")),
+                    **_progress_result(
+                        event.get("status", "failed"), event.get("error"), event.get("outputs")
+                    ),
                 },
             }

@@ -18,6 +18,7 @@ SUITES = (
     "agents.extensions",
     "agents.reliability",
     "agents.interactive",
+    "agents.personal_integrations",
     "agents.mcp_calls",
     "agents.result_recovery",
     "agents.subagents",

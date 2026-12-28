@@ -14,7 +14,7 @@ from app.schemas.identity.contracts import UserResponse
 from app.schemas.projects import ChatConversationMetadata
 from app.schemas.time import AppDateTime
 from app.schemas.tools.contracts import ToolRefSchema
-from app.schemas.tools.integrations import CliIntegrationProvider
+from app.schemas.tools.integrations import IntegrationProvider
 
 
 class AgentMcpToolRef(BaseModel):
@@ -146,6 +146,22 @@ def validate_agent_interaction_config(
     return value
 
 
+class AgentIntegration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: IntegrationProvider
+    operations: list[Annotated[str, StringConstraints(min_length=1, max_length=128)]] = Field(
+        min_length=1, max_length=512
+    )
+
+
+class AgentIntegrationSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: IntegrationProvider
+    operation: str | None = Field(default=None, min_length=1, max_length=128)
+
+
 class AgentResponse(BaseModel):
     id: str
     workspace_id: str
@@ -161,6 +177,7 @@ class AgentResponse(BaseModel):
     image_model_id: str | None = None
     knowledge_base_ids: list[str]
     tools: list[ToolRefSchema] = Field(default_factory=list)
+    integrations: list[AgentIntegration] = Field(default_factory=list)
     tool_group_count: int = Field(default=0, ge=0)
     is_personal_mailbox: bool = Field(default=False, exclude_if=lambda value: not value)
     skills: list[AgentSkillRefSchema] = Field(default_factory=list)
@@ -169,6 +186,7 @@ class AgentResponse(BaseModel):
     published: bool
     publication_scope: PublicationScope = "workspace"
     current_published_version_id: str | None = None
+    has_published_integrations: bool = Field(default=False, exclude_if=lambda value: not value)
     has_unpublished_changes: bool
     published_by_user_id: str | None
     published_at: AppDateTime | None
@@ -192,6 +210,9 @@ class AgentCreateRequest(BaseModel):
     image_model_id: str | None = Field(default=None, min_length=1, max_length=36)
     knowledge_base_ids: list[str] = Field(default_factory=list)
     tools: list[ToolRefSchema] = Field(default_factory=list)
+    integrations: list[AgentIntegration] = Field(
+        default_factory=list, max_length=6, exclude_if=lambda value: not value
+    )
     skills: list[AgentSkillRefSchema] = Field(default_factory=list, max_length=4)
     mcp_tools: list[AgentMcpToolRef] = Field(
         default_factory=list,
@@ -215,6 +236,7 @@ class AgentUpdateRequest(BaseModel):
     model_id: str | None = Field(default=None, min_length=1, max_length=36)
     image_model_id: str | None = Field(default=None, min_length=1, max_length=36)
     knowledge_base_ids: list[str] | None = Field(default=None)
+    integrations: list[AgentIntegration] | None = Field(default=None, max_length=6)
     tools: list[ToolRefSchema] | None = Field(default=None)
     mcp_tools: list[AgentMcpToolRef] | None = Field(
         default=None,
@@ -273,6 +295,7 @@ class ExternalAgentRunCreateRequest(BaseModel):
 
 class _ChatRunCreateRequest(ExternalAgentRunCreateRequest):
     goal: str = Field(max_length=4000)
+    integration: AgentIntegrationSelection | None = None
     use_memory: bool = True
     file_ids: list[str] = Field(default_factory=list)
     approval_mode: AgentApprovalMode = "always_ask"
@@ -317,11 +340,14 @@ class AgentQuestionPrompt(BaseModel):
 class IntegrationPrompt(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    provider: CliIntegrationProvider
+    provider: IntegrationProvider
 
 
 class AgentQuestion(AgentQuestionPrompt):
-    integration: CliIntegrationProvider | None = Field(
+    operations: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    workspace_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    consumer_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    integration: IntegrationProvider | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     id: str
@@ -332,6 +358,7 @@ class AgentQuestion(AgentQuestionPrompt):
 class AgentQuestionAnswer(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
+    connection_generation: int | None = Field(default=None, ge=0, strict=True)
     question_id: str = Field(min_length=1, max_length=36)
     answer: str = Field(min_length=1, max_length=4000)
 
@@ -529,6 +556,8 @@ class PublicAgentProfileResponse(BaseModel):
     description: str
     model_name: str | None = Field(default=None, exclude_if=lambda v: v is None)
     interaction_config: AgentChatConfig = Field(default_factory=AgentChatConfig)
+    workspace_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    integrations: list[AgentIntegration] = Field(default_factory=list, exclude_if=lambda v: not v)
 
 
 class AgentUploadResponse(BaseModel):

@@ -105,6 +105,7 @@ async def stored(run):
 
 def main():
     from sqlalchemy import select
+    from tests.knowledge.knowledge import pdf_bytes
     from tests.projects.api import archive
     from tests.support import create_active_user
 
@@ -262,16 +263,20 @@ def main():
             assert asyncio.run(stored(large_run)) == {}
             asyncio.run(finish(large_run.id))
 
-            ids = upload(root, identity, [("invalid.html", b"\xff")])
-            invalid_html = client.post(
-                f"{root}/runs",
-                headers=identity,
-                json={"goal": "Read HTML", "file_ids": ids},
-            )
-            assert invalid_html.status_code == 422, invalid_html.text
-            assert invalid_html.json()["detail"] == (
-                "Agent attachment text could not be extracted."
-            )
+            for filename, content, expected in (
+                ("blank.PDF", pdf_bytes(""), "Agent PDF attachment has no extractable text."),
+                ("empty.txt", b"  \n", "Document has no extractable text."),
+                ("invalid.html", b"\xff", "Agent attachment text could not be extracted."),
+                ("invalid.pdf", b"broken", "Agent attachment text could not be extracted."),
+            ):
+                ids = upload(root, identity, [(filename, content)])
+                invalid = client.post(
+                    f"{root}/runs",
+                    headers=identity,
+                    json={"goal": "Read attachment", "file_ids": ids},
+                )
+                assert invalid.status_code == 422, invalid.text
+                assert invalid.json()["detail"] == expected, invalid.text
 
         ids = upload(
             base,

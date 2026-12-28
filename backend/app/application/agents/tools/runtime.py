@@ -160,7 +160,13 @@ class UnifiedAgentToolRuntime:
             root_run_id=self.run.root_run_id,
             run_id=self.run.id,
             invocation_id=invocation_id,
-            execution_user_id=self.run.execution_user_id,
+            # The publisher still executes the Agent's shared resources. Personal
+            # credentials and any approval must belong to the logged-in caller.
+            execution_user_id=(
+                self.run.consumer_id
+                if snapshot.kind == "integration"
+                else self.run.execution_user_id
+            ),
             access_source=self.run.access_source,
             deadline_at=self._tool_deadline(snapshot, arguments),
             idempotency_key=idempotency_key,

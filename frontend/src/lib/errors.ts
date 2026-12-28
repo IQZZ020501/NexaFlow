@@ -27,14 +27,46 @@ const INTEGRATION_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Mailbox attachments exceed the size limit.": "邮件附件总大小超出限制。",
   "Mailbox verification failed.":
     "邮箱验证失败，请检查邮箱地址、授权码和服务器设置。",
+  "Mailbox IMAP authentication failed.":
+    "收件服务（IMAP）认证失败，请检查是否已开启 IMAP 并核对邮箱授权码。",
+  "Mailbox SMTP authentication failed.":
+    "发件服务（SMTP）认证失败，请检查是否已开启 SMTP 并核对邮箱授权码。",
+  "Mailbox connection failed.":
+    "无法连接邮箱服务器，请检查服务器地址、端口和网络。",
+  "Mailbox verification timed out.": "邮箱验证超时，请检查网络后重试。",
+  "Mailbox TLS verification failed.":
+    "邮箱服务器的 TLS 证书验证失败，请核对服务器地址或联系管理员。",
   "Mailbox server is not allowed.":
     "不允许连接该邮箱服务器，请检查主机名或联系管理员。",
   "Invalid mailbox settings.": "邮箱设置无效，请检查后重试。",
   "Mailbox access requires the account owner.": "仅限邮箱绑定者本人使用。",
-  "Mailbox connection has changed.":
-    "邮箱连接已变更，请重新勾选邮箱并保存 Agent。",
+  "Mailbox connection has changed.": "邮箱连接已变更，请重新授权并发起新任务。",
   "Personal mailbox automations do not support webhooks.":
     "个人邮箱自动化不支持 Webhook 触发。",
+  "Personal integrations do not support webhooks.":
+    "使用个人集成的 Agent 不支持 Webhook，请改用定时触发。",
+  "Republish the Agent and authorize your personal integrations.":
+    "请重新发布 Agent，并在对话中授权个人集成。",
+  "Personal integrations cannot be granted by a Skill.":
+    "Skill 无法授权个人集成，请在 Agent 设置中选择集成。",
+  "Authorize the required integrations in the published Agent chat before scheduling.":
+    "请先在已发布的 Agent 对话中授权任务所需的个人集成。",
+  "Only the task owner can authorize this integration.":
+    "仅任务发起人可以授权此集成。",
+  "Integration authorization request is no longer valid. Start a new task.":
+    "集成授权请求已失效，请重新发起任务。",
+  "Invalid integration scope for this task.":
+    "所选集成工具不在本次任务的授权范围内，请重新选择。",
+  "Invalid integration grant for this task.":
+    "集成授权已失效，请重新发起任务并授权。",
+  "Missing integration consent for this task.":
+    "本次任务缺少集成授权，请重新发起任务并授权。",
+  "Could not request integration access.":
+    "无法发起集成授权，请检查所选集成后重新发起任务。",
+  "Selected integration tool is unavailable. Choose another one.":
+    "所选集成工具不可用，请重新选择。",
+  "Invalid Agent integration operations.":
+    "集成操作无效，请在 Agent 设置中重新选择。",
   "Personal mailbox automations cannot switch versions.":
     "个人邮箱自动化不能更换快照，请重新创建自动化。",
   "Mailbox agents are private and cannot be published.":
@@ -135,6 +167,14 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Automation webhook pending queue is full.": "事件队列已满，请稍后重试",
   "Automation task input exceeds 4000 characters.":
     "任务输入超过4000字符，请缩短提示词或提取范围",
+  "Text input mode requires 'text' or a webhook mapping rule.":
+    "请填写任务提示词，或为 Webhook 配置提取路径或提示词模板。",
+  "webhook_input_path must be a valid dotted key path.":
+    "Webhook 提取路径最多 200 个字符，只能使用英文字母、数字、下划线、短横线和点，例如 data.payload。",
+  "input_config.text must be at most 4000 characters.":
+    "任务输入超过4000字符，请缩短提示词或提取范围",
+  "webhook_prompt_template exceeds maximum length.":
+    "任务输入超过4000字符，请缩短提示词或提取范围",
   "Published applications require workspace-shared models.":
     "发布应用需要使用工作空间共享模型",
   "Speech recognition model unavailable.": "语音模型不可用，请检查配置或权限。",
@@ -143,6 +183,13 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Uncertain tool calls cannot be retried through approval; verify the external state and reject the retry to continue.":
     "此调用可能已执行，无法通过批准操作重试。请核对结果后选择“不重试并继续”。",
   "Tool definition changed.": "工具定义已变更，请重新打开设置。",
+  "Tool access was revoked.": "工具授权已撤销，请联系应用负责人。",
+  "Tool execution access was revoked.": "工具授权已撤销，请联系应用负责人。",
+  "Tool policy changed.": "工具使用策略已变更，请重新检查工具设置。",
+  "Tool access source is denied.": "工具策略不允许从当前入口调用该工具。",
+  "Tool is disabled.": "工具已停用，请联系应用负责人。",
+  "Tool is unavailable.": "工具不可用，请刷新工具列表后重新选择",
+  "Tool cannot run in an Agent.": "此工具不支持在 Agent 中使用。",
   "This MCP tool is not eligible for read-only delegation.":
     "此 MCP 工具不符合子任务只读调用条件。",
   "Tool invocation deadline expired.":
@@ -178,7 +225,7 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Integration operation requires the matching read or write tool.":
     "集成参数无效，请检查资源标识、时间和操作参数。",
   "Integration tool definition changed. Update tools and select this integration again.":
-    "工具已更新，请在 Agent 中取消并重新勾选此集成，然后保存。",
+    "请先在集成页面更新工具，再继续任务。",
   "OpenSandbox is required to install and run integration CLIs.":
     "安装、更新和运行集成需要 OpenSandbox，请联系管理员启用。",
   "Integration CLI installation failed. Check the sandbox image and network configuration.":
@@ -199,6 +246,8 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
     "集成 CLI 正忙，请稍后重试。",
   "Finish connecting this account before continuing.":
     "请先完成账号授权再继续。",
+  "Integration connection has changed. Confirm the account again.":
+    "集成连接已变更，请重新确认账号。",
   "Sync the integration tools before continuing.":
     "请先在集成页面更新工具，再继续任务。",
   "No authorized integration tools are available.":
@@ -436,6 +485,16 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Agent execution failed.": "Agent 回答失败",
   "Agent run failed.": "Agent 回答失败",
   "Agent model request failed.": "Agent 回答失败",
+  "Model request failed.": "无法连接模型服务，请检查 API URL 和网络。",
+  "Model response was invalid.": "模型响应格式不正确，请检查接口和模型类型。",
+  "Agent model returned an invalid response message.":
+    "模型响应格式不正确，请检查接口和模型类型。",
+  "Agent model returned an invalid stream message.":
+    "模型响应格式不正确，请检查接口和模型类型。",
+  "Agent model returned invalid tool call identifiers.":
+    "模型返回的工具调用标识缺失或重复，无法执行该调用。",
+  "Model context window exceeded.": "对话内容超过模型上下文限制，请新建对话",
+  "Context window settings are supported for LLMs only.": "只有语言模型可以设置上下文长度。",
   "Agent returned an empty response.": "Agent 未返回结果",
   "This conversation already has an active run.":
     "此对话已有任务运行中，请稍后重试",
@@ -445,11 +504,28 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
     "请先停止正在执行的任务，再进行删除",
   "Agent has an active run or Tool call.": "请先停止正在执行的任务，再进行删除",
   "This question is no longer awaiting an answer.": "该问题已结束，请查看最新消息",
+  "Agent tool call is no longer awaiting approval.":
+    "该工具调用已不再等待审批，请查看最新状态。",
+  "Only the latest message can be edited.": "只能编辑最新一条消息。",
+  "Edited message cannot be empty.": "编辑后的消息不能为空。",
+  "Only a completed run can be regenerated.": "只能重新生成已成功完成的回答。",
+  "Published agent version is no longer active.":
+    "原发布版本已不可用，请刷新页面并重新发起任务。",
+  "The source publication is no longer available.":
+    "原发布版本已不可用，请刷新页面并重新发起任务。",
+  "The source publication is no longer valid.":
+    "原发布版本已不可用，请刷新页面并重新发起任务。",
+  "Agent publication changed before the run was created.":
+    "发布版本已变更，请刷新页面后重试。",
+  "The source publication snapshot changed.":
+    "发布版本已变更，请刷新页面后重试。",
   "Agent run is already finished.": "任务已结束，请发送新消息",
   "Agent run is already finished. Send a new session prompt.":
     "任务已结束，请发送新消息",
   "Workflow run is already finished.": "任务已结束，请发送新消息",
   "Agent turn limit reached.": "已达到最大对话轮数，请新建任务",
+  "Queued session input exceeds the Agent turn budget.":
+    "已达到任务轮数上限，追加消息未处理，请在新任务中重新发送。",
   "Agent tool call limit reached.": "已达到工具调用次数上限",
   "Subagent limit reached. Collect existing tasks with wait_agent.": "子任务数量已达上限",
   "Subagent queue is full. Continue without delegation.": "任务排队已满，请稍后重试",
@@ -463,18 +539,26 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
     "子任务已达到时间、轮次或消息上限",
   "Insufficient budget to collect another task. Finish directly.": "剩余执行次数不足，无法分配子任务",
   "Workflow model tool call limit reached.": "已达到工具调用次数上限",
-  "Agent compacted context exceeds the model window.":
-    "对话内容超过模型上下文限制，请新建对话",
   "Agent context cannot fit the current interaction.":
-    "对话内容超过模型上下文限制，请新建对话",
+    "当前模型的上下文空间不足，无法容纳 Agent 指令、工具和本次输入。请检查模型上下文长度或减少加载的工具。",
+  "Agent tool declarations cannot fit the compaction input.":
+    "当前模型的上下文空间不足，无法容纳 Agent 指令、工具和本次输入。请检查模型上下文长度或减少加载的工具。",
+  "Agent compacted context exceeds the model window.":
+    "当前模型的上下文空间不足，无法压缩对话。请缩短输入或检查模型上下文长度。",
   "Agent context cannot fit the compaction instructions.":
-    "对话内容超过模型上下文限制，请新建对话",
+    "当前模型的上下文空间不足，无法压缩对话。请缩短输入或检查模型上下文长度。",
+  "Agent context has no room for useful structured memory.":
+    "当前模型的上下文空间不足，无法压缩对话。请缩短输入或检查模型上下文长度。",
+  "Agent context memory cannot fit without discarding retained details.":
+    "当前模型的上下文空间不足，无法压缩对话。请缩短输入或检查模型上下文长度。",
   "Agent model configuration changed after run creation.":
     "应用配置或授权已变更，请保存后重新运行",
   "Agent knowledge configuration changed after run creation.":
     "应用配置或授权已变更，请保存后重新运行",
   "Agent knowledge access changed after run creation.":
     "应用配置或授权已变更，请保存后重新运行",
+  "Agent knowledge base access is no longer available.":
+    "Agent 无法访问所需的知识库，请联系应用负责人检查授权。",
   "Tool binding changed; save the application again.":
     "应用配置或授权已变更，请保存后重新运行",
   "Agent is disabled.": "应用已停用，请启用后重试",
@@ -530,6 +614,10 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Form contains unknown fields.": "表单包含无效字段，请检查后重试",
   "Workflow condition did not match a branch.":
     "条件未匹配任何分支，请检查工作流配置",
+  "Workflow deadline exceeded.": "工作流运行超时。",
+  "Workflow step limit exceeded.": "工作流已达到执行步骤上限。",
+  "Workflow model token budget exceeded.": "工作流已达到模型 Token 用量上限。",
+  "Workflow knowledge base is unavailable.": "工作流所需的知识库不可用，请检查知识库状态和授权。",
   "Workflow output exceeds 256 KiB.": "工作流输出超过 256 KiB，请缩小输出内容",
   "Workflow node output exceeds 256 KiB.":
     "工作流输出超过 256 KiB，请缩小输出内容",
@@ -554,6 +642,8 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Document text extraction failed.": "文档内容提取失败，请检查文件是否损坏",
   "Agent attachment text could not be extracted.":
     "文档内容提取失败，请检查文件是否损坏",
+  "Agent PDF attachment has no extractable text.":
+    "PDF 中没有可提取的文字。请上传带文字层的 PDF，或在知识库导入时开启“识别 PDF 扫描页”。",
   "Workflow document content could not be extracted.":
     "文档内容提取失败，请检查文件是否损坏",
   "Document file is missing.": "文档内容不可用，请重新上传或解析",
@@ -588,6 +678,12 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "MCP Tool source is unavailable.": "MCP 服务不可用，请检查配置后重试",
   "Agent MCP tool is not available.": "MCP 服务不可用，请检查配置后重试",
   "MCP server request failed.": "MCP 服务不可用，请检查配置后重试",
+  "MCP server connection failed.": "无法连接 MCP 服务，请检查服务地址和网络。",
+  "MCP server request timed out.": "MCP 服务请求超时，请检查服务状态和网络。",
+  "MCP server authentication failed (HTTP 401).":
+    "MCP 服务认证失败（HTTP 401），请检查凭据或重新授权。",
+  "MCP server access denied (HTTP 403).":
+    "MCP 服务拒绝访问（HTTP 403），请检查账号权限。",
   "MCP bridge request failed.": "MCP 服务不可用，请检查配置后重试",
   "MCP bridge could not start.": "MCP 服务不可用，请检查配置后重试",
   "MCP server host could not start.": "MCP 服务不可用，请检查配置后重试",
@@ -664,12 +760,15 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Copy failed": "复制失败",
 }
 
-const MODEL_TEST_REASONS: Record<string, TranslationKey> = {
+const MODEL_ERROR_REASONS: Record<string, TranslationKey> = {
   "invalid credentials": "认证失败，请检查供应商的访问凭据。",
   "access denied": "当前账号没有调用此模型的权限。",
   "model not found": "找不到模型或接口，请检查模型名称和 API URL。",
   "insufficient quota": "供应商账户的余额或额度不足。",
   "rate limit": "供应商限制了调用频率，请稍后重试。",
+  "context length exceeded": "对话内容超过模型上下文限制，请新建对话",
+  "request timed out": "请求超时，请稍后重试",
+  "service unavailable": "模型服务暂时不可用，请稍后重试。",
   "connection failed": "无法连接模型服务，请检查 API URL 和网络。",
   "unsupported speech model": "请检查供应商是否支持该语音模型。",
   "invalid response": "模型响应格式不正确，请检查接口和模型类型。",
@@ -677,15 +776,15 @@ const MODEL_TEST_REASONS: Record<string, TranslationKey> = {
   "provider rejected the request": "供应商拒绝了请求，请检查模型和请求参数。",
 }
 
-const MODEL_TEST_STATUS_REASONS: Record<string, TranslationKey> = {
-  401: MODEL_TEST_REASONS["invalid credentials"],
-  402: MODEL_TEST_REASONS["insufficient quota"],
-  403: MODEL_TEST_REASONS["access denied"],
-  404: MODEL_TEST_REASONS["model not found"],
-  405: MODEL_TEST_REASONS["invalid response"],
-  408: "请求超时，请稍后重试",
-  429: MODEL_TEST_REASONS["rate limit"],
-  504: "请求超时，请稍后重试",
+const MODEL_STATUS_REASONS: Record<string, TranslationKey> = {
+  401: MODEL_ERROR_REASONS["invalid credentials"],
+  402: MODEL_ERROR_REASONS["insufficient quota"],
+  403: MODEL_ERROR_REASONS["access denied"],
+  404: MODEL_ERROR_REASONS["model not found"],
+  405: MODEL_ERROR_REASONS["invalid response"],
+  408: MODEL_ERROR_REASONS["request timed out"],
+  429: MODEL_ERROR_REASONS["rate limit"],
+  504: MODEL_ERROR_REASONS["request timed out"],
 }
 
 export function mcpTimeoutMessage(message: string, t: TFunction) {
@@ -715,6 +814,15 @@ function localizedMessage(
       : undefined) ??
     (Object.hasOwn(zhHans, message) ? (message as TranslationKey) : undefined)
   if (key) return t(key)
+  const preflight =
+    /^Tool '(.{1,256})' cannot run for access source '[a-z_]+': (.+) \([a-z_]+\)\.$/.exec(message)
+  if (preflight) {
+    const [, name, detail] = preflight
+    const reason = Object.hasOwn(API_ERROR_LABEL_KEYS, detail)
+      ? t(API_ERROR_LABEL_KEYS[detail])
+      : t("工具不可用，请刷新工具列表后重新选择")
+    return t("“{name}”无法运行。{reason}", { name, reason })
+  }
   const timeout = mcpTimeoutMessage(message, t)
   if (timeout) return timeout
   const diagnostic = /^(.+) \(code ([1-9]\d{0,8})\)$/.exec(message)
@@ -723,34 +831,42 @@ function localizedMessage(
       message: t(INTEGRATION_ERROR_LABEL_KEYS[diagnostic[1]]),
       code: diagnostic[2],
     })
-  const providerStatus =
-    /^Knowledge model test failed with provider status (\d+)\.$/.exec(message)
-  if (providerStatus)
-    return t("检索模型测试失败，模型服务返回状态码 {value}", {
-      value: providerStatus[1],
-    })
   const speechCode = /^Speech provider rejected the request \(code (\d{1,9})\)\.$/.exec(message)
   if (speechCode)
     return t("{message}（错误码 {code}）", {
       message: t("语音服务拒绝了转写请求，请核对凭据和模型权限。"),
       code: speechCode[1],
     })
+  // Older Agent runs only stored the HTTP status. Never display raw provider
+  // detail, even for an English UI or a replayed event from an older server.
+  const agentStatus =
+    /^Provider returned status ([45]\d{2})(?:: (.*?)\.?)?$/s.exec(message)
+  const knowledgeStatus =
+    /^Knowledge model test failed with provider status (\d{3})(?:: (.+))?\.$/s.exec(message)
   const modelTest =
     /^Model test (?:failed with provider status (\d{3})|request failed)(?:: (.+))?\.$/.exec(message)
-  if (modelTest) {
-    const [, status, detail] = modelTest
+  const modelError = agentStatus ?? knowledgeStatus ?? modelTest
+  if (modelError) {
+    const [, status, detail] = modelError
     const reason = t(
-      Object.hasOwn(MODEL_TEST_REASONS, detail)
-        ? MODEL_TEST_REASONS[detail]
-        : MODEL_TEST_STATUS_REASONS[status] ??
+      Object.hasOwn(MODEL_ERROR_REASONS, detail)
+        ? MODEL_ERROR_REASONS[detail]
+        : MODEL_STATUS_REASONS[status] ??
             (status?.startsWith("5")
-              ? "模型服务暂时不可用，请稍后重试。"
-              : MODEL_TEST_REASONS["provider rejected the request"])
+              ? MODEL_ERROR_REASONS["service unavailable"]
+              : MODEL_ERROR_REASONS["provider rejected the request"])
     )
+    if (agentStatus)
+      return t("模型调用失败（HTTP {value}）。{reason}", { value: status, reason })
+    if (knowledgeStatus)
+      return t("检索模型测试失败（HTTP {value}）。{reason}", { value: status, reason })
     return status
       ? t("模型测试失败（HTTP {value}）\n{reason}", { value: status, reason })
       : t("模型测试失败。{reason}", { reason })
   }
+  if (message.startsWith("Provider returned status ")) return t("Agent 回答失败")
+  if (message.startsWith("Knowledge model test failed with provider status "))
+    return t("检索模型测试失败，请检查连接配置后重试")
   const length =
     /^String should have (at least|at most) (\d+) characters?$/.exec(message)
   if (length)
@@ -839,6 +955,8 @@ export function getErrorMessage(error: unknown, t: TFunction) {
       error.status === 403 &&
       (error.message === "Mailbox server is not allowed." ||
         error.message === "Mailbox access requires the account owner." ||
+        error.message === "Only the task owner can authorize this integration." ||
+        error.message === "Integration authorization request is no longer valid. Start a new task." ||
         error.message === "Private agents do not support external access.")
     )
       return localizedMessage(error.message, t)

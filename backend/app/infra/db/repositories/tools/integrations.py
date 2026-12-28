@@ -35,6 +35,18 @@ async def connection_by_id(db, connection_id, *, lock=False):
     )
 
 
+async def has_agent_consent(db, connection_id: str, agent_id: str, scope_hash: str) -> bool:
+    # A newer version's consent must not overwrite an older pinned schedule.
+    key = (connection_id, agent_id, scope_hash)
+    return await db.get(models.AgentIntegrationConsent, key) is not None
+
+
+async def save_agent_consent(db, consent: entities.AgentIntegrationConsent):
+    # The caller holds the connection lock through the question/Run commit.
+    await db.merge(mapping.to_orm(models.AgentIntegrationConsent, consent))
+    await db.flush()
+
+
 async def authorization(db, state_hash, *, lock=False):
     model = models.IntegrationAuthorization
     return await _get(

@@ -3,8 +3,16 @@
 from fastapi import HTTPException
 
 from app.domain.tools.integrations import mailbox, service
-from app.domain.tools.integrations.catalog import PROVIDERS
+from app.domain.tools.integrations.catalog import OPERATIONS, PROVIDERS
 from app.ports import integrations as provider_api
+
+
+def integration_catalog():
+    """Show supported operations even before a member connects an account."""
+    return [
+        {"provider": provider, "operations": operations}
+        for provider, operations in OPERATIONS.items()
+    ]
 
 
 async def list_integrations(db, workspace_id, actor, settings):
@@ -74,6 +82,7 @@ __all__ = [
     "callback",
     "cancel",
     "connect_mailbox",
+    "integration_catalog",
     "list_integrations",
     "reauthorize_feishu",
     "sync_tools",

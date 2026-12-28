@@ -15,7 +15,6 @@ from app.domain.agents.runtime import (
 from app.domain.agents.subagents import SUBAGENT_VERSION
 from app.domain.knowledge.service import get_default_knowledge_model
 from app.domain.models.runtime import build_model_runtime_snapshot
-from app.domain.tools.integrations.guides import integration_manifest
 from app.entities.agents import AgentToolCall
 from app.infra.db.repositories.agents import repository
 from app.infra.db.session import get_session_factory
@@ -27,14 +26,14 @@ from app.schemas.agents.contracts import (
 
 
 async def interactive_tools_snapshot(
-    db, workspace_id, user_id, *, shell, restricted_operations=None, published_chat=False
+    db, workspace_id, user_id, *, shell, integrations=None, published_chat=False
 ):
     snapshot: dict[str, object] = {"ask_user": True, "subagents": SUBAGENT_VERSION}
     if user_id or published_chat:
         snapshot["automations"] = AUTOMATION_TOOLS_VERSION
+    if integrations:
+        snapshot["integrations"] = integrations
     if shell:
-        if user_id and restricted_operations is not None:
-            snapshot["integrations"] = integration_manifest(restricted_operations)
         snapshot["view_image"] = True
         vision = await get_default_knowledge_model(
             db, workspace_id, "VISION", user_id=user_id
@@ -57,8 +56,9 @@ def question_tool():
         description=(
             "Pause for one essential clarification only if the answer would materially "
             "change the result and cannot be inferred from available information. "
-            "Ask in the user's language. Optionally suggest up to six short choices. "
-            "Free text is always available. Do not request credentials, use this for "
+            "Ask in the user's language. Suggest up to six short choices if helpful. "
+            "The UI numbers them automatically. Users can select multiple choices, "
+            "write a reply, or do both. Do not request credentials, use this for "
             "tool approval, or ask about routine decisions. Call it alone."
         ),
         parameters=AgentQuestionPrompt.model_json_schema(),
@@ -68,19 +68,26 @@ def question_tool():
     )
 
 
-def connection_tool():
+def connection_tool(contracts):
     async def unavailable(_raw):
         raise AgentRunnerError("Connecting requires an interactive Run.")
 
+    schema = IntegrationPrompt.model_json_schema()
+    schema["properties"]["provider"] = {"type": "string", "enum": sorted(contracts)}
+    available = "; ".join(
+        f"{provider}: {', '.join(contract['operations'])}"
+        if 0 < len(contract["operations"]) <= 8 else provider
+        for provider, contract in contracts.items()
+    )
     return create_agent_tool(
         name="connect_integration",
         description=(
-            "Call alone when the user's task requires unavailable or expired Dida365, "
-            "Feishu, Tencent Meeting, GitHub or Notion access. Request consent for this task. "
-            "Never ask for credentials. On connect, load the matching Skill and "
+            "Call alone when the user's task needs missing or expired personal access. "
+            f"Available services and operations: {available}. Request the user's consent. "
+            "Never ask for credentials. On connect, load the matching Skill if available and "
             "activate authorized tools. Respect cancellation. Never retry uncertain writes."
         ),
-        parameters=IntegrationPrompt.model_json_schema(),
+        parameters=schema,
         execute=unavailable,
         kind="builtin",
         policy_mode="question",
@@ -88,7 +95,8 @@ def connection_tool():
 
 
 async def ask_user(
-    run_id, worker_task_id, turn, call_id, arguments, *, tool_name="ask_user"
+    run_id, worker_task_id, turn, call_id, arguments, *, tool_name="ask_user",
+    initial_checkpoint=None,
 ):
     connecting = tool_name == "connect_integration"
     try:
@@ -133,7 +141,37 @@ async def ask_user(
                 summary="Integration unavailable.",
                 is_error=True,
             )
-        if connecting and len(run.checkpoint.get("pending_tool_calls", [])) != 1:
+        if connecting:
+            provider = fields["integration"]
+            contract = run.application_snapshot["interactive_tools"]["integrations"][provider]
+            if contract["operations"] and (
+                run.access_source == "public"
+                or provider in run.application_snapshot.get("resources", {}).get("integrations", {})
+            ):
+                fields.update(
+                    operations=contract["operations"],
+                    workspace_id=run.workspace_id,
+                    consumer_id=run.consumer_id,
+                )
+        checkpoint = run.checkpoint
+        if initial_checkpoint is not None:
+            # A composer selection opens the same consent card before the first
+            # agent turn. There is no model-generated tool call to replay.
+            selection = run.application_snapshot["interactive_tools"].get("selected_integration")
+            if (
+                not connecting
+                or not selection
+                or selection["provider"] != fields["integration"]
+                or checkpoint
+                or initial_checkpoint["turn"] != 0
+                or initial_checkpoint["tool_call_count"] != 0
+                or initial_checkpoint["pending_tool_calls"]
+                or run.max_tool_calls < 1
+            ):
+                raise AgentRunnerError("Invalid initial integration request.")
+            checkpoint = initial_checkpoint
+            checkpoint["tool_call_count"] = 1
+        elif connecting and len(checkpoint.get("pending_tool_calls", [])) != 1:
             return AgentToolResult(
                 content="Call connect_integration alone.",
                 summary="Invalid integration request.",
@@ -153,6 +191,16 @@ async def ask_user(
                 output=existing.result_output,
             )
 
+        if connecting:
+            if any(
+                q.get("integration") == fields["integration"] and q.get("answer") == "cancel"
+                for q in run.checkpoint.get("harness", {}).get("questions", [])
+            ):
+                return AgentToolResult(
+                    content="The user declined this connection. Continue without it.",
+                    summary="Integration declined.",
+                    is_error=True,
+                )
         call = await repository.create_agent_tool_call(
             db,
             AgentToolCall(
@@ -169,12 +217,12 @@ async def ask_user(
         question = AgentQuestion.model_validate(
             {"id": call.id, "turn": turn, **fields}
         ).model_dump()
-        checkpoint = run.checkpoint
         checkpoint.setdefault("harness", {}).setdefault("questions", []).append(
             question
         )
         if not await repository.save_agent_run_checkpoint(
-            db, run.id, worker_task_id, checkpoint, "tool"
+            db, run.id, worker_task_id, checkpoint,
+            "agent" if initial_checkpoint is not None else "tool",
         ) or not await repository.pause_agent_run_for_input(db, run.id, worker_task_id):
             raise AgentToolBusy(call_id, "Agent run lease was lost.")
         await repository.append_agent_run_event(

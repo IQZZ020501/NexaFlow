@@ -12,10 +12,14 @@ from app.adapters.llm.credentials import (
     legacy_credential_config,
 )
 from app.adapters.llm.providers import PROVIDER_CATALOG
+from app.domain.models.errors import provider_error_reason
 from app.entities.defaults import utc_now
 from app.entities.models import RegisteredModel
 from app.infra.config.settings import Settings
-from app.infra.models.output import configured_output_tokens
+from app.infra.models.output import (
+    DETECTED_CONTEXT_WINDOW_KEY,
+    configured_output_tokens,
+)
 from app.infra.security.keyring import application_secret_key
 from app.infra.security.secrets import secret_hint
 from app.ports.llm import (
@@ -24,6 +28,7 @@ from app.ports.llm import (
     ModelProviderError,
     ModelProviderStatusError,
     ModelProviderTimeoutError,
+    discover_context_window,
     test_model_connection,
     validate_member_model_connection,
 )
@@ -473,17 +478,7 @@ def _model_test_error(exc: Exception) -> HTTPException:
                 )
             hint = f"{exc.code} {exc.message}"
             reason = "provider rejected the request"
-        hint = re.sub(r"[ _.-]+", "", hint[:4096].lower())
-        if any(term in hint for term in ("insufficientquota", "insufficientbalance", "arrearage", "quotaexceeded", "余额不足")):
-            reason = "insufficient quota"
-        elif any(term in hint for term in ("invalidapikey", "incorrectapikey", "invalidkey", "unauthorized", "authfailure")):
-            reason = "invalid credentials"
-        elif any(term in hint for term in ("modelnotfound", "modeldoesnotexist", "deploymentnotfound", "invalidmodel")):
-            reason = "model not found"
-        elif any(term in hint for term in ("accessdenied", "permissiondenied", "forbidden", "modelaccessdenied")):
-            reason = "access denied"
-        elif "ratelimit" in hint or "throttl" in hint:
-            reason = "rate limit"
+        reason = provider_error_reason(hint) or reason
     elif isinstance(exc, ModelProviderError):
         reason = {
             "Unsupported speech model.": "unsupported speech model",
@@ -533,15 +528,16 @@ async def test_registered_model(
     *,
     timeout_seconds: float,
     provider: str = "",
-) -> dict[str, bool]:
+) -> dict[str, bool | int]:
+    deadline = asyncio.get_running_loop().time() + timeout_seconds
     try:
-        async with asyncio.timeout(timeout_seconds):
+        async with asyncio.timeout_at(deadline):
             if model_type == "STT":
                 await test_speech_connection(
                     provider, model_name, credentials, timeout=min(timeout_seconds, 60)
                 )
                 return {}
-            return await asyncio.to_thread(
+            capabilities = await asyncio.to_thread(
                 run_model_test,
                 provider_type,
                 credentials,
@@ -552,3 +548,18 @@ async def test_registered_model(
             )
     except (TimeoutError, ModelProviderError) as exc:
         raise _model_test_error(exc) from None
+
+    # An optional metadata lookup cannot turn a successful probe into a timeout.
+    if model_type == "LLM" and not (
+        provider_type == "ollama" and (request_params or {}).get("num_ctx")
+    ):
+        try:
+            async with asyncio.timeout_at(deadline):
+                limit = await discover_context_window(
+                    provider_type, credentials, model_name
+                )
+        except TimeoutError:
+            limit = None
+        if limit is not None:
+            return {**capabilities, DETECTED_CONTEXT_WINDOW_KEY: limit}
+    return {**capabilities}

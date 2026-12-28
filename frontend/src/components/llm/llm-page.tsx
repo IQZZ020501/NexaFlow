@@ -173,6 +173,7 @@ type ModelForm = {
   model_type: string
   model_name: string
   image_inputs: boolean | null
+  context_window_tokens: string
   credential: Record<string, string>
   credential_hints: Record<string, string>
   request_params_json: string
@@ -192,6 +193,7 @@ const EMPTY_MODEL_FORM: ModelForm = {
   model_type: "LLM",
   model_name: "",
   image_inputs: null,
+  context_window_tokens: "",
   credential: {},
   credential_hints: {},
   request_params_json: DEFAULT_LLM_REQUEST_PARAMS,
@@ -200,30 +202,53 @@ const EMPTY_MODEL_FORM: ModelForm = {
   status: "active",
 }
 
-function isModelRename(
+function matchesModelConnection(
   form: ModelForm,
   model: RegisteredModel,
   fields: ModelCredentialField[]
 ) {
-  const trimmedName = form.name.trim()
   return (
-    Boolean(trimmedName) &&
-    trimmedName !== model.name &&
     form.provider === model.provider &&
     form.provider_type === model.provider_type &&
     form.model_type === model.model_type &&
     form.model_name === model.model_name &&
-    form.status === model.status &&
-    form.image_inputs === (model.image_inputs ?? null) &&
-    form.rpm === String(model.rate_limits?.rpm ?? "") &&
-    form.tpm === String(model.rate_limits?.tpm ?? "") &&
-    form.request_params_json === JSON.stringify(model.request_params ?? {}, null, 2) &&
     fields.every(({ field, input_type, default_value }) =>
       input_type === "PasswordInput"
         ? !form.credential[field]?.trim()
-        : form.credential[field] === (model.credential[field] ?? String(default_value ?? ""))
+        : form.credential[field] ===
+          (model.credential[field] ?? String(default_value ?? ""))
     )
   )
+}
+
+// Display name and context window changes don't need a provider test.
+function modelSettingsPatch(form: ModelForm, model: RegisteredModel) {
+  const trimmedName = form.name.trim()
+  const renamed = trimmedName !== model.name
+  const contextChanged =
+    form.model_type === "LLM" &&
+    form.context_window_tokens !== String(model.context_window_tokens ?? "")
+  if (!trimmedName || (!renamed && !contextChanged)) return null
+  if (
+    form.status !== model.status ||
+    form.image_inputs !== (model.image_inputs ?? null) ||
+    form.rpm !== String(model.rate_limits?.rpm ?? "") ||
+    form.tpm !== String(model.rate_limits?.tpm ?? "") ||
+    form.request_params_json !==
+      JSON.stringify(model.request_params ?? {}, null, 2)
+  ) {
+    return null
+  }
+  return {
+    ...(renamed ? { name: trimmedName } : {}),
+    ...(contextChanged
+      ? { context_window_tokens: contextWindowTokens(form) }
+      : {}),
+  }
+}
+
+function contextWindowTokens(form: ModelForm) {
+  return form.context_window_tokens ? Number(form.context_window_tokens) : null
 }
 
 /**
@@ -278,7 +303,20 @@ export function LlmPage() {
   const workspaceRole = getMembershipRole(me, selectedWorkspaceId)
   const canCreateShared = workspaceRole === "admin"
   const editingModel = modelForm.id && models.find((model) => model.id === modelForm.id)
-  const renameOnly = !!editingModel && isModelRename(modelForm, editingModel, credentialFields)
+  const originalConnection =
+    editingModel &&
+    matchesModelConnection(modelForm, editingModel, credentialFields)
+      ? editingModel
+      : null
+  const detectedWindow = originalConnection?.meta?.detected_context_window_tokens
+  const settingsPatch = originalConnection
+    ? modelSettingsPatch(modelForm, originalConnection)
+    : null
+  const settingsChange = settingsPatch
+    ? "context_window_tokens" in settingsPatch
+      ? "context"
+      : "rename"
+    : null
 
   const reportError = React.useCallback(
     (error: unknown) => {
@@ -610,6 +648,7 @@ export function LlmPage() {
       model_type: model.model_type,
       model_name: model.model_name,
       image_inputs: model.image_inputs ?? null,
+      context_window_tokens: String(model.context_window_tokens ?? ""),
       credential: {},
       credential_hints: {},
       request_params_json: JSON.stringify(model.request_params ?? {}, null, 2),
@@ -642,6 +681,7 @@ export function LlmPage() {
       model_type: modelType,
       model_name: "",
       image_inputs: null,
+      context_window_tokens: "",
       credential: {},
       credential_hints: {},
       request_params_json:
@@ -670,6 +710,7 @@ export function LlmPage() {
       model_type: modelType,
       model_name: "",
       image_inputs: null,
+      context_window_tokens: "",
       request_params_json:
         modelType === "LLM" || modelType === "VISION"
           ? DEFAULT_LLM_REQUEST_PARAMS
@@ -717,6 +758,7 @@ export function LlmPage() {
       request_params: requestParams,
       ...(modelForm.model_type === "LLM" ? {
         image_inputs: modelForm.image_inputs,
+        context_window_tokens: contextWindowTokens(modelForm),
         rate_limits: {
           rpm: modelForm.rpm ? Number(modelForm.rpm) : null,
           tpm: modelForm.tpm ? Number(modelForm.tpm) : null,
@@ -731,7 +773,7 @@ export function LlmPage() {
           token,
           selectedWorkspaceId,
           modelForm.id,
-          renameOnly ? { name: modelForm.name.trim() } : payload
+          settingsPatch ?? payload
         )
         setModels((current) =>
           current.map((item) => (item.id === model.id ? model : item))
@@ -739,8 +781,10 @@ export function LlmPage() {
         notify(
           "success",
           t(
-            renameOnly
+            settingsChange === "rename"
               ? "模型已重命名"
+              : settingsChange === "context"
+              ? "模型设置已更新"
               : modelForm.model_type === "IMAGE"
               ? "生图模型已更新"
               : "模型测试通过，模型已更新"
@@ -1176,7 +1220,17 @@ export function LlmPage() {
 
       <ModelDialog
         form={modelForm}
-        renameOnly={renameOnly}
+        contextPlaceholder={
+          !modelForm.context_window_tokens &&
+          typeof detectedWindow === "number" &&
+          Number.isSafeInteger(detectedWindow) &&
+          detectedWindow > 0
+            ? t("自动（{value} Token）", {
+                value: detectedWindow.toLocaleString(languageLocales[language]),
+              })
+            : t("自动")
+        }
+        settingsChange={settingsChange}
         providerCatalog={providerCatalog}
         baseModels={baseModels}
         credentialFields={credentialFields}
@@ -1356,7 +1410,8 @@ function ProviderIcon({
  */
 function ModelDialog({
   form,
-  renameOnly,
+  contextPlaceholder,
+  settingsChange,
   canCreateShared,
   providerCatalog,
   baseModels,
@@ -1373,7 +1428,8 @@ function ModelDialog({
   onSubmit,
 }: {
   form: ModelForm
-  renameOnly: boolean
+  contextPlaceholder: string
+  settingsChange: "rename" | "context" | null
   canCreateShared: boolean
   providerCatalog: ModelProviderCatalog[]
   baseModels: BaseModelOption[]
@@ -1395,6 +1451,19 @@ function ModelDialog({
     (provider) => provider.provider === form.provider
   )
   const modelTypeOptions = selectedProvider?.model_types ?? ["LLM"]
+
+  function changeBaseModel(name: string) {
+    const resetContext =
+      isEditing &&
+      form.model_type === "LLM" &&
+      form.model_name.trim() !== name.trim()
+    onFormChange({
+      ...form,
+      model_name: name,
+      ...(resetContext ? { context_window_tokens: "" } : {}),
+    })
+  }
+
   return (
     <Dialog
       open={open}
@@ -1406,8 +1475,10 @@ function ModelDialog({
         <DialogHeader>
           <DialogTitle>{t(isEditing ? "编辑模型" : "接入模型")}</DialogTitle>
           <DialogDescription>
-            {renameOnly
+            {settingsChange === "rename"
               ? t("仅修改名称不会发起模型测试。")
+              : settingsChange === "context"
+              ? t("仅修改上下文长度或名称不会发起模型测试。")
               : form.model_type === "STT"
               ? t("保存前会发送一小段静音测试转写，供应商可能计费。无需使用麦克风。")
               : form.model_type === "IMAGE"
@@ -1604,9 +1675,7 @@ function ModelDialog({
                 <Input
                   id="base-model"
                   value={form.model_name}
-                  onChange={(event) =>
-                    onFormChange({ ...form, model_name: event.target.value })
-                  }
+                  onChange={(event) => changeBaseModel(event.target.value)}
                   placeholder={t("输入模型名")}
                   maxLength={160}
                   required
@@ -1632,9 +1701,7 @@ function ModelDialog({
                       <DropdownMenuItem
                         key={model.name}
                         className="justify-between"
-                        onSelect={() =>
-                          onFormChange({ ...form, model_name: model.name })
-                        }
+                        onSelect={() => changeBaseModel(model.name)}
                       >
                         <span className="truncate">{model.name}</span>
                         {model.name === form.model_name ? (
@@ -1659,6 +1726,35 @@ function ModelDialog({
                     : t("可以从列表选择，也可以直接输入未列出的模型名。")}
               </FieldDescription>
             </Field>
+
+            {form.model_type === "LLM" ? (
+              <Field>
+                <FieldLabel htmlFor="model-context-window">
+                  {t("上下文长度")}
+                </FieldLabel>
+                <Input
+                  id="model-context-window"
+                  type="number"
+                  min={4096}
+                  max={2_000_000}
+                  step={1}
+                  value={form.context_window_tokens}
+                  placeholder={contextPlaceholder}
+                  aria-describedby="model-context-window-description"
+                  onChange={(event) =>
+                    onFormChange({
+                      ...form,
+                      context_window_tokens: event.target.value,
+                    })
+                  }
+                />
+                <FieldDescription id="model-context-window-description">
+                  {t(
+                    "留空自动识别。无法获取或识别时，Agent 默认使用 65,536 Token。接入第三方服务时，可按实际限制填写 4,096–2,000,000。"
+                  )}
+                </FieldDescription>
+              </Field>
+            ) : null}
 
             {form.model_type === "LLM" ? (
               <Field>
@@ -1817,7 +1913,7 @@ function ModelDialog({
             <p role="alert" className="pt-4 text-sm text-destructive [overflow-wrap:anywhere]">
               {saveError}
             </p>
-          ) : !renameOnly && form.model_type !== "IMAGE" ? (
+          ) : !settingsChange && form.model_type !== "IMAGE" ? (
             <FieldDescription
               className="pt-4"
               role={isSaving ? "status" : undefined}
@@ -1839,7 +1935,7 @@ function ModelDialog({
             >
               {t("取消")}
             </Button>
-            <Button type="submit" disabled={isSaving || isCredentialFieldsLoading || (!renameOnly && form.model_type === "STT" && !credentialFields.length)} aria-busy={isSaving}>
+            <Button type="submit" disabled={isSaving || isCredentialFieldsLoading || (!settingsChange && form.model_type === "STT" && !credentialFields.length)} aria-busy={isSaving}>
               {isSaving ? (
                 <LoaderCircleIcon
                   aria-hidden="true"
@@ -1847,7 +1943,7 @@ function ModelDialog({
                 />
               ) : null}
               {isSaving
-                ? t(renameOnly || form.model_type === "IMAGE" ? "保存中" : "测试并保存中...")
+                ? t(settingsChange || form.model_type === "IMAGE" ? "保存中" : "测试并保存中...")
                 : isEditing
                   ? t("保存")
                   : t("接入模型")}

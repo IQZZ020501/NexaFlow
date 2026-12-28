@@ -42,7 +42,7 @@ from app.infra.db.repositories.tools import repository as tool_repository
 from app.infra.db.session import get_session_factory
 from app.ports import integrations as provider_api
 from app.ports.execution import ExecutionBusy
-from app.ports.llm import ModelCompletion, ModelToolCall
+from app.ports.llm import ModelCompletion, ModelProviderStatusError, ModelToolCall
 
 
 def _call(name, arguments):
@@ -558,6 +558,28 @@ def _published_automations(client, workspace, agent_id, publisher, caller, calle
     client.put(grant, headers=publisher, json={"permission": "view"}).raise_for_status()
 
 
+def _provider_failure(client, base, owner, field):
+    response = client.post(f"{base}/runs", headers=owner, json={"goal": "Check balance"})
+    response.raise_for_status()
+    identity = response.json()["id"]
+    url = f"{base}/runs/{identity}"
+    failure = ModelProviderStatusError(
+        402, '{"code": "insufficient_balance_error", "request_id": "private-id"}'
+    )
+    provider = StreamingProvider([], [])
+    with patch.object(provider, "next_completion", side_effect=failure):
+        assert _drive(identity, provider) == "finished"
+
+    expected = "Provider returned status 402: insufficient quota."
+    assert asyncio.run(_current(identity)).last_error == expected
+    assert client.get(url, headers=owner).json()[field] == expected
+    replay = client.get(f"{url}/stream", headers=owner)
+    events = run_stream_events(replay)
+    assert events[-1]["type"] == "error"
+    assert events[-1]["run"][field] == expected
+    assert "private-id" not in replay.text
+
+
 def _questions(client, base, owner, stranger):
     run = client.post(
         f"{base}/runs",
@@ -587,7 +609,8 @@ def _questions(client, base, owner, stranger):
     (question,) = snapshot["questions"]
     assert question["options"] == ["Team", "Customers"]
     assert question["turn"] == 2
-    first = {"question_id": question["id"], "answer": "Customers"}
+    audience = "Team\nCustomers\n\nFocus on new users."
+    first = {"question_id": question["id"], "answer": audience}
     assert (
         client.post(f"{url}/answers", headers=stranger, json=first).status_code == 404
     )
@@ -607,7 +630,7 @@ def _questions(client, base, owner, stranger):
     assert _drive(identity, provider) == "awaiting_input"
     snapshot = client.get(url, headers=owner).json()
     q1, q2 = snapshot["questions"]
-    assert q1["answer"] == "Customers" and not q2["answer"] and q1["id"] != q2["id"]
+    assert q1["answer"] == audience and not q2["answer"] and q1["id"] != q2["id"]
     assert (
         client.post(
             f"{url}/answers", headers=owner, json={**first, "answer": "Tomorrow"}
@@ -626,7 +649,7 @@ def _questions(client, base, owner, stranger):
     events = run_stream_events(replay)
     assert [e["question"]["answer"] for e in events if e["type"] == "question"] == [
         None,
-        "Customers",
+        audience,
         None,
         "Tomorrow",
     ]
@@ -648,7 +671,7 @@ def _questions(client, base, owner, stranger):
             if step.get("tool_name") == "ask_user"
         ] == [(1, "failed"), (2, "succeeded"), (3, "succeeded")]
     replies = [m.content for m in provider.requests[3] if isinstance(m, ToolMessage)]
-    assert [json.loads(r)["answer"] for r in replies[-2:]] == ["Customers", "Tomorrow"]
+    assert [json.loads(r)["answer"] for r in replies[-2:]] == [audience, "Tomorrow"]
     assert (
         len(
             [
@@ -829,6 +852,8 @@ def _integration_chat(client, workspace, base, owner, stranger):
     from app.domain.tools.integrations.guides import integration_guides
 
     root = f"/api/v1/workspaces/{workspace}/integrations/dida"
+    selection = {"provider": "dida", "operations": ["list_projects", "create_task"]}
+    client.patch(base, headers=owner, json={"integrations": [selection]}).raise_for_status()
     calls = [_call("connect_integration", {"provider": "dida"})]
     # Keep earlier image scenarios out of this scripted approval conversation.
     new = client.post(
@@ -922,6 +947,7 @@ def _integration_chat(client, workspace, base, owner, stranger):
         client.post(
             root + "/cancel", headers=owner, json={"state": current}
         ).raise_for_status()
+    answer["connection_generation"] = connected.json()["generation"]
     for _ in range(2):
         client.post(url + "/answers", headers=owner, json=answer).raise_for_status()
     after = asyncio.run(_current(identity))
@@ -976,9 +1002,13 @@ def _integration_chat(client, workspace, base, owner, stranger):
     )
     assert "fixture-personal-token" not in str(provider.requests)
     fresh = client.post(
-        f"{base}/runs", headers=owner, json={"goal": "Next task"}
+        f"{base}/runs", headers=owner, json={"goal": "Next task", "conversation_id": new_id()}
     ).json()["id"]
-    assert not effective_tools(asyncio.run(_current(fresh)), [])
+    next_run = asyncio.run(_current(fresh))
+    assert {
+        item["execution_spec"]["operation"] for item in next_run.tool_snapshots
+        if item["kind"] == "integration"
+    } == set(selection["operations"])
     asyncio.run(_dispatch_once(fresh))
     assert (
         _drive(
@@ -1017,7 +1047,7 @@ def _scheduling_with_dida(client, workspace, base, owner, write):
     client.patch(
         base,
         headers=owner,
-        json={"tools": [{"tool_id": write.tool_id, "version_id": write.version_id}]},
+        json={"integrations": [], "tools": [{"tool_id": write.tool_id, "version_id": write.version_id}]},
     ).raise_for_status()
     client.patch(base, headers=owner, json={"published": True}).raise_for_status()
     public = f"/api/v1/public/agents/{base.rsplit('/', 1)[-1]}/runs"
@@ -1029,6 +1059,21 @@ def _scheduling_with_dida(client, workspace, base, owner, write):
         assert new.status_code == 201, new.text
         return new.json()["id"]
 
+    # The shared publication now needs an explicit grant, even for the publisher.
+    grant_id = start("Use my tasks")
+    assert _drive(grant_id, StreamingProvider(
+        [_call("connect_integration", {"provider": "dida"})], [[]]
+    )) == "awaiting_input"
+    grant_url = f"{public}/{grant_id}"
+    (question,) = client.get(grant_url, headers=owner).json()["questions"]
+    client.post(
+        grant_url + "/answers", headers=owner,
+        json={
+            "question_id": question["id"], "answer": "connect",
+            "connection_generation": write.execution_spec["generation"],
+        },
+    ).raise_for_status()
+    assert _drive(grant_id, StreamingProvider([ModelCompletion("Done", (), "stop")], [[]])) == "finished"
     activate = _call("activate_tools", {"names": [write.function_name]})
     task = _call(
         write.function_name, {"project_id": "project-1", "title": "整理本周会议纪要"}
@@ -1247,6 +1292,8 @@ def assert_interactive_tools():
         _automations(client, workspace, base, owner, stranger)
         _published_automations(client, workspace, agent["id"], owner, stranger, other_id)
         assert_skill_drafts(client, workspace, base, agent["id"], owner, stranger, _drive)
+        _provider_failure(client, base, owner, "last_error")
+        _provider_failure(client, "/api/v1/public/agents/" + agent["id"], owner, "error")
         _questions(client, base, owner, stranger)
         _questions(client, "/api/v1/public/agents/" + agent["id"], owner, stranger)
         _cancel_question(client, base, owner)

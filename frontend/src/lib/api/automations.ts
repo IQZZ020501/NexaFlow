@@ -114,6 +114,7 @@ export type Automation = {
   publication_scope?: AgentPublicationScope | null
   publication_scope_changed?: boolean
   is_personal_mailbox?: boolean
+  has_personal_integrations?: boolean
   approval_mode: AutomationApprovalMode
   trigger_type: AutomationTriggerType
   trigger_config: AutomationTriggerConfig
