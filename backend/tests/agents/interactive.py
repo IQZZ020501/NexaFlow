@@ -609,7 +609,8 @@ def _questions(client, base, owner, stranger):
     (question,) = snapshot["questions"]
     assert question["options"] == ["Team", "Customers"]
     assert question["turn"] == 2
-    first = {"question_id": question["id"], "answer": "Customers"}
+    audience = "Team\nCustomers\n\nFocus on new users."
+    first = {"question_id": question["id"], "answer": audience}
     assert (
         client.post(f"{url}/answers", headers=stranger, json=first).status_code == 404
     )
@@ -629,7 +630,7 @@ def _questions(client, base, owner, stranger):
     assert _drive(identity, provider) == "awaiting_input"
     snapshot = client.get(url, headers=owner).json()
     q1, q2 = snapshot["questions"]
-    assert q1["answer"] == "Customers" and not q2["answer"] and q1["id"] != q2["id"]
+    assert q1["answer"] == audience and not q2["answer"] and q1["id"] != q2["id"]
     assert (
         client.post(
             f"{url}/answers", headers=owner, json={**first, "answer": "Tomorrow"}
@@ -648,7 +649,7 @@ def _questions(client, base, owner, stranger):
     events = run_stream_events(replay)
     assert [e["question"]["answer"] for e in events if e["type"] == "question"] == [
         None,
-        "Customers",
+        audience,
         None,
         "Tomorrow",
     ]
@@ -670,7 +671,7 @@ def _questions(client, base, owner, stranger):
             if step.get("tool_name") == "ask_user"
         ] == [(1, "failed"), (2, "succeeded"), (3, "succeeded")]
     replies = [m.content for m in provider.requests[3] if isinstance(m, ToolMessage)]
-    assert [json.loads(r)["answer"] for r in replies[-2:]] == ["Customers", "Tomorrow"]
+    assert [json.loads(r)["answer"] for r in replies[-2:]] == [audience, "Tomorrow"]
     assert (
         len(
             [

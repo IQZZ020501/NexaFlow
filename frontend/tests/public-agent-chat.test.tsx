@@ -2513,9 +2513,12 @@ describe("PublicAgentChat", () => {
     })
     fireEvent.click(await screen.findByRole("menuitem", { name: "置顶对话" }))
     await sidebar.findByLabelText("置顶")
-    const choices = within(group).getAllByRole("radio") as HTMLInputElement[]
+    const choices = within(group).getAllByRole("checkbox") as HTMLInputElement[]
     expect(group.closest("details")).toBeNull()
     expect(choices.map((choice) => choice.value)).toEqual(question.options)
+    expect(within(group).getByRole("checkbox", { name: "1、公司高管" })).toBe(
+      choices[0]
+    )
     const submit = within(group).getByRole("button", {
       name: "提交回答",
     }) as HTMLButtonElement
@@ -2524,8 +2527,12 @@ describe("PublicAgentChat", () => {
     fireEvent.click(choices[1])
     expect(choices[1].checked).toBe(true)
     fireEvent.click(within(group).getByText("公司高管"))
-    expect(choices[1].checked).toBe(false)
+    expect(choices[1].checked).toBe(true)
     expect(choices[0].checked).toBe(true)
+    expect(within(group).getByText("已选择 2 项")).toBeTruthy()
+    fireEvent.click(within(group).getByText("2"))
+    expect(choices[1].checked).toBe(false)
+    expect(within(group).getByText("已选择 1 项")).toBeTruthy()
     expect(submit.disabled).toBe(false)
     expect(answers).toEqual([])
     fireEvent.click(submit)
@@ -2533,7 +2540,11 @@ describe("PublicAgentChat", () => {
     await waitFor(() => expect(answers).toHaveLength(1))
     expect(submit.disabled).toBe(true)
     finishAnswer(jsonResponse({ ...question, answer: "公司高管" }))
-    await waitFor(() => expect(screen.queryByRole("radio")).toBeNull())
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("group", { name: question.question })
+      ).toBeNull()
+    )
     expect(sidebar.queryByText("需要处理")).toBeNull()
     expect(sidebar.getByLabelText("置顶")).toBeTruthy()
     expect(sidebar.getByRole("button", { name: "汇报草稿" })).toBeTruthy()
@@ -2730,11 +2741,11 @@ describe("PublicAgentChat", () => {
     ])
   })
 
-  test("keeps a restored selection available to retry after a failed answer", async () => {
+  test("retries a restored question with choices in display order and the user's note", async () => {
     const question = {
       id: "q1",
-      question: "需要几页？",
-      options: ["五页", "十页"],
+      question: "需要哪些格式？",
+      options: ["Word", "PDF", "Markdown"],
       answer: null,
     }
     const answers: unknown[] = []
@@ -2756,24 +2767,47 @@ describe("PublicAgentChat", () => {
     renderPage(
       <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
     )
-    const option = (await screen.findByRole("radio", {
-      name: "十页",
-    })) as HTMLInputElement
-    const submit = screen.getByRole("button", {
+    const form = within(
+      await screen.findByRole("group", { name: question.question })
+    )
+    const word = form.getByRole("checkbox", { name: "1、Word" })
+    const markdown = form.getByRole("checkbox", { name: "3、Markdown" })
+    const note = form.getByRole("textbox", {
+      name: "输入你的想法",
+    }) as HTMLTextAreaElement
+    const submit = form.getByRole("button", {
       name: "提交回答",
     }) as HTMLButtonElement
-    fireEvent.click(option)
+    fireEvent.click(markdown)
+    fireEvent.click(word)
+    fireEvent.change(note, { target: { value: "  保留目录\n附上来源  " } })
+    expect(answers).toEqual([])
     fireEvent.click(submit)
     expect(await screen.findByText("服务暂不可用")).toBeTruthy()
-    expect(option.checked).toBe(true)
+    expect(form.getAllByRole("checkbox", { checked: true })).toEqual([
+      word,
+      markdown,
+    ])
+    expect(note.value).toBe("  保留目录\n附上来源  ")
     expect(submit.disabled).toBe(false)
     fireEvent.click(submit)
-    await waitFor(() => expect(screen.queryByRole("radio")).toBeNull())
+    await waitFor(() =>
+      expect(screen.queryByLabelText("输入你的想法")).toBeNull()
+    )
     expect(screen.queryByText("服务暂不可用")).toBeNull()
-    expect(answers).toEqual([
-      { question_id: "q1", answer: "十页" },
-      { question_id: "q1", answer: "十页" },
-    ])
+    const body = {
+      question_id: "q1",
+      answer: "Word\nMarkdown\n\n保留目录\n附上来源",
+    }
+    expect(answers).toEqual([body, body])
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "已回答 · Word Markdown 保留目录 附上来源",
+      })
+    )
+    expect(
+      screen.getByText("Word Markdown 保留目录 附上来源").textContent
+    ).toBe(body.answer)
   })
 
   test.each(["queued", "running", "awaiting_approval"] as const)(

@@ -2482,7 +2482,11 @@ export const en = {
   "输入你的回答": "Enter your answer",
   "提交回答": "Send answer",
   "已回答 · {answer}": "Answered · {answer}",
-  "也可以在下方输入回答": "You can also type your answer below",
+  "{number}、{option}": "{number}. {option}",
+  "输入你的想法": "Share your thoughts",
+  "可多选，也可输入你的想法": "Select any or type here",
+  "回答最多 {value} 个字符（含所选项）":
+    "Limit your answer to {value} characters, including selections.",
   "该问题已结束，请查看最新消息": "This question has closed. Check the latest message.",
   等待工具调用确认: "Waiting for tool approval",
   "等待可用执行名额": "Waiting for execution capacity",

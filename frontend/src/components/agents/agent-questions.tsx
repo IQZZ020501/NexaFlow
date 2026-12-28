@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { CircleCheckIcon, LoaderCircleIcon } from "lucide-react"
+import { CheckIcon, CircleCheckIcon, LoaderCircleIcon } from "lucide-react"
 import { IntegrationQuestion } from "./integration-question"
 import { AgentToolCallRow } from "./agent-tool-call-row"
 import { BuiltinToolIcon } from "@/components/tools/builtin-tool-icon"
@@ -16,6 +16,8 @@ import type { AgentQuestion, AgentRun } from "@/lib/api/agents"
 import { ApiError } from "@/lib/api-client"
 import { integrationName } from "@/lib/integrations"
 import { useEventCallback } from "@/lib/use-event-callback"
+
+const MAX_ANSWER_LENGTH = 4000
 
 export type AnswerQuestion = (
   runId: string,
@@ -104,65 +106,129 @@ function QuestionForm({
   onSubmit: (answer: string) => Promise<void>
   t: TFunction
 }) {
-  const [selected, setSelected] = React.useState("")
+  const [selected, setSelected] = React.useState<string[]>([])
+  const [text, setText] = React.useState("")
   const [submitting, setSubmitting] = React.useState(false)
+  const choices = question.options
+    .filter((option) => selected.includes(option))
+    .join("\n")
+  const answer = [choices, text.trim()].filter(Boolean).join("\n\n")
+  const tooLong = Array.from(answer).length > MAX_ANSWER_LENGTH
+  const canSubmit = !!answer && !tooLong && !submitting
+  const inputLabel = t("输入你的想法")
+  const errorId = React.useId()
+
+  function toggleOption(option: string) {
+    setSelected((current) =>
+      current.includes(option)
+        ? current.filter((value) => value !== option)
+        : [...current, option]
+    )
+  }
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!selected || submitting) return
+    if (!canSubmit) return
     setSubmitting(true)
     try {
-      await onSubmit(selected)
+      await onSubmit(answer)
     } finally {
       setSubmitting(false)
     }
   }
 
   return (
-    <form className="max-w-lg" onSubmit={handleSubmit}>
+    <form className="w-full max-w-xl" onSubmit={handleSubmit}>
       <fieldset className="min-w-0" disabled={submitting}>
-        <legend className="max-w-full font-medium whitespace-pre-wrap">
+        <legend className="max-w-full text-sm leading-5 font-medium text-pretty whitespace-pre-wrap">
           {question.question}
         </legend>
-        <div className="mt-3 divide-y overflow-hidden rounded-lg border">
-          {question.options.map((option) => (
-            <label
-              key={option}
-              className="flex cursor-pointer items-start gap-2.5 px-3 py-2 hover:bg-muted/50 has-checked:bg-primary/5 has-disabled:cursor-default max-sm:min-h-11"
-            >
-              <input
-                type="radio"
-                name="answer"
-                value={option}
-                required
-                checked={selected === option}
-                onChange={() => setSelected(option)}
-                className="mt-1 size-4 shrink-0 accent-primary"
-              />
-              <span className="min-w-0 whitespace-pre-wrap">{option}</span>
-            </label>
-          ))}
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <span className="text-xs text-muted-foreground">
-            {t("也可以在下方输入回答")}
-          </span>
-          <Button
-            type="submit"
-            size="sm"
-            className="ml-auto"
-            disabled={!selected || submitting}
-            aria-busy={submitting}
-          >
-            {submitting && (
-              <LoaderCircleIcon
-                aria-hidden="true"
-                className="animate-spin motion-reduce:animate-none"
-              />
+        {question.options.length > 0 && (
+          <div className="mt-2 grid gap-0.5">
+            {question.options.map((option, index) => (
+              <label
+                key={option}
+                className="relative flex cursor-pointer items-start gap-2 rounded-lg border border-transparent px-2 py-1.5 text-[13px] leading-5 transition-colors hover:bg-muted/60 has-checked:border-primary/25 has-checked:bg-primary/5 has-focus-visible:ring-2 has-focus-visible:ring-ring has-disabled:cursor-default has-disabled:opacity-60 motion-reduce:transition-none max-sm:min-h-11 max-sm:py-2.5"
+              >
+                <input
+                  type="checkbox"
+                  name="answer"
+                  value={option}
+                  aria-label={t("{number}、{option}", {
+                    number: index + 1,
+                    option,
+                  })}
+                  checked={selected.includes(option)}
+                  onChange={() => toggleOption(option)}
+                  className="peer sr-only"
+                />
+                <span
+                  aria-hidden="true"
+                  className="mt-px grid size-4.5 shrink-0 place-items-center rounded-sm border bg-muted/50 text-[11px] leading-none font-medium text-muted-foreground tabular-nums peer-checked:border-primary peer-checked:bg-primary peer-checked:text-primary-foreground"
+                >
+                  {index + 1}
+                </span>
+                <span className="min-w-0 flex-1 whitespace-pre-wrap">
+                  {option}
+                </span>
+                <CheckIcon
+                  aria-hidden="true"
+                  strokeWidth={2.5}
+                  className="mt-0.75 size-3.5 shrink-0 text-primary opacity-0 peer-checked:opacity-100"
+                />
+              </label>
+            ))}
+          </div>
+        )}
+        <div className="mt-2 rounded-xl border border-input bg-muted/20 p-1.5 shadow-xs focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30 has-aria-invalid:border-destructive">
+          <textarea
+            rows={2}
+            aria-label={inputLabel}
+            placeholder={
+              question.options.length > 1 && selected.length === 0
+                ? t("可多选，也可输入你的想法")
+                : inputLabel
+            }
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            aria-invalid={tooLong}
+            aria-describedby={tooLong ? errorId : undefined}
+            className="block field-sizing-content max-h-36 min-h-10 w-full resize-none bg-transparent px-1.5 py-1 text-base leading-5 outline-none placeholder:text-[13px] placeholder:text-muted-foreground disabled:opacity-50 sm:min-h-7 sm:text-[13px]"
+          />
+          <div className="mt-0.5 flex flex-wrap items-center gap-2">
+            {selected.length > 0 && (
+              <span className="pl-1.5 text-xs text-muted-foreground tabular-nums">
+                {t("已选择 {count} 项", { count: selected.length })}
+              </span>
             )}
-            {t("提交回答")}
-          </Button>
+            <Button
+              type="submit"
+              size="sm"
+              className="ml-auto"
+              disabled={!canSubmit}
+              aria-busy={submitting}
+            >
+              {submitting && (
+                <LoaderCircleIcon
+                  aria-hidden="true"
+                  className="animate-spin motion-reduce:animate-none"
+                />
+              )}
+              {t("提交回答")}
+            </Button>
+          </div>
         </div>
+        {tooLong && (
+          <p
+            id={errorId}
+            role="alert"
+            className="mt-1.5 text-xs text-destructive"
+          >
+            {t("回答最多 {value} 个字符（含所选项）", {
+              value: MAX_ANSWER_LENGTH,
+            })}
+          </p>
+        )}
       </fieldset>
     </form>
   )
@@ -269,7 +335,7 @@ export function AgentQuestions({
       className="mb-3 text-sm leading-6 [overflow-wrap:anywhere]"
       aria-live="polite"
     >
-      {pending.options.length > 0 && onAnswer ? (
+      {onAnswer ? (
         <QuestionForm
           key={pending.id}
           question={pending}

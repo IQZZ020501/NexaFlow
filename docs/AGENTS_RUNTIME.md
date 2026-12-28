@@ -126,7 +126,7 @@ Agent feature 测试并入 `backend/tests/agents/` 包，从 `backend/` 以 `uv 
 
 控制台和已发布聊天的顶层 Run 在创建时记录 `interactive_tools`。这些能力由运行时提供，无需在工具目录绑定。API、自动化和 Workflow Agent 节点不会获得聊天委派能力。
 
-- `ask_user` 仅在缺少关键信息时询问一个问题，最多提供六个选项，用户始终可以自由输入。Run 进入 `awaiting_input`，通过 `question` 事件和 Run 的 `questions` 字段恢复界面。待回答的表单位于执行过程外，提交后问答收进对应步骤，展开可查看原文。新问题的 `turn` 标记提问轮次，同一调用编号在不同轮次各自保留。调用方向当前 Run 的 `POST /runs/{run_id}/answers` 提交 `question_id` 和 `answer`。问题 ID 对应持久化调用记录。相同答案重试只恢复一次，已结束的问题不能改答。追加任务继续使用 `/inputs`。
+- `ask_user` 仅在缺少关键信息时询问一个问题，最多提供六个选项。提问卡片自动编号，用户可以多选、直接输入或在勾选后补充文字。提交时按显示顺序逐行合并所选原文，补充文字另起一段，整条回答最多 4,000 个字符。Run 进入 `awaiting_input`，通过 `question` 事件和 Run 的 `questions` 字段恢复界面。待回答的表单位于执行过程外，提交后问答收进对应步骤，展开可查看原文。新问题的 `turn` 标记提问轮次，同一调用编号在不同轮次各自保留。调用方向当前 Run 的 `POST /runs/{run_id}/answers` 提交 `question_id` 和 `answer`。问题 ID 对应持久化调用记录。相同答案重试只恢复一次，已结束的问题不能改答。追加任务继续使用 `/inputs`。
 - `view_image` 在已授权 Bash 的 Run 沙箱内读取 `/workspace/` 下的 PNG、JPEG 和 WebP。每次读取一张静态图片，单文件上限 5 MiB、1600 万像素，每轮最多四次。Office 文件可先通过已有脚本生成页面预览。模型声明支持 `image_inputs` 时，下一次模型请求临时携带预览，否则使用本次 Run 固定且仍有权访问的 VISION 模型返回分析文字。两者均不可用时隐藏该工具。工具结果、事件与检查点不保存预览字节。
 
 ### 并行子任务

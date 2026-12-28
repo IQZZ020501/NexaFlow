@@ -141,6 +141,87 @@ afterEach(() => {
   globalThis.setTimeout = realTimer
 })
 
+test("accepts text alone with or without suggested answers and clears drafts between questions", async () => {
+  const prompt = (id: string, options: string[]) => (
+    <AgentQuestions
+      run={{
+        id: "r1",
+        status: "awaiting_input",
+        questions: [{ id, question: "面向谁？", options, answer: null }],
+      }}
+      t={t}
+      onAnswer={answers}
+    />
+  )
+  const page = render(prompt("q1", ["同事", "客户"]))
+  const input = screen.getByRole("textbox", { name: "输入你的想法" })
+  const submit = screen.getByRole("button", {
+    name: "提交回答",
+  }) as HTMLButtonElement
+  fireEvent.change(input, { target: { value: "  \n " } })
+  expect(submit.disabled).toBe(true)
+  fireEvent.change(input, { target: { value: " 合作伙伴 " } })
+  fireEvent.click(submit)
+  await waitFor(() =>
+    expect(answers.mock.calls).toEqual([["r1", "q1", "合作伙伴"]])
+  )
+
+  page.rerender(prompt("q2", []))
+  expect(screen.queryByRole("checkbox")).toBeNull()
+  const next = screen.getByRole("textbox") as HTMLTextAreaElement
+  expect(next.value).toBe("")
+  fireEvent.change(next, { target: { value: "所有人" } })
+  fireEvent.click(screen.getByRole("button", { name: "提交回答" }))
+  await waitFor(() =>
+    expect(answers.mock.calls[1]).toEqual(["r1", "q2", "所有人"])
+  )
+})
+
+test("counts the selected answers and separators toward the limit without dropping text", async () => {
+  render(
+    <AgentQuestions
+      run={{
+        id: "r1",
+        status: "awaiting_input",
+        questions: [
+          {
+            id: "q1",
+            question: "格式？",
+            options: ["PDF", "Word"],
+            answer: null,
+          },
+        ],
+      }}
+      t={t}
+      onAnswer={answers}
+    />
+  )
+  const input = screen.getByRole("textbox") as HTMLTextAreaElement
+  const submit = screen.getByRole("button", {
+    name: "提交回答",
+  }) as HTMLButtonElement
+  const text = "字".repeat(3995)
+  fireEvent.change(input, { target: { value: text } })
+  fireEvent.click(screen.getByRole("checkbox", { name: "1、PDF" }))
+  expect(submit.disabled).toBe(false)
+  fireEvent.click(screen.getByRole("checkbox", { name: "2、Word" }))
+  expect(submit.disabled).toBe(true)
+  expect(screen.getByRole("alert").textContent).toContain("4000")
+  expect(input.getAttribute("aria-describedby")).toBe(
+    screen.getByRole("alert").id
+  )
+  expect(input.value).toBe(text)
+  fireEvent.submit(submit.form!)
+  expect(answers).not.toHaveBeenCalled()
+  fireEvent.change(input, { target: { value: "" } })
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(input.hasAttribute("aria-describedby")).toBe(false)
+  fireEvent.click(submit)
+  await waitFor(() =>
+    expect(answers.mock.calls).toEqual([["r1", "q1", "PDF\nWord"]])
+  )
+})
+
 test("only the requesting user in the current console workspace can see consent", async () => {
   const page = render(view("dida", false))
   expect(screen.queryByRole("button")).toBeNull()
@@ -157,7 +238,8 @@ test("only the requesting user in the current console workspace can see consent"
     "允许本次任务使用滴答清单吗？"
   )
   expect(screen.getByText(/工具调用仍遵循本次对话的审批设置/)).toBeTruthy()
-  expect(screen.queryByRole("radio")).toBeNull()
+  expect(screen.queryByRole("checkbox")).toBeNull()
+  expect(screen.queryByRole("textbox")).toBeNull()
   await skip()
   expect(answers.mock.calls).toEqual([["r1", "q1", "cancel"]])
   expect(calls).toEqual([])

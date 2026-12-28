@@ -4004,7 +4004,7 @@ describe("AgentsPage run flows", () => {
       "输入你的回答"
     )) as HTMLTextAreaElement
     expect(screen.getByText("面向谁？")).toBeTruthy()
-    fireEvent.click(screen.getByRole("radio", { name: "同事" }))
+    fireEvent.click(screen.getByRole("checkbox", { name: "1、同事" }))
     expect(answers).toEqual([])
     fireEvent.change(composer, { target: { value: " 合作伙伴 " } })
     expect(screen.getByLabelText("提交回答")).toBeTruthy()
@@ -4019,7 +4019,7 @@ describe("AgentsPage run flows", () => {
     expect(screen.getByText("合作伙伴")).toBeTruthy()
     expect(answers).toEqual([{ question_id: "q1", answer: "合作伙伴" }])
     expect(composer.value).toBe("")
-    expect(screen.queryByRole("radio", { name: "同事" })).toBeNull()
+    expect(screen.queryByRole("checkbox", { name: "1、同事" })).toBeNull()
   })
 
   test("resumes the same Run after explicit integration consent without submitting the draft", async () => {

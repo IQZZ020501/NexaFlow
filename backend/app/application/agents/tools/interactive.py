@@ -56,8 +56,9 @@ def question_tool():
         description=(
             "Pause for one essential clarification only if the answer would materially "
             "change the result and cannot be inferred from available information. "
-            "Ask in the user's language. Optionally suggest up to six short choices. "
-            "Free text is always available. Do not request credentials, use this for "
+            "Ask in the user's language. Suggest up to six short choices if helpful. "
+            "The UI numbers them automatically. Users can select multiple choices, "
+            "write a reply, or do both. Do not request credentials, use this for "
             "tool approval, or ask about routine decisions. Call it alone."
         ),
         parameters=AgentQuestionPrompt.model_json_schema(),
