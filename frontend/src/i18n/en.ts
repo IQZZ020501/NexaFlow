@@ -1423,11 +1423,9 @@ export const en = {
   "按成员所属团队统计，展示单日最高运行次数":
     "Grouped by team membership and ranked by peak daily runs",
   单日最高: "Peak day",
-  "单日最高 {runs}": "Peak day {runs}",
   暂无团队使用数据: "No team usage data",
   高频问题: "Frequent questions",
-  "仅展示当前工作空间内出现至少 3 次的问题":
-    "Only questions appearing at least three times in this workspace are shown",
+  "至少出现 3 次": "Asked at least 3 times",
   出现次数: "Occurrences",
   最近出现: "Last seen",
   暂无达到阈值的高频问题: "No frequent questions meet the threshold",

@@ -1,13 +1,12 @@
 import * as React from "react"
 import {
+  ArrowDownIcon,
   BotIcon,
   Building2Icon,
-  MessageCircleQuestionIcon,
   WorkflowIcon,
 } from "lucide-react"
 import { Label, Pie, PieChart } from "recharts"
 
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   Card,
@@ -26,6 +25,7 @@ import { useLanguage } from "@/contexts/language-provider"
 import type { TFunction, TranslationKey } from "@/i18n"
 import type { WorkspaceAnalytics } from "@/lib/api/analytics"
 import { formatTokenCount } from "@/lib/display"
+import { PHONE_LIST_QUERY, useMediaQuery } from "@/lib/use-media-query"
 import {
   distributionTotal,
   formatAnalyticsNumber as formatNumber,
@@ -385,15 +385,83 @@ export const RunDistributionPanel = React.memo(function RunDistributionPanel({
 })
 
 type RankingView = "applications" | "users" | "teams"
+type RankingItem = WorkspaceAnalytics["rankings"][RankingView][number]
 
-const INSIGHT_CARD_CLASS =
-  "min-w-0 gap-4 rounded-xl py-5 shadow-xs xl:row-span-2 xl:grid xl:grid-rows-subgrid"
+const INSIGHT_CARD_CLASS = "@container min-w-0 gap-3 rounded-xl py-4 shadow-xs"
+const INSIGHT_HEADER_CLASS =
+  "min-h-10 flex-row flex-wrap items-center justify-between gap-2 px-4 sm:px-5"
+const INSIGHT_TABLE_CLASS =
+  "w-full text-left text-sm tabular-nums [&_tr>*]:px-2 [&_tr>*:first-child]:pl-4 [&_tr>*:last-child]:pr-4 sm:[&_tr>*:first-child]:pl-5 sm:[&_tr>*:last-child]:pr-5"
+const INSIGHT_HEAD_CLASS =
+  "bg-muted/50 text-xs whitespace-nowrap text-muted-foreground [&_th]:py-2 [&_th]:font-medium"
+const INSIGHT_BODY_CLASS = "divide-y divide-border/60 [&_tr>*]:py-3"
+
+function MetricHeading({ children }: { children: React.ReactNode }) {
+  return (
+    <th scope="col" aria-sort="descending" className="text-right">
+      <span className="inline-flex items-center gap-1">
+        <ArrowDownIcon aria-hidden="true" className="size-3.5" />
+        {children}
+      </span>
+    </th>
+  )
+}
+
+function MetricValue({
+  value,
+  maximum,
+  children,
+}: {
+  value: number
+  maximum: number
+  children: React.ReactNode
+}) {
+  return (
+    <td className="text-right font-medium whitespace-nowrap">
+      <div className="flex items-center justify-end gap-2">
+        <span
+          aria-hidden="true"
+          className="hidden h-1.5 w-16 shrink-0 overflow-hidden rounded-full bg-muted @md:block @xl:w-20 @2xl:w-24"
+        >
+          <span
+            className="block h-full rounded-full bg-primary/75"
+            style={{ width: `${maximum ? (value / maximum) * 100 : 0}%` }}
+          />
+        </span>
+        {children}
+      </div>
+    </td>
+  )
+}
+
+function rankingRow(item: RankingItem, locale: string) {
+  const row = {
+    name: item.name,
+    runs: formatNumber(item.run_count, locale),
+    success: null,
+  }
+  if ("team_id" in item) {
+    return {
+      ...row,
+      id: item.team_id,
+      Icon: Building2Icon,
+      value: item.peak_daily_runs,
+    }
+  }
+  if ("application_id" in item) {
+    return {
+      ...row,
+      id: item.application_id,
+      Icon: item.app_type === "workflow" ? WorkflowIcon : BotIcon,
+      value: item.total_tokens,
+      success: formatPercent(item.success_rate, locale),
+    }
+  }
+  return { ...row, id: item.user_id, Icon: null, value: item.total_tokens }
+}
 
 /**
- * Displays usage rankings for applications and workflows, users, or teams.
- *
- * @param data - Ranking data for each available view
- * @param locale - Locale used to format counts, token totals, and percentages
+ * Displays the server's ranking order, with the sorting metric in the last column.
  */
 export function AnalyticsRankingPanel({
   data,
@@ -403,27 +471,33 @@ export function AnalyticsRankingPanel({
   locale: string
 }) {
   const { t } = useLanguage()
+  const compact = useMediaQuery(PHONE_LIST_QUERY)
   const [view, setView] = React.useState<RankingView>("applications")
   const options: Array<{ value: RankingView; label: string }> = [
     { value: "applications", label: t("应用 / 工作流") },
     { value: "users", label: t("用户") },
     { value: "teams", label: t("团队") },
   ]
+  const rows = data[view].map((item) => rankingRow(item, locale))
+  const maximum = Math.max(0, ...rows.map((row) => row.value))
+  const showApps = view === "applications"
 
   return (
     <Card className={INSIGHT_CARD_CLASS}>
-      <CardHeader className="gap-3 px-5">
+      <CardHeader className={INSIGHT_HEADER_CLASS}>
         <CardTitle>{t("使用排行")}</CardTitle>
         <div
-          className="flex max-w-full gap-1 overflow-x-auto pb-1"
+          className="inline-flex max-w-full flex-wrap rounded-lg bg-muted p-0.5"
           role="group"
           aria-label={t("使用排行")}
         >
           {options.map((option) => (
             <Button
               key={option.value}
+              type="button"
               size="sm"
-              variant={view === option.value ? "secondary" : "outline"}
+              variant="ghost"
+              className="min-h-10 rounded-md text-xs text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs sm:min-h-0"
               aria-pressed={view === option.value}
               onClick={() => setView(option.value)}
             >
@@ -432,109 +506,91 @@ export function AnalyticsRankingPanel({
           ))}
         </div>
       </CardHeader>
-      <CardContent className="min-w-0 px-5">
-        {view === "applications" ? (
-          <div className="space-y-3">
-            {data.applications.map((item, index) => (
-              <div
-                key={item.application_id}
-                className="grid min-w-0 gap-1 rounded-lg border px-3 py-2 text-sm sm:grid-cols-[2rem_minmax(0,1fr)_auto_auto_auto] sm:items-center sm:gap-3"
-              >
-                <span className="text-muted-foreground">{index + 1}</span>
-                <span className="flex min-w-0 items-center gap-2 font-medium">
-                  {item.app_type === "workflow" ? (
-                    <WorkflowIcon
-                      aria-hidden="true"
-                      className="size-4 shrink-0 text-muted-foreground"
-                    />
-                  ) : (
-                    <BotIcon
-                      aria-hidden="true"
-                      className="size-4 shrink-0 text-muted-foreground"
-                    />
+      <CardContent className="min-w-0 px-0 sm:px-0">
+        {rows.length ? (
+          <table className={INSIGHT_TABLE_CLASS} aria-label={t("使用排行")}>
+            <thead className={INSIGHT_HEAD_CLASS}>
+              <tr>
+                <th scope="col" className="text-center">
+                  {t("排名")}
+                </th>
+                <th scope="col" className="w-full text-left">
+                  {t("名称")}
+                </th>
+                {!compact && (
+                  <th scope="col" className="text-right">
+                    {t("运行次数")}
+                  </th>
+                )}
+                {!compact && showApps && (
+                  <th scope="col" className="text-right">
+                    {t("成功率")}
+                  </th>
+                )}
+                <MetricHeading>
+                  {view === "teams" ? t("单日最高") : t("Token 消耗")}
+                </MetricHeading>
+              </tr>
+            </thead>
+            <tbody className={INSIGHT_BODY_CLASS}>
+              {rows.map(({ id, Icon, name, runs, success, value }, index) => (
+                <tr key={id}>
+                  <td className="text-center text-muted-foreground">
+                    {index + 1}
+                  </td>
+                  <th scope="row" className="text-left font-medium">
+                    <div className="flex items-center gap-2">
+                      {Icon && (
+                        <Icon
+                          aria-hidden="true"
+                          className="size-4 shrink-0 text-muted-foreground"
+                        />
+                      )}
+                      <span className="wrap-anywhere">{name}</span>
+                    </div>
+                    {compact && (
+                      <div className="mt-1 flex flex-wrap gap-x-2 text-xs font-normal text-muted-foreground">
+                        <span>{t("运行 {runs} 次", { runs })}</span>
+                        {success && (
+                          <span>
+                            {t("成功率")} {success}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </th>
+                  {!compact && <td className="text-right">{runs}</td>}
+                  {!compact && success && (
+                    <td className="text-right">{success}</td>
                   )}
-                  <span className="truncate">{item.name}</span>
-                </span>
-                <span className="text-muted-foreground">
-                  {t("运行 {runs} 次", {
-                    runs: formatNumber(item.run_count, locale),
-                  })}
-                </span>
-                <span className="tabular-nums">
-                  {t("Tokens {tokens}", {
-                    tokens: formatTokenCount(item.total_tokens),
-                  })}
-                </span>
-                <span className="text-muted-foreground tabular-nums">
-                  {formatPercent(item.success_rate, locale)}
-                </span>
-              </div>
-            ))}
-            <div className="flex flex-col gap-1 rounded-lg border bg-muted/30 px-3 py-2 text-sm sm:flex-row sm:items-center sm:justify-between">
-              <span>{t("公开/API 调用")}</span>
-              <span className="text-muted-foreground">
-                {t("运行 {runs} 次，Tokens {tokens}", {
-                  runs: formatNumber(data.anonymous.run_count, locale),
-                  tokens: formatTokenCount(data.anonymous.total_tokens),
-                })}
-              </span>
-            </div>
-          </div>
-        ) : view === "users" ? (
-          <div className="space-y-3">
-            {data.users.map((item, index) => (
-              <div
-                key={item.user_id}
-                className="grid min-w-0 gap-1 rounded-lg border px-3 py-2 text-sm sm:grid-cols-[2rem_minmax(0,1fr)_auto_auto] sm:items-center sm:gap-3"
-              >
-                <span className="text-muted-foreground">{index + 1}</span>
-                <span className="truncate font-medium">{item.name}</span>
-                <span className="text-muted-foreground">
-                  {t("运行 {runs} 次", {
-                    runs: formatNumber(item.run_count, locale),
-                  })}
-                </span>
-                <span className="tabular-nums">
-                  {t("Tokens {tokens}", {
-                    tokens: formatTokenCount(item.total_tokens),
-                  })}
-                </span>
-              </div>
-            ))}
-          </div>
+                  <MetricValue value={value} maximum={maximum}>
+                    <span
+                      className="min-w-12"
+                      title={formatNumber(value, locale)}
+                    >
+                      {view === "teams"
+                        ? formatNumber(value, locale)
+                        : formatTokenCount(value)}
+                    </span>
+                  </MetricValue>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         ) : (
-          <div className="space-y-3">
-            {data.teams.length ? (
-              data.teams.map((item, index) => (
-                <div
-                  key={item.team_id}
-                  className="grid min-w-0 gap-1 rounded-lg border px-3 py-2 text-sm sm:grid-cols-[2rem_minmax(0,1fr)_auto_auto] sm:items-center sm:gap-3"
-                >
-                  <span className="text-muted-foreground">{index + 1}</span>
-                  <span className="flex min-w-0 items-center gap-2 font-medium">
-                    <Building2Icon
-                      aria-hidden="true"
-                      className="size-4 shrink-0 text-muted-foreground"
-                    />
-                    <span className="truncate">{item.name}</span>
-                  </span>
-                  <span className="text-muted-foreground">
-                    {t("单日最高 {runs}", {
-                      runs: formatNumber(item.peak_daily_runs, locale),
-                    })}
-                  </span>
-                  <span className="tabular-nums">
-                    {t("运行 {runs} 次", {
-                      runs: formatNumber(item.run_count, locale),
-                    })}
-                  </span>
-                </div>
-              ))
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                {t("暂无团队使用数据")}
-              </p>
-            )}
+          <p className="py-6 text-center text-sm text-muted-foreground">
+            {view === "teams" ? t("暂无团队使用数据") : t("暂无数据")}
+          </p>
+        )}
+        {showApps && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 pt-3 text-sm text-muted-foreground tabular-nums sm:px-5">
+            <span>{t("公开/API 调用")}</span>
+            <span>
+              {t("运行 {runs} 次，Tokens {tokens}", {
+                runs: formatNumber(data.anonymous.run_count, locale),
+                tokens: formatTokenCount(data.anonymous.total_tokens),
+              })}
+            </span>
           </div>
         )}
       </CardContent>
@@ -558,22 +614,21 @@ export function FrequentQuestionsPanel({
   const { t } = useLanguage()
   const [visibleCount, setVisibleCount] = React.useState(10)
   const visibleItems = items.slice(0, visibleCount)
+  const maximum = Math.max(0, ...items.map((item) => item.count))
 
   return (
     <Card className={INSIGHT_CARD_CLASS}>
-      <CardHeader className="gap-1 px-5 xl:gap-3">
-        <CardTitle className="flex items-center gap-2">
-          <MessageCircleQuestionIcon aria-hidden="true" className="size-4" />
-          {t("高频问题")}
-        </CardTitle>
-        <CardDescription>
-          {t("仅展示当前工作空间内出现至少 3 次的问题")}
+      <CardHeader className={INSIGHT_HEADER_CLASS}>
+        <CardTitle>{t("高频问题")}</CardTitle>
+        <CardDescription className="text-xs">
+          {t("至少出现 3 次")}
         </CardDescription>
       </CardHeader>
       <CardContent
         role="region"
         aria-label={t("高频问题")}
-        className="max-h-[37.5rem] min-w-0 overflow-y-auto overscroll-contain px-5 max-sm:max-h-[60svh]"
+        tabIndex={items.length ? 0 : undefined}
+        className="max-h-[min(25rem,60svh)] min-w-0 overflow-y-auto overscroll-contain px-0 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset sm:px-0"
         onScroll={(event) => {
           const target = event.currentTarget
           if (
@@ -585,26 +640,30 @@ export function FrequentQuestionsPanel({
         }}
       >
         {visibleItems.length ? (
-          <div className="space-y-2.5 xl:space-y-3">
-            {visibleItems.map((item) => (
-              <div
-                key={item.question}
-                className="flex min-w-0 items-center justify-between gap-3 rounded-lg border bg-muted/15 px-3.5 py-2.5 text-sm transition-colors hover:bg-muted/35 xl:py-2"
-              >
-                <p className="min-w-0 flex-1 truncate" title={item.question}>
-                  {item.question}
-                </p>
-                <Badge
-                  variant="secondary"
-                  className="min-w-7 shrink-0 justify-center px-2 py-0.5 font-semibold tabular-nums xl:py-px"
-                >
-                  {formatNumber(item.count, locale)}
-                </Badge>
-              </div>
-            ))}
-          </div>
+          <table className={INSIGHT_TABLE_CLASS}>
+            <thead className="sticky top-0 bg-card">
+              <tr className={INSIGHT_HEAD_CLASS}>
+                <th scope="col" className="w-full text-left">
+                  {t("问题")}
+                </th>
+                <MetricHeading>{t("出现次数")}</MetricHeading>
+              </tr>
+            </thead>
+            <tbody className={INSIGHT_BODY_CLASS}>
+              {visibleItems.map((item) => (
+                <tr key={item.question} className="align-top">
+                  <td className="wrap-anywhere">{item.question}</td>
+                  <MetricValue value={item.count} maximum={maximum}>
+                    <span className="min-w-6">
+                      {formatNumber(item.count, locale)}
+                    </span>
+                  </MetricValue>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         ) : (
-          <p className="text-sm text-muted-foreground">
+          <p className="py-6 text-center text-sm text-muted-foreground">
             {t("暂无达到阈值的高频问题")}
           </p>
         )}

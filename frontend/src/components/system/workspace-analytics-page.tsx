@@ -603,7 +603,7 @@ export function WorkspaceAnalyticsPage() {
 
               <RunDistributionPanel data={data.distributions} locale={locale} />
 
-              <div className="grid min-w-0 gap-4 xl:grid-cols-2">
+              <div className="grid min-w-0 items-start gap-4 xl:grid-cols-2">
                 <AnalyticsRankingPanel data={data.rankings} locale={locale} />
                 <FrequentQuestionsPanel
                   key={`${workspaceId}:${range.from}:${range.to}`}
