@@ -117,7 +117,7 @@ async def answer_public_agent_question(
 ) -> AgentQuestion:
     await get_workspace_published_agent_context(db, agent_id, user)
     run = await get_external_agent_run(db, agent_id, run_id, "public", user.id)
-    return await answer_question(db, run, payload, settings)
+    return await answer_question(db, run, payload, settings, actor_id=user.id)
 
 
 @public_router.post(
@@ -270,6 +270,7 @@ async def create_public_agent_run(
         request_id=payload.request_id,
         use_memory=payload.use_memory,
         from_suggestion=payload.from_suggestion,
+        integration=payload.integration,
     )
 
 

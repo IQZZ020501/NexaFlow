@@ -52,6 +52,7 @@ from app.domain.applications.runtime import (
     versioned_checkpoint,
 )
 from app.domain.models.access import can_use_model
+from app.domain.models.errors import safe_provider_status_error
 from app.domain.tools.runtime import tool_snapshot_payload
 from app.domain.workflows.resources import (
     load_workflow_agent_snapshots,
@@ -335,7 +336,14 @@ def _safe_node_error(exc: Exception) -> str:
     if isinstance(exc, ModelProviderTimeoutError):
         return "Workflow model request timed out."
     if isinstance(exc, ModelProviderError):
-        return "Workflow model request failed."
+        message = str(exc)
+        if message in {
+            "Model request failed.",
+            "Model response was invalid.",
+            "Model context window exceeded.",
+        }:
+            return message
+        return safe_provider_status_error(message) or "Workflow model request failed."
     if isinstance(exc, (ValueError, RuntimeError)):
         return str(exc)[:1000]
     return "Workflow node execution failed."
@@ -478,7 +486,12 @@ async def _execute_claimed_workflow_run(
                 transient = isinstance(exc, ModelProviderStatusError) and (
                     exc.status_code in (408, 429) or exc.status_code >= 500
                 )
-                raise NodeFailure(_safe_node_error(exc), transient=transient) from exc
+                status = exc.status_code if isinstance(exc, ModelProviderStatusError) else None
+                raise NodeFailure(
+                    _safe_node_error(exc),
+                    transient=transient,
+                    status=status if status is not None and 400 <= status < 600 else None,
+                ) from exc
             raise RuntimeError(_safe_node_error(exc)) from exc
 
     async def on_started(node, sequence):

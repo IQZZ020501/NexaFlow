@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
+from fastapi import HTTPException
 from sqlalchemy import select
 from tests import support
 from tests.support import activate_admin, auth_headers, create_active_user, test_client
@@ -111,7 +112,7 @@ async def expire(workspace_id, user_id, provider, *, lease=False):
 
 
 async def check_github_consent(workspace_id, owner_id, settings):
-    manifest = integration_manifest({"github": ["list_repos"]})
+    manifest = integration_manifest({"github": ["list_repos"], "dida": ["list_projects"]})
     question = {"id": "question", "integration": "github", "answer": "connect"}
     run = AgentRun(
         workspace_id=workspace_id,
@@ -128,6 +129,8 @@ async def check_github_consent(workspace_id, owner_id, settings):
         await answer_integration(db, run, owner_id, question, "connect", settings)
     (read,) = effective_tools(run, [])
     assert read.execution_spec["operation"] == "list_repos"
+    assert not integration_guides(run, [read])  # Expose a single operation directly.
+    manifest["github"]["operations"].append("list_issues")
     (guide,) = integration_guides(run, [read])
     assert guide.name == "GitHub"
     assert "test_github_grant" not in str(run.checkpoint)
@@ -147,6 +150,69 @@ async def check_github_consent(workspace_id, owner_id, settings):
             tool_name="connect_integration",
         )
         assert result.is_error and "Start a new task" in result.content
+
+
+async def check_disconnected_consent(workspace, user, publisher, generation, settings):
+    """An outstanding connection prompt is not a grant to a replacement login."""
+    operations = ["list_projects"]
+    question = {
+        "id": "pending",
+        "integration": "dida",
+        "operations": operations,
+        "consumer_id": user,
+        "workspace_id": workspace,
+    }
+    run = AgentRun(
+        workspace_id=workspace,
+        consumer_id=user,
+        access_source="public",
+        execution_user_id=publisher,
+        configuration_source="published",
+        agent_publication_version_id=str(uuid4()),
+        application_snapshot={
+            "interactive_tools": {
+                "integrations": integration_manifest({"dida": operations})
+            },
+        },
+        checkpoint={"harness": {"questions": [question]}},
+    )
+    async with get_session_factory()() as db:
+        disconnected = await connections.connection(db, workspace, user, "dida")
+        assert disconnected.generation != generation
+        for invalid_question in (
+            {**question, "operations": None},
+            {**question, "operations": ["create_task"]},
+            {**question, "integration": "github"},
+        ):
+            try:
+                await answer_integration(db, run, user, invalid_question, "connect", settings)
+            except HTTPException as exc:
+                assert exc.status_code == 403
+                assert exc.detail == "Integration authorization request is no longer valid. Start a new task."
+            else:
+                raise AssertionError("Mismatched integration request was accepted.")
+        for actor, supplied, status in (
+            (publisher, generation, 403),
+            (user, generation, 409),
+            (user, disconnected.generation, 409),
+        ):
+            try:
+                await answer_integration(
+                    db,
+                    run,
+                    actor,
+                    question,
+                    "connect",
+                    settings,
+                    connection_generation=supplied,
+                )
+            except HTTPException as exc:
+                assert exc.status_code == status
+                if actor != user:
+                    assert exc.detail == "Only the task owner can authorize this integration."
+            else:
+                raise AssertionError("Disconnected integration was authorized.")
+            assert "integration_grants" not in run.checkpoint["harness"]
 
 
 def main():
@@ -562,6 +628,16 @@ def main():
             deleted = client.delete(root + "/dida", headers=owner)
             assert deleted.status_code == 200, deleted.text
             assert deleted.json()["status"] == "disconnected"
+            assert deleted.json().get("generation") is None
+            asyncio.run(
+                check_disconnected_consent(
+                    workspace_id,
+                    owner_id,
+                    other_id,
+                    installed.json()["generation"],
+                    settings,
+                )
+            )
             result = asyncio.run(invoke(snapshot, workspace_id, owner_id, settings))
             assert not result.ok
             assert call.await_count == 1, (

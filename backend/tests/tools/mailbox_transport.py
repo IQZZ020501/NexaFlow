@@ -57,10 +57,12 @@ class MailboxTests(unittest.IsolatedAsyncioTestCase):
             patch.object(connection, "socket", wraps=socket)
         )
         self.sockets.SOCK_STREAM = socket.SOCK_STREAM
+        self.sockets.gaierror = socket.gaierror
         self.sockets.getaddrinfo.side_effect = lambda host, port, **_: [
             (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("1.1.1.1", port)),
         ]
         self.tls = self.enterContext(patch.object(connection, "ssl"))
+        self.tls.SSLCertVerificationError = ssl.SSLCertVerificationError
         self.wrap = self.tls.create_default_context.return_value.wrap_socket
         self.wrap.side_effect = lambda sock, **_: sock
         self.streams = []
@@ -133,19 +135,44 @@ class MailboxTests(unittest.IsolatedAsyncioTestCase):
         self.sockets.socket.assert_not_called()
 
     async def test_authentication_rejection_is_sanitized(self):
-        self.server(
-            LOGIN.split(b"A1")[0] + b"A1 NO [AUTHENTICATIONFAILED] private-code\r\n"
-        )
-        self.server(SMTP.split(b"235")[0] + b"535 private-code\r\n")
-        for operation in (
-            mailbox.verify(ACCOUNT),
-            mailbox.execute(ACCOUNT, "send_email", OUTGOING),
-        ):
+        async def check(operation, reason):
             with self.assertRaises(IntegrationProviderError) as caught:
                 await operation
+            self.assertEqual(caught.exception.reason, reason)
             self.assertTrue(caught.exception.unauthorized)
             self.assertFalse(caught.exception.uncertain)
             self.assertNotIn(ACCOUNT["password"], str(caught.exception))
+
+        self.server(
+            LOGIN.split(b"A1")[0] + b"A1 NO [AUTHENTICATIONFAILED] private-code\r\n"
+        )
+        await check(mailbox.verify(ACCOUNT), "imap_authentication")
+        rejected = SMTP.split(b"235")[0] + b"535 private-code\r\n"
+        self.server(LOGIN + SELECT)
+        self.server(rejected)
+        await check(mailbox.verify(ACCOUNT), "smtp_authentication")
+        self.server(rejected)
+        await check(
+            mailbox.execute(ACCOUNT, "send_email", OUTGOING), "smtp_authentication"
+        )
+
+    async def test_verification_reports_only_known_transport_failures(self):
+        async def check(reason):
+            with self.assertRaises(IntegrationProviderError) as caught:
+                await mailbox.verify(ACCOUNT)
+            self.assertEqual(caught.exception.reason, reason)
+            self.assertFalse(caught.exception.unauthorized)
+            self.assertNotIn(ACCOUNT["password"], str(caught.exception))
+
+        self.server().connect.side_effect = ConnectionRefusedError("private-code")
+        await check("connection")
+        self.server().connect.side_effect = TimeoutError("private-code")
+        await check("timeout")
+        self.server()
+        self.wrap.side_effect = ssl.SSLCertVerificationError("private-code")
+        await check("tls_verification")
+        self.sockets.getaddrinfo.side_effect = socket.gaierror("private-code")
+        await check("connection")
 
     async def test_connection_setup_does_not_send_login_on_failure(self):
         unreachable = self.server()
@@ -166,6 +193,12 @@ class MailboxTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(IntegrationProviderError) as caught:
                 await mailbox.verify(ACCOUNT)
             self.assertFalse(caught.exception.unauthorized)
+        self.server(LOGIN + SELECT)
+        self.server(SMTP.split(b"235")[0] + b"454 try later\r\n")
+        with self.assertRaises(IntegrationProviderError) as caught:
+            await mailbox.verify(ACCOUNT)
+        self.assertEqual(caught.exception.reason, "smtp_authentication")
+        self.assertFalse(caught.exception.unauthorized)
 
     async def test_search_pages_read_only_utf8_and_headers_only(self):
         sock = self.server(
@@ -413,8 +446,9 @@ class MailboxTests(unittest.IsolatedAsyncioTestCase):
                 finished.set()
 
         with patch.object(connection, "_TIMEOUT", 0.02):
-            with self.assertRaises(IntegrationProviderError):
+            with self.assertRaises(IntegrationProviderError) as caught:
                 await connection.run(slow)
+        self.assertEqual(caught.exception.reason, "timeout")
         release.set()
         self.assertTrue(await asyncio.to_thread(finished.wait, 1))
         self.assertEqual(called, [])

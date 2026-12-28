@@ -907,7 +907,7 @@ describe("AgentsPage run regeneration", () => {
     ).toBe(false)
   })
 
-  test("restores the previous answer when the regenerated run fails", async () => {
+  test("restores the previous answer and explains a failed regeneration once", async () => {
     const agent = makeAgent()
     const original = makeRun({ result: "Original answer" })
     await renderDetail({
@@ -944,7 +944,7 @@ describe("AgentsPage run regeneration", () => {
                   regenerated_from_run_id: "run-1",
                   status: "failed",
                   result: "",
-                  last_error: "regeneration exploded",
+                  last_error: "Provider returned status 402: insufficient quota.",
                 }),
               },
             ]),
@@ -959,9 +959,11 @@ describe("AgentsPage run regeneration", () => {
     await waitFor(() =>
       expect(screen.getByText("Original answer")).toBeTruthy()
     )
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(screen.queryByText("regeneration exploded")).toBeNull()
-    expect(notifyCalls.some((call) => call.kind === "error")).toBe(false)
+    await waitFor(() =>
+      expect(notifyCalls.filter((call) => call.kind === "error")).toEqual([
+        { kind: "error", message: "模型调用失败（HTTP 402）。供应商账户的余额或额度不足。" },
+      ])
+    )
   })
 
   test("restores the previous answer and reports an error when observing regeneration fails", async () => {

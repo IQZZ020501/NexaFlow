@@ -41,6 +41,7 @@ from app.domain.agents.access.permissions import (
     require_agent_view,
     require_mailbox_access,
 )
+from app.domain.agents.integrations import authorized_integrations
 from app.domain.agents.models import agent_run_display_status
 from app.domain.agents.service import (
     agent_publication_from_version,
@@ -181,6 +182,7 @@ def _automation_to_response(
         target_app_id=automation.target_app_id,
         target_app_name=target_app_name,
         is_personal_mailbox=publication_scope is None,
+        has_personal_integrations=bool(automation.integration_grants),
         publication_scope=publication_scope,
         publication_scope_changed=publication_scope is not None and publication_scope != live_scope,
         target_app_type=automation.target_app_type,  # type: ignore[arg-type]
@@ -429,6 +431,29 @@ def _normalize_configs(
     return trigger_config, input_config
 
 
+async def _schedule_grants(db, version, actor, trigger_type, settings):
+    if not version:
+        return {}
+    contracts = version.resource_snapshot.get("integrations", {})
+    legacy = any(t["kind"] == "integration" for t in version.resource_snapshot.get("tools", []))
+    if trigger_type == "webhook" and (contracts or legacy):
+        raise HTTPException(422, "Personal integrations do not support webhooks.")
+    if legacy and not (
+        version.resource_snapshot.get("personal_mailbox")
+        or version.resource_snapshot.get("publication_scope") == "private"
+    ):
+        raise HTTPException(409, "Republish the Agent and authorize your personal integrations.")
+    if not contracts:
+        return {}
+    _, grants = await authorized_integrations(
+        db, version.workspace_id, version.agent_id, actor.id, contracts,
+        version.configuration_hash, settings=settings,
+    )
+    if not grants:
+        raise HTTPException(409, "Authorize the required integrations in the published Agent chat before scheduling.")
+    return grants
+
+
 async def create_automation(
     db: AsyncSession,
     workspace_id: str,
@@ -438,6 +463,7 @@ async def create_automation(
     *,
     commit: bool = True,
     expected_mailbox_hash: str | None = None,
+    expected_integration_hash: str | None = None,
 ) -> AutomationCreateResponse:
     agent, version, wf_ver_id, version_number = await _resolve_target_binding(
         db,
@@ -488,6 +514,9 @@ async def create_automation(
         webhook_secret_hint = _secret_hint(webhook_secret)
         webhook_secret_updated_at = now
 
+    grants = await _schedule_grants(db, version, actor, payload.trigger_type, settings)
+    if expected_integration_hash and canonical_payload_hash(grants) != expected_integration_hash:
+        raise HTTPException(409, "Integration connection has changed. Confirm the account again.")
     if personal_mailbox and version:
         await agent_repository.create_agent_publication_version(db, version)
     automation = Automation(
@@ -498,6 +527,7 @@ async def create_automation(
         target_app_id=agent.id,
         target_app_type=agent.app_type,
         publication_version_id=version.id if version else None,
+        integration_grants=grants,
         workflow_version_id=wf_ver_id,
         target_version_number=version_number,
         approval_mode=payload.approval_mode,
@@ -522,7 +552,7 @@ async def create_automation(
         "automation.create",
         "automation",
         automation.id,
-        automation.name,
+        "" if automation.integration_grants else automation.name,
         {
             "target_app_id": automation.target_app_id,
             "target_app_type": automation.target_app_type,
@@ -688,11 +718,20 @@ async def update_automation(
             pub_ver_id != automation.publication_version_id
             or wf_ver_id != automation.workflow_version_id
         ):
+            automation.integration_grants = await _schedule_grants(
+                db, version, actor, next_trigger_type, settings
+            )
             automation.publication_version_id = pub_ver_id
             automation.workflow_version_id = wf_ver_id
             automation.target_version_number = version_number
             revision_bumped = True
-
+        elif payload.trigger_type == "webhook":
+            await _schedule_grants(db, version, actor, next_trigger_type, settings)
+    elif payload.trigger_type == "webhook" and automation.publication_version_id:
+        version = await agent_repository.get_agent_publication_version(
+            db, workspace_id, automation.publication_version_id
+        )
+        await _schedule_grants(db, version, actor, next_trigger_type, settings)
     next_trigger_config = (
         payload.trigger_config
         if payload.trigger_config is not None
@@ -768,7 +807,7 @@ async def update_automation(
         "automation.update",
         "automation",
         automation.id,
-        automation.name,
+        "" if automation.integration_grants else automation.name,
         {"config_revision": automation.config_revision},
         workspace_id=workspace_id,
     )
@@ -807,7 +846,7 @@ async def delete_automation(
         "automation.delete",
         "automation",
         automation.id,
-        automation.name,
+        "" if automation.integration_grants else automation.name,
         workspace_id=workspace_id,
     )
     if commit:
@@ -841,7 +880,7 @@ async def pause_automation(
             "automation.pause",
             "automation",
             automation.id,
-            automation.name,
+            "" if automation.integration_grants else automation.name,
             {},
             workspace_id=workspace_id,
         )
@@ -897,7 +936,7 @@ async def resume_automation(
             "automation.resume",
             "automation",
             automation.id,
-            automation.name,
+            "" if automation.integration_grants else automation.name,
             {
                 "next_run_at": automation.next_run_at.isoformat()
                 if automation.next_run_at
@@ -959,7 +998,7 @@ async def rotate_automation_webhook_secret(
         "automation.webhook_secret.rotate",
         "automation",
         automation.id,
-        automation.name,
+        "" if automation.integration_grants else automation.name,
         {},
         workspace_id=workspace_id,
     )
@@ -986,6 +1025,7 @@ async def _prepare_run_for_execution(
         raise ValueError("Automation execution configuration is missing.")
     automation = replace(
         automation,
+        integration_grants=frozen.get("integration_grants", {}),
         **{
             key: frozen[key]
             for key in (
@@ -1060,6 +1100,8 @@ async def _prepare_run_for_execution(
                 status.HTTP_409_CONFLICT,
                 "Pinned agent publication version is missing.",
             )
+        if execution.trigger_source == "webhook" and version.resource_snapshot.get("integrations"):
+            raise HTTPException(422, "Personal integrations do not support webhooks.")
         publisher = await user_repository.get_user_by_id(
             db, version.published_by_user_id
         )
@@ -1084,6 +1126,7 @@ async def _prepare_run_for_execution(
             requested_by_user_id=owner.id,
             publication_version=version,
             allow_pinned_publication=True,
+            schedule_grants=automation.integration_grants,
             settings=settings,
             approval_mode=automation.approval_mode,  # type: ignore[arg-type]
             request_id=execution.id,
@@ -1149,6 +1192,7 @@ def _frozen_config_snapshot(automation: Automation) -> dict[str, Any]:
         "target_version_number": automation.target_version_number,
         "approval_mode": automation.approval_mode,
         "config_revision": automation.config_revision,
+        "integration_grants": dict(automation.integration_grants),
         "name": automation.name,
         "notification_config": dict(automation.notification_config),
     }
@@ -1758,7 +1802,10 @@ async def get_automation_execution_detail(
     return AutomationExecutionDetailResponse(
         **summary.model_dump(),
         frozen_input=dict(execution.frozen_input or {}),
-        frozen_config=dict(execution.frozen_config or {}),
+        frozen_config={
+            key: value for key, value in (execution.frozen_config or {}).items()
+            if key != "integration_grants"
+        },
         agent_run=agent_run_resp,
         workflow_run=workflow_run_resp,
         workflow_nodes=workflow_nodes,

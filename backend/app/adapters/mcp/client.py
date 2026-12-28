@@ -397,6 +397,36 @@ async def discover_mcp_tools(
     connection: McpConnection,
     settings: Settings,
 ) -> McpDiscovery:
+    try:
+        return await _discover_mcp_tools(connection, settings)
+    except McpClientError as exc:
+        cause = exc.__cause__
+        if cause is None or str(exc) != "MCP server request failed.":
+            raise
+        # Only classify transport evidence. Protocol messages may contain remote text.
+        leaves = _exception_leaves(cause)
+        timeouts = (TimeoutError, httpx2.TimeoutException, httpcore2.TimeoutException)
+        if all(isinstance(leaf, timeouts) for leaf in leaves):
+            detail = "MCP server request timed out."
+        elif _is_pre_send_connect_error(cause):
+            detail = "MCP server connection failed."
+        elif len(leaves) == 1 and isinstance(leaves[0], httpx2.HTTPStatusError):
+            match leaves[0].response.status_code:
+                case 401:
+                    detail = "MCP server authentication failed (HTTP 401)."
+                case 403:
+                    detail = "MCP server access denied (HTTP 403)."
+                case _:
+                    raise
+        else:
+            raise
+        raise McpClientError(detail, request_sent=exc.request_sent) from exc
+
+
+async def _discover_mcp_tools(
+    connection: McpConnection,
+    settings: Settings,
+) -> McpDiscovery:
     discovered: list[dict[str, Any]] = []
     names: set[str] = set()
     async with mcp_client(

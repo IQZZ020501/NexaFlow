@@ -747,6 +747,65 @@ describe("Automations UI", () => {
     expect(await screen.findByRole("menuitem", { name: "Webhook 事件" })).toBeTruthy()
   })
 
+  test("uses the published integration scope when switching from webhook to a member Agent", async () => {
+    const app = {
+      app_type: "agent",
+      status: "active",
+      published: true,
+      publication_scope: "workspace",
+      can_edit: false,
+    }
+    withFetch(() =>
+      jsonResponse([
+        { ...app, id: "plain", name: "Plain", has_published_integrations: false },
+        {
+          ...app,
+          id: "personal",
+          name: "Personal",
+          has_published_integrations: true,
+        },
+      ])
+    )
+    renderPage(
+      <AutomationFormDialog
+        open
+        onOpenChange={() => undefined}
+        onSaved={() => undefined}
+      />
+    )
+    const dialog = within(await screen.findByRole("dialog"))
+    const picker = dialog.getByLabelText("选择目标应用")
+    await waitFor(() => expect(picker.textContent).toContain("Plain"))
+    fireEvent.pointerDown(dialog.getByLabelText("触发方式"))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Webhook 事件" }))
+    fireEvent.pointerDown(picker)
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Personal/ }))
+    expect(dialog.getByText(/请先在已发布的 Agent 对话中授权/)).toBeTruthy()
+    expect(dialog.getByLabelText("触发方式").textContent).toContain("每天定时")
+    fireEvent.pointerDown(dialog.getByLabelText("触发方式"))
+    await screen.findByRole("menuitem", { name: "每天定时" })
+    expect(screen.queryByRole("menuitem", { name: "Webhook 事件" })).toBeNull()
+  })
+
+  test("disallows webhooks for a schedule pinned to a member’s integration grants", async () => {
+    renderPage(
+      <AutomationFormDialog
+        open
+        automation={sampleAutomation({
+          publication_scope: "workspace",
+          has_personal_integrations: true,
+        })}
+        onOpenChange={() => undefined}
+        onSaved={() => undefined}
+      />
+    )
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(dialog.getByText(/使用个人集成的 Agent 不支持 Webhook/)).toBeTruthy()
+    fireEvent.pointerDown(dialog.getByLabelText("触发方式"))
+    await screen.findByRole("menuitem", { name: "每天定时" })
+    expect(screen.queryByRole("menuitem", { name: "Webhook 事件" })).toBeNull()
+  })
+
   test("disallows webhooks when editing a published private Agent task", async () => {
     renderPage(
       <AutomationFormDialog

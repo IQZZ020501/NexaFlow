@@ -1,3 +1,5 @@
+import { ApiError, responseError } from "@/lib/api-client"
+
 export type RunCursorEvent = {
   type: string
   sequence?: number
@@ -20,6 +22,10 @@ type ObserveSseStreamOptions = {
 
 const INITIAL_RECONNECT_DELAY_MS = 250
 const MAX_RECONNECT_DELAY_MS = 5_000
+
+function isTerminalHttpError(status: number) {
+  return status < 500 && status !== 429
+}
 
 /**
  * Waits for the reconnect delay, allowing the wait to be cancelled.
@@ -138,8 +144,11 @@ export async function observeSseStream<TEvent extends RunCursorEvent>(
     try {
       const response = await getResponse(cursor, liveCursor, signal)
       if (!response.ok) {
-        if (response.status < 500 && response.status !== 429) {
-          throw new Error(
+        if (isTerminalHttpError(response.status)) {
+          const payload = await response.json().catch(() => null)
+          throw responseError(
+            response.status,
+            payload && typeof payload === "object" ? payload : null,
             `${errorLabel} failed with status ${response.status}.`
           )
         }
@@ -176,10 +185,7 @@ export async function observeSseStream<TEvent extends RunCursorEvent>(
       if (terminal) return
     } catch (error) {
       if (signal?.aborted) throw signal.reason ?? error
-      if (
-        error instanceof Error &&
-        error.message.startsWith(`${errorLabel} failed with status`)
-      ) {
+      if (error instanceof ApiError && isTerminalHttpError(error.status)) {
         throw error
       }
     }

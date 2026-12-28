@@ -6,7 +6,9 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
+import httpx2
 import tests.support  # noqa: F401  (sets required env before app imports)
 from tests.support import settings
 
@@ -103,12 +105,54 @@ async def assert_remote_transport(transport: str) -> None:
             await discover_mcp_tools(
                 replace(connection, bearer_token="wrong"), runtime_settings
             )
-        except McpClientError:
-            pass
+        except McpClientError as exc:
+            assert not exc.request_sent
+            if transport == "sse":
+                assert str(exc) == "MCP server authentication failed (HTTP 401)."
         else:
             raise AssertionError(f"{transport} accepted an invalid bearer token")
     finally:
         stop_process(process)
+
+
+async def assert_discovery_errors() -> None:
+    runtime_settings = replace(settings(), mcp_allow_private_networks=True)
+    connection = McpConnection(
+        transport="streamable_http",
+        url=f"http://127.0.0.1:{free_port()}/mcp",
+        network_policy="deployment",
+    )
+    try:
+        await discover_mcp_tools(connection, runtime_settings)
+    except McpClientError as exc:
+        assert not exc.request_sent
+        assert str(exc) == "MCP server connection failed."
+    else:
+        raise AssertionError("Discovery succeeded without a server")
+
+    def status_error(status: int) -> httpx2.HTTPStatusError:
+        return httpx2.HTTPStatusError(
+            "private details",
+            request=httpx2.Request("POST", "https://example.test/mcp"),
+            response=httpx2.Response(status, text="private details"),
+        )
+
+    for failure, expected in (
+        (TimeoutError("private details"), "MCP server request timed out."),
+        (ExceptionGroup("transport", [status_error(403)]), "MCP server access denied (HTTP 403)."),
+        (status_error(500), "MCP server request failed."),
+        (RuntimeError("403 private details"), "MCP server request failed."),
+    ):
+        client = AsyncMock()
+        client.__aenter__.return_value.list_tools.side_effect = failure
+        with patch("app.adapters.mcp.client.Client", return_value=client):
+            try:
+                await discover_mcp_tools(connection, runtime_settings)
+            except McpClientError as exc:
+                assert exc.request_sent
+                assert str(exc) == expected, str(exc)
+            else:
+                raise AssertionError("Discovery accepted a failed tools/list")
 
 
 async def assert_unsupported_transport_rejected() -> None:
@@ -227,6 +271,7 @@ async def assert_run_session_reuse() -> None:
                 await call_mcp_tool(dead, runtime_settings, "echo", {"message": "x"})
             except McpClientError as exc:
                 assert not exc.request_sent
+                assert str(exc) == "MCP server request failed."
             else:
                 raise AssertionError("An unreachable MCP server accepted a call")
             finally:
@@ -348,6 +393,7 @@ async def assert_session_pool_concurrency_and_cleanup() -> None:
 
 
 async def run_suite() -> None:
+    await assert_discovery_errors()
     await assert_remote_transport("streamable-http")
     await assert_remote_transport("sse")
     await assert_run_session_reuse()

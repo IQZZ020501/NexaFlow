@@ -151,7 +151,7 @@ describe("PublicWorkflowChat coverage", () => {
           node_title: "失败节点",
           node_type: "http",
           status: "failed",
-          error: "接口超时错误",
+          error: "Workflow HTTP write outcome is unknown.",
           duration_ms: 42,
           inputs: { url: "https://example.com" },
           outputs: { status: 500 },
@@ -190,8 +190,8 @@ describe("PublicWorkflowChat coverage", () => {
       const runWithProgress = makeRun({
         id: "run-1",
         status: "failed",
-        outputs: {},
-        error: "工作流异常终止",
+        outputs: { result: "已生成的部分内容" },
+        error: "Workflow deadline exceeded.",
         progress,
       })
       const runFailedNoErr = makeRun({
@@ -255,8 +255,9 @@ describe("PublicWorkflowChat coverage", () => {
       expect(screen.getByText("已跳过")).toBeTruthy()
       expect(screen.getByText("120 毫秒")).toBeTruthy()
       expect(screen.getByText("完成")).toBeTruthy()
-      expect(screen.getAllByText("接口超时错误").length).toBeGreaterThanOrEqual(1)
-      expect(screen.getByText("工作流异常终止")).toBeTruthy()
+      expect(screen.getAllByText(/HTTP 写入结果不确定/).length).toBeGreaterThanOrEqual(1)
+      expect(screen.getByText("已生成的部分内容")).toBeTruthy()
+      expect(screen.getByText("工作流运行超时。")).toBeTruthy()
       expect(screen.getByText("运行失败")).toBeTruthy()
 
       // Toggle execution process details
@@ -459,7 +460,7 @@ describe("PublicWorkflowChat coverage", () => {
               id: "run-regen-fail",
               status: "failed",
               outputs: {},
-              error: "regen failed",
+              error: "Provider returned status 402: insufficient quota.",
             },
           },
         ])
@@ -548,6 +549,9 @@ describe("PublicWorkflowChat coverage", () => {
     const regenBtn = await screen.findByRole("button", { name: "重新生成" })
     fireEvent.click(regenBtn)
     await waitFor(() => expect(regenAttempt).toBe(1))
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "模型调用失败（HTTP 402）。供应商账户的余额或额度不足。"
+    )
     await screen.findByText("你好世界")
 
     // Regenerate #2: request throws -> restores previous run and shows alert
@@ -558,6 +562,7 @@ describe("PublicWorkflowChat coverage", () => {
     // Regenerate #3: succeeds
     fireEvent.click(await screen.findByRole("button", { name: "重新生成" }))
     await screen.findByText("重新生成成功")
+    expect(screen.queryByRole("alert")).toBeNull()
 
     // Feedback: thumbs up succeeds, thumbs down fails and reverts
     const positiveBtn = screen.getByRole("button", { name: "点赞" })

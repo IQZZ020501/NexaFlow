@@ -13,13 +13,15 @@ import {
   type QuestionRun,
 } from "@/lib/agent-questions"
 import type { AgentQuestion, AgentRun } from "@/lib/api/agents"
+import { ApiError } from "@/lib/api-client"
 import { integrationName } from "@/lib/integrations"
 import { useEventCallback } from "@/lib/use-event-callback"
 
 export type AnswerQuestion = (
   runId: string,
   questionId: string,
-  answer: string
+  answer: string,
+  connectionGeneration?: number
 ) => Promise<void>
 
 export function useAgentQuestions<T extends QuestionRun>(
@@ -32,7 +34,8 @@ export function useAgentQuestions<T extends QuestionRun>(
   submit: (
     runId: string,
     questionId: string,
-    answer: string
+    answer: string,
+    connectionGeneration?: number
   ) => Promise<AgentQuestion> | undefined,
   onError: (error: unknown) => void
 ) {
@@ -45,6 +48,7 @@ export function useAgentQuestions<T extends QuestionRun>(
       runId: string,
       questionId: string,
       answer: string,
+      connectionGeneration?: number,
       fromComposer = false
     ) => {
       const run = runs.find((item) => item.id === runId)
@@ -60,11 +64,23 @@ export function useAgentQuestions<T extends QuestionRun>(
         return
       busyRef.current = true
       try {
-        const receipt = await submit(runId, questionId, answer.trim())
+        const receipt = await submit(
+          runId,
+          questionId,
+          answer.trim(),
+          connectionGeneration
+        )
         if (!receipt || !isCurrent(runId)) return
         setRuns((current) => mergeAgentQuestion(current, runId, receipt))
         if (fromComposer) composer.current?.clearMatchingDraft(answer.trim())
       } catch (error) {
+        // Let the consent card reload an account changed in another tab.
+        if (
+          pending.integration &&
+          error instanceof ApiError &&
+          error.status === 409
+        )
+          throw error
         if (isCurrent(runId)) onError(error)
       } finally {
         busyRef.current = false
@@ -74,7 +90,7 @@ export function useAgentQuestions<T extends QuestionRun>(
   function answerDraft(draft?: string) {
     const question = waiting && pendingQuestion(waiting)
     if (waiting && question)
-      void answerQuestion(waiting.id, question.id, draft ?? "", true)
+      void answerQuestion(waiting.id, question.id, draft ?? "", undefined, true)
   }
   return { waiting, answerDraft, answerQuestion }
 }
@@ -162,7 +178,12 @@ export function AnsweredQuestionStep({
   if (!question.answer) return null
   const provider = question.integration
   const prompt = provider
-    ? t("允许本次任务使用{name}吗？", { name: t(integrationName(provider)) })
+    ? t(
+        question.operations?.length
+          ? "允许此 Agent 使用你的{name}吗？"
+          : "允许本次任务使用{name}吗？",
+        { name: t(integrationName(provider)) }
+      )
     : question.question
   const answer = provider
     ? t(question.answer === "connect" ? "已允许使用{name}" : "已跳过{name}", {
@@ -210,26 +231,35 @@ export function AgentQuestions({
   const pending = pendingQuestion(run)
   if (!pending) return null
   if (pending.integration) {
+    // Older console questions only carry the Run's identity. A shared
+    // Agent must name the signed-in consumer, never the publisher.
+    const workspaceId = inConsole ? run.workspace_id : pending.workspace_id
+    const ownerId = inConsole ? run.requested_by_user_id : pending.consumer_id
     if (
-      !inConsole ||
       !onAnswer ||
-      !run.workspace_id ||
-      !run.requested_by_user_id
+      !workspaceId ||
+      !ownerId ||
+      (pending.workspace_id && pending.workspace_id !== workspaceId) ||
+      (pending.consumer_id && pending.consumer_id !== ownerId) ||
+      ((!inConsole || pending.integration === "mailbox") &&
+        !pending.operations?.length)
     )
       return null
     return (
       <IntegrationQuestion
         key={JSON.stringify([
-          run.workspace_id,
-          run.requested_by_user_id,
+          workspaceId,
+          ownerId,
           run.id,
           pending.id,
           pending.integration,
         ])}
-        workspaceId={run.workspace_id}
-        ownerId={run.requested_by_user_id}
+        workspaceId={workspaceId}
+        ownerId={ownerId}
+        inConsole={inConsole}
         provider={pending.integration}
-        onSubmit={(answer) => onAnswer(run.id, pending.id, answer)}
+        operations={pending.operations}
+        onSubmit={(...decision) => onAnswer(run.id, pending.id, ...decision)}
         t={t}
       />
     )

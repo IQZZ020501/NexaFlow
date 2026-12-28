@@ -1645,8 +1645,23 @@ def test_executor_safe_errors_and_run_error() -> None:
         _safe_run_error,
     )
     from app.infra.sandbox.client import WorkflowSandboxError
-    from app.ports.llm import ModelProviderError, ModelProviderTimeoutError
+    from app.ports.llm import (
+        ModelProviderError,
+        ModelProviderStatusError,
+        ModelProviderTimeoutError,
+        ModelQuotaExceeded,
+    )
 
+    assert _safe_node_error(ModelProviderStatusError(402, "private provider detail")) == (
+        "Provider returned status 402: insufficient quota."
+    )
+    assert _safe_node_error(ModelProviderStatusError(429, "Insufficient Balance")) == (
+        "Provider returned status 429: insufficient quota."
+    )
+    assert _safe_node_error(ModelQuotaExceeded()) == "Workspace monthly token quota exceeded."
+    assert _safe_node_error(ModelProviderError("Model context window exceeded.")) == (
+        "Model context window exceeded."
+    )
     assert (
         _safe_node_error(ModelProviderTimeoutError("timeout"))
         == "Workflow model request timed out."
@@ -2684,6 +2699,21 @@ def test_workflow_access_helpers_and_rate_limit() -> None:
     )
 
     assert _external_error("failed") == "Workflow run failed."
+    for message in (
+        "Workflow HTTP write outcome is unknown.",
+        "Workflow model request timed out.",
+        "Workspace monthly token quota exceeded.",
+        "Workflow model token budget exceeded.",
+        "Workflow deadline exceeded.",
+        "Workflow step limit exceeded.",
+        "Workflow knowledge base is unavailable.",
+    ):
+        assert _external_error("failed", message) == message
+        assert _external_error("failed", message + " private") == "Workflow run failed."
+    assert _external_error("failed", "Provider returned status 402: private") == (
+        "Provider returned status 402: insufficient quota."
+    )
+    assert _external_error("failed", "Provider returned status invalid") == "Workflow run failed."
     assert _external_error("cancelled") == "Workflow run was cancelled."
     assert _external_error("succeeded") is None
 
@@ -2871,6 +2901,15 @@ def test_workflow_access_stream_mapping() -> None:
                "node_type": "llm", "status": "succeeded", "sequence": 3, "duration_ms": 4,
                "inputs": {"prompt": "q"}, "outputs": {"text": "ok"}}
         yield {"type": "complete", "sequence": 4, "run": payload}
+        for error in ("Provider returned status 429: private", "unknown private"):
+            yield {
+                "type": "workflow_node", "node_id": "llm-1", "node_type": "llm",
+                "status": "failed", "error": error, "outputs": {"error": error},
+            }
+        yield {
+            "type": "error",
+            "run": {**payload, "status": "failed", "last_error": "Run queue wait deadline exceeded."},
+        }
 
     async def run() -> None:
         with patch(
@@ -2914,6 +2953,10 @@ def test_workflow_access_stream_mapping() -> None:
         assert events[4]["event"]["inputs"] == {"prompt": "q"}
         assert events[4]["event"]["outputs"] == {"text": "ok"}
         assert events[5]["type"] == "complete"
+        assert events[6]["event"]["error"] == "Provider returned status 429: rate limit."
+        assert events[7]["event"]["error"] == "Workflow node failed."
+        assert events[8]["run"]["error"] == "Run queue wait deadline exceeded."
+        assert "private" not in str(events)
 
     asyncio.run(run())
 
@@ -3809,6 +3852,59 @@ def test_public_and_api_workflow_access_end_to_end() -> None:
         assert llm_run.json()["status"] == "succeeded"
         assert llm_run.json()["outputs"]["result"] == "Completed."
 
+        # Public creation, saved progress and SSE must all expose the same
+        # bounded reason without including upstream diagnostics.
+        from app.ports.llm import ModelProviderStatusError
+
+        public_url = f"/api/v1/public/workflows/{workflow_id}/runs"
+        with patch(
+            "app.application.workflows.nodes.executor._invoke_model",
+            side_effect=ModelProviderStatusError(402, "private upstream diagnostic"),
+        ):
+            failed = client.post(public_url, headers=member_headers, json={"question": "quota"})
+        expected = "Provider returned status 402: insufficient quota."
+        assert failed.json()["error"] == expected, failed.text
+        failed_url = f"{public_url}/{failed.json()['id']}"
+        detail = client.get(failed_url, headers=member_headers).json()
+        assert detail["error"] == expected
+        assert [
+            item["error"] for item in detail["progress"] if item["status"] == "failed"
+        ] == [expected]
+        replay = run_stream_events(client.get(f"{failed_url}/stream", headers=member_headers))
+        assert replay[-1]["run"]["error"] == expected
+        assert any(e["type"] == "progress" and e["event"]["error"] == expected for e in replay)
+        assert "private upstream diagnostic" not in str([failed.json(), detail, replay])
+
+        # Keep the same retry and error-edge routing, including a safe status
+        # and reason when the workflow explicitly consumes the failure.
+        error_graph = _simple_graph(
+            _graph_node("llm", "llm", {"prompt": "p", "retry_count": 1, "error_branch": True}),
+            _graph_node("ok", "variable", {"value": "ok"}),
+            _graph_node("fallback", "variable", {"value": "{{llm.error}}"}),
+            _graph_node("end", "end", {"outputs": {"code": "{{llm.status_code}}"}}),
+            edges=[
+                {"id": "e1", "source": "start", "target": "llm"},
+                {"id": "e2", "source": "llm", "target": "ok"},
+                {"id": "e3", "source": "llm", "sourceHandle": "error", "target": "fallback"},
+                {"id": "e4", "source": "ok", "target": "end"},
+                {"id": "e5", "source": "fallback", "target": "end"},
+            ],
+        )
+        revision = _publish_graph(client, headers, base, error_graph, revision)
+        for code, attempts in ((402, 1), (429, 2)):
+            with patch(
+                "app.application.workflows.nodes.executor._invoke_model",
+                side_effect=ModelProviderStatusError(code, "private upstream diagnostic"),
+            ) as invoke:
+                handled = client.post(
+                    public_url, headers=member_headers, json={"question": "fallback"}
+                )
+            assert invoke.await_count == attempts, handled.text
+            assert handled.json()["outputs"] == {"code": code}, handled.text
+            history = client.get(f"{public_url}/{handled.json()['id']}", headers=member_headers)
+            assert "private upstream diagnostic" not in history.text
+            assert f"Provider returned status {code}:" in history.text
+
         # form graph: pause, stream, public form submit
         form_graph = _simple_graph(
             _graph_node(
@@ -3923,7 +4019,7 @@ def test_public_and_api_workflow_access_end_to_end() -> None:
             headers=member_headers,
         )
         assert failed_detail.status_code == 200, failed_detail.text
-        assert failed_detail.json()["error"] == "Workflow run failed."
+        assert failed_detail.json()["error"] == "Workflow node output exceeds 256 KiB."
 
         # expired upload cleanup flow
         from app.domain.uploads.service import (
@@ -4153,6 +4249,7 @@ def test_workflow_access_application_functions_direct() -> None:
         run = SimpleNamespace(
             waiting=None,
             pending_form=None,
+            last_error=None,
             id="run-1",
             conversation_id="conv-1",
             inputs={"question": "q"},

@@ -8,7 +8,7 @@ from app.application.automations import service
 from app.application.workspaces.service import build_workspace_context
 from app.domain.agents.approval import can_manage_automations
 from app.domain.agents.service import agent_publication_from_version
-from app.domain.automations import validate_trigger_config
+from app.domain.automations import canonical_payload_hash, validate_trigger_config
 from app.domain.tools.runtime import is_mailbox_tool
 from app.entities.agents import AgentPublicationVersion
 from app.entities.defaults import to_app_timezone, utc_now
@@ -84,13 +84,15 @@ def _changes(arguments):
 
 def _uses_mailbox(version: AgentPublicationVersion) -> bool:
     """Check the pinned tools, even when the draft has since changed."""
+    if "mailbox" in version.resource_snapshot.get("integrations", {}):
+        return True
     if version.resource_snapshot.get("publication_scope") != "private":
         return False
     publication = agent_publication_from_version(version, allow_private=True)
     return any(is_mailbox_tool(tool) for tool in publication.tools)
 
 
-async def _preview(db, run, actor, name, arguments):
+async def _preview(db, run, actor, name, arguments, settings=None):
     if name == "create_automation":
         changes = _changes(arguments)
         binding = await service._resolve_target_binding(
@@ -108,10 +110,12 @@ async def _preview(db, run, actor, name, arguments):
                 "mailbox_hash": version.configuration_hash,
                 "approval_mode": "ask_risky",
             }
+        grants = await service._schedule_grants(db, version, actor, changes["trigger_type"], settings)
         return {
             **changes,
             "target_app_name": agent.name,
             "publication_version_id": version.id,
+            **({"integration_hash": canonical_payload_hash(grants)} if grants else {}),
             "target_version_number": number,
             **({"uses_mailbox": True} if _uses_mailbox(version) else {}),
             "publication_scope": version.resource_snapshot.get(
@@ -132,14 +136,6 @@ async def _preview(db, run, actor, name, arguments):
         "updated_at": to_app_timezone(item.updated_at).isoformat(),
         "status": item.status,
     }
-    if item.publication_scope == "private" and item.publication_version_id:
-        version = await agent_repository.get_agent_publication_version(
-            db, run.workspace_id, item.publication_version_id, include_private=True
-        )
-        if not version or version.published_by_user_id != actor.id:
-            raise HTTPException(404, "Published agent version not found.")
-        if _uses_mailbox(version):
-            preview["uses_mailbox"] = True
     if name == "update_automation":
         changes = _changes(arguments)
         if item.trigger_type == "webhook" and changes.keys() - {"name"}:
@@ -155,6 +151,16 @@ async def _preview(db, run, actor, name, arguments):
         raise ValueError(
             "Completed one-time automation cannot be resumed without rescheduling."
         )
+    if item.publication_version_id and (
+        item.publication_scope == "private" or item.has_personal_integrations
+    ):
+        version = await agent_repository.get_agent_publication_version(
+            db, run.workspace_id, item.publication_version_id, include_private=True
+        )
+        if not version or (item.publication_scope == "private" and version.published_by_user_id != actor.id):
+            raise HTTPException(404, "Published agent version not found.")
+        if _uses_mailbox(version):
+            preview["uses_mailbox"] = True
     return preview
 
 
@@ -179,6 +185,7 @@ async def _apply(db, run, actor, name, args, settings):
             await service.create_automation(
                 db, workspace, payload, actor, settings, commit=False,
                 expected_mailbox_hash=args.get("mailbox_hash"),
+                expected_integration_hash=args.get("integration_hash"),
             )
         )
 
@@ -239,5 +246,5 @@ async def dispatch_automation_tool(db, run, name, arguments, settings, *, previe
             "offset": page.offset,
         }
     if preview:
-        return await _preview(db, run, actor, name, arguments)
+        return await _preview(db, run, actor, name, arguments, settings)
     return await _apply(db, run, actor, name, arguments, settings)

@@ -289,6 +289,11 @@ async def _load_execution_scope(run_id: str) -> ExecutionScope:
         except ValueError as exc:
             raise AgentRunnerError(str(exc)) from exc
         await require_agent_run_access(db, run)
+        if run.access_source == "public" and can_connect(run):
+            consumer = await user_repository.get_user_by_id(db, run.consumer_id)
+            if not consumer or not consumer.is_active:
+                raise AgentRunnerError("Agent run user is unavailable.")
+            await build_workspace_context(db, consumer, run.workspace_id)
         actor = await user_repository.get_user_by_id(db, run.execution_user_id)
         if actor is None or not actor.is_active:
             raise AgentRunnerError("Agent run user is unavailable.")
@@ -649,11 +654,20 @@ async def _execute_claimed_agent_run(
     from app.infra.db.repositories.runs.session_inputs import pending_session_inputs
 
     interactive = run.application_snapshot.get("interactive_tools", {})
+    selection = interactive.get("selected_integration")
+    needs_consent = (
+        selection is not None
+        and not run.checkpoint
+        and not any(item.kind == "integration" for item in scope.tool_snapshots)
+    )
     chat_model = build_chat_model(settings, scope.model)
     viewer = None
     if run.depth == 0 and run.access_source in {"console", "public"}:
-        if can_connect(run) and settings.execution_enabled:
-            tools.append(connection_tool())
+        if can_connect(run):
+            contracts = interactive["integrations"]
+            if selection and selection.get("operation"):
+                contracts = {selection["provider"]: {"operations": [selection["operation"]]}}
+            tools.append(connection_tool(contracts))
         if can_delegate(run):
             tools.extend(subagent_tools(run))
         if interactive.get("ask_user"):
@@ -763,7 +777,9 @@ async def _execute_claimed_agent_run(
         compaction_status = status
 
     if not run.checkpoint and not delegated:
-        memory_timeout = min(60.0, _remaining_run_seconds(run_deadline))
+        # Use the bounded history without requesting a model summary before
+        # the caller answers the first integration question.
+        memory_timeout = 0.0 if needs_consent else min(60.0, _remaining_run_seconds(run_deadline))
         try:
             async with get_session_factory()() as memory_db:
                 memory = await prepare_conversation_memory(
@@ -956,6 +972,15 @@ async def _execute_claimed_agent_run(
     async def save_checkpoint(checkpoint: dict[str, Any], phase: str) -> None:
         if lease_lost.is_set():
             raise AgentToolBusy("", "Agent run lease was lost.")
+        if needs_consent and selection and phase == "agent":
+            # Persist the initial conversation and the question atomically.
+            # A successful request raises QuestionPaused, just like model consent.
+            await ask_user(
+                run.id, worker_task_id, 1, "composer-integration",
+                {"provider": selection["provider"]},
+                tool_name="connect_integration", initial_checkpoint=checkpoint,
+            )
+            raise AgentRunnerError("Could not request integration access.")
         async with get_session_factory()() as db:
             saved = await agent_repository.save_agent_run_checkpoint(
                 db,

@@ -46,6 +46,7 @@ class Automation:
     publication_version_id: str | None = None
     workflow_version_id: str | None = None
     approval_mode: str = "always_ask"
+    integration_grants: dict[str, str] = field(default_factory=dict)
     trigger_config: dict[str, Any] = field(default_factory=dict)
     input_config: dict[str, Any] = field(default_factory=dict)
     notification_config: dict[str, bool] = field(

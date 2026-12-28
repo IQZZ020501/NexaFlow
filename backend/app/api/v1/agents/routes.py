@@ -643,6 +643,7 @@ async def create_workspace_agent_run(
         approval_mode=payload.approval_mode,
         request_id=payload.request_id,
         use_memory=payload.use_memory,
+        integration=payload.integration,
     )
 
 
@@ -821,6 +822,7 @@ async def stream_workspace_agent_run(
         settings=settings,
         approval_mode=payload.approval_mode,
         use_memory=payload.use_memory,
+        integration=payload.integration,
     )
     await enqueue_prepared_agent_run(
         run.id,

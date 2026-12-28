@@ -37,6 +37,16 @@ export type AgentInteractionConfig = {
   user_input_title: string
 }
 
+export type AgentIntegrationSelection = {
+  provider: IntegrationProvider
+  operation?: string
+}
+
+export type AgentIntegration = {
+  provider: IntegrationProvider
+  operations: string[]
+}
+
 export type Agent = {
   id: string
   workspace_id: string
@@ -50,6 +60,7 @@ export type Agent = {
   image_model_id?: string | null
   knowledge_base_ids: string[]
   tools?: ToolRef[]
+  integrations?: AgentIntegration[]
   tool_group_count?: number
   skills?: AgentSkillRef[]
   /** @deprecated Read-only compatibility for responses created before ToolRef. */
@@ -58,6 +69,7 @@ export type Agent = {
   published: boolean
   publication_scope?: AgentPublicationScope
   is_personal_mailbox?: boolean
+  has_published_integrations?: boolean
   has_unpublished_changes: boolean
   published_by_user_id: string | null
   published_at: string | null
@@ -87,6 +99,7 @@ export type AgentPayload = {
   image_model_id?: string | null
   knowledge_base_ids: string[]
   tools: ToolRef[]
+  integrations?: AgentIntegration[]
   skills?: AgentSkillRef[]
   description?: string
   interaction_config?: AgentInteractionConfig
@@ -176,6 +189,9 @@ export type RunWaitingEvent = {
 export type AgentQuestion = {
   id: string
   integration?: IntegrationProvider | null
+  operations?: string[]
+  workspace_id?: string
+  consumer_id?: string
   turn?: number
   question: string
   options: string[]
@@ -750,12 +766,14 @@ export function createAgentRun(
   conversationId?: string | null,
   fileIds: string[] = [],
   approvalMode: AgentApprovalMode = "always_ask",
-  requestId?: string
+  requestId?: string,
+  integration?: AgentIntegrationSelection
 ) {
   return requestRun<AgentRun>(
     agentsPath(workspaceId, `/${agentId}/runs`),
     {
       goal,
+      integration,
       request_id: requestId,
       ...(conversationId ? { conversation_id: conversationId } : {}),
       ...(fileIds.length ? { file_ids: fileIds } : {}),
@@ -881,14 +899,19 @@ export function answerAgentQuestion(
   agentId: string,
   runId: string,
   questionId: string,
-  answer: string
+  answer: string,
+  connectionGeneration?: number
 ) {
   return request<AgentQuestion>(
     agentsPath(workspaceId, `/${agentId}/runs/${runId}/answers`),
     {
       method: "POST",
       token,
-      body: JSON.stringify({ question_id: questionId, answer }),
+      body: JSON.stringify({
+        question_id: questionId,
+        answer,
+        connection_generation: connectionGeneration,
+      }),
     }
   )
 }
@@ -994,7 +1017,8 @@ export async function streamAgentRun(
   signal?: AbortSignal,
   conversationId?: string | null,
   fileIds: string[] = [],
-  approvalMode: AgentApprovalMode = "always_ask"
+  approvalMode: AgentApprovalMode = "always_ask",
+  integration?: AgentIntegrationSelection
 ) {
   const run = await createAgentRun(
     token,
@@ -1004,7 +1028,9 @@ export async function streamAgentRun(
     signal,
     conversationId,
     fileIds,
-    approvalMode
+    approvalMode,
+    undefined,
+    integration
   )
   onEvent({ type: "run", sequence: 0, run })
   if (TERMINAL_RUN_STATUSES.has(run.status)) {

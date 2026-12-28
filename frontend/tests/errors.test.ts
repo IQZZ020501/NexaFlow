@@ -18,12 +18,117 @@ describe("API error localization", () => {
     ["Model test failed with provider status 503.", "暂时", "暫時", "temporarily"],
     ["Model test request failed: unsupported speech model.", "语音模型", "語音模型", "speech model"],
     ["Model test request failed: invalid response.", "响应", "回應", "response"],
+    ["Knowledge model test failed with provider status 402.", "余额或额度", "餘額或額度", "quota"],
+    ["Knowledge model test failed with provider status 429: insufficient quota.", "额度", "額度", "quota"],
+    ["Knowledge model test failed with provider status 429.", "频率", "頻率", "rate limit"],
     ["Speech provider rejected the request (code 10105).", "错误码 10105", "錯誤碼 10105", "code 10105"],
   ] as const)("localizes model connection diagnostics for %s", (detail, hans, hant, english) => {
     const failure = new ApiError(400, detail)
     expect(getErrorMessage(failure, tFor("zh-Hans"))).toContain(hans)
     expect(getErrorMessage(failure, tFor("zh-Hant"))).toContain(hant)
     expect(getErrorMessage(failure, tFor("en"))).toContain(english)
+  })
+
+  test.each([
+    ["402", "余额或额度不足", "餘額或額度不足", "quota"],
+    ["402: insufficient quota.", "余额或额度不足", "餘額或額度不足", "quota"],
+    ["429: insufficient quota.", "余额或额度不足", "餘額或額度不足", "quota"],
+    ["429", "频率", "頻率", "rate limit"],
+    ["401", "凭据", "憑證", "credentials"],
+    ["403", "权限", "權限", "permission"],
+    ["404", "模型名称", "模型名稱", "model name"],
+    ["400: context length exceeded.", "上下文限制", "上下文限制", "context"],
+    ["503: service unavailable.", "暂时", "暫時", "temporarily"],
+    ["504", "超时", "逾時", "timed out"],
+    ["422: private-value", "拒绝", "拒絕", "rejected"],
+  ])("localizes Agent model errors for %s", (status, hans, hant, en) => {
+    const error = new Error(`Provider returned status ${status}`)
+    for (const [language, reason] of [
+      ["zh-Hans", hans],
+      ["zh-Hant", hant],
+      ["en", en],
+    ] as const) {
+      const message = getErrorMessage(error, tFor(language))
+      expect(message).toContain(reason)
+      expect(message).toContain(`HTTP ${status.slice(0, 3)}`)
+      expect(message).not.toContain("private-value")
+    }
+  })
+
+  test("does not display raw model diagnostics in any language", () => {
+    for (const language of ["en", "zh-Hans", "zh-Hant"] as const) {
+      const knowledgeError = new ApiError(
+        400, "Knowledge model test failed with provider status 402: private-id."
+      )
+      const message = getErrorMessage(knowledgeError, tFor(language))
+      expect(message).toContain("HTTP 402")
+      expect(message).not.toContain("private-id")
+      for (const detail of [
+        '402: {"message":"Insufficient Balance","request_id":"private-id"}',
+        "429: rate limit.\nprivate-id",
+        "invalid: private-id",
+      ]) {
+        const error = new Error(`Provider returned status ${detail}`)
+        expect(getErrorMessage(error, tFor(language))).not.toContain("private-id")
+      }
+    }
+  })
+
+  test.each([
+    ["Queued session input exceeds the Agent turn budget.", "轮数", "輪數", "turn limit"],
+    ["Agent model returned an invalid response message.", "响应格式", "回應格式", "model response"],
+    ["Agent model returned an invalid stream message.", "响应格式", "回應格式", "model response"],
+    ["Agent model returned invalid tool call identifiers.", "工具调用", "工具呼叫", "tool call"],
+    ["Invalid integration scope for this task.", "集成", "整合", "integration"],
+    ["Missing integration consent for this task.", "授权", "授權", "authorization"],
+    ["Invalid integration grant for this task.", "授权", "授權", "authorization"],
+    ["Workflow deadline exceeded.", "超时", "逾時", "timed out"],
+    ["Workflow step limit exceeded.", "步骤", "步驟", "step limit"],
+    ["Workflow model token budget exceeded.", "Token", "Token", "token limit"],
+    ["Workflow knowledge base is unavailable.", "知识库", "知識庫", "knowledge base"],
+  ] as const)("explains run failures: %s", (error, hans, hant, en) => {
+    expect(getErrorMessage(new Error(error), tFor("zh-Hans"))).toContain(hans)
+    expect(getErrorMessage(new Error(error), tFor("zh-Hant"))).toContain(hant)
+    expect(getErrorMessage(new Error(error), tFor("en"))).toContain(en)
+  })
+
+  test.each([
+    [403, "Only the task owner can authorize this integration.", "发起人", "發起人", "task owner"],
+    [403, "Integration authorization request is no longer valid. Start a new task.", "失效", "失效", "no longer valid"],
+    [422, "Agent PDF attachment has no extractable text.", "扫描", "掃描", "scanned"],
+    [422, "Text input mode requires 'text' or a webhook mapping rule.", "任务提示词", "任務提示詞", "task prompt"],
+    [422, "webhook_input_path must be a valid dotted key path.", "data.payload", "data.payload", "data.payload"],
+    [422, "Mailbox IMAP authentication failed.", "IMAP", "IMAP", "IMAP"],
+    [422, "Mailbox SMTP authentication failed.", "SMTP", "SMTP", "SMTP"],
+    [422, "Mailbox connection failed.", "无法连接", "無法連線", "connect"],
+    [422, "Mailbox verification timed out.", "超时", "逾時", "timed out"],
+    [422, "Mailbox TLS verification failed.", "TLS", "TLS", "TLS"],
+    [400, "MCP server authentication failed (HTTP 401).", "401", "401", "401"],
+    [400, "MCP server access denied (HTTP 403).", "403", "403", "403"],
+    [400, "MCP server connection failed.", "无法连接", "無法連線", "connect"],
+    [400, "MCP server request timed out.", "超时", "逾時", "timed out"],
+    [409, "Agent tool call is no longer awaiting approval.", "审批", "審批", "approval"],
+    [409, "Only the latest message can be edited.", "最新", "最新", "latest"],
+    [409, "Agent knowledge base access is no longer available.", "知识库", "知識庫", "knowledge base"],
+  ] as const)("explains HTTP %i failures: %s", (status, detail, hans, hant, en) => {
+    const error = new ApiError(status, detail)
+    expect(getErrorMessage(error, tFor("zh-Hans"))).toContain(hans)
+    expect(getErrorMessage(error, tFor("zh-Hant"))).toContain(hant)
+    expect(getErrorMessage(error, tFor("en"))).toContain(en)
+  })
+
+  test("identifies the unavailable tool and localizes only known preflight reasons", () => {
+    const failure = (detail: string) => new ApiError(
+      409,
+      `Tool 'Calendar' cannot run for access source 'public': ${detail} (tool_access_revoked).`
+    )
+    for (const language of ["zh-Hans", "zh-Hant", "en"] as const) {
+      const t = tFor(language)
+      const message = getErrorMessage(failure("Tool access was revoked."), t)
+      expect(message).toContain("Calendar")
+      expect(message).toContain(t("工具授权已撤销，请联系应用负责人。"))
+      expect(getErrorMessage(failure("private-value"), t)).not.toContain("private-value")
+    }
   })
 
   test("explains mailbox policy failures without exposing other forbidden resources", () => {
@@ -170,6 +275,42 @@ describe("API error localization", () => {
 
   test.each([
     [
+      "Personal integrations do not support webhooks.",
+      "使用个人集成的 Agent 不支持 Webhook，请改用定时触发。",
+      "使用個人整合的 Agent 不支援 Webhook，請改用定時觸發。",
+      "Agents with personal integrations cannot use webhooks. Choose a scheduled trigger.",
+    ],
+    [
+      "Republish the Agent and authorize your personal integrations.",
+      "请重新发布 Agent，并在对话中授权个人集成。",
+      "請重新發布 Agent，並在對話中授權個人整合。",
+      "Republish the Agent and authorize your personal integrations in chat.",
+    ],
+    [
+      "Personal integrations cannot be granted by a Skill.",
+      "Skill 无法授权个人集成，请在 Agent 设置中选择集成。",
+      "Skill 無法授權個人整合，請在 Agent 設定中選擇整合。",
+      "Skills cannot grant access to personal integrations. Select integrations in Agent settings.",
+    ],
+    [
+      "Authorize the required integrations in the published Agent chat before scheduling.",
+      "请先在已发布的 Agent 对话中授权任务所需的个人集成。",
+      "請先在已發布的 Agent 對話中授權任務所需的個人整合。",
+      "Authorize the integrations this task needs in the published Agent chat before scheduling.",
+    ],
+    [
+      "Only the task owner can authorize this integration.",
+      "仅任务发起人可以授权此集成。",
+      "僅任務發起人可以授權此整合。",
+      "Only the task owner can authorize this integration.",
+    ],
+    [
+      "Invalid Agent integration operations.",
+      "集成操作无效，请在 Agent 设置中重新选择。",
+      "整合操作無效，請在 Agent 設定中重新選擇。",
+      "Invalid integration operations. Select them again in Agent settings.",
+    ],
+    [
       "OpenSandbox is required to install and run integration CLIs.",
       "安装、更新和运行集成需要 OpenSandbox，请联系管理员启用。",
       "安裝、更新和執行整合需要 OpenSandbox，請聯絡管理員啟用。",
@@ -248,6 +389,12 @@ describe("API error localization", () => {
       "请先在集成页面更新工具，再继续任务。",
       "請先在整合頁面更新工具，再繼續任務。",
       "Update the tools on the Integrations page before continuing.",
+    ],
+    [
+      "Selected integration tool is unavailable. Choose another one.",
+      "所选集成工具不可用，请重新选择。",
+      "所選整合工具無法使用，請重新選擇。",
+      "The selected integration tool is unavailable. Choose another one.",
     ],
     [
       "No authorized integration tools are available.",

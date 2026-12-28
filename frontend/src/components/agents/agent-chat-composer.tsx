@@ -1,11 +1,18 @@
 "use client"
 
 import * as React from "react"
+import { XIcon } from "lucide-react"
 
+import { BuiltinToolIcon } from "@/components/tools/builtin-tool-icon"
 import { AgentSpeechInput, type SpeechTarget } from "./agent-speech-input"
 import { useSession } from "@/contexts/session-context"
 import type { TFunction } from "@/i18n"
-import type { Agent, AgentApprovalMode } from "@/lib/api/agents"
+import type {
+  Agent,
+  AgentApprovalMode,
+  AgentIntegrationSelection,
+} from "@/lib/api/agents"
+import { integrationCatalog, integrationToolName } from "@/lib/integrations"
 import {
   isPastedTextUpload,
   MAX_AGENT_FILE_BYTES,
@@ -25,7 +32,7 @@ import { AgentPromptBar, AgentPromptInput } from "./agent-prompt-bar"
 const MAX_QUESTION_LENGTH = 4000
 
 export type AgentChatComposerApi = {
-  setDraft: (value: string) => void
+  setDraft: (value: string, integration?: AgentIntegrationSelection) => void
   prefillDraft: (value: string) => void
   clearMatchingDraft: (expected: string) => void
 }
@@ -38,19 +45,29 @@ type DebugComposerProps = {
   isDirty: boolean
   agentStatus: Agent["status"]
   followOutput: () => void
-  onAsk: (event: React.FormEvent<HTMLFormElement>, draftText?: string) => void
+  onAsk: (
+    event: React.FormEvent<HTMLFormElement>,
+    draftText?: string,
+    integration?: AgentIntegrationSelection
+  ) => void
 }
 
 type PublicComposerProps = {
   mode: "public"
+  authorizing?: boolean
   projectUnavailable: boolean
   onClearSendError: () => void
-  onSubmitDraft: (draftText: string) => void
+  onSubmitDraft: (
+    draftText: string,
+    integration?: AgentIntegrationSelection
+  ) => void
 }
 
 type ComposerProps = (DebugComposerProps | PublicComposerProps) & {
   isEmptyConversation: boolean
   modelName?: string
+  integrations?: Agent["integrations"]
+  integrationWorkspaceId?: string
   composerApiRef?: React.RefObject<AgentChatComposerApi | null>
   speech?: SpeechTarget
   files: File[]
@@ -88,12 +105,24 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
   const [captureId, resetCapture] = React.useReducer((id) => id + 1, 0)
   const debug = props.mode === "debug" ? props : undefined
   const [localQuestion, setLocalQuestion] = React.useState("")
+  const [selectedIntegration, setSelection] =
+    React.useState<AgentIntegrationSelection>()
+  const unavailable = !!selectedIntegration && !props.integrations?.some(
+    (item) =>
+      item.provider === selectedIntegration.provider &&
+      item.operations.length > 0 &&
+      (!selectedIntegration.operation ||
+        item.operations.includes(selectedIntegration.operation))
+  )
+  const service = integrationCatalog.find(
+    (item) => item.provider === selectedIntegration?.provider
+  )
   const controlledQuestion = debug?.onControlledQuestionChange
     ? debug.controlledQuestion
     : undefined
   const question = controlledQuestion ?? localQuestion
   const setQuestion = debug?.onControlledQuestionChange ?? setLocalQuestion
-  const authorizing = debug?.authorizing ?? false
+  const authorizing = props.authorizing ?? false
   const hasInput =
     !!question.trim() ||
     (!isSending && !answering && files.some(isPastedTextUpload))
@@ -101,14 +130,18 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
     !!debug &&
     (debug.isDirty || isRunsLoading || debug.agentStatus !== "active")
   const sendDisabled =
-    props.mode === "public"
+    (!isSending && unavailable) ||
+    (props.mode === "public"
       ? isReadingFiles || props.projectUnavailable
-      : !isSending && (debugBlocked || isReadingFiles)
+      : !isSending && (debugBlocked || isReadingFiles))
 
   React.useImperativeHandle(
     composerApiRef,
     () => ({
-      setDraft(value) {
+      setDraft(value, integration) {
+        // A failed send must not attach the previous tool to a new draft.
+        if (integration && question) return
+        setSelection(integration)
         // Reset even when a new conversation replaces an already empty draft.
         resetCapture()
         setQuestion(value)
@@ -122,7 +155,7 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
         setQuestion((current) => (current.trim() === expected ? "" : current))
       },
     }),
-    [setQuestion]
+    [question, setQuestion]
   )
 
   function addFiles(selected: File[]) {
@@ -165,14 +198,16 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
   }
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
-    if (isReadingFiles || authorizing) {
+    if (sendDisabled || isReadingFiles || authorizing) {
       event.preventDefault()
       return
     }
+    const integration = isSending || answering ? undefined : selectedIntegration
     resetCapture()
     if (props.mode === "public") {
       event.preventDefault()
-      props.onSubmitDraft(question)
+      if (integration) props.onSubmitDraft(question, integration)
+      else props.onSubmitDraft(question)
       return
     }
     props.followOutput()
@@ -184,7 +219,8 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
     ) {
       setLocalQuestion("")
     }
-    props.onAsk(event, question)
+    if (integration) props.onAsk(event, question, integration)
+    else props.onAsk(event, question)
   }
 
   const inputLabel = authorizing
@@ -230,8 +266,38 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
         maxLength={MAX_QUESTION_LENGTH}
         rows={1}
       />
-      {files.length > 0 ? (
+      {files.length > 0 || selectedIntegration ? (
         <div className="bui-prompt-files">
+          {service && selectedIntegration && (
+            <span className="mx-0.5 mb-1 inline-flex max-w-full items-center gap-1.5 rounded-lg border bg-muted/50 py-0.5 pr-1 pl-2 text-xs">
+              <BuiltinToolIcon
+                functionName="connect_integration"
+                provider={service.provider}
+                className="size-4 shrink-0"
+              />
+              <span className="truncate">
+                {t(service.name)}
+                {selectedIntegration.operation &&
+                  ` · ${integrationToolName(
+                    `${service.provider}_${selectedIntegration.operation}`,
+                    t
+                  ) ?? selectedIntegration.operation}`}
+              </span>
+              <button
+                type="button"
+                className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                aria-label={t("移除集成工具")}
+                onClick={() => setSelection(undefined)}
+              >
+                <XIcon className="size-3.5" />
+              </button>
+            </span>
+          )}
+          {unavailable && (
+            <p role="alert" className="mb-1 text-xs text-destructive">
+              {t("所选集成工具不可用，请重新选择。")}
+            </p>
+          )}
           <AgentAttachmentList
             files={files}
             onRemove={(indexToRemove) =>
@@ -251,6 +317,13 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
                 isSending || isRunsLoading || isReadingFiles || debugBlocked
               }
               onFiles={addFiles}
+              integrations={props.integrations}
+              integrationWorkspaceId={props.integrationWorkspaceId}
+              selectedIntegration={selectedIntegration}
+              onIntegrationChange={(choice) => {
+                setSelection(choice)
+                if (props.mode === "public") props.onClearSendError()
+              }}
               t={t}
             />
           </div>

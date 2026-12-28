@@ -18,6 +18,8 @@ import {
 import { observeSseStream } from "@/lib/api/run-stream"
 import type {
   AgentApprovalMode,
+  AgentIntegration,
+  AgentIntegrationSelection,
   AgentQuestion,
   AgentSessionInput,
   AgentToolCall,
@@ -29,6 +31,8 @@ export type PublicAgentProfile = {
   name: string
   description: string
   model_name?: string
+  workspace_id?: string
+  integrations?: AgentIntegration[]
   interaction_config: AgentInteractionConfig
 }
 
@@ -329,6 +333,12 @@ export function listPublicAgentRuns(
   )
 }
 
+type PublicRunOptions = {
+  useMemory?: boolean
+  fromSuggestion?: boolean
+  integration?: AgentIntegrationSelection
+}
+
 /**
  * Starts a run for a public agent with the specified goal and optional conversation and file context.
  *
@@ -349,18 +359,19 @@ export function createPublicAgentRun(
   fileIds: string[] = [],
   approvalMode: AgentApprovalMode = "always_ask",
   requestId?: string,
-  memoryOptions: { useMemory?: boolean; fromSuggestion?: boolean } = {}
+  options: PublicRunOptions = {}
 ) {
   return requestRun<ExternalAgentRun>(
     publicAgentPath(agentId, "/runs"),
     {
       goal,
+      integration: options.integration,
       request_id: requestId,
       ...(conversationId ? { conversation_id: conversationId } : {}),
       ...(fileIds.length ? { file_ids: fileIds } : {}),
       approval_mode: approvalMode,
-      ...(memoryOptions.useMemory === false ? { use_memory: false } : {}),
-      ...(memoryOptions.fromSuggestion ? { from_suggestion: true } : {}),
+      ...(options.useMemory === false ? { use_memory: false } : {}),
+      ...(options.fromSuggestion ? { from_suggestion: true } : {}),
     },
     { token, signal }
   )
@@ -516,14 +527,19 @@ export function answerPublicAgentQuestion(
   token: AccessToken,
   runId: string,
   questionId: string,
-  answer: string
+  answer: string,
+  connectionGeneration?: number
 ) {
   return request<AgentQuestion>(
     publicAgentPath(agentId, `/runs/${runId}/answers`),
     {
       method: "POST",
       token,
-      body: JSON.stringify({ question_id: questionId, answer }),
+      body: JSON.stringify({
+        question_id: questionId,
+        answer,
+        connection_generation: connectionGeneration,
+      }),
     }
   )
 }
@@ -595,7 +611,7 @@ export async function streamPublicAgentRun(
   conversationId?: string | null,
   fileIds: string[] = [],
   approvalMode: AgentApprovalMode = "always_ask",
-  memoryOptions: { useMemory?: boolean; fromSuggestion?: boolean } = {}
+  options: PublicRunOptions = {}
 ) {
   const run = await createPublicAgentRun(
     agentId,
@@ -606,7 +622,7 @@ export async function streamPublicAgentRun(
     fileIds,
     approvalMode,
     undefined,
-    memoryOptions
+    options
   )
   onEvent({ type: "run", sequence: 0, run })
   if (TERMINAL_STATUSES.has(run.status)) {

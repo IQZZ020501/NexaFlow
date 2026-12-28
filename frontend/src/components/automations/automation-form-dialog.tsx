@@ -169,8 +169,11 @@ function AutomationFormDialogBody({
   const personal = automation
     ? automation.is_personal_mailbox
     : !target?.published && target?.is_personal_mailbox
+  const personalIntegrations = automation
+    ? automation.has_personal_integrations
+    : target?.has_published_integrations
   const privateAgent = (automation ?? target)?.publication_scope === "private"
-  const scheduleOnly = personal || privateAgent
+  const scheduleOnly = personal || privateAgent || personalIntegrations
   const triggerType = scheduleOnly && trigger === "webhook" ? "daily" : trigger
   const [onceRunAt, setOnceRunAt] = React.useState(() =>
     automation?.trigger_config.run_at
@@ -370,9 +373,15 @@ function AutomationFormDialogBody({
             ? t(
                 "个人邮箱任务使用创建时的 Agent 快照，仅本人可用。发送邮件或更改邮箱内容需逐次确认。"
               )
-            : privateAgent
-              ? t("私有 Agent 仅可由本人设置定时任务，不支持 Webhook。")
-              : t("管理定时触发与 Webhook 事件驱动的后台运行任务。")}
+            : personalIntegrations
+              ? t(
+                  isEditing
+                    ? "使用个人集成的 Agent 不支持 Webhook，请改用定时触发。"
+                    : "请先在已发布的 Agent 对话中授权任务所需的个人集成。"
+                )
+              : privateAgent
+                ? t("私有 Agent 仅可由本人设置定时任务，不支持 Webhook。")
+                : t("管理定时触发与 Webhook 事件驱动的后台运行任务。")}
         </DialogDescription>
       </DialogHeader>
 

@@ -2547,6 +2547,61 @@ describe("AgentsPage detail view", () => {
     expect(screen.queryByText("技能创建")).toBeNull()
   })
 
+  test("edits caller mailbox operations without requiring an installed account", async () => {
+    const agent = makeAgent({
+      tools: [],
+      integrations: [{ provider: "mailbox", operations: ["read_email"] }],
+    })
+    let patchBody = ""
+    await renderDetail({
+      agent,
+      initialView: "settings",
+      extraRoutes: [
+        {
+          method: "GET",
+          pathname: `/api/v1/workspaces/${WS}/integrations/catalog`,
+          exact: true,
+          respond: () => jsonResponse([{
+            provider: "mailbox",
+            operations: [
+              { name: "read_email", description: "", write: false },
+              { name: "send_email", description: "", write: true },
+              { name: "move_email", description: "", write: true },
+            ],
+          }]),
+        },
+        {
+          method: "PATCH",
+          pathname: `/api/v1/workspaces/${WS}/agents/${agent.id}`,
+          exact: true,
+          respond: (init) => {
+            patchBody = String(init?.body)
+            return jsonResponse({ ...agent, ...JSON.parse(patchBody) })
+          },
+        },
+      ],
+    })
+    fireEvent.click((await screen.findByText("工具")).closest("button")!)
+    expect(screen.getByText("1 个工具")).toBeTruthy()
+    fireEvent.click(screen.getByLabelText("工具"))
+    const dialog = within(screen.getByRole("dialog"))
+    fireEvent.click(await dialog.findByRole("button", { name: "集成" }))
+    const provider = dialog.getByRole("checkbox", { name: "邮箱" }) as HTMLInputElement
+    expect(provider.indeterminate).toBe(true)
+    fireEvent.click(dialog.getByRole("button", { name: /邮箱/ }))
+    expect(dialog.getByRole("checkbox", { name: "阅读邮件", checked: true })).toBeTruthy()
+    fireEvent.click(dialog.getByRole("checkbox", { name: "发送邮件" }))
+    expect(dialog.getByText("已选择 1 个工具")).toBeTruthy()
+    fireEvent.click(dialog.getByRole("button", { name: "完成" }))
+    expect(screen.getByText("未保存")).toBeTruthy()
+    fireEvent.submit(document.getElementById("agent-settings-form")!)
+    await waitFor(() => expect(patchBody).not.toBe(""))
+    expect(JSON.parse(patchBody).tools).toEqual([])
+    expect(JSON.parse(patchBody).integrations).toEqual([
+      { provider: "mailbox", operations: ["read_email", "send_email"] },
+    ])
+  })
+
   test("keeps a default document skill deselected when saving settings", async () => {
     const pdf = builtinTool("pdf_skill")
     const agent = makeAgent({
@@ -3770,6 +3825,94 @@ describe("AgentsPage run flows", () => {
     )
     expect(screen.getByText("Summarize the latest releases")).toBeTruthy()
     expect(screen.getByText("回答已生成")).toBeTruthy()
+  })
+
+  test("sends a preview integration once and lets the user remove an operation without losing their draft", async () => {
+    const submitted: Record<string, unknown>[] = []
+    const runs = `/api/v1/workspaces/${WS}/agents/agent-1/runs`
+    await renderDetail({
+      initialView: "settings",
+      initialConversationId: "conversation-1",
+      agent: makeAgent({
+        integrations: [{ provider: "mailbox", operations: ["read_email"] }],
+      }),
+      extraRoutes: [
+        {
+          method: "GET",
+          pathname: `/api/v1/workspaces/${WS}/integrations`,
+          exact: true,
+          respond: () =>
+            jsonResponse([
+              { provider: "mailbox", status: "connected", configured: true },
+            ]),
+        },
+        {
+          method: "GET",
+          pathname: runs,
+          exact: true,
+          respond: () => jsonResponse([]),
+        },
+        {
+          method: "POST",
+          pathname: runs,
+          exact: true,
+          respond: (init) => {
+            const body = JSON.parse(String(init?.body))
+            submitted.push(body)
+            return jsonResponse(
+              makeRun({
+                id: `run-${submitted.length}`,
+                goal: body.goal,
+                result: `Reply ${submitted.length}`,
+              }),
+              201
+            )
+          },
+        },
+      ],
+    })
+    async function chooseMailbox(label: string) {
+      const add = screen.getByRole("button", { name: "添加" })
+      fireEvent.keyDown(add, { key: "ArrowDown" })
+      fireEvent.click(await screen.findByRole("menuitem", { name: "邮箱" }))
+      fireEvent.click(await screen.findByRole("button", { name: label }))
+    }
+    const input = await screen.findByLabelText("向 Agent 提问")
+    fireEvent.change(input, { target: { value: "Check my inbox" } })
+    await chooseMailbox("本次使用邮箱")
+    expect(screen.getByLabelText("移除集成工具")).toBeTruthy()
+    expect(submitted).toHaveLength(0)
+    fireEvent.click(screen.getByLabelText("发送问题"))
+    await screen.findByText("Reply 1")
+    expect(submitted[0].goal).toBe("Check my inbox")
+    expect(submitted[0].integration).toEqual({ provider: "mailbox" })
+    expect(screen.queryByLabelText("移除集成工具")).toBeNull()
+
+    fireEvent.change(screen.getByLabelText("向 Agent 提问"), {
+      target: { value: "Read my email" },
+    })
+    await chooseMailbox("阅读邮件")
+    expect(screen.getByText("邮箱 · 阅读邮件")).toBeTruthy()
+    fireEvent.click(screen.getByLabelText("发送问题"))
+    await screen.findByText("Reply 2")
+    expect(submitted[1].integration).toEqual({
+      provider: "mailbox",
+      operation: "read_email",
+    })
+    expect(screen.queryByLabelText("移除集成工具")).toBeNull()
+
+    fireEvent.change(screen.getByLabelText("向 Agent 提问"), {
+      target: { value: "Hello" },
+    })
+    await chooseMailbox("阅读邮件")
+    fireEvent.click(screen.getByLabelText("移除集成工具"))
+    expect(screen.queryByText("邮箱 · 阅读邮件")).toBeNull()
+    expect(screen.getByDisplayValue("Hello")).toBeTruthy()
+    fireEvent.click(screen.getByLabelText("发送问题"))
+    await screen.findByText("Reply 3")
+    expect(submitted).toHaveLength(3)
+    expect(submitted[2].goal).toBe("Hello")
+    expect(submitted[2]).not.toHaveProperty("integration")
   })
 
   test("sends a recommended question in the existing conversation and keeps the unsent draft", async () => {

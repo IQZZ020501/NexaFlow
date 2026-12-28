@@ -31,6 +31,10 @@ from app.domain.agents.runtime import (
 )
 from app.domain.agents.runtime.graph import clean_model_text
 from app.domain.agents.service import accessible_agent_knowledge_bases
+from app.domain.models.errors import (
+    PROVIDER_STATUS_ERROR_PREFIX,
+    safe_provider_status_error,
+)
 from app.domain.tools.catalog.service import (
     mcp_function_name as catalog_mcp_function_name,
 )
@@ -51,6 +55,7 @@ from app.infra.db.session import get_session_factory
 from app.ports.llm import (
     ModelProviderError,
     ModelProviderStatusError,
+    ModelProviderTimeoutError,
     ModelQuotaExceeded,
 )
 from app.ports.mcp import McpClientError, call_mcp_tool
@@ -74,7 +79,6 @@ MAX_KNOWLEDGE_SOURCE_METADATA_CHARS = 240
 MAX_KNOWLEDGE_TOOL_DESCRIPTION_CHARS = 1800
 MAX_AGENT_SOURCE_REFERENCES = 12
 AGENT_SOURCE_REF_LENGTH = 16
-_PROVIDER_STATUS_ERROR_PREFIX = "Provider returned status "
 _AGENT_SOURCE_LINK_RE = re.compile(
     r"(?P<label>\[[^\]\r\n]*\])\s*\(\s*(?:<\s*)?"
     r"(?:[^\s<>()#\"']*)?#nex(?:aflow|faow)-source-(?P<source_ref>[^\s)>'\"]+)"
@@ -502,7 +506,7 @@ def run_to_response(run: AgentRun, *, trace_id: str = "") -> AgentRunResponse:
         grounding_meta=run.grounding_meta,
         feedback=run.feedback,
         feedback_updated_at=run.feedback_updated_at,
-        last_error=run.last_error,
+        last_error=safe_agent_run_error(run.last_error) if run.last_error else run.last_error,
         planned_at=run.planned_at,
         started_at=run.started_at,
         finished_at=run.finished_at,
@@ -513,12 +517,9 @@ def run_to_response(run: AgentRun, *, trace_id: str = "") -> AgentRunResponse:
 
 
 def safe_agent_run_error(error: str) -> str:
-    if not error.startswith(_PROVIDER_STATUS_ERROR_PREFIX):
-        return error
-    status_code = error.removeprefix(_PROVIDER_STATUS_ERROR_PREFIX).partition(":")[0]
-    if status_code.isdigit():
-        return f"{_PROVIDER_STATUS_ERROR_PREFIX}{status_code}"
-    return "Agent model request failed."
+    if error.startswith(PROVIDER_STATUS_ERROR_PREFIX):
+        return safe_provider_status_error(error) or "Agent model request failed."
+    return error
 
 
 def safe_agent_error(exc: Exception) -> str:
@@ -526,9 +527,17 @@ def safe_agent_error(exc: Exception) -> str:
         return str(exc)
     if isinstance(exc, ModelProviderStatusError):
         return safe_agent_run_error(str(exc))
+    if isinstance(exc, ModelProviderTimeoutError):
+        return "Agent model response timed out."
     if isinstance(exc, AgentRunnerError):
         return str(exc)
     if isinstance(exc, ModelProviderError):
+        if str(exc) in {
+            "Model request failed.",
+            "Model response was invalid.",
+            "Model context window exceeded.",
+        }:
+            return str(exc)
         return "Agent model request failed."
     return "Agent execution failed."
 

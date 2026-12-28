@@ -19,6 +19,7 @@ import {
   makeSession,
   mockUseSession,
   render,
+  renderPage,
   screen,
   waitFor,
   withFetch,
@@ -62,6 +63,36 @@ function view(provider: IntegrationProvider, inConsole = true) {
         requested_by_user_id: "u-1",
         workspace_id: "ws-1",
         questions: [question(provider)],
+      }}
+      t={t}
+      inConsole={inConsole}
+      onAnswer={answers}
+    />
+  )
+}
+
+function scopedView(
+  provider: IntegrationProvider,
+  overrides: Partial<AgentQuestion> = {},
+  inConsole = false
+) {
+  return (
+    <AgentQuestions
+      run={{
+        id: "r1",
+        status: "awaiting_input",
+        ...(inConsole
+          ? { requested_by_user_id: "u-1", workspace_id: "ws-1" }
+          : {}),
+        questions: [
+          {
+            ...question(provider),
+            consumer_id: "u-1",
+            workspace_id: "ws-1",
+            operations: ["read_email", "create_draft"],
+            ...overrides,
+          },
+        ],
       }}
       t={t}
       inConsole={inConsole}
@@ -132,11 +163,109 @@ test("only the requesting user in the current console workspace can see consent"
   expect(calls).toEqual([])
 })
 
-test("mailbox credentials and authorization are never requested in chat", () => {
+test("unscoped mailbox prompts cannot ask for authorization", () => {
   render(view("mailbox"))
   expect(screen.queryByRole("button")).toBeNull()
   expect(screen.queryByLabelText("邮箱授权码")).toBeNull()
   expect(calls).toEqual([])
+})
+
+test("member consent requires a matching user, known workspace and nonempty scope", () => {
+  const page = render(scopedView("mailbox", { consumer_id: "someone-else" }))
+  expect(screen.queryByRole("button")).toBeNull()
+  page.rerender(scopedView("mailbox", { workspace_id: "ws-other" }))
+  expect(screen.queryByRole("button")).toBeNull()
+  page.rerender(scopedView("mailbox", { operations: [] }))
+  expect(screen.queryByRole("button")).toBeNull()
+  page.rerender(scopedView("mailbox", { consumer_id: "u-2" }, true))
+  expect(screen.queryByRole("button")).toBeNull()
+  page.rerender(scopedView("mailbox", { workspace_id: "ws-2" }, true))
+  expect(screen.queryByRole("button")).toBeNull()
+  expect(calls).toEqual([])
+})
+
+test("member CLI consent uses the chat workspace and pins the account generation", async () => {
+  session.selectedWorkspaceId = "ws-2"
+  withFetch((url) => {
+    calls.push(url)
+    return jsonResponse([
+      {
+        provider: "github",
+        configured: true,
+        status: "connected",
+        generation: 7,
+      },
+    ])
+  })
+  render(scopedView("github", { operations: ["list_repos"] }))
+  expect(screen.getByText(/Test Workspace/)).toBeTruthy()
+  expect(screen.getByText("查看 GitHub 仓库列表")).toBeTruthy()
+  expect(screen.queryByText("创建 GitHub Issue")).toBeNull()
+  allow()
+  await waitFor(() =>
+    expect(answers.mock.calls).toEqual([["r1", "q1", "connect", 7]])
+  )
+  expect(calls).toEqual([base])
+  expect(window.open).not.toHaveBeenCalled()
+})
+
+test.each([true, false])(
+  "mailbox binding resumes only with a verified connection (console %p)",
+  async (inConsole) => {
+    withFetch((url, init) => {
+      calls.push(url)
+      if (url === base)
+        return jsonResponse([{ provider: "mailbox", status: "disconnected" }])
+      expect(url).toBe(base + "/mailbox/connect")
+      expect(JSON.parse(String(init?.body)).password).toBe("app-code")
+      return jsonResponse({
+        provider: "mailbox",
+        status: "connected",
+        generation: 5,
+      })
+    })
+    renderPage(scopedView("mailbox", {}, inConsole))
+    expect(screen.getByText("阅读邮件")).toBeTruthy()
+    expect(screen.getByText("创建邮件草稿")).toBeTruthy()
+    expect(screen.queryByText("发送邮件")).toBeNull()
+    expect(screen.getByText(/需你逐次批准/)).toBeTruthy()
+    const bind = await screen.findByRole("button", { name: "绑定邮箱" })
+    fireEvent.click(bind)
+    fireEvent.click(screen.getByRole("button", { name: "取消" }))
+    expect(answers).not.toHaveBeenCalled()
+    fireEvent.click(bind)
+    fireEvent.change(screen.getByLabelText("邮箱地址"), {
+      target: { value: "member@qq.com" },
+    })
+    fireEvent.change(screen.getByLabelText("邮箱授权码"), {
+      target: { value: "app-code" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "验证并授权" }))
+    await waitFor(() =>
+      expect(answers.mock.calls).toEqual([["r1", "q1", "connect", 5]])
+    )
+    expect(calls).toEqual([base, base + "/mailbox/connect"])
+    expect(screen.queryByLabelText("邮箱授权码")).toBeNull()
+  }
+)
+
+test("mailbox status failures allow retry or skip without stale access", async () => {
+  withFetch((url) => {
+    calls.push(url)
+    if (calls.length === 1) return jsonResponse({}, 503)
+    if (calls.length === 2) return jsonResponse([])
+    return jsonResponse([{ provider: "mailbox", status: "connected" }])
+  })
+  render(scopedView("mailbox"))
+  fireEvent.click(await screen.findByRole("button", { name: "重试" }))
+  await screen.findByText("未找到匹配的集成")
+  fireEvent.click(screen.getByRole("button", { name: "重试" }))
+  await screen.findByRole("button", { name: "允许并继续" })
+  allow()
+  await screen.findByText("集成连接已变更，请重新确认账号。")
+  expect(answers).not.toHaveBeenCalled()
+  await skip()
+  expect(answers.mock.calls).toEqual([["r1", "q1", "cancel"]])
 })
 
 test("free-form drafts and unknown decisions cannot grant integration access", () => {

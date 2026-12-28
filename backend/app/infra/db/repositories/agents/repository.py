@@ -113,6 +113,7 @@ from app.infra.db.repositories.runs.leases import (
     requeue_owned_agent_run,
     save_agent_run_checkpoint,
 )
+from app.infra.db.repositories.runs.privacy import private_conversation
 from app.infra.db.repositories.runs.runs import (
     _entity_values,
     _load_run_rows,
@@ -703,6 +704,14 @@ async def list_agent_runs_for_management(
         .offset(offset)
     )
     return await _to_agent_run_entities(db, [tuple(row) for row in rows.all()])
+
+
+async def private_conversation_run_ids(db: AsyncSession, run_ids: list[str]) -> set[str]:
+    if not run_ids:
+        return set()
+    return set(await db.scalars(
+        select(AgentRun.id).where(AgentRun.id.in_(run_ids), private_conversation())
+    ))
 
 
 async def list_agent_consumer_stats(

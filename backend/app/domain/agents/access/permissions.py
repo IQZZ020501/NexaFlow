@@ -124,17 +124,17 @@ def require_mailbox_access(
     authorized_by_parent: bool = False,
     private_publication: bool = False,
 ) -> None:
-    """A publication cannot delegate access to the publisher's personal inbox."""
+    """Only a caller's own inbox may be attached to a top-level Agent Run."""
     for tool in tools:
         if is_mailbox_tool(tool) and (
             authorized_by_parent
-            or (
-                access_source not in {"console", "automation"}
-                and not (access_source == "public" and private_publication)
-            )
+            or access_source not in {"console", "public", "automation"}
             or not consumer_id
-            or consumer_id != execution_user_id
             or consumer_id != tool.bound_by_user_id
+            or (
+                (access_source == "console" or private_publication)
+                and consumer_id != execution_user_id
+            )
         ):
             raise HTTPException(
                 status.HTTP_403_FORBIDDEN, "Mailbox access requires the account owner."

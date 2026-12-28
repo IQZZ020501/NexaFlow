@@ -99,6 +99,7 @@ async def status(db, workspace_id, user_id, provider, *, settings=None):
         "provider": provider,
         **account,
         "status": state,
+        "generation": connection.generation if connection and state == "connected" else None,
         "configured": True,
         "expires_at": connection.access_expires_at if connection else None,
         "source_id": connection.source_id

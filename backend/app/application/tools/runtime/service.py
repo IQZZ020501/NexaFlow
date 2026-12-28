@@ -9,8 +9,8 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.tools.runtime.adapters import build_tool_adapter
+from app.application.tools.runtime.integration_access import integration_run
 from app.application.tools.runtime.ownership import invoke_owned
-from app.domain.agents.access.permissions import private_run_allowed
 from app.domain.agents.approval import can_use_allowed_network
 from app.domain.tools.access.permissions import evaluate_tool_authorization
 from app.domain.tools.catalog.visibility import INTERACTIVE_SANDBOX_TOOLS
@@ -305,7 +305,11 @@ async def execute_tool_invocation(
         live_error, mcp_server = await _validate_live_state(db, invocation, snapshot)
         if live_error is not None:
             return await _fail_pending(db, invocation, live_error)
-        if is_mailbox_tool(snapshot) and snapshot.effect == "external_write" and (
+        needs_owner_approval = snapshot.kind == "integration" and (
+            context.approval_required
+            or (is_mailbox_tool(snapshot) and snapshot.effect == "external_write")
+        )
+        if needs_owner_approval and (
             context.approval_required is not True
             or invocation.approved_by_user_id != context.execution_user_id
             or not invocation.approved_at
@@ -577,7 +581,7 @@ async def _validate_live_state(
     invocation: ToolInvocation,
     snapshot: ToolSnapshot,
     *,
-    private_publication: bool = False,
+    preflight: bool = False,
 ) -> tuple[ToolRuntimeResult | None, Any]:
     if snapshot.kind == "python" or snapshot.function_name == "inline_python":
         return _failure("tool_disabled", "Tool is disabled."), None
@@ -722,29 +726,27 @@ async def _validate_live_state(
     if snapshot.kind == "integration":
         from app.infra.db.repositories.tools import integrations
 
-        if is_mailbox_tool(snapshot):
-            # Preflight has no persisted Run. At dispatch, derive access from
-            # the immutable Run and its live publication, never caller hints.
-            if invocation.access_source == "public" and invocation.run_id:
-                run = await run_repository.get_agent_run_by_id(db, invocation.run_id)
-                private_publication = (
-                    run is not None
-                    and run.workspace_id == invocation.workspace_id
-                    and run.access_source == invocation.access_source
-                    and run.execution_user_id == invocation.execution_user_id
-                    and await private_run_allowed(db, run)
-                )
-            if (
-                invocation.origin != "agent"
-                or invocation.execution_user_id != snapshot.bound_by_user_id
-                or (
-                    invocation.access_source not in {"console", "automation"}
-                    and not (invocation.access_source == "public" and private_publication)
-                )
-            ):
-                return _failure(
-                    "tool_access_source_denied", "Mailbox access requires the account owner."
-                ), None
+        owner_test = (
+            invocation.origin == "test"
+            and invocation.access_source == "console"
+            and not is_mailbox_tool(snapshot)
+        )
+        # Preflight has no Run yet. Only dispatch can establish that the
+        # account belongs to the persisted, authorized consumer.
+        agent_call = (
+            invocation.origin == "agent"
+            and invocation.access_source in {"console", "public", "automation"}
+            and (preflight or await integration_run(db, invocation, snapshot) is not None)
+        )
+        if (
+            invocation.execution_user_id != snapshot.bound_by_user_id
+            or source.created_by_user_id != snapshot.bound_by_user_id
+            or source.kind != "integration"
+            or not (owner_test or agent_call)
+        ):
+            return _failure(
+                "tool_access_source_denied", "Only the task owner can authorize this integration."
+            ), None
         connection = await integrations.connection_by_id(db, snapshot.execution_spec.get("connection_id"))
         if (
             connection is None
@@ -800,7 +802,22 @@ async def preflight_tool_snapshot(
     access_source: str,
     mcp_calls: dict[str, dict] | None = None,
     private_publication: bool = False,
+    consumer_id: str | None = None,
 ) -> ToolRuntimeResult | None:
+    if snapshot.kind == "integration" and origin == "agent":
+        if (
+            (access_source == "public" and not consumer_id)
+            or (
+                consumer_id is not None
+                and (private_publication or access_source == "console")
+                and consumer_id != execution_user_id
+            )
+        ):
+            return _failure(
+                "tool_access_source_denied", "Only the task owner can authorize this integration."
+            )
+        if consumer_id is not None:
+            execution_user_id = consumer_id
     invocation = ToolInvocation(
         workspace_id=workspace_id,
         origin=origin,
@@ -809,9 +826,7 @@ async def preflight_tool_snapshot(
         tool_id=snapshot.tool_id,
         tool_version_id=snapshot.version_id,
     )
-    failure, server = await _validate_live_state(
-        db, invocation, snapshot, private_publication=private_publication
-    )
+    failure, server = await _validate_live_state(db, invocation, snapshot, preflight=True)
     if failure is None and server is not None and mcp_calls is not None:
         options = agent_call_options(server, snapshot)
         if options:

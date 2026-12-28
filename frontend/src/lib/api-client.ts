@@ -59,7 +59,7 @@ export class ApiError extends Error {
   }
 }
 
-function responseError(status: number, payload: unknown, fallback: string) {
+export function responseError(status: number, payload: unknown, fallback: string) {
   const detail =
     payload && typeof payload === "object" && "detail" in payload
       ? payload.detail

@@ -12,6 +12,7 @@ from app.adapters.llm.credentials import (
     legacy_credential_config,
 )
 from app.adapters.llm.providers import PROVIDER_CATALOG
+from app.domain.models.errors import provider_error_reason
 from app.entities.defaults import utc_now
 from app.entities.models import RegisteredModel
 from app.infra.config.settings import Settings
@@ -473,17 +474,7 @@ def _model_test_error(exc: Exception) -> HTTPException:
                 )
             hint = f"{exc.code} {exc.message}"
             reason = "provider rejected the request"
-        hint = re.sub(r"[ _.-]+", "", hint[:4096].lower())
-        if any(term in hint for term in ("insufficientquota", "insufficientbalance", "arrearage", "quotaexceeded", "余额不足")):
-            reason = "insufficient quota"
-        elif any(term in hint for term in ("invalidapikey", "incorrectapikey", "invalidkey", "unauthorized", "authfailure")):
-            reason = "invalid credentials"
-        elif any(term in hint for term in ("modelnotfound", "modeldoesnotexist", "deploymentnotfound", "invalidmodel")):
-            reason = "model not found"
-        elif any(term in hint for term in ("accessdenied", "permissiondenied", "forbidden", "modelaccessdenied")):
-            reason = "access denied"
-        elif "ratelimit" in hint or "throttl" in hint:
-            reason = "rate limit"
+        reason = provider_error_reason(hint) or reason
     elif isinstance(exc, ModelProviderError):
         reason = {
             "Unsupported speech model.": "unsupported speech model",

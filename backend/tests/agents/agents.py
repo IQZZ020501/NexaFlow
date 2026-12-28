@@ -3365,7 +3365,14 @@ def assert_external_agent_access() -> None:
                 "request_id",
                 "use_memory",
                 "from_suggestion",
+                "integration",
             }
+            integration_schema = openapi_payload["components"]["schemas"][
+                "AgentIntegrationSelection"
+            ]
+            assert set(integration_schema["properties"]) == {"provider", "operation"}
+            assert integration_schema["required"] == ["provider"]
+            assert integration_schema["additionalProperties"] is False
             assert public_create_schema["properties"]["use_memory"]["default"] is True
             assert public_create_schema["properties"]["from_suggestion"]["default"] is False
             public_schema_ref = openapi_payload["paths"][

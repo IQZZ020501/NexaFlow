@@ -46,6 +46,7 @@ import { generateAgentInstructions } from "@/lib/api/agents"
 import type { KnowledgeBase } from "@/lib/api/knowledge"
 import type { ToolSummary } from "@/lib/api/tools"
 import type { AgentSkill, AgentSkillRef } from "@/lib/api/agent-skills"
+import { integrationName, integrationToolName } from "@/lib/integrations"
 import { toolBindingGroups } from "@/lib/tool-groups"
 import { isRegularAgentTool } from "@/lib/tool-visibility"
 
@@ -126,6 +127,8 @@ export function AgentConfigFields({
     return !tool || isRegularAgentTool(tool)
   })
   const selectedToolGroups = toolBindingGroups(regularToolRefs, tools, t)
+  const integrations = form.integrations ?? []
+  const toolCount = selectedToolGroups.length + integrations.length
   const imageTool = tools.find(
     (tool) => tool.function_name === "generate_image"
   )
@@ -481,7 +484,7 @@ export function AgentConfigFields({
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-medium">{t("工具")}</span>
                   <span className="block text-xs text-muted-foreground">
-                    {t("{value} 个工具", { value: selectedToolGroups.length })}
+                    {t("{value} 个工具", { value: toolCount })}
                   </span>
                 </span>
                 <ChevronRightIcon
@@ -521,11 +524,31 @@ export function AgentConfigFields({
                       </Badge>
                     ))}
                   </div>
-                ) : (
+                ) : null}
+                {integrations.map(({ provider, operations }) => (
+                  <details key={provider} className="py-1 text-xs">
+                    <summary className="cursor-pointer py-1 font-medium">
+                      {t(integrationName(provider))} · {t("已选择 {count} 项", {
+                        count: operations.length,
+                      })}
+                      <span className="ml-2 font-normal text-muted-foreground">
+                        {t("使用当前用户的账号")}
+                      </span>
+                    </summary>
+                    <div className="flex flex-wrap gap-1.5 py-1">
+                      {operations.map((operation) => (
+                        <Badge key={operation} variant="secondary" className="font-normal">
+                          {integrationToolName(`${provider}_${operation}`, t) ?? operation}
+                        </Badge>
+                      ))}
+                    </div>
+                  </details>
+                ))}
+                {!toolCount ? (
                   <p className="text-sm text-muted-foreground">
                     {t("选择的工具展示在这里")}
                   </p>
-                )}
+                ) : null}
               </div>
             ) : null}
           </section>
@@ -825,6 +848,10 @@ export function AgentConfigFields({
           token={token}
           workspaceId={workspaceId}
           value={form.tools}
+          integrations={integrations}
+          onIntegrationsChange={(next) =>
+            setForm((current) => ({ ...current, integrations: next }))
+          }
           onChange={(nextTools) =>
             setForm((current) => ({
               ...current,

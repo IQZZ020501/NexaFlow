@@ -287,6 +287,17 @@ test("public answer reasoning stays authoritative during a history replay", () =
   expect(h.events()).toEqual([answer])
 })
 
+test("keeps an API error and its reason when the stream cannot be opened", async () => {
+  const detail = "Agent run is already finished."
+  await expect(
+    observeSseStream(
+      async () => Response.json({ detail }, { status: 409 }),
+      () => {},
+      { errorLabel: "Agent stream" }
+    )
+  ).rejects.toMatchObject({ name: "ApiError", status: 409, message: detail })
+})
+
 test("decodes SSE across UTF-8 and CRLF boundaries and ignores keep-alives", async () => {
   const received: unknown[] = []
   const bytes = new TextEncoder().encode(

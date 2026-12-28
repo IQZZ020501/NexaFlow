@@ -15,6 +15,7 @@ from app.schemas.tools.integrations import (
     IntegrationAuthorizeResponse,
     IntegrationCallbackRequest,
     IntegrationCancelRequest,
+    IntegrationCatalogEntry,
     IntegrationProvider,
     IntegrationResponse,
     MailboxConnectRequest,
@@ -33,6 +34,11 @@ async def list_integrations(
     return await integrations.list_integrations(
         db, context.workspace.id, context.user, settings
     )
+
+
+@router.get("/catalog", response_model=list[IntegrationCatalogEntry])
+async def integration_catalog(context: Context):
+    return integrations.integration_catalog()
 
 
 def _validate_mailbox(value, handler):

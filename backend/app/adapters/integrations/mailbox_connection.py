@@ -56,13 +56,16 @@ class _Session:
             raise IntegrationProviderError(_DENIED, reason="server_denied")
 
         # Pin the checked numeric address; use the domain only for SNI and PKI.
+        all_timed_out = True
         for family, _, _, _, address in addresses[:4]:
             sock = socket.socket(family, socket.SOCK_STREAM)
             self.sock = sock
             try:
                 sock.settimeout(self.check())
                 sock.connect(address)
-            except OSError:
+            except OSError as exc:
+                if not isinstance(exc, TimeoutError):
+                    all_timed_out = False
                 sock.close()
                 continue
             if tls:
@@ -70,7 +73,9 @@ class _Session:
                     sock, server_hostname=host
                 )
             return self.sock
-        raise OSError
+        if all_timed_out:
+            raise TimeoutError
+        raise ConnectionError
 
 
 async def run(operation, *args):
@@ -83,11 +88,18 @@ async def run(operation, *args):
     except asyncio.CancelledError:
         session.cancel()
         raise
-    except Exception:
+    except Exception as exc:
         # Library exceptions can contain arbitrary server data or account details.
         session.cancel()
+        reason = None
+        if isinstance(exc, TimeoutError):
+            reason = "timeout"
+        elif isinstance(exc, ssl.SSLCertVerificationError):
+            reason = "tls_verification"
+        elif isinstance(exc, (ConnectionError, socket.gaierror)):
+            reason = "connection"
         raise IntegrationProviderError(
-            "Mailbox operation failed.", uncertain=session.uncertain
+            "Mailbox operation failed.", uncertain=session.uncertain, reason=reason
         ) from None
     finally:
         if session.sock is not None:
@@ -162,7 +174,9 @@ def imap(session, account):
             raise
         except imaplib.IMAP4.error as exc:
             if "AUTHENTICATIONFAILED" in str(exc).upper():
-                raise IntegrationProviderError(_AUTH, unauthorized=True) from None
+                raise IntegrationProviderError(
+                    _AUTH, unauthorized=True, reason="imap_authentication"
+                ) from None
             raise
         client.identify()
         yield client
@@ -229,7 +243,7 @@ def smtp(session, account):
             client.login(account["email"], account["password"])
         except smtplib.SMTPAuthenticationError as exc:
             raise IntegrationProviderError(
-                _AUTH, unauthorized=exc.smtp_code == 535
+                _AUTH, unauthorized=exc.smtp_code == 535, reason="smtp_authentication"
             ) from None
         yield client
     finally:

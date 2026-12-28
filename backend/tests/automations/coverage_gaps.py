@@ -1134,6 +1134,10 @@ async def test_automations_service_lifecycle_gaps() -> None:
     )
     with (
         patch.object(auto_service, "_load_owned_automation", new=AsyncMock(return_value=completed_auto)),
+        patch.object(
+            auto_service.agent_repository, "get_agent_publication_version",
+            new=AsyncMock(return_value=SimpleNamespace(resource_snapshot={})),
+        ),
         patch.object(auto_service, "_binding_scope", new=AsyncMock(return_value=("workspace", "workspace"))),
         patch.object(auto_service.automation_repository, "save_automation", new=AsyncMock(return_value=completed_auto)),
         patch.object(auto_service, "record_audit_log"),

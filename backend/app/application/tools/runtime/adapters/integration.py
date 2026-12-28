@@ -1,6 +1,7 @@
 import asyncio
 
 from app.application.tools.runtime.adapters.mailbox import invoke_mailbox
+from app.application.tools.runtime.integration_access import integration_run
 from app.domain.tools.integrations.feishu_catalog import FEISHU_CATALOG_REVISION
 from app.domain.tools.integrations.service import (
     credentials,
@@ -76,6 +77,14 @@ class IntegrationToolAdapter:
                                 "Tool execution ownership was lost."
                             )
                         async with get_session_factory()() as db:
+                            if (
+                                not mailbox
+                                and context.origin == "agent"
+                                and not await integration_run(db, context, snapshot)
+                            ):
+                                raise IntegrationProviderError(
+                                    "Only the task owner can authorize this integration."
+                                )
                             current = await connection_by_id(db, spec["connection_id"])
                         if (
                             not current

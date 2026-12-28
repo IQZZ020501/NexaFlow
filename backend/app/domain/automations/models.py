@@ -93,6 +93,9 @@ class Automation(Base):
     target_version_number: Mapped[int] = mapped_column(Integer)
     approval_mode: Mapped[str] = mapped_column(String(24), default="always_ask")
     trigger_type: Mapped[str] = mapped_column(String(20))
+    integration_grants: Mapped[dict[str, str]] = mapped_column(
+        JSON, nullable=False, default=dict, server_default="{}"
+    )
     trigger_config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     input_config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     notification_config: Mapped[dict[str, bool]] = mapped_column(JSON, default=dict)

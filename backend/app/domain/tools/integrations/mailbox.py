@@ -20,6 +20,14 @@ from app.infra.security.agent_rate_limit import (
 from app.ports import integrations as provider_api
 from app.schemas.tools.integrations import MailboxConnectRequest
 
+_VERIFICATION_ERRORS = {
+    "imap_authentication": "Mailbox IMAP authentication failed.",
+    "smtp_authentication": "Mailbox SMTP authentication failed.",
+    "connection": "Mailbox connection failed.",
+    "timeout": "Mailbox verification timed out.",
+    "tls_verification": "Mailbox TLS verification failed.",
+}
+
 
 def _account(payload: MailboxConnectRequest) -> dict:
     email = payload.email.strip()
@@ -75,7 +83,13 @@ async def connect(db, workspace_id, actor, payload, settings):
     except provider_api.IntegrationProviderError as exc:
         if exc.reason == "server_denied":
             raise HTTPException(403, "Mailbox server is not allowed.") from None
-        raise HTTPException(422, "Mailbox verification failed.") from None
+        fallback = (
+            "Mailbox authentication failed."
+            if exc.unauthorized
+            else "Mailbox verification failed."
+        )
+        detail = _VERIFICATION_ERRORS.get(exc.reason or "", fallback)
+        raise HTTPException(422, detail) from None
 
     workspace = await workspaces.lock_workspace(db, workspace_id)
     user = await users.get_user_by_id(db, actor.id)

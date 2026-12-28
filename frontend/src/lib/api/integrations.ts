@@ -7,10 +7,15 @@ export type CliIntegrationProvider =
   | "github"
   | "notion"
 export type IntegrationProvider = CliIntegrationProvider | "mailbox"
+export type IntegrationCapability = {
+  provider: IntegrationProvider
+  operations: { name: string; description: string; write: boolean }[]
+}
 export type Integration = {
   provider: IntegrationProvider
   status: "disconnected" | "connected" | "reauthorization_required"
   configured: boolean
+  generation?: number | null
   expires_at: string | null
   source_id: string | null
   mailbox_email?: string | null
@@ -33,6 +38,10 @@ function path(workspaceId: string, suffix = "") {
 
 export function listIntegrations(token: AccessToken, workspaceId: string) {
   return request<Integration[]>(path(workspaceId), { token })
+}
+
+export function listIntegrationCatalog(token: AccessToken, workspaceId: string) {
+  return request<IntegrationCapability[]>(path(workspaceId, "/catalog"), { token })
 }
 
 export function connectMailbox(

@@ -156,7 +156,12 @@ not trigger unrelated cleanup.
   and reconciles per-user `user_notifications`; Redis is only a live update hint.
   Automation Runs retain caller identity separately from the publication's
   execution identity, recheck caller access at claim/resume, and never reset the
-  original deadline on approval/form resume. Webhook signatures cover timestamp,
+  original deadline on approval/form resume. When creating a schedule or
+  changing its target version, require at least one matching grant if the
+  published Agent declares personal integrations. Pin only the owner's
+  existing matching grants. Keep grants for other versions intact. Never
+  acquire new grants at execution or use personal integrations from webhooks.
+  Webhook signatures cover timestamp,
   event ID and raw body; never put credentials or result bodies in notifications.
   See `docs/AUTOMATIONS.md` for scope, protocol and validation.
 - Pure unit suites (no DB, no HTTP, no network) for business rules and
@@ -353,10 +358,22 @@ not trigger unrelated cleanup.
   selected upstream field. Linux enforces `RLIMIT_AS`/`RLIMIT_CPU`, Darwin
   restricts syntax to a non-amplifying subset, and Windows fails closed via a
   Job Object memory limit.
+- Agent settings declare personal integrations by provider and allowed
+  operations, independently of installation. Workspace publications share
+  the operation contracts only. Keep the publisher as the Run executor,
+  but dispatch personal tools using the authenticated consumer's connection
+  and recheck ownership and scope. Only the caller in a top-level console
+  draft or signed-in published chat may answer `connect_integration`.
+  Bind the answer to the question and Run. Reuse consent only for the same
+  Agent, configuration hash, contract and connection generation. API keys,
+  embeds, Workflows and delegated Runs cannot use these integrations.
+  Keep personal conversations out of shared question analytics and hide
+  their content from other users in management logs, including later turns.
+  Migration `202612270001` adds Agent operation selections, consent records
+  and pinned automation grants.
 - The personal mailbox integration uses native IMAP/SMTP over verified TLS on
   public destinations only. Keep mailbox credentials out of system SMTP, model
-  inputs, CLI jobs and logs. Mailbox tools run only in the owner's console,
-  top-level private published chat and personal schedules. Require the owner's
+  inputs, CLI jobs and logs. Require the owner's
   explicit approval on every write, including in full access mode. Keep private
   Agent publications separate from unpublished mailbox schedule snapshots.
   Neither may be shared with the workspace or used by API keys, embeds,
@@ -368,9 +385,7 @@ not trigger unrelated cleanup.
   install can populate the private, verified CLI cache shared by version and
   Linux architecture. Keep account data out of that cache, Bash, Skills,
   logs and tool results. Deliver credentials once to a verified CLI job
-  after the final network and connection checks. Only the owner of a top-level
-  console draft can approve `connect_integration`. Pin consent to the question
-  and Run, preserve bound operation limits and use the existing invocation
+  after the final network and connection checks. Use the existing invocation
   ledger. Instruction-only integration Skills grant no access. See
   `docs/INTEGRATIONS.md` for upgrade requirements.
 - MCP tools use workspace-scoped Streamable HTTP or legacy SSE Server
@@ -715,7 +730,7 @@ examples.
   over the touched packages, then run the affected suite from `backend/` with
   `uv run python -m tests.<suite>` (agents.agents, agents.unit, agents.evaluation, agents.harness, agents.admission, agents.agent_access,
   agents.embed_settings, agents.embed_runtime, agents.chat_completions, agents.responses,
-  agents.openai_files, agents.api_memory,
+  agents.openai_files, agents.api_memory, agents.personal_integrations,
   agents.openai_streaming, agents.response_approvals, agents.transfer,
   agents.agent_services_coverage, agents.agent_runtime_coverage, workflows.workflows,
   workflows.unit, workflows.control_flow, workflows.workflow_run_coverage, workflows.workflow_node_coverage,

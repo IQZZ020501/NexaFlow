@@ -48,6 +48,7 @@ from app.domain.agents.approval import (
     is_responses_run,
     normalize_agent_approval_mode,
 )
+from app.domain.agents.integrations import integration_operations
 from app.domain.agents.models import agent_run_display_status
 from app.domain.agents.runtime.callbacks import safe_event_value
 from app.domain.agents.runtime.graph import ModelTextStreamFilter, clean_model_text
@@ -82,6 +83,8 @@ from app.schemas.agents.contracts import (
     AgentApiCredentialResponse,
     AgentConversationUserListResponse,
     AgentConversationUserResponse,
+    AgentIntegration,
+    AgentIntegrationSelection,
     AgentLogListResponse,
     AgentLogResponse,
     AgentMonitoringDailyResponse,
@@ -637,10 +640,23 @@ async def get_public_agent_profile(
     context = await get_workspace_published_agent_context(db, agent_id, user)
     if context.publication is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Published agent not found.")
+    version = context.publication_version
+    contracts = version.resource_snapshot.get("integrations", {}) if version else {}
+    operations = integration_operations(
+        {provider: contract["operations"] for provider, contract in contracts.items()},
+        context.publication.tools,
+    )
+    integrations = [
+        AgentIntegration.model_validate({"provider": provider, "operations": names})
+        for provider, names in operations.items()
+        if names
+    ]
     return PublicAgentProfileResponse(
         id=context.agent.id,
         name=context.publication.name,
         description=context.publication.description,
+        workspace_id=context.agent.workspace_id if integrations else None,
+        integrations=integrations,
         model_name=await model_repository.get_visible_llm_name(
             db,
             context.agent.workspace_id,
@@ -915,6 +931,7 @@ async def create_external_agent_run(
     use_memory: bool = True,
     from_suggestion: bool = False,
     *,
+    integration: AgentIntegrationSelection | None = None,
     responses: dict | None = None,
     api_files: list[UploadFile] | None = None,
     api_memory: dict | None = None,
@@ -933,6 +950,7 @@ async def create_external_agent_run(
             "goal": goal,
             "conversation_id": conversation_id,
             "file_ids": file_ids or [],
+            **({"integration": integration.model_dump(exclude_none=True)} if integration else {}),
             **({"use_memory": False} if not use_memory else {}),
             **({"from_suggestion": True} if from_suggestion else {}),
             **({"responses": responses} if responses else {}),
@@ -986,6 +1004,7 @@ async def create_external_agent_run(
             request_id=request_id,
             use_memory=use_memory,
             from_suggestion=from_suggestion,
+            integration=integration,
             request_hash=fingerprint,
             responses=responses,
             api_memory=api_memory,
@@ -1441,17 +1460,15 @@ async def list_agent_logs(
             for run in runs
         ],
     )
+    sensitive = await agent_repository.private_conversation_run_ids(
+        db, [run.id for run in runs if actor.id != run.consumer_id]
+    )
     items = []
     for run in runs:
         display_name = display_names[(run.access_source, run.consumer_id)]
         # Redaction follows the frozen version even after a scope change.
-        private_content = actor.id != run.execution_user_id and (
-            run.application_snapshot.get("resources", {}).get("publication_scope") == "private"
-            or any(
-                item.get("kind") == "integration"
-                and item.get("execution_spec", {}).get("provider") == "mailbox"
-                for item in run.tool_snapshots
-            )
+        private_content = run.id in sensitive or (
+            actor.id != run.consumer_id and any(t.get("kind") == "integration" for t in run.tool_snapshots)
         )
         items.append(
             AgentLogResponse(
@@ -1465,7 +1482,10 @@ async def list_agent_logs(
                 question="" if private_content else run.goal,
                 status=agent_run_display_status(run.status),
                 result="" if private_content else clean_model_text(str(run.result or "")),
-                last_error=None if private_content else run.last_error,
+                last_error=(
+                    safe_agent_run_error(run.last_error)
+                    if run.last_error and not private_content else None
+                ),
                 model_usage=run.model_usage,
                 feedback=run.feedback,
                 feedback_updated_at=run.feedback_updated_at,

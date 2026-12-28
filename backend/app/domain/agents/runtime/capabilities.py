@@ -57,6 +57,10 @@ class CapabilityRegistry:
         if HARNESS_TOOL_NAMES.intersection(self.catalog):
             raise ValueError("Capability names conflict with reserved harness tools.")
         self.skills = {skill.version_id: skill for skill in skills}
+        self.guided_prefixes = tuple(
+            skill.skill_id.removeprefix("integration-") + "_"
+            for skill in skills if skill.skill_id.startswith("integration-")
+        )
         self.core_names = [
             name
             for name, kind in CORE_TOOL_KINDS.items()
@@ -94,6 +98,12 @@ class CapabilityRegistry:
             (name, tool)
             for name, tool in self.catalog.items()
             if name not in selected
+            # Connected accounts can include large operation schemas even for
+            # one service. Its guide and search expose them on demand.
+            and not (
+                (tool.metadata or {}).get("kind") == "integration"
+                and name.startswith(self.guided_prefixes)
+            )
             # Management schemas load via activate_tools only when needed.
             and (tool.metadata or {}).get("policy_mode") not in {"automation", "subagent"}
         ]
@@ -191,8 +201,7 @@ class CapabilityRegistry:
             if not has_guides
             or name in active
             or (tool.metadata or {}).get("kind") != "integration"
-            # The native mailbox integration has no CLI discovery Skill.
-            or name.startswith("mailbox_")
+            or not name.startswith(self.guided_prefixes)
         ]
         # Delegation keeps extra schemas active across tool changes. Their
         # descriptions and those of other active tools are already bound to
