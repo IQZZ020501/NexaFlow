@@ -186,7 +186,6 @@ describe("TeamMembersPanel coverage", () => {
       />
     )
     expect(document.querySelector(".animate-spin")).toBeTruthy()
-    expect(screen.getByText("Workspace One")).toBeTruthy()
 
     cleanup()
     renderPage(
@@ -199,7 +198,6 @@ describe("TeamMembersPanel coverage", () => {
         onNotify={() => undefined}
       />
     )
-    expect(screen.getByText("未选择工作空间")).toBeTruthy()
     expect(screen.getByText("当前工作空间暂无您管理的团队")).toBeTruthy()
   })
 

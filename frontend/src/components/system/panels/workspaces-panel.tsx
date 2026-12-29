@@ -13,7 +13,6 @@ import { Button } from "@/components/ui/button"
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
@@ -62,15 +61,12 @@ export function WorkspacesPanel({
       className="grid gap-4 lg:h-full lg:overflow-y-auto lg:pr-1"
     >
       <Card className="min-w-0 gap-3 border-border/70 py-4 shadow-sm lg:min-h-full">
-        <CardHeader className="flex-row items-start justify-between gap-4 px-4 max-sm:flex-wrap">
-          <div className="flex min-w-0 items-start gap-3">
+        <CardHeader className="flex-row items-center justify-between gap-4 px-4 max-sm:flex-wrap">
+          <div className="flex min-w-0 items-center gap-3">
             <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background">
               <Building2Icon className="size-4" />
             </span>
-            <div className="min-w-0">
-              <CardTitle>{t("工作空间")}</CardTitle>
-              <CardDescription>{t("当前租户范围")}</CardDescription>
-            </div>
+            <CardTitle className="min-w-0 truncate">{t("工作空间")}</CardTitle>
           </div>
           {canCreateWorkspace ? (
             <Button

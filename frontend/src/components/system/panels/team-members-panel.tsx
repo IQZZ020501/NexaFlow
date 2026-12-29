@@ -16,7 +16,6 @@ import { Button } from "@/components/ui/button"
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
@@ -42,11 +41,7 @@ import {
   type Workspace,
   type WorkspaceMember,
 } from "@/lib/api/system"
-import {
-  displayTeamName,
-  displayWorkspaceName,
-  getMembershipRole,
-} from "@/lib/display"
+import { displayTeamName, getMembershipRole } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
 import type { AppNotification } from "@/lib/notifications"
 import { memberRoleClass } from "@/components/system/system-utils"
@@ -70,7 +65,6 @@ type TeamMembersPanelProps = {
 export function TeamMembersPanel({
   me,
   token,
-  selectedWorkspace,
   managedTeams,
   isTeamsLoading,
   onNotify,
@@ -276,29 +270,16 @@ export function TeamMembersPanel({
         className="grid min-w-0 gap-4 lg:h-full lg:min-h-0 lg:overflow-hidden lg:pr-1"
       >
         <Card className="min-w-0 gap-3 overflow-hidden border-border/70 py-4 shadow-sm lg:flex lg:h-full lg:min-h-0 lg:flex-col">
-          <CardHeader className="flex-row flex-wrap items-start justify-between gap-4 px-4">
-            <div className="flex min-w-0 items-start gap-3">
+          <CardHeader className="flex-row flex-wrap items-center justify-between gap-4 px-4">
+            <div className="flex min-w-0 items-center gap-3">
               <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background">
                 <UserCogIcon className="size-4" />
               </span>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <CardTitle id="team-members-title">{t("团队成员")}</CardTitle>
-                  {selectedTeam ? (
-                    <Badge variant="outline">{activeMembers.length}</Badge>
-                  ) : null}
-                </div>
-                <CardDescription>
-                  {selectedTeam
-                    ? `${displayTeamName(selectedTeam, t)}${
-                        selectedWorkspace
-                          ? ` · ${displayWorkspaceName(selectedWorkspace, t)}`
-                          : ""
-                      }`
-                    : selectedWorkspace
-                      ? displayWorkspaceName(selectedWorkspace, t)
-                      : t("未选择工作空间")}
-                </CardDescription>
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <CardTitle id="team-members-title">{t("团队成员")}</CardTitle>
+                {selectedTeam ? (
+                  <Badge variant="outline">{activeMembers.length}</Badge>
+                ) : null}
               </div>
             </div>
 

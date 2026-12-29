@@ -16,7 +16,6 @@ import { Button } from "@/components/ui/button"
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
@@ -124,15 +123,12 @@ export function GlobalUsersPanel({
       className="grid min-w-0 gap-4 lg:h-full lg:min-h-0 lg:overflow-hidden lg:pr-1"
     >
       <Card className="min-w-0 gap-3 overflow-hidden border-border/70 py-4 shadow-sm lg:h-full lg:min-h-0">
-        <CardHeader className="flex-row items-start justify-between gap-4 px-4 max-sm:flex-wrap">
-          <div className="flex min-w-0 items-start gap-3">
+        <CardHeader className="flex-row items-center justify-between gap-4 px-4 max-sm:flex-wrap">
+          <div className="flex min-w-0 items-center gap-3">
             <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background">
               <UserCogIcon className="size-4" />
             </span>
-            <div className="min-w-0">
-              <CardTitle>{t("用户管理")}</CardTitle>
-              <CardDescription>{t("全局账号")}</CardDescription>
-            </div>
+            <CardTitle className="min-w-0 truncate">{t("用户管理")}</CardTitle>
           </div>
           <Button type="button" size="sm" onClick={handleOpenCreateUser}>
             <PlusIcon data-icon="inline-start" />

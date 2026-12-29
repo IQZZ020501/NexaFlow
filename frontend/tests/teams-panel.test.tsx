@@ -18,12 +18,6 @@ const workspace: Workspace = {
   is_default: false,
 }
 
-const defaultWorkspace: Workspace = {
-  ...workspace,
-  name: "Default Workspace",
-  is_default: true,
-}
-
 const activeTeam: Team = {
   id: "t-1",
   workspace_id: "ws-1",
@@ -73,7 +67,7 @@ describe("TeamsPanel", () => {
     expect(screen.queryByText("暂无团队")).toBeNull()
   })
 
-  test("shows the empty message and workspace fallback when nothing is selected", () => {
+  test("shows the empty message when no teams exist", () => {
     renderPage(
       <TeamsPanel
         selectedWorkspace={null}
@@ -92,48 +86,7 @@ describe("TeamsPanel", () => {
 
     expect(screen.getByRole("tabpanel")).toBeTruthy()
     expect(screen.getByText("团队")).toBeTruthy()
-    expect(screen.getByText("未选择工作空间")).toBeTruthy()
     expect(screen.getByText("暂无团队")).toBeTruthy()
-  })
-
-  test("renders the selected workspace name", () => {
-    renderPage(
-      <TeamsPanel
-        selectedWorkspace={workspace}
-        teams={[]}
-        isTeamsLoading={false}
-        canCreateTeam={false}
-        canManageWorkspace={false}
-        canManageTeamMembers={() => false}
-        handleOpenCreateTeam={() => undefined}
-        handleOpenTeamMembers={() => undefined}
-        handleOpenEditTeam={() => undefined}
-        handleArchiveTeam={() => undefined}
-        handleDeleteTeam={() => undefined}
-      />
-    )
-
-    expect(screen.getByText("Engineering")).toBeTruthy()
-  })
-
-  test("translates the default workspace name", () => {
-    renderPage(
-      <TeamsPanel
-        selectedWorkspace={defaultWorkspace}
-        teams={[]}
-        isTeamsLoading={false}
-        canCreateTeam={false}
-        canManageWorkspace={false}
-        canManageTeamMembers={() => false}
-        handleOpenCreateTeam={() => undefined}
-        handleOpenTeamMembers={() => undefined}
-        handleOpenEditTeam={() => undefined}
-        handleArchiveTeam={() => undefined}
-        handleDeleteTeam={() => undefined}
-      />
-    )
-
-    expect(screen.getByText("默认工作空间")).toBeTruthy()
   })
 
   test("shows the create button only when permitted and reports clicks", () => {

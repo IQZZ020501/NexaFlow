@@ -8,7 +8,6 @@ import { FilterDropdown } from "@/components/app/filter-dropdown"
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
@@ -301,32 +300,13 @@ export function GovernancePanel({
     <div className="grid min-w-0 gap-4">
       {confirmDialog}
       <Card className="gap-0">
-        <CardHeader className="grid gap-5 border-b pb-5 lg:grid-cols-[minmax(0,1fr)_18rem] lg:items-start">
-          <div className="min-w-0 space-y-3">
-            <CardTitle className="flex items-center gap-2.5 text-lg">
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                <ShieldCheckIcon className="size-4" />
-              </span>
-              {t("工作空间治理")}
-            </CardTitle>
-            <CardDescription className="max-w-5xl space-y-1 leading-6">
-              <p>
-                {t(
-                  "系统管理员可治理全部工作空间，工作空间管理员可治理本空间团队与策略"
-                )}
-              </p>
-              <p>
-                {t(
-                  "统计整个工作空间的当前资源，不受日期筛选影响；个人列表仅展示有权访问的资源。"
-                )}
-              </p>
-              <p>
-                {t(
-                  "工具按内置工具（含技能）和 MCP 服务计数，每个 MCP 服务计为一个工具。"
-                )}
-              </p>
-            </CardDescription>
-          </div>
+        <CardHeader className="grid gap-4 border-b pb-5 lg:grid-cols-[minmax(0,1fr)_18rem] lg:items-center">
+          <CardTitle className="flex min-w-0 items-center gap-2.5 text-lg">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <ShieldCheckIcon className="size-4" />
+            </span>
+            {t("工作空间治理")}
+          </CardTitle>
           <div className="grid gap-1.5 lg:pt-0.5">
             <span className="text-xs font-medium text-muted-foreground">
               {t("工作空间")}
@@ -374,9 +354,6 @@ export function GovernancePanel({
         <Card>
           <CardHeader>
             <CardTitle>{t("配额策略")}</CardTitle>
-            <CardDescription>
-              {t("先限制运行规模，再根据用量告警调整")}
-            </CardDescription>
           </CardHeader>
           <CardContent>
             <form
@@ -435,9 +412,6 @@ export function GovernancePanel({
               <UserPlusIcon className="size-4" />
               {t("工作空间邀请")}
             </CardTitle>
-            <CardDescription>
-              {t("指定成员链接仅可领取一次；通用链接 7 天内可重复使用")}
-            </CardDescription>
           </CardHeader>
           <CardContent>
             <form className="grid gap-3" onSubmit={createInvite}>

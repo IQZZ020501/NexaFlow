@@ -13,7 +13,6 @@ import { useLanguage } from "@/contexts/language-provider"
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
@@ -215,16 +214,13 @@ export function AuditPanel({
             <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background">
               <HistoryIcon className="size-4" />
             </span>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <CardTitle>{t("审计日志")}</CardTitle>
-                {workspaceScope ? (
-                  <span className="inline-flex max-w-full items-center rounded-md bg-muted px-2 py-0.5 text-xs font-normal break-all text-muted-foreground">
-                    {t("工作空间范围")}: {workspaceScope}
-                  </span>
-                ) : null}
-              </div>
-              <CardDescription>{t("系统管理写操作")}</CardDescription>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+              <CardTitle>{t("审计日志")}</CardTitle>
+              {workspaceScope ? (
+                <span className="inline-flex max-w-full items-center rounded-md bg-muted px-2 py-0.5 text-xs font-normal break-all text-muted-foreground">
+                  {t("工作空间范围")}: {workspaceScope}
+                </span>
+              ) : null}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">

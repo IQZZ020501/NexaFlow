@@ -8,7 +8,6 @@ import { FilterDropdown } from "@/components/app/filter-dropdown"
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
@@ -197,16 +196,11 @@ export function SecurityPanel({
   return (
     <>
       <Card>
-        <CardHeader className="flex-row flex-wrap items-end justify-between gap-3">
-          <div>
-            <CardTitle className="flex items-center gap-2">
-              <KeyRoundIcon className="size-4" />
-              {t("会话安全")}
-            </CardTitle>
-            <CardDescription>
-              {t("查看登录设备并及时撤销异常会话")}
-            </CardDescription>
-          </div>
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
+          <CardTitle className="flex items-center gap-2">
+            <KeyRoundIcon className="size-4" />
+            {t("会话安全")}
+          </CardTitle>
           <div className="flex flex-wrap gap-2">
             <div className={cn("grid min-w-0 gap-2 max-sm:w-full", isGlobal && "sm:grid-cols-[minmax(0,1fr)_auto]")}>
               {isGlobal ? (

@@ -238,7 +238,6 @@ describe("GlobalUsersPanel", () => {
     // Header actions stay visible while loading.
     expect(screen.getByRole("button", { name: "新建用户" })).toBeTruthy()
     expect(screen.getByText("用户管理")).toBeTruthy()
-    expect(screen.getByText("全局账号")).toBeTruthy()
   })
 
   test("renders an empty state when there are no users", () => {
@@ -460,7 +459,7 @@ function renderWorkspacePanel(overrides: Partial<{
 }
 
 describe("WorkspaceUsersPanel", () => {
-  test("shows the workspace name and enables member actions", () => {
+  test("shows the heading and enables member actions", () => {
     const onOpenCreateUser = mock<() => void>()
     const onOpenWorkspaceMembers = mock<() => void>()
     renderWorkspacePanel({
@@ -469,7 +468,6 @@ describe("WorkspaceUsersPanel", () => {
     })
 
     expect(screen.getByText("用户管理")).toBeTruthy()
-    expect(screen.getByText("Test Workspace")).toBeTruthy()
 
     const membersButton = screen.getByRole("button", {
       name: "管理成员",
@@ -486,12 +484,12 @@ describe("WorkspaceUsersPanel", () => {
     expect(onOpenCreateUser).toHaveBeenCalled()
   })
 
-  test("without a selected workspace shows 未选择工作空间 and disables actions", () => {
+  test("without a selected workspace disables actions", () => {
     renderWorkspacePanel({
       selectedWorkspace: null,
       selectedWorkspaceId: null,
     })
-    expect(screen.getByText("未选择工作空间")).toBeTruthy()
+    expect(screen.getByText("用户管理")).toBeTruthy()
     expect(
       (screen.getByRole("button", { name: "管理成员" }) as HTMLButtonElement)
         .disabled
@@ -504,7 +502,7 @@ describe("WorkspaceUsersPanel", () => {
 
   test("keeps actions disabled when only the workspace id is missing", () => {
     renderWorkspacePanel({ selectedWorkspaceId: null })
-    expect(screen.getByText("Test Workspace")).toBeTruthy()
+    expect(screen.getByText("用户管理")).toBeTruthy()
     expect(
       (screen.getByRole("button", { name: "管理成员" }) as HTMLButtonElement)
         .disabled

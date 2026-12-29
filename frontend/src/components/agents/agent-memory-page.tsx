@@ -23,7 +23,6 @@ import { Button } from "@/components/ui/button"
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
 } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -416,16 +415,9 @@ function MemoryPageContent({
             <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background">
               <BrainIcon className="size-4" />
             </span>
-            <div className="min-w-0">
-              <h1 className="text-base leading-snug font-semibold">
-                {t("记忆与个性化")}
-              </h1>
-              <CardDescription>
-                {t(
-                  "当前工作空间的 Agent 共享你的个人记忆。项目记忆仅在对应项目内使用。任务记忆按 Agent 和对话入口区分。当前要求优先。"
-                )}
-              </CardDescription>
-            </div>
+            <h1 className="min-w-0 truncate text-base leading-snug font-semibold">
+              {t("记忆与个性化")}
+            </h1>
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             {profile ? (

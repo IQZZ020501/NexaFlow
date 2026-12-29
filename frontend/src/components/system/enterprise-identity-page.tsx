@@ -14,7 +14,6 @@ import { Button } from "@/components/ui/button"
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
@@ -258,15 +257,8 @@ export function EnterpriseIdentityPage({
 
   const header = (
     <Card>
-      <CardHeader className="flex-row flex-wrap items-end justify-between gap-3">
-        <div>
-          <CardTitle>{t("企业登录")}</CardTitle>
-          <CardDescription>
-            {t(
-              "每个身份源固定连接一个工作空间，权限仍由 NexaFlow 成员关系决定"
-            )}
-          </CardDescription>
-        </div>
+      <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
+        <CardTitle>{t("企业登录")}</CardTitle>
         <div className="flex items-center gap-2">
           <FilterDropdown
             className="h-9 w-fit max-w-56"
@@ -315,17 +307,8 @@ export function EnterpriseIdentityPage({
     <div className="grid gap-4 pb-6">
       {header}
       <Card className="min-w-0" aria-busy={busy} inert={busy}>
-        <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
-          <div>
-            <CardTitle>{form.name || t("企业登录")}</CardTitle>
-            <CardDescription>
-              {t(
-                provider === "feishu"
-                  ? "配置应用凭证，企业信息将在首次成功登录时自动识别"
-                  : "配置服务商应用凭证和租户标识"
-              )}
-            </CardDescription>
-          </div>
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
+          <CardTitle>{form.name || t("企业登录")}</CardTitle>
           <FilterDropdown
             className="h-9 w-fit"
             value={provider}
@@ -515,9 +498,6 @@ export function EnterpriseIdentityPage({
       <Card>
         <CardHeader>
           <CardTitle>{t("企业身份绑定")}</CardTitle>
-          <CardDescription>
-            {t("首次扫码会自动创建普通成员；管理员可在此调整绑定或停用身份")}
-          </CardDescription>
         </CardHeader>
         <CardContent>
           {identities.length ? (

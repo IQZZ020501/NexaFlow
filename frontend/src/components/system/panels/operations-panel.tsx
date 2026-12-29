@@ -268,13 +268,8 @@ export function OperationsPanel({
         </CardContent>
       </Card>
       <Card className="min-w-0">
-        <CardHeader className="flex-row flex-wrap items-end justify-between gap-3">
-          <div>
-            <CardTitle>{t("系统运行日志")}</CardTitle>
-            <CardDescription>
-              {t("仅系统管理员可见，敏感字段已脱敏")}
-            </CardDescription>
-          </div>
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
+          <CardTitle>{t("系统运行日志")}</CardTitle>
           <div className="flex flex-wrap gap-2">
             <Input
               className="w-48"

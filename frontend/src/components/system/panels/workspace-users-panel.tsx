@@ -14,14 +14,13 @@ import { Button } from "@/components/ui/button"
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import type { Workspace, WorkspaceMember } from "@/lib/api/system"
 import { cn } from "@/lib/utils"
-import { displayTeamName, displayWorkspaceName } from "@/lib/display"
+import { displayTeamName } from "@/lib/display"
 import {
   formatUserCreatedAt,
   memberRoleClass,
@@ -49,7 +48,6 @@ type WorkspaceMemberRoleFilter = "all" | "admin" | "member"
  * @returns The workspace user-management panel.
  */
 export function WorkspaceUsersPanel({
-  selectedWorkspace,
   selectedWorkspaceId,
   workspaceMembers,
   isWorkspaceMembersLoading,
@@ -121,19 +119,12 @@ export function WorkspaceUsersPanel({
       className="grid min-w-0 gap-4 lg:h-full lg:min-h-0 lg:overflow-hidden lg:pr-1"
     >
       <Card className="min-w-0 gap-3 overflow-hidden border-border/70 py-4 shadow-sm lg:h-full lg:min-h-0">
-        <CardHeader className="flex-row items-start justify-between gap-4 px-4 max-sm:flex-wrap">
-          <div className="flex min-w-0 items-start gap-3">
+        <CardHeader className="flex-row items-center justify-between gap-4 px-4 max-sm:flex-wrap">
+          <div className="flex min-w-0 items-center gap-3">
             <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background">
               <UserCogIcon className="size-4" />
             </span>
-            <div className="min-w-0">
-              <CardTitle>{t("用户管理")}</CardTitle>
-              <CardDescription>
-                {selectedWorkspace
-                  ? displayWorkspaceName(selectedWorkspace, t)
-                  : t("未选择工作空间")}
-              </CardDescription>
-            </div>
+            <CardTitle className="min-w-0 truncate">{t("用户管理")}</CardTitle>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2 max-sm:w-full">
             <Button

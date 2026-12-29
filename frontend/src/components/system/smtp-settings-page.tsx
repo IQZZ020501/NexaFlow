@@ -23,7 +23,6 @@ import { Button } from "@/components/ui/button"
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
@@ -225,15 +224,10 @@ export function SmtpSettingsPage({
 
   return (
     <div className="mx-auto grid w-full max-w-5xl gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">
-            {t("SMTP 邮件")}
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {t("配置系统邮件发送服务")}
-          </p>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-xl font-semibold tracking-tight">
+          {t("SMTP 邮件")}
+        </h1>
         <Button
           type="button"
           variant="outline"
@@ -255,9 +249,6 @@ export function SmtpSettingsPage({
             <ShieldCheckIcon className="size-4" />
             {t("SMTP 配置")}
           </CardTitle>
-          <CardDescription>
-            {t("SMTP 密码会加密保存，仅显示脱敏提示")}
-          </CardDescription>
         </CardHeader>
         <CardContent>
           {isLoading && !settings ? (
@@ -552,9 +543,6 @@ export function SmtpSettingsPage({
       <Card>
         <CardHeader>
           <CardTitle>{t("发送测试邮件")}</CardTitle>
-          <CardDescription>
-            {t("使用已保存的 SMTP 配置发送测试邮件")}
-          </CardDescription>
         </CardHeader>
         <CardContent>
           <form
