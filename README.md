@@ -116,6 +116,8 @@ make dev
 
 访问 <http://localhost:3000>，API 文档为 <http://localhost:8000/docs>。按 `Ctrl+C`、关闭终端或开发启动脚本异常退出时，会清理本次启动的服务进程组，保留基础容器、数据和复用的 OpenSandbox。`make dev-sandbox` 是 `make dev` 的兼容别名。仅做隔离测试时可运行 `uv run --project backend python scripts/dev.py --no-sandbox`，本次跳过沙箱。
 
+保存 `backend/app/` 下的 Python 文件会自动重载 API 和 Celery Worker。Worker 会等正在执行的任务结束，再加载最新代码。长任务会延后重载，期间新任务在队列中等待。
+
 端口冲突时可用 `NEXAFLOW_DEV_API_PORT=8001 NEXAFLOW_DEV_FRONTEND_PORT=3001 make dev`。强制重建镜像使用 `make dev-rebuild`；仅刷新文件预览资源时，在 `frontend/` 运行 `bun run build:file-preview`。原生 Windows 请使用 WSL2，其他开发入口见[后端](backend/README.md)与[前端](frontend/README.md)说明。
 
 ## 技术与仓库结构

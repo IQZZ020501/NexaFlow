@@ -837,7 +837,7 @@ def start_stack(
 
         worker = ManagedProcess.start(
             "worker",
-            [*BACKEND_PYTHON, "scripts/worker.py"],
+            [*BACKEND_PYTHON, "scripts/dev_worker.py"],
             cwd=BACKEND,
             env=backend_env,
             log_level=log_level,

@@ -272,7 +272,10 @@ not trigger unrelated cleanup.
   `make sandbox-image` only builds the standalone execution image. `cd backend && make dev`
   remains the API-only entrypoint.
 - `cd backend && make worker` starts Celery without a local execution broker,
-  root requirement, or local execution runtime. Production settings require
+  root requirement, or local execution runtime. Both this target and root
+  `make dev` use `backend/scripts/dev_worker.py` for local reloads. Let Celery
+  drain tasks and exit before replacing its embedded Beat. Keep Compose on
+  the direct `scripts/worker.py` entrypoint. Production settings require
   authenticated OpenSandbox configuration. Development and test workers may
   run without execution. Unavailable execution fails closed.
 - `scripts/worker.py --role` selects a worker's queues: `all` (default, local
@@ -789,7 +792,9 @@ examples.
   `uv run --project backend python -m unittest scripts.dev_test scripts.compose_test scripts.release_test`
   from root. The deployment tests validate the split-container Compose
   topology, credential isolation, worker roles, timezone, and OpenSandbox
-  config consistency. For backend development reload changes, also run
+  config consistency. `scripts.dev_test.WorkerReloadTests` exercises local
+  reloads with a temporary worker and no external services.
+  For backend development reload changes, also run
   `uv run python -m tests.smoke.test_main` from `backend/` with test Redis
   available to check that idle message streams finish during shutdown.
   Build an image only when its build inputs or wiring changed. When the unified
