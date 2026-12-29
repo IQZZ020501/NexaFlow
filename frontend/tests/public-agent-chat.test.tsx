@@ -3508,10 +3508,10 @@ describe("PublicAgentChat", () => {
 
     expect(screen.queryByRole("link", { name: "source" })).toBeNull()
     expect(
-      screen.getByRole("button", {
+      screen.queryByRole("button", {
         name: "来源：劳动制度.pdf · 处理流程",
       })
-    ).toBeTruthy()
+    ).toBeNull()
   })
 
   test("does not flash an incomplete source marker during streaming", () => {
@@ -3535,9 +3535,44 @@ describe("PublicAgentChat", () => {
 
     expect(screen.queryByText("source")).toBeNull()
     expect(
-      screen.getByRole("button", {
+      screen.queryByRole("button", {
         name: "来源：劳动制度.pdf · 处理流程",
       })
+    ).toBeNull()
+  })
+
+  test("shows an interrupted comparison without turning unrelated hits into citations", async () => {
+    fetchHandler = agentFetchHandler({
+      conversations: { items: [conversation("conv-1", "调研两个平台")] },
+      history: {
+        items: [
+          run({
+            status: "failed",
+            error: "模型超时",
+            result: "NexaFlow 与 MaxKB 的对比",
+            sources: [
+              {
+                source_ref: "unused",
+                knowledge_base: "法律条文",
+                document: "电子商务法.md",
+                parent_title: "",
+                section_path: [],
+                chunk_index: 0,
+                content: "电子商务平台经营者",
+              },
+            ],
+          }),
+        ],
+      },
+    })
+
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    expect(await screen.findByText("NexaFlow 与 MaxKB 的对比")).toBeTruthy()
+    expect(screen.queryByText("电子商务法.md")).toBeNull()
+    expect(
+      screen.getByText("以下是中断前生成的内容，回答尚未完成。")
     ).toBeTruthy()
   })
 
@@ -5387,7 +5422,7 @@ describe("PublicAgentChat", () => {
     )
   })
 
-  test("keeps public artifacts and sources with their answer turns", async () => {
+  test("resolves a follow-up citation from an earlier search without citing it in the first answer", async () => {
     const downloadUrl = "/api/v1/artifacts/83ccbf9c-7c17-4d78-a46d-637bb88ef48e"
     const source = {
       source_ref: "law-source",
@@ -5403,7 +5438,8 @@ describe("PublicAgentChat", () => {
       history: {
         items: [
           run({
-            result: "死刑只适用于罪行极其严重的犯罪分子。",
+            result:
+              "死刑只适用于罪行极其严重的犯罪分子。[source](#nexaflow-source-law-source)",
             sources: [source],
             session_inputs: [
               {
@@ -5428,17 +5464,8 @@ describe("PublicAgentChat", () => {
                   preview_url: `${downloadUrl}/preview`,
                 },
               }),
-              {
-                id: "answer-1",
-                type: "answer",
-                status: "succeeded",
-                stage: "succeeded",
-                turn: 2,
-                count: null,
-                hits: [],
-              },
               knowledgeEvent("knowledge", "succeeded", {
-                turn: 3,
+                turn: 1,
                 count: 1,
                 hits: [
                   {
@@ -5448,6 +5475,15 @@ describe("PublicAgentChat", () => {
                   },
                 ],
               }),
+              {
+                id: "answer-1",
+                type: "answer",
+                status: "succeeded",
+                stage: "succeeded",
+                turn: 2,
+                count: null,
+                hits: [],
+              },
               {
                 id: "answer-2",
                 type: "answer",

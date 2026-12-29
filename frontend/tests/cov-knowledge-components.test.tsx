@@ -566,7 +566,7 @@ describe("KnowledgeEvaluation extra branches", () => {
     await screen.findByText("设为对比基准")
 
     // Phone list layout rendered with error text
-    expect(screen.getAllByText("How to deploy?").length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText("How to deploy?").closest("li")).toBeTruthy()
 
     // Set comparison baseline on task-1, then open task-2 (error first, then success)
     fireEvent.click(screen.getByRole("button", { name: "设为对比基准" }))
@@ -576,6 +576,9 @@ describe("KnowledgeEvaluation extra branches", () => {
     failOpenRun = true
     fireEvent.click(runButtons[1])
     await waitFor(() => expect(errors.length).toBe(1))
+
+    expect(screen.getByRole("alert")).toBeTruthy()
+    expect(screen.queryByText("P95 延迟")).toBeNull()
 
     failOpenRun = false
     fireEvent.click(runButtons[1])

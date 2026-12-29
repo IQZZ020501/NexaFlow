@@ -152,6 +152,17 @@ afterEach(() => {
 })
 
 describe("MessageCenter dropdown edge states", () => {
+  test("reports a dropdown load error without claiming all messages are read", async () => {
+    activeMessages = []
+    mcError = new Error("offline")
+    renderPage(<MessageCenter />)
+    fireEvent.pointerDown(screen.getByLabelText("打开消息中心"))
+    const menu = within(await screen.findByRole("menu"))
+    expect(menu.getByRole("alert").textContent).toContain("消息加载失败")
+    expect(menu.queryByText("暂无消息")).toBeNull()
+    expect(menu.queryByText("已全部读")).toBeNull()
+  })
+
   test("returns null when MessageCenterProvider is absent", () => {
     provideContext = false
     const { container } = renderPage(<MessageCenter />)
@@ -259,11 +270,13 @@ describe("MessagesPage full coverage", () => {
     listShouldFail = "error"
     renderPage(<MessagesPage />)
     expect(await screen.findByText("消息加载失败，请稍后重试。")).toBeTruthy()
+    expect(screen.queryByText("暂无消息")).toBeNull()
 
     cleanup()
     listShouldFail = "string"
     renderPage(<MessagesPage />)
     expect(await screen.findByText("消息加载失败，请稍后重试。")).toBeTruthy()
+    expect(screen.queryByText("暂无消息")).toBeNull()
   })
 
   test("handles refresh, markRead failure reload, markAllRead success/failure reload, notification without execution_id, pageSize change, and page clamping", async () => {

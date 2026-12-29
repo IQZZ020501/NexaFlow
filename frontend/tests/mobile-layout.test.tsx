@@ -1,7 +1,11 @@
 /* @jsxImportSource react */
 import { afterEach, describe, expect, test } from "bun:test"
-import { act, renderHook } from "@testing-library/react"
+import { useState } from "react"
+import { act, fireEvent, renderHook } from "@testing-library/react"
 
+import { ResourceSearchInput } from "@/components/resource-folders/resource-list-filters"
+import { WorkflowNumberField } from "@/components/workflows/workflow-number-field"
+import { useLanguage } from "@/contexts/language-provider"
 import { AuditPanel } from "@/components/system/panels/audit-panel"
 import { SystemLogList } from "@/components/system/system-log-list"
 import type { AuditLog, SystemLog } from "@/lib/api/system"
@@ -154,6 +158,40 @@ describe("phone list layout", () => {
     expect(screen.getByRole("table", { name: "审计日志" })).toBeTruthy()
   })
 
+  test("switches layouts when the table container narrows and disconnects on unmount", () => {
+    stub = stubMatchMedia(() => false)
+    const original = globalThis.ResizeObserver
+    let resize!: (width: number) => void
+    let disconnected = false
+    globalThis.ResizeObserver = class {
+      constructor(callback: ResizeObserverCallback) {
+        resize = (width) => callback([{ contentRect: { width } } as ResizeObserverEntry], this)
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {
+        disconnected = true
+      }
+    }
+    try {
+      const { unmount } = renderPage(
+        <AuditPanel auditLogs={[auditLog]} isAuditLoading={false} locale="en-US" />
+      )
+      act(() => resize(600))
+      expect(screen.queryByRole("table")).toBeNull()
+      expect(screen.getAllByRole("listitem")).toHaveLength(1)
+      act(() => resize(0))
+      expect(screen.getAllByRole("listitem")).toHaveLength(1)
+      act(() => resize(940))
+      expect(screen.getByRole("table")).toBeTruthy()
+      expect(screen.queryByRole("listitem")).toBeNull()
+      unmount()
+      expect(disconnected).toBe(true)
+    } finally {
+      globalThis.ResizeObserver = original
+    }
+  })
+
   test("groups system logs by the application-local date on phones", () => {
     stub = stubMatchMedia((query) => query === PHONE_LIST_QUERY)
 
@@ -174,5 +212,47 @@ describe("phone list layout", () => {
     expect(screen.getAllByRole("listitem")).toHaveLength(2)
     expect(screen.getByText("00:30:00")).toBeTruthy()
     expect(screen.getByText("23:59:59")).toBeTruthy()
+  })
+})
+
+describe("compact controls", () => {
+  test("clears a search and returns focus to its input", () => {
+    function Search() {
+      const [text, setText] = useState("test")
+      return <ResourceSearchInput value={text} onChange={setText} placeholder="Search" />
+    }
+    renderPage(<Search />)
+    const input = screen.getByLabelText("Search") as HTMLInputElement
+    fireEvent.click(screen.getByRole("button", { name: "清除搜索" }))
+    expect(input.value).toBe("")
+    expect(document.activeElement).toBe(input)
+    expect(screen.queryByRole("button", { name: "清除搜索" })).toBeNull()
+  })
+
+  test("allows an empty numeric draft without committing a zero", () => {
+    function NumberField() {
+      const { t } = useLanguage()
+      const [value, setValue] = useState(5)
+      return (
+        <WorkflowNumberField
+          id="count"
+          label="Count"
+          min={1}
+          max={10}
+          value={value}
+          readOnly={false}
+          onChange={setValue}
+          t={t}
+        />
+      )
+    }
+    renderPage(<NumberField />)
+    const input = screen.getByLabelText("Count") as HTMLInputElement
+    fireEvent.change(input, { target: { value: "" } })
+    expect(input.value).toBe("")
+    fireEvent.blur(input)
+    expect(input.value).toBe("5")
+    fireEvent.change(input, { target: { value: "7" } })
+    expect(input.value).toBe("7")
   })
 })

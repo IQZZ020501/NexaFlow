@@ -171,7 +171,7 @@ export function AgentAttachmentList({
             </span>
             <button
               type="button"
-              className="flex size-8 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:size-6"
+              className="flex size-8 max-sm:size-10 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:size-6"
               aria-label={t("移除 {value}", { value: agentUploadPath(file) })}
               title={t("移除 {value}", { value: agentUploadPath(file) })}
               onClick={() => onRemove(index)}

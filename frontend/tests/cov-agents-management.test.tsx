@@ -227,6 +227,13 @@ describe("agent-management-panels phone layout, locales & error paths", () => {
     )
   })
 
+  test("shows a persistent failure instead of empty conversation logs", async () => {
+    withFetch(() => jsonResponse({}, 503))
+    renderPage(<AgentLogsPanel agent={makeAgent()} workspaceId={WS} token="test-token" t={(key) => key} notify={noopNotify} />)
+    await screen.findByRole("alert")
+    expect(screen.queryByText("暂无对话日志")).toBeNull()
+  })
+
   test("AgentOverviewPanel notifies on revoke API key error", async () => {
     withFetch((url, init) => {
       if (init?.method === "DELETE") {

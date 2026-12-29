@@ -1,6 +1,9 @@
 import type { TranslationKey } from "./zh-hans"
 
 export const en = {
+  "请切换到可用的工作空间，或联系管理员加入工作空间。": "Switch to an available workspace or ask an administrator to add you to one.",
+  "清除搜索": "Clear search",
+  "清除筛选": "Clear filters",
   "温度 (0–1)": "Temperature (0–1)",
   "跟随模型": "Model default",
   "最大输出 Token 数": "Maximum output tokens",
@@ -2774,8 +2777,8 @@ export const en = {
   最近访问: "Last seen",
   未提供问题: "No question provided",
   来源: "Source",
-  回答来源: "Answer sources",
-  "回答来源（{count}）": "Answer sources ({count})",
+  "以下是中断前生成的内容，回答尚未完成。":
+    "The response was interrupted. The text below is incomplete.",
   "片段 {value}": "Segment {value}",
   "查看来自对话页、API、控制台和自动化的运行记录。":
     "View runs from the chat page, API, console and automations.",

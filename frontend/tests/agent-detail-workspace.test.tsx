@@ -1367,7 +1367,8 @@ describe("AgentDetailWorkspace preview", () => {
         }),
         event({ turn: 4 }),
       ],
-      result: "死刑只适用于罪行极其严重的犯罪分子。",
+      result:
+        "死刑只适用于罪行极其严重的犯罪分子。[source](#nexaflow-source-law-source)",
       sources: [source],
       session_inputs: [
         {
@@ -3397,6 +3398,33 @@ describe("AgentMonitoringPanel", () => {
     fireEvent.click(dropdown)
     fireEvent.click(await screen.findByRole("menuitem", { name: /过去 30 天/ }))
     await waitFor(() => expect(monitoringDays).toContain("30"))
+  })
+
+  test("keeps monitoring data tied to the requested period and allows retry", async () => {
+    let fail = true
+    routes = [{
+      method: "GET",
+      pathname: `/api/v1/workspaces/${WS}/agents/agent-1/monitoring`,
+      exact: false,
+      respond: (_init, _path, query) =>
+        fail && query?.get("days") === "30"
+          ? jsonResponse({ detail: "offline" }, 503)
+          : jsonResponse(monitoring),
+    }]
+    renderPage(<Harness activeView="monitoring" />)
+    await screen.findByText("活跃用户")
+    for (const days of [7, 30]) {
+      const dropdown = screen.getByLabelText("统计周期")
+      fireEvent.pointerDown(dropdown)
+      fireEvent.click(dropdown)
+      fireEvent.click(await screen.findByRole("menuitem", { name: new RegExp(`过去 ${days} 天`) }))
+      if (days === 7) expect(screen.getByText("活跃用户")).toBeTruthy()
+    }
+    const retry = await screen.findByRole("button", { name: "重试" })
+    expect(screen.queryByText("活跃用户")).toBeNull()
+    fail = false
+    fireEvent.click(retry)
+    expect(await screen.findByText("活跃用户")).toBeTruthy()
   })
 
   test("reports a monitoring load error", async () => {

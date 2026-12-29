@@ -12,6 +12,7 @@ import {
 } from "lucide-react"
 import { Area, AreaChart, XAxis, YAxis } from "recharts"
 
+import { Button } from "@/components/ui/button"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
 import {
   Card,
@@ -46,24 +47,22 @@ function MetricCard({
   icon: Icon,
   label,
   value,
-  tone,
 }: {
   icon: React.ComponentType<{ className?: string }>
   label: string
   value: number
-  tone: string
 }) {
   return (
-    <div className="rounded-lg border bg-background p-4">
+    <div className="min-w-0 rounded-lg border bg-background p-4">
       <div className="flex items-center gap-3">
         <span
-          className={`flex size-9 items-center justify-center rounded-lg ${tone}`}
+          className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"
         >
           <Icon className="size-4" />
         </span>
         <div className="min-w-0">
           <p className="text-xs text-muted-foreground">{label}</p>
-          <p className="mt-1 text-xl font-semibold tabular-nums">
+          <p className="mt-1 text-xl font-semibold tabular-nums [overflow-wrap:anywhere]">
             {value.toLocaleString()}
           </p>
         </div>
@@ -81,23 +80,27 @@ export function AgentMonitoringPanel({
 }: MonitoringPanelProps) {
   const [days, setDays] = React.useState<7 | 30 | 90>(7)
   const [data, setData] = React.useState<AgentMonitoring | null>(null)
-  const [loading, setLoading] = React.useState(true)
+  const [error, setError] = React.useState<string | null>(null)
+  const [attempt, setAttempt] = React.useState(0)
   React.useEffect(() => {
     let current = true
     getAgentMonitoring(token, workspaceId, agent.id, days)
       .then((response) => {
-        if (current) setData(response)
+        if (current) {
+          setError(null)
+          setData(response)
+        }
       })
       .catch((error: unknown) => {
-        if (current) notify("error", getErrorMessage(error, t))
-      })
-      .finally(() => {
-        if (current) setLoading(false)
+        if (!current) return
+        const message = getErrorMessage(error, t)
+        setError(message)
+        notify("error", message)
       })
     return () => {
       current = false
     }
-  }, [agent.id, days, notify, t, token, workspaceId])
+  }, [agent.id, attempt, days, notify, t, token, workspaceId])
   const summary = data?.summary
   const daily = data?.daily ?? []
   const chartConfig = {
@@ -107,7 +110,7 @@ export function AgentMonitoringPanel({
     },
   } satisfies ChartConfig
   return (
-    <div className="space-y-5 p-4 sm:p-6">
+    <div className="space-y-(--theme-page-gap) p-(--theme-page-padding)">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold">{t("监控统计")}</h2>
@@ -129,15 +132,30 @@ export function AgentMonitoringPanel({
               { value: "90", label: t("过去 90 天") },
             ]}
             onChange={(value) => {
-              setLoading(true)
+              if (value === String(days)) return
+              setError(null)
+              setData(null)
               setDays(Number(value) as 7 | 30 | 90)
             }}
           />
         </div>
       </div>
-      {loading || !summary ? (
+      {error ? (
+        <div className="flex flex-wrap items-center justify-center gap-3 py-8">
+          <p role="alert" className="text-sm text-destructive">{error}</p>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setError(null)
+              setAttempt((current) => current + 1)
+            }}
+          >
+            {t("重试")}
+          </Button>
+        </div>
+      ) : !summary ? (
         <div className="flex min-h-40 items-center justify-center text-sm text-muted-foreground">
-          <LoaderCircleIcon className="mr-2 size-4 animate-spin" />
+          <LoaderCircleIcon className="mr-2 size-4 animate-spin motion-reduce:animate-none" />
           {t("正在加载")}
         </div>
       ) : (
@@ -147,31 +165,26 @@ export function AgentMonitoringPanel({
               icon={UsersIcon}
               label={t("活跃用户")}
               value={summary.active_users}
-              tone="bg-blue-500/10 text-blue-600"
             />
             <MetricCard
               icon={MessageSquareIcon}
               label={t("对话次数")}
               value={summary.conversations}
-              tone="bg-orange-500/10 text-orange-600"
             />
             <MetricCard
               icon={ActivityIcon}
               label={t("运行次数")}
               value={summary.runs}
-              tone="bg-emerald-500/10 text-emerald-600"
             />
             <MetricCard
               icon={CheckIcon}
               label={t("成功运行")}
               value={summary.succeeded}
-              tone="bg-teal-500/10 text-teal-600"
             />
             <MetricCard
               icon={BarChart3Icon}
               label={t("Tokens 总数")}
               value={summary.total_tokens}
-              tone="bg-violet-500/10 text-violet-600"
             />
           </div>
           <Card className="min-w-0 gap-4 rounded-xl py-5 shadow-xs">

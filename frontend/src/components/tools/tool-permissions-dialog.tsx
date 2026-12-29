@@ -207,6 +207,7 @@ export function ToolPermissionsDialog({
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
                 className="pl-9"
+                aria-label={t("搜索成员")}
                 placeholder={t("搜索成员")}
               />
             </div>

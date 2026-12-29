@@ -267,7 +267,7 @@ export function MessageCenter() {
 
   if (!messageCenter) return null
 
-  const { messages, unreadCount, isLoading, markRead, markAllRead } =
+  const { messages, unreadCount, isLoading, error, markRead, markAllRead } =
     messageCenter
 
   const handleMessageSelect = (message: MessageItem) => {
@@ -312,12 +312,17 @@ export function MessageCenter() {
               {t("消息中心")}
             </span>
             <span className="text-xs font-normal text-muted-foreground">
-              {unreadCount > 0
+              {error || isLoading ? null : unreadCount > 0
                 ? t("{value} 条未读", { value: unreadCount })
                 : t("已全部读")}
             </span>
           </DropdownMenuLabel>
           <DropdownMenuSeparator />
+          {error && (
+            <p role="alert" className="px-3 py-4 text-sm text-destructive">
+              {t("消息加载失败，请稍后重试。")}
+            </p>
+          )}
           {messages.length ? (
             <DropdownMenuGroup className="space-y-1 px-1">
               {messages.slice(0, 5).map((message) => (
@@ -328,7 +333,7 @@ export function MessageCenter() {
                 />
               ))}
             </DropdownMenuGroup>
-          ) : (
+          ) : error ? null : (
             <div className="px-3 py-8 text-center text-sm text-muted-foreground">
               {isLoading ? t("正在加载消息") : t("暂无消息")}
             </div>
@@ -396,6 +401,7 @@ export function MessagesPage() {
     const currentRequestId = requestId.current + 1
     requestId.current = currentRequestId
     setIsPageLoading(true)
+    setPageError(null)
     try {
       const result = await listMessages(token, selectedWorkspaceId, {
         limit: pageSize,
@@ -500,7 +506,7 @@ export function MessagesPage() {
       </div>
 
       {loadError ? (
-        <div className="rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+        <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-destructive">
           {t("消息加载失败，请稍后重试。")}
         </div>
       ) : null}
@@ -564,7 +570,7 @@ export function MessagesPage() {
           />
         </div>
       ) : (
-        <div className="rounded-lg border border-dashed px-6 py-16 text-center text-sm text-muted-foreground">
+        !loadError && <div className="rounded-lg border border-dashed px-6 py-16 text-center text-sm text-muted-foreground">
           {isPageLoading ? t("正在加载消息") : t("暂无消息")}
         </div>
       )}

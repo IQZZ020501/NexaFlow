@@ -16,9 +16,11 @@ const useLayoutOrEffect =
   typeof window === "undefined" ? React.useEffect : React.useLayoutEffect
 
 export function ResourceFolderLayout({
+  panelRef: listPanelRef,
   sidebar,
   children,
 }: {
+  panelRef?: React.Ref<HTMLDivElement>
   sidebar: ReactNode
   children: ReactNode
 }) {
@@ -100,7 +102,7 @@ export function ResourceFolderLayout({
           {sidebar}
         </ResourceFolderPanelContext.Provider>
       </div>
-      <div className="min-w-0 flex-1 space-y-4 lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain">
+      <div ref={listPanelRef} className="min-w-0 flex-1 space-y-4 lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain">
         {children}
       </div>
     </div>

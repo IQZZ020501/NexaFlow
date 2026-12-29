@@ -1,5 +1,6 @@
 "use client"
 
+import { useState } from "react"
 import { MinusIcon, PlusIcon } from "lucide-react"
 import type { TFunction } from "@/i18n"
 
@@ -26,6 +27,7 @@ export function WorkflowNumberField({
   onChange: (value: number) => void
   t: TFunction
 }) {
+  const [isCleared, setIsCleared] = useState(false)
   const updateValue = (next: number) =>
     onChange(Math.min(max, Math.max(min, Number(next.toFixed(10)))))
 
@@ -49,9 +51,14 @@ export function WorkflowNumberField({
           min={min}
           max={max}
           step={step}
-          value={value}
+          value={isCleared && !readOnly ? "" : value}
           readOnly={readOnly}
-          onChange={(event) => updateValue(Number(event.target.value))}
+          onChange={(event) => {
+            const raw = event.target.value
+            setIsCleared(!raw)
+            if (raw) updateValue(Number(raw))
+          }}
+          onBlur={() => setIsCleared(false)}
         />
         <div className="grid grid-rows-2 border-l border-input max-sm:grid-cols-2 max-sm:grid-rows-1">
           <button

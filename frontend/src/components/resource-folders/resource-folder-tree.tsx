@@ -309,6 +309,7 @@ export function ResourceFolderTree({
               autoFocus
               value={dialog?.name ?? ""}
               maxLength={120}
+              aria-label={t("文件夹名称")}
               placeholder={t("文件夹名称")}
               onChange={(event) =>
                 setDialog((current) =>

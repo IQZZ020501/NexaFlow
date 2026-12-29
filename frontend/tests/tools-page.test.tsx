@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, test } from "bun:test"
 import { act } from "@testing-library/react"
 
 import ToolsRoute from "@/app/(platform)/app/tools/page"
+import { IntegrationsPage } from "@/components/tools/integrations-page"
 import { ToolsPage } from "@/components/tools/tools-page"
 import { LanguageProvider } from "@/contexts/language-provider"
 import type { MeResponse } from "@/lib/api/auth"
@@ -128,6 +129,15 @@ function openSkillMenu(name: string) {
 }
 
 describe("ToolsPage", () => {
+  test("shows workspace guidance on both the tools and integrations pages", () => {
+    Object.assign(session, { selectedWorkspaceId: null })
+    const tools = renderPage(<ToolsPage />)
+    expect(screen.getByRole("status").textContent).toContain("联系管理员加入工作空间")
+    tools.unmount()
+    renderPage(<IntegrationsPage />)
+    expect(screen.getByRole("status").textContent).toContain("当前没有可用工作空间")
+  })
+
   test("keeps the catalog loaded as browser history restores each tab", async () => {
     const testWindow = window as typeof window & {
       happyDOM: { setURL: (url: string) => void }
@@ -991,6 +1001,15 @@ describe("ToolsPage", () => {
 
     await screen.findByRole("heading", { name: "添加 MCP Server" })
     expect(screen.queryByRole("radio", { name: /stdio/i })).toBeNull()
+    const [http, sse] = screen.getAllByRole("radio")
+    expect(http.tabIndex).toBe(0)
+    expect(sse.tabIndex).toBe(-1)
+    fireEvent.keyDown(http, { key: "ArrowRight" })
+    expect(document.activeElement).toBe(sse)
+    expect(sse.getAttribute("aria-checked")).toBe("true")
+    fireEvent.keyDown(sse, { key: "ArrowUp" })
+    expect(document.activeElement).toBe(http)
+    expect(http.getAttribute("aria-checked")).toBe("true")
     expect(
       screen.getByText("普通成员只能连接公网 HTTP 或 SSE 地址。")
     ).toBeTruthy()

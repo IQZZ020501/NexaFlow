@@ -3,7 +3,7 @@
 import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import Image from "next/image"
-import { CheckIcon, LoaderCircleIcon, SearchIcon } from "lucide-react"
+import { CheckIcon, LoaderCircleIcon } from "lucide-react"
 
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { ToolsCatalogTabs } from "@/components/tools/catalog-tabs"
@@ -17,7 +17,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
+import { ResourceSearchInput } from "@/components/resource-folders/resource-list-filters"
 import {
   ResourceCard,
   ResourceCardFooter,
@@ -26,6 +26,7 @@ import {
   resourceCardGridClass,
 } from "@/components/ui/resource-card"
 import { useLanguage } from "@/contexts/language-provider"
+import { NoWorkspace } from "@/components/app/no-workspace"
 import { useSession } from "@/contexts/session-context"
 import {
   listIntegrations,
@@ -51,7 +52,8 @@ import { WeixinDialog } from "./weixin-dialog"
 export function IntegrationsPage() {
   const { getToken, isAuthenticated, me, selectedWorkspaceId } = useSession()
   const token = isAuthenticated ? getToken : null
-  if (!token || !me || !selectedWorkspaceId) return null
+  if (!token || !me) return null
+  if (!selectedWorkspaceId) return <NoWorkspace />
   return (
     <IntegrationsCatalog
       key={`${me.user.id}:${selectedWorkspaceId}`}
@@ -236,7 +238,7 @@ export function IntegrationsCatalog({
       .includes(query.trim().toLocaleLowerCase())
   )
   return (
-    <div className="min-w-0 space-y-6">
+    <>
       <div>
         <h1 className="text-2xl font-semibold">{t("工具")}</h1>
         <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
@@ -253,17 +255,12 @@ export function IntegrationsCatalog({
         role="search"
         className="flex min-w-0 flex-col gap-3 rounded-lg border bg-background p-3 shadow-sm sm:flex-row sm:items-center sm:justify-between"
       >
-        <div className="relative min-w-0 sm:w-[320px]">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            role="searchbox"
-            aria-label={t("搜索集成")}
-            placeholder={t("搜索集成")}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            className="pl-9"
-          />
-        </div>
+        <ResourceSearchInput
+          role="searchbox"
+          placeholder={t("搜索集成")}
+          value={query}
+          onChange={setQuery}
+        />
         <ToolsCatalogTabs activeKind="integration" />
       </div>
       {loading ? (
@@ -523,6 +520,6 @@ export function IntegrationsCatalog({
         </Dialog>
       ) : null}
       {confirmDialog}
-    </div>
+    </>
   )
 }

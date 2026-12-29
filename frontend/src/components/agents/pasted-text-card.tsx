@@ -111,7 +111,7 @@ export function PastedTextCard({
           <button
             type="button"
             aria-label={t("移除 {value}", { value: name })}
-            className="flex size-8 shrink-0 items-center justify-center rounded-md hover:bg-background focus-visible:ring-2 focus-visible:ring-ring sm:size-6"
+            className="flex size-10 shrink-0 items-center justify-center rounded-md hover:bg-background focus-visible:ring-2 focus-visible:ring-ring sm:size-6"
             onClick={onRemove}
           >
             <XIcon className="size-3.5" />

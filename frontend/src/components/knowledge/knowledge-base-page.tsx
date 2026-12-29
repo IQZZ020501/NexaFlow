@@ -29,7 +29,6 @@ import {
   PencilIcon,
   PlusIcon,
   RotateCcwIcon,
-  SearchIcon,
   SettingsIcon,
   SquareIcon,
   Trash2Icon,
@@ -164,6 +163,7 @@ import {
   ResourceSortDropdown,
 } from "@/components/resource-folders/resource-list-filters"
 import { sortResources, type ResourceSortKey } from "@/lib/resource-sort"
+import { canKeepSnapshot, refreshCards, useResourcePage } from "@/components/resource-folders/resource-page-cache"
 import { useResourceFolders } from "@/components/resource-folders/use-resource-folders"
 import { FileIcon } from "@/components/ui/file-icon"
 import {
@@ -183,7 +183,7 @@ import type {
   KnowledgeBaseForm,
   KnowledgeBasePermissionForm,
 } from "@/lib/api/knowledge"
-import { PHONE_LIST_QUERY, useMediaQuery } from "@/lib/use-media-query"
+import { useListLayout } from "@/lib/use-media-query"
 
 type DocumentSortKey =
   "name" | "size_bytes" | "chunk_count" | "created_at" | "updated_at"
@@ -452,24 +452,27 @@ function KnowledgeBasePageContent({
   const params = useParams<{ id?: string }>()
   const selectedKnowledgeBaseId = params.id ?? null
   const { language, t } = useLanguage()
-  const isPhoneListLayout = useMediaQuery(PHONE_LIST_QUERY)
-  const resourceFolders = useResourceFolders("knowledge")
+  const documentsLayout = useListLayout(1060)
+  const tasksLayout = useListLayout(1120)
+  const pageCache = useResourcePage("knowledge", !selectedKnowledgeBaseId)
+  const cached = pageCache.initial
+  const resourceFolders = useResourceFolders("knowledge", cached)
   const { isInSelectedFolder } = resourceFolders
   const [confirmAction, confirmDialog] = useConfirmDialog()
   const locale = languageLocales[language]
   const [knowledgeBases, setKnowledgeBases] = React.useState<
     KnowledgeBaseListItem[]
-  >([])
+  >(cached?.items ?? [])
   const [linkedBase, setLinkedBase] = React.useState<KnowledgeBase | null>(null)
   const [basesError, setBasesError] = React.useState<string | null>(null)
   const [documentError, setDocumentError] = React.useState<string | null>(null)
   const [taskError, setTaskError] = React.useState<string | null>(null)
-  const [knowledgeBasesHasMore, setKnowledgeBasesHasMore] = React.useState(true)
+  const [knowledgeBasesHasMore, setKnowledgeBasesHasMore] = React.useState(cached?.hasMore ?? true)
   const [isKnowledgeBasesLoadingMore, setIsKnowledgeBasesLoadingMore] =
     React.useState(false)
   const knowledgeBasesLoadingRef = React.useRef(false)
   const knowledgeBasesRequestRef = React.useRef(0)
-  const knowledgeBasesOffsetRef = React.useRef(0)
+  const knowledgeBasesOffsetRef = React.useRef(cached?.offset ?? 0)
   const deletedKnowledgeBaseIds = React.useRef(new Set<string>())
   const [documentRows, setDocuments] = React.useState<KnowledgeDocument[]>([])
   const documents = React.useMemo(
@@ -508,10 +511,10 @@ function KnowledgeBasePageContent({
     React.useState<string[]>([])
   const [registeredModels, setRegisteredModels] = React.useState<
     RegisteredModel[]
-  >([])
-  const [knowledgeSearch, setKnowledgeSearch] = React.useState("")
+  >(cached?.models ?? [])
+  const [knowledgeSearch, setKnowledgeSearch] = React.useState(cached?.search ?? "")
   const [knowledgeBaseSortKey, setKnowledgeBaseSortKey] =
-    React.useState<ResourceSortKey>("updated_at")
+    React.useState<ResourceSortKey>(cached?.sort ?? "updated_at")
   const [webSource, setWebSource] = React.useState<{ url: string; folder: string }>()
   const [testQuestion, setTestQuestion] = React.useState("")
   const [folders, setFolders] = React.useState<string[]>([])
@@ -597,6 +600,16 @@ function KnowledgeBasePageContent({
   const [isBatchManaging, setIsBatchManaging] = React.useState(false)
   const selectAllDocumentsRef = React.useRef<HTMLInputElement>(null)
   const selectAllKnowledgeTasksRef = React.useRef<HTMLInputElement>(null)
+
+  React.useLayoutEffect(() => {
+    if (!selectedWorkspaceId || basesError || (isLoading && !cached)) return
+    pageCache.save({
+      items: knowledgeBases, models: registeredModels,
+      offset: knowledgeBasesOffsetRef.current, hasMore: knowledgeBasesHasMore,
+      search: knowledgeSearch, sort: knowledgeBaseSortKey,
+      folders: resourceFolders.folders, selectedFolderId: resourceFolders.selectedFolderId,
+    })
+  })
 
   const matchingBase =
     knowledgeBases.find((item) => item.id === selectedKnowledgeBaseId) ??
@@ -745,7 +758,7 @@ function KnowledgeBasePageContent({
 
   const loadKnowledgeBases = React.useCallback(async () => {
     const request = ++knowledgeBasesRequestRef.current
-    knowledgeBasesOffsetRef.current = 0
+    const previous = selectedKnowledgeBaseId ? undefined : pageCache.read()
     setIsKnowledgeBasesLoadingMore(false)
     setBasesError(null)
     if (!selectedWorkspaceId) {
@@ -760,14 +773,16 @@ function KnowledgeBasePageContent({
     knowledgeBasesLoadingRef.current = true
     setIsLoading(true)
     try {
-      const [knowledgeBases, models] = await Promise.all([
-        listKnowledgeBases(token, selectedWorkspaceId, {
-          limit: CARD_BATCH_SIZE,
-          offset: 0,
-        }),
+      const [{ items: knowledgeBases, hasMore }, models] = await Promise.all([
+        refreshCards(
+          previous?.offset ?? 0,
+          (options) => listKnowledgeBases(token, selectedWorkspaceId, options),
+          () => request === knowledgeBasesRequestRef.current
+        ),
         listRegisteredModels(token, selectedWorkspaceId),
       ])
       if (request !== knowledgeBasesRequestRef.current) return
+      if (previous && previous.items !== pageCache.read()?.items) return
       const visible = knowledgeBases.filter(
         (item) => !deletedKnowledgeBaseIds.current.has(item.id)
       )
@@ -784,10 +799,15 @@ function KnowledgeBasePageContent({
       setLinkedBase(linked)
       knowledgeBasesOffsetRef.current = visible.length
       setKnowledgeBases(visible)
-      setKnowledgeBasesHasMore(knowledgeBases.length === CARD_BATCH_SIZE)
+      setKnowledgeBasesHasMore(hasMore)
       setRegisteredModels(models)
     } catch (error) {
       if (request !== knowledgeBasesRequestRef.current) return
+      if (previous && canKeepSnapshot(error)) {
+        reportError(error)
+        return
+      }
+      pageCache.clear()
       setLinkedBase(null)
       setKnowledgeBases([])
       setRegisteredModels([])
@@ -800,7 +820,7 @@ function KnowledgeBasePageContent({
         setIsLoading(false)
       }
     }
-  }, [reportError, selectedKnowledgeBaseId, selectedWorkspaceId, t, token])
+  }, [pageCache, reportError, selectedKnowledgeBaseId, selectedWorkspaceId, t, token])
 
   const loadMoreKnowledgeBases = React.useCallback(async () => {
     if (!selectedWorkspaceId) {
@@ -1185,11 +1205,12 @@ function KnowledgeBasePageContent({
     setLinkedBase((current) =>
       current?.id === knowledgeBase.id ? knowledgeBase : current
     )
-    setKnowledgeBases((current) =>
-      current.map((item) =>
+    const replace = (items: KnowledgeBaseListItem[]) =>
+      items.map((item) =>
         item.id === knowledgeBase.id ? { ...item, ...knowledgeBase } : item
       )
-    )
+    pageCache.update((page) => ({ ...page, items: replace(page.items) }))
+    setKnowledgeBases(replace)
   }
 
   function openKnowledgeBase(knowledgeBase: KnowledgeBase) {
@@ -1360,6 +1381,9 @@ function KnowledgeBasePageContent({
     try {
       await deleteKnowledgeBase(token, selectedWorkspaceId, knowledgeBase.id)
       deletedKnowledgeBaseIds.current.add(knowledgeBase.id)
+      pageCache.update((page) => ({
+        ...page, items: page.items.filter((item) => item.id !== knowledgeBase.id),
+      }))
       if (knowledgeBases.some((item) => item.id === knowledgeBase.id))
         knowledgeBasesOffsetRef.current = Math.max(
           0,
@@ -2204,7 +2228,7 @@ function KnowledgeBasePageContent({
   if (selectedKnowledgeBase) {
     return (
       <>
-        <div className="-mx-4 grid min-h-[calc(100svh-6.5rem)] grid-cols-1 content-start overflow-hidden border-y bg-background sm:-mx-6 lg:-mx-8 lg:h-[calc(100svh-6.5rem)] lg:min-h-0 lg:grid-cols-[220px_minmax(0,1fr)] lg:content-stretch">
+        <div className="-mx-(--theme-page-padding) grid min-h-[calc(100svh-6.5rem)] grid-cols-1 content-start overflow-hidden border-y bg-background lg:h-[calc(100svh-6.5rem)] lg:min-h-0 lg:grid-cols-[220px_minmax(0,1fr)] lg:content-stretch">
           <aside className="border-b bg-muted/30 p-3 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:border-r lg:border-b-0 lg:p-4">
             <div className="mb-2 flex items-center gap-2 lg:mb-6">
               <Button
@@ -2409,8 +2433,9 @@ function KnowledgeBasePageContent({
                   ) : null}
                 </section>
                 <div
+                  ref={documentsLayout.containerRef}
                   aria-busy={isDocumentLoading}
-                  className="overflow-hidden rounded-lg border bg-background"
+                  className="min-w-0 overflow-hidden rounded-lg border bg-background"
                 >
                   {isRefreshingDocuments ? <TopLoadingBar /> : null}
                   <div className="flex flex-col gap-3 border-b p-3 sm:p-4 xl:flex-row xl:flex-wrap xl:items-center xl:justify-between">
@@ -2562,18 +2587,15 @@ function KnowledgeBasePageContent({
                       ) : null}
                     </div>
                     <div className="grid min-w-0 grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
-                      <div className="relative col-span-2 min-w-0 sm:w-64 xl:w-72">
-                        <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-                        <Input
-                          value={documentSearch}
-                          onChange={(event) => {
-                            setDocumentSearch(event.target.value)
-                            setDocumentPage(1)
-                          }}
-                          className="h-9 rounded-lg bg-muted/25 pl-9"
-                          placeholder={t("按名称搜索")}
-                        />
-                      </div>
+                      <ResourceSearchInput
+                        className="col-span-2 sm:w-64 xl:w-72"
+                        value={documentSearch}
+                        onChange={(value) => {
+                          setDocumentSearch(value)
+                          setDocumentPage(1)
+                        }}
+                        placeholder={t("按名称搜索")}
+                      />
                       {folders.length ? (
                         <FilterDropdown
                           ariaLabel={t("文件夹")} className="h-9 sm:w-40"
@@ -2588,6 +2610,21 @@ function KnowledgeBasePageContent({
                             setFolder(path === "/" ? undefined : path)
                           }}
                         />
+                      ) : null}
+                      {documentSearch || folder !== undefined || documentStatusFilter !== "all" ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          onClick={() => {
+                            setDocumentPage(1)
+                            setDocumentSearch("")
+                            setDocumentQuery("")
+                            setFolder(undefined)
+                            setDocumentStatusFilter("all")
+                          }}
+                        >
+                          {t("清除筛选")}
+                        </Button>
                       ) : null}
                       <FilterDropdown
                         ariaLabel={t("排序")}
@@ -2636,7 +2673,7 @@ function KnowledgeBasePageContent({
                   ) : null}
                   {documentError ? (
                     renderLoadError(documentError, loadDocuments)
-                  ) : isPhoneListLayout ? (
+                  ) : documentsLayout.showCards ? (
                     <ul
                       inert={isRefreshingDocuments}
                       className="flex flex-col gap-2 p-3"
@@ -2803,9 +2840,9 @@ function KnowledgeBasePageContent({
                   ) : (
                   <div
                     inert={isRefreshingDocuments}
-                    className="hidden overflow-x-auto md:block"
+                    className="overflow-x-auto"
                   >
-                    <div className="min-w-[1040px]">
+                    <div className="min-w-[1060px]">
                       <div className="grid grid-cols-[44px_minmax(280px,1fr)_140px_92px_84px_124px_164px_132px] items-center border-b bg-muted/30 px-3 py-3 text-xs font-medium text-muted-foreground">
                         <label className="flex items-center justify-center">
                           <input
@@ -3365,10 +3402,10 @@ function KnowledgeBasePageContent({
                   </div>
                 </div>
 
-                <div className="mt-4 overflow-x-auto rounded-lg border bg-background">
+                <div ref={tasksLayout.containerRef} className="mt-4 min-w-0 overflow-x-auto rounded-lg border bg-background">
                   {taskError ? (
                     renderLoadError(taskError, loadKnowledgeTasks)
-                  ) : isPhoneListLayout ? (
+                  ) : tasksLayout.showCards ? (
                     <ul className="flex flex-col gap-2 p-3">
                       {isKnowledgeTaskLoading ? (
                         <li className="flex min-h-40 items-center justify-center text-sm text-muted-foreground">
@@ -3489,7 +3526,7 @@ function KnowledgeBasePageContent({
                       )}
                     </ul>
                   ) : (
-                  <div className="min-w-[1120px] max-md:hidden">
+                  <div className="min-w-[1120px]">
                     <div className="grid grid-cols-[44px_96px_minmax(180px,1fr)_104px_104px_96px_208px_136px_64px] items-center border-b px-4 py-3 text-sm font-medium text-muted-foreground">
                       <label className="flex items-center justify-center">
                         <input
@@ -3640,6 +3677,7 @@ function KnowledgeBasePageContent({
 
             {activeDetailTab === "evaluation" ? (
               <KnowledgeEvaluation
+                key={selectedKnowledgeBase.id}
                 initialQuery={testQuestion}
                 token={token}
                 workspaceId={selectedKnowledgeBase.workspace_id}
@@ -3852,6 +3890,7 @@ function KnowledgeBasePageContent({
         </div>
       ) : (
         <ResourceFolderLayout
+          panelRef={pageCache.panelRef}
           sidebar={
             <ResourceFolderSidebar
               state={resourceFolders}
@@ -3882,7 +3921,7 @@ function KnowledgeBasePageContent({
             />
           </div>
 
-          {isLoading ? (
+          {isLoading && !cached ? (
             <PageLoading className="min-h-[220px] rounded-lg border bg-background shadow-sm" />
           ) : basesError ? (
             renderLoadError(basesError, loadKnowledgeBases)
@@ -4112,10 +4151,6 @@ function KnowledgeBasePageContent({
                   )}
                 </p>
               </div>
-              <Button type="button" onClick={() => setIsDialogOpen(true)}>
-                <PlusIcon data-icon="inline-start" />
-                {t("新建知识库")}
-              </Button>
             </div>
           )}
         </ResourceFolderLayout>

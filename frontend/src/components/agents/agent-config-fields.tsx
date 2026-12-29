@@ -644,6 +644,7 @@ export function AgentConfigFields({
                 value={knowledgeSearch}
                 onChange={(event) => setKnowledgeSearch(event.target.value)}
                 className="bg-muted/20 pl-9"
+                aria-label={t("搜索{label}...", { label: t("知识库") })}
                 placeholder={t("搜索{label}...", { label: t("知识库") })}
                 autoFocus
               />
@@ -762,6 +763,7 @@ export function AgentConfigFields({
                 value={skillSearch}
                 onChange={(event) => setSkillSearch(event.target.value)}
                 className="bg-muted/20 pl-9"
+                aria-label={t("搜索{label}...", { label: t("技能包") })}
                 placeholder={t("搜索{label}...", { label: t("技能包") })}
                 autoFocus
               />

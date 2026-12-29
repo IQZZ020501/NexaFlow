@@ -1237,7 +1237,7 @@ describe("AgentsPage list view", () => {
     expect(
       screen.getByText("创建应用后，可以编排对话、检索和工具调用流程。")
     ).toBeTruthy()
-    expect(screen.getAllByText("新建应用").length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByRole("button", { name: "新建应用" })).toBeTruthy()
   })
 
   test("shows the no-model empty state and disables creation", async () => {
@@ -1655,7 +1655,8 @@ describe("AgentsPage list view", () => {
         },
       ]
       renderPage(<AgentsPage />)
-      await waitFor(() => expect(screen.getByText("还没有应用")).toBeTruthy())
+      expect(screen.getByText("当前没有可用工作空间")).toBeTruthy()
+      expect(screen.queryByText("还没有应用")).toBeNull()
     } finally {
       ;(session as { selectedWorkspaceId: string | null }).selectedWorkspaceId =
         previousWorkspaceId
@@ -2115,8 +2116,7 @@ describe("AgentsPage create flow", () => {
     routes = baseRoutes([])
     renderPage(<AgentsPage />)
     await waitFor(() => expect(screen.getByText("还没有应用")).toBeTruthy())
-    const triggers = screen.getAllByRole("button", { name: "新建应用" })
-    const trigger = triggers[step === "chooser" ? 0 : 1]
+    const trigger = screen.getByRole("button", { name: "新建应用" })
     fireEvent.click(trigger)
     if (step !== "chooser") {
       fireEvent.click(

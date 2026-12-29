@@ -102,6 +102,7 @@ export function McpConnectionDialog({
   }
 
   function selectTransport(transport: McpTransport) {
+    if (transport === form.transport || isSaving) return
     setForm((current) => ({
       ...EMPTY_MCP_FORM,
       name: current.name,
@@ -111,7 +112,7 @@ export function McpConnectionDialog({
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (privateUrlBlocked) return
+    if (isSaving || privateUrlBlocked) return
     const payload = buildMcpServerCreatePayload(
       form.oauth
         ? {
@@ -159,6 +160,19 @@ export function McpConnectionDialog({
               <div
                 role="radiogroup"
                 aria-label={t("连接方式")}
+                onKeyDown={(event) => {
+                  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+                  const previous = event.key === "ArrowLeft" || event.key === "ArrowUp"
+                  const next = event.key === "ArrowRight" || event.key === "ArrowDown"
+                  if (!previous && !next) return
+                  const radios = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]'))
+                  const index = radios.findIndex((radio) => radio === event.target)
+                  if (index < 0) return
+                  event.preventDefault()
+                  const target = radios[(index + (next ? 1 : -1) + radios.length) % radios.length]
+                  target.focus()
+                  target.click()
+                }}
                 className="grid grid-cols-2 gap-1 rounded-md border bg-muted/30 p-1"
               >
                 {transportOptions.map((option) => (
@@ -166,6 +180,8 @@ export function McpConnectionDialog({
                     key={option.value}
                     type="button"
                     role="radio"
+                    tabIndex={form.transport === option.value ? 0 : -1}
+                    disabled={isSaving}
                     aria-checked={form.transport === option.value}
                     className={`flex min-h-20 min-w-0 flex-col items-center justify-center gap-1 rounded-sm px-2 py-2 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                       form.transport === option.value

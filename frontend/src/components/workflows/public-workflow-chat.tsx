@@ -1324,6 +1324,7 @@ export function PublicWorkflowChat({
           >
             {profile.interaction_config.file_upload ? (
               <input
+                aria-label={t("选择文件")}
                 ref={fileInputRef}
                 type="file"
                 className="sr-only"

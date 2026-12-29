@@ -1218,9 +1218,9 @@ export function KnowledgeUploadFlow({
   }
 
   return (
-    <div className="-mx-4 flex min-h-[calc(100svh-6.5rem)] flex-col bg-muted/20 sm:-mx-6 lg:-mx-8">
+    <div className="-mx-(--theme-page-padding) flex min-h-[calc(100svh-6.5rem)] flex-col bg-muted/20">
       <header>
-        <div className="mx-auto flex w-full max-w-[90rem] items-center px-4 py-1 sm:px-6 lg:px-8">
+        <div className="mx-auto flex w-full max-w-[90rem] items-center px-(--theme-page-padding) py-1">
           <div className="flex min-w-0 items-center gap-3">
             <Button
               type="button"
@@ -1247,7 +1247,7 @@ export function KnowledgeUploadFlow({
 
       {step === "files" ? (
         <>
-          <div className="mx-auto w-full max-w-[90rem] px-4 py-5 sm:px-6 lg:px-8">
+          <div className="mx-auto w-full max-w-[90rem] px-(--theme-page-padding) py-5">
             <div className="min-w-0 space-y-5">
               <section className="overflow-hidden rounded-lg border bg-background shadow-sm">
                 <div className="flex flex-col gap-4 border-b px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
@@ -1402,7 +1402,7 @@ export function KnowledgeUploadFlow({
           </div>
 
           <div className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-10 mt-auto sm:bottom-4">
-            <div className="mx-auto w-full max-w-[90rem] px-4 sm:px-6 lg:px-8">
+            <div className="mx-auto w-full max-w-[90rem] px-(--theme-page-padding)">
               <div className="flex flex-col gap-3 rounded-lg border bg-background/95 px-4 py-3 shadow-sm backdrop-blur sm:flex-row sm:items-center sm:justify-between">
                 <div className="text-sm text-muted-foreground">
                   <p>
@@ -1453,7 +1453,7 @@ export function KnowledgeUploadFlow({
         </>
       ) : (
         <>
-          <div className="mx-auto grid w-full max-w-[90rem] gap-4 px-4 py-5 sm:px-6 lg:h-[calc(100svh-17rem)] lg:min-h-[34rem] lg:grid-cols-[18rem_minmax(0,1fr)] lg:px-8 xl:grid-cols-[19rem_minmax(0,1fr)]">
+          <div className="mx-auto grid w-full max-w-[90rem] gap-4 px-(--theme-page-padding) py-5 lg:h-[calc(100svh-17rem)] lg:min-h-[34rem] lg:grid-cols-[18rem_minmax(0,1fr)] xl:grid-cols-[19rem_minmax(0,1fr)]">
             <aside className="space-y-4 lg:min-h-0 lg:overflow-y-auto lg:pr-1">
               <section className="rounded-lg border bg-background p-4 shadow-sm">
                 <SectionTitle
@@ -1709,7 +1709,7 @@ export function KnowledgeUploadFlow({
           </div>
 
           <div className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-10 mt-auto sm:bottom-4">
-            <div className="mx-auto w-full max-w-[90rem] px-4 sm:px-6 lg:px-8">
+            <div className="mx-auto w-full max-w-[90rem] px-(--theme-page-padding)">
               <div className="flex flex-col gap-3 rounded-lg border bg-background/95 px-4 py-3 shadow-sm backdrop-blur sm:flex-row sm:items-center sm:justify-between">
                 <p className="text-sm text-muted-foreground">
                   {canStartIndex

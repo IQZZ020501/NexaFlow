@@ -34,6 +34,7 @@ import {
   ResourceSortDropdown,
 } from "@/components/resource-folders/resource-list-filters"
 import { sortResources, type ResourceSortKey } from "@/lib/resource-sort"
+import { canKeepSnapshot, useResourcePage } from "@/components/resource-folders/resource-page-cache"
 import { useResourceFolders } from "@/components/resource-folders/use-resource-folders"
 import { BuiltinToolIcon } from "@/components/tools/builtin-tool-icon"
 import { ToolsCatalogTabs } from "@/components/tools/catalog-tabs"
@@ -80,6 +81,7 @@ import {
 import { IconButton } from "@/components/ui/icon-button"
 import { Spec } from "@/components/ui/spec"
 import { useLanguage } from "@/contexts/language-provider"
+import { NoWorkspace } from "@/components/app/no-workspace"
 import { useSession } from "@/contexts/session-context"
 import { languageLocales } from "@/i18n"
 import {
@@ -178,7 +180,9 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
   const { language, t } = useLanguage()
   const { getToken, isAuthenticated, me, selectedWorkspaceId, notify } = useSession()
   const token = isAuthenticated ? getToken : null
-  const resourceFolders = useResourceFolders("tool")
+  const pageCache = useResourcePage("tool")
+  const cached = pageCache.initial
+  const resourceFolders = useResourceFolders("tool", cached)
   const [confirmAction, confirmDialog] = useConfirmDialog()
   const [tab, setTab] = React.useState({
     route: initialKind,
@@ -203,11 +207,11 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
     )
     setTab({ route: initialKind, active: kind })
   }
-  const [tools, setTools] = React.useState<ToolSummary[]>([])
-  const [sources, setSources] = React.useState<ToolSourceDetail[]>([])
-  const [search, setSearch] = React.useState("")
+  const [tools, setTools] = React.useState<ToolSummary[]>(cached?.items ?? [])
+  const [sources, setSources] = React.useState<ToolSourceDetail[]>(cached?.sources ?? [])
+  const [search, setSearch] = React.useState(cached?.search ?? "")
   const [toolSortKey, setToolSortKey] =
-    React.useState<ResourceSortKey>("updated_at")
+    React.useState<ResourceSortKey>(cached?.sort ?? "updated_at")
   const [isLoading, setIsLoading] = React.useState(
     Boolean(token && selectedWorkspaceId)
   )
@@ -222,7 +226,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
     null
   )
   const [skillDialogOpen, setSkillDialogOpen] = React.useState(false)
-  const [workspaceSkills, setWorkspaceSkills] = React.useState<AgentSkill[]>([])
+  const [workspaceSkills, setWorkspaceSkills] = React.useState<AgentSkill[]>(cached?.skills ?? [])
   const deletedSkillIds = React.useRef(new Set<string>())
   const [editingSkill, setEditingSkill] = React.useState<
     AgentSkill | undefined
@@ -249,13 +253,23 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
   const membershipRole = getMembershipRole(me, selectedWorkspaceId)
   const canUsePrivilegedMcp = membershipRole === "admin"
 
-  const load = React.useCallback(async () => {
+  React.useLayoutEffect(() => {
+    if (!selectedWorkspaceId || error || (isLoading && !cached)) return
+    pageCache.save({
+      items: tools, sources, skills: workspaceSkills,
+      search, sort: toolSortKey,
+      folders: resourceFolders.folders, selectedFolderId: resourceFolders.selectedFolderId,
+    })
+  })
+
+  const load = React.useCallback(async (background = false) => {
     if (!token || !selectedWorkspaceId) {
       setTools([])
       setSources([])
       setWorkspaceSkills([])
       return
     }
+    const previous = pageCache.read()
     const requestId = ++requestRef.current
     setIsLoading(true)
     setError(null)
@@ -266,6 +280,13 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
         listAllAgentSkills(token, selectedWorkspaceId),
       ])
       if (requestId !== requestRef.current) return
+      const current = pageCache.read()
+      if (
+        background && previous &&
+        (previous.items !== current?.items ||
+          previous.sources !== current?.sources ||
+          previous.skills !== current?.skills)
+      ) return
       setTools(nextTools)
       setSources(nextSources)
       setWorkspaceSkills(
@@ -273,6 +294,11 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
       )
     } catch (nextError) {
       if (requestId !== requestRef.current) return
+      if (previous && canKeepSnapshot(nextError)) {
+        notify("error", getErrorMessage(nextError, t))
+        return
+      }
+      pageCache.clear()
       setTools([])
       setSources([])
       setWorkspaceSkills([])
@@ -280,18 +306,19 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
     } finally {
       if (requestId === requestRef.current) setIsLoading(false)
     }
-  }, [selectedWorkspaceId, t, token])
+  }, [notify, pageCache, selectedWorkspaceId, t, token])
 
   React.useEffect(() => {
     // Load the workspace catalog when its controlled context changes.
     // oxlint-disable-next-line react/set-state-in-effect
-    void load()
+    void load(true)
     return () => {
       requestRef.current += 1
     }
   }, [load])
 
-  if (!token || !me || !selectedWorkspaceId) return null
+  if (!token || !me) return null
+  if (!selectedWorkspaceId) return <NoWorkspace />
   const accessToken = token
   const workspaceId = selectedWorkspaceId
   const locale = languageLocales[language]
@@ -668,7 +695,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
     )
   }
   return (
-    <div className="min-w-0 space-y-6">
+    <>
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold">{t("工具")}</h1>
@@ -698,6 +725,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
       </div>
 
       <ResourceFolderLayout
+        panelRef={pageCache.panelRef}
         sidebar={
           <ResourceFolderSidebar
             state={resourceFolders}
@@ -708,9 +736,9 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
       >
         <div
           role="search"
-          className="flex flex-col gap-3 rounded-lg border bg-background p-3 shadow-sm sm:flex-row sm:items-center sm:justify-between"
+          className="flex flex-col gap-3 rounded-lg border bg-background p-3 shadow-sm sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
         >
-          <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
+          <div className="flex min-w-0 flex-col gap-2 sm:min-w-64 sm:flex-1 sm:flex-row sm:items-center">
             <ResourceSearchInput
               role="searchbox"
               value={search}
@@ -742,7 +770,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
           ) : null}
         </div>
 
-        {!isLoading && !error && mcpGroups.length ? (
+        {(!isLoading || cached) && !error && mcpGroups.length ? (
           <section aria-labelledby="tool-source-group">
             <div className="mb-3 flex items-center gap-2">
               <h2 id="tool-source-group" className="text-sm font-semibold">
@@ -905,7 +933,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
           </section>
         ) : null}
 
-        {isLoading ? (
+        {isLoading && !cached ? (
           <PageLoading className="rounded-xl border" label={t("正在加载工具")} />
         ) : error ? (
           <div className="flex min-h-72 flex-col items-center justify-center gap-3 rounded-xl border border-dashed bg-muted/20 p-6 text-center">
@@ -1388,6 +1416,6 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
         </DialogContent>
       </Dialog>
       {confirmDialog}
-    </div>
+    </>
   )
 }

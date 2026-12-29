@@ -116,6 +116,7 @@ export function KnowledgeChunkEditor({
     <section className="grid gap-3">
       <Input
         type="search"
+        aria-label={t("搜索分段内容")}
         placeholder={t("搜索分段内容")}
         value={search}
         onChange={(event) => setSearch(event.target.value)}

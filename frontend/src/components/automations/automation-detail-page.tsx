@@ -21,9 +21,11 @@ import {
 import { AutomationExecutionInspector } from "@/components/automations/automation-execution-inspector"
 import { AutomationExecutionList } from "@/components/automations/automation-execution-list"
 import { AutomationFormDialog } from "@/components/automations/automation-form-dialog"
+import { canKeepSnapshot, useResourcePage } from "@/components/resource-folders/resource-page-cache"
 import { type SystemPageSize } from "@/components/system/pagination-footer"
 import { useLanguage } from "@/contexts/language-provider"
 import { useOptionalMessageCenter } from "@/contexts/message-center-context"
+import { NoWorkspace } from "@/components/app/no-workspace"
 import { useSession } from "@/contexts/session-context"
 import { languageLocales } from "@/i18n"
 import { fetchApi } from "@/lib/api-client"
@@ -98,6 +100,7 @@ function AutomationDetailContent({
   )
   const detailRequest = React.useRef(0)
   const executeKey = React.useRef<string | null>(null)
+  const pageCache = useResourcePage("automation", false)
   const [automation, setAutomation] = React.useState<Automation | null>(null)
   const offset = (page - 1) * pageSize
   const executions =
@@ -146,6 +149,14 @@ function AutomationDetailContent({
   const [secretDisclosure, setSecretDisclosure] =
     React.useState<WebhookSecretDisclosure | null>(null)
 
+  React.useLayoutEffect(() => {
+    if (!automation) return
+    pageCache.update((page) => ({
+      ...page,
+      items: page.items.map((item) => item.id === automation.id ? automation : item),
+    }))
+  }, [automation, pageCache])
+
   const loadHeaderAndExecutions = React.useCallback(async () => {
     if (!token || !selectedWorkspaceId || !automationId) {
       setIsLoading(false)
@@ -169,13 +180,15 @@ function AutomationDetailContent({
         setPage(Math.max(1, Math.ceil(listData.total / pageSize)))
       }
     } catch (nextError) {
-      if (request === historyRequest.current)
-        setError(getErrorMessage(nextError, t))
+      if (request !== historyRequest.current) return
+      if (!canKeepSnapshot(nextError)) pageCache.clear()
+      setError(getErrorMessage(nextError, t))
     } finally {
       if (request === historyRequest.current) setIsLoading(false)
     }
   }, [
     automationId,
+    pageCache,
     selectedWorkspaceId,
     t,
     token,
@@ -284,7 +297,13 @@ function AutomationDetailContent({
 
   async function handleDelete() {
     if (!automation || isActionBusy || hasActiveExecution) return
-    if (await confirmDelete(automation)) router.replace("/app/automations")
+    if (!(await confirmDelete(automation))) return
+    pageCache.update((page) => ({
+      ...page,
+      items: page.items.filter((item) => item.id !== automation.id),
+      total: Math.max(0, page.total - 1),
+    }))
+    router.replace("/app/automations")
   }
 
   async function handlePauseResume() {
@@ -492,6 +511,7 @@ function AutomationDetailContent({
     }
   }
 
+  if (!selectedWorkspaceId) return <NoWorkspace />
   if (!automation && isLoading) return <DetailLoading />
 
   const isLoadingDetail =
@@ -607,6 +627,7 @@ function AutomationDetailContent({
           onOpenChange={setEditOpen}
           automation={automation}
           onSaved={(saved) => {
+            if (!("webhook_secret" in saved)) setAutomation(saved)
             if ("webhook_secret" in saved && saved.webhook_secret) {
               setSecretDisclosure({
                 name: saved.name,

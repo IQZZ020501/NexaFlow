@@ -20,17 +20,13 @@ import {
   type ProcessEvent,
 } from "./agent-execution-process"
 import { AgentQuestions, type AnswerQuestion } from "./agent-questions"
-import {
-  AgentAnswer,
-  agentSourcesForEvents,
-  stripAgentSourceLinks,
-} from "./agent-source-references"
+import { AgentAnswer, stripAgentSourceLinks } from "./agent-source-references"
 import { AgentSuggestedQuestions } from "./agent-suggested-questions"
 import { ConversationSkillButton } from "./conversation-skill-button"
 import { MessageTimestamp } from "./message-timestamp"
 
-// Only the displayed steps are filtered. Files and citations use all events
-// from the corresponding answer, including when a Run has several follow-ups.
+// Files belong to their answer segment. Inline citations can reference an
+// earlier search in the same Run, including one collected from a child.
 type AnswerSegment = {
   events: ProcessEvent[]
   visible: ProcessEvent[]
@@ -103,10 +99,6 @@ export function AgentChatTurn({
     completed = false
   ) {
     const { events, visible } = segment
-    const sources =
-      segments.length > 1
-        ? agentSourcesForEvents(run.sources, events)
-        : run.sources
     const answer = content ? withAgentAnswerLinks(content, events, t) : ""
     const succeeded = run.status === "succeeded" && Boolean(content)
     return (
@@ -136,13 +128,18 @@ export function AgentChatTurn({
                 {error
                   ? getErrorMessage(new Error(error), t)
                   : t("回答失败，请稍后重试。")}
+                {content && (
+                  <span className="block">
+                    {t("以下是中断前生成的内容，回答尚未完成。")}
+                  </span>
+                )}
               </p>
             )}
             {content ? (
               <AgentAnswer
                 events={events}
                 content={answer}
-                sources={sources}
+                sources={run.sources}
                 t={t}
                 className="text-sm leading-6"
               />

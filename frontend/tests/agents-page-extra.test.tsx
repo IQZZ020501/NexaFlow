@@ -661,7 +661,8 @@ describe("AgentsPage list guards and publish edges", () => {
           <AgentsPage />
         </LanguageProvider>
       )
-      await waitFor(() => expect(screen.getByText("还没有应用")).toBeTruthy())
+      await waitFor(() => expect(screen.getByText("当前没有可用工作空间")).toBeTruthy())
+      expect(screen.queryByText("还没有应用")).toBeNull()
       FakeIntersectionObserver.instances.forEach((instance) =>
         instance.trigger()
       )
