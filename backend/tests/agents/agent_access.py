@@ -573,6 +573,14 @@ def assert_external_run_to_response() -> None:
     assert response.question == "asked"
     assert response.attachments[0].filename == "photo.png"
     assert response.result == "result text"
+    assert not response.sources
+    as_dict["result"] = "New answer"
+    as_dict["session_inputs"] = [{
+        "sequence": 1, "input_id": "followup", "run_id": "r-dict",
+        "mode": "follow_up", "content": "Continue", "status": "applied",
+        "previous_answer": "See [source](#nexaflow-source-chunk-1)",
+    }]
+    response = external_run_to_response(as_dict)
     assert response.sources[0].document == "制度.pdf"
     assert response.sources[0].source_ref
     assert response.sources[0].chunk_index == 2

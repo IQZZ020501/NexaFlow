@@ -317,9 +317,12 @@ def execution_messages(
         )
     if can_delegate(run) and supports_subagent_messages(run):
         messages[0]["content"] += (
-            "\nFor substantial parallel read-only work (e.g. costs vs reliability), "
-            "use spawn_agent without waiting for the user to ask. Launch up to two distinct "
-            "tasks together. Handle simple, dependent or explicitly solo work yourself. "
+            "\nFor substantial parallel read-only work, use spawn_agent without waiting for the user "
+            "to ask. For research on multiple products or platforms, start one task per candidate "
+            "(up to two together) with shared comparison criteria and a request for sources. "
+            "Check the child's tools first. If only you can search, gather the sources yourself "
+            "and delegate independent analyses with the relevant public excerpts. "
+            "Handle simple, dependent or explicitly solo work yourself. "
             "Steer with send_message, refine results with followup_task. Call wait_agent "
             "alone, verify and synthesize.\n"
         )
@@ -384,6 +387,12 @@ def execution_messages(
             + "\n"
         )
     if context_messages:
+        messages[0]["content"] += (
+            "\nResolve follow-ups against the user's earlier requests, including interrupted "
+            "turns. Keep the user's original candidates when recommending one. Treat incomplete "
+            "answers as unverified. If the referent is unclear, consult conversation history "
+            "then ask for clarification instead of guessing.\n"
+        )
         messages.extend(context_messages)
     if chat_project:
         messages.append(

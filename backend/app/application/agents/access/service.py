@@ -430,6 +430,9 @@ def external_run_to_response(run: AgentRun | dict[str, Any]) -> ExternalAgentRun
         )
     elif run_status == "cancelled":
         generic_error = "Agent run was cancelled."
+    events = value.get("events") or []
+    result = normalize_agent_source_links(clean_model_text(str(value.get("result") or "")), events)
+    session_inputs = session_inputs_to_response(value)
     return ExternalAgentRunResponse(
         id=str(value["id"]),
         conversation_id=str(value["conversation_id"]),
@@ -441,7 +444,7 @@ def external_run_to_response(run: AgentRun | dict[str, Any]) -> ExternalAgentRun
         question=str(value.get("goal") or value.get("question") or ""),
         questions=value.get("questions")
         or (value.get("checkpoint") or {}).get("harness", {}).get("questions", []),
-        session_inputs=session_inputs_to_response(value),
+        session_inputs=session_inputs,
         attachments=attachments or [],
         approval_mode=normalize_agent_approval_mode(
             value.get("approval_mode")
@@ -453,16 +456,13 @@ def external_run_to_response(run: AgentRun | dict[str, Any]) -> ExternalAgentRun
         ),
         status=run_status,
         waiting=value.get("waiting") or waiting_state(value),
-        result=normalize_agent_source_links(
-            clean_model_text(str(value.get("result") or "")),
-            value.get("events") or [],
-        ),
-        sources=knowledge_sources_from_events(value.get("events") or []),
+        result=result,
+        sources=knowledge_sources_from_events(events, result, session_inputs),
         suggested_questions=(
             value.get("suggested_questions", []) if run_status == "succeeded" else []
         ),
         error=generic_error,
-        progress=external_progress_events(value.get("events") or [], run_status),
+        progress=external_progress_events(events, run_status),
         created_at=value["created_at"],
         started_at=value.get("started_at"),
         finished_at=value.get("finished_at"),

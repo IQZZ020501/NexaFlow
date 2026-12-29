@@ -26,6 +26,7 @@ from app.domain.agents.subagents import (
     SUBAGENT_TOOLS,
     can_delegate,
     child_result,
+    delegated_read_tools,
     delegated_run,
     progress_event,
     supports_subagent_messages,
@@ -58,10 +59,16 @@ class SubagentsPaused(AgentExecutionPaused):
     """The worker has saved the join targets and released its lease."""
 
 
-def subagent_tools(parent):
+def subagent_tools(parent: AgentRun):
     async def unavailable(_raw):
         raise AgentRunnerError("Delegation requires a durable chat Run.")
 
+    # Describe exactly the same frozen permissions used to build a child.
+    names = [tool["function_name"] for tool in delegated_read_tools(parent)]
+    access = (
+        "Child web/MCP tools: " + ", ".join(names) + "."
+        if names else "Child has no web or MCP tools. Supply facts for analysis."
+    )
     return [
         create_agent_tool(
             name=name,
@@ -77,7 +84,8 @@ def subagent_tools(parent):
                 SpawnAgent,
                 "Delegate one independent read-only investigation or analysis. "
                 "Provide all needed facts and a short role in the user's language. "
-                "No chat history, files, secrets, shell or integrations. Max 4 tasks, 2 parallel.",
+                "No chat history, files, secrets, shell or integrations. Max 4 tasks, 2 parallel. "
+                + access,
             ),
             (
                 "wait_agent",

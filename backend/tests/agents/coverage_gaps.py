@@ -1279,8 +1279,13 @@ async def test_tool_builder_gaps(workspace_id: str, admin_id: str) -> None:
             "output": {"hits": ["bad", {"chunk_id": ""}, *many_hits]},
         },
     ]
-    sources = tool_builder.knowledge_sources_from_events(events)
+    answer = " ".join(
+        f"[source](#nexaflow-source-{tool_builder.knowledge_source_ref(f'c{i}')})"
+        for i in range(2, 15)
+    )
+    sources = tool_builder.knowledge_sources_from_events(events, answer, [])
     assert len(sources) == tool_builder.MAX_AGENT_SOURCE_REFERENCES
+    assert sources[0].source_ref == tool_builder.knowledge_source_ref("c2")
 
     # normalize_agent_source_links: invalid output, non-dict hit, empty chunk_id, unknown ref
     norm = tool_builder.normalize_agent_source_links(
@@ -1312,7 +1317,7 @@ async def test_tool_builder_gaps(workspace_id: str, admin_id: str) -> None:
     # safe_agent_run_error non-digit status code
     assert (
         tool_builder.safe_agent_run_error(
-            f"{tool_builder._PROVIDER_STATUS_ERROR_PREFIX}bad: boom"
+            f"{tool_builder.PROVIDER_STATUS_ERROR_PREFIX}bad: boom"
         )
         == "Agent model request failed."
     )
@@ -2460,7 +2465,7 @@ async def test_subagents_tool_gaps(
 ) -> None:
     admin = User(id=admin_id, is_global_admin=True)
     # subagent_tools unavailable coroutine (line 63)
-    dummy_parent = SimpleNamespace(
+    dummy_parent = AgentRun(
         application_snapshot={"interactive_tools": {"subagents": 2}}
     )
     tools = subagents_tool.subagent_tools(dummy_parent)

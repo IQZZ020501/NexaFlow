@@ -879,6 +879,7 @@ async def assert_durable_session_memory(run_id):
                 agent_id=current.agent_id,
                 access_source=current.access_source,
                 consumer_id=current.consumer_id,
+                execution_user_id=current.execution_user_id,
                 conversation_id=current.conversation_id,
                 created_at=utc_now(),
             ),

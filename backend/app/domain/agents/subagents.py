@@ -77,7 +77,7 @@ def delegated_mcp_read(run: AgentRun, tool: ToolSnapshot) -> bool:
     )
 
 
-def _read_tools(parent: AgentRun) -> list[dict]:
+def delegated_read_tools(parent: AgentRun) -> list[dict]:
     allowed = []
     for payload in parent.tool_snapshots:
         tool = tool_snapshot_from_payload(payload)
@@ -119,7 +119,7 @@ def delegated_run(
         "max_knowledge_rounds": min(turns, parent.max_knowledge_rounds),
         "max_model_tokens": parent.max_model_tokens,
     }
-    tools = _read_tools(parent)
+    tools = delegated_read_tools(parent)
     calls_by_version = parent.application_snapshot.get("mcp_calls", {})
     mcp_calls = {
         tool["version_id"]: calls_by_version[tool["version_id"]]

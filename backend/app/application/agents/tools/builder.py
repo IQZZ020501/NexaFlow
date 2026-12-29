@@ -60,7 +60,7 @@ from app.ports.llm import (
 )
 from app.ports.mcp import McpClientError, call_mcp_tool
 from app.schemas.agents.contracts import AgentRunResponse, AgentRunSourceResponse
-from app.schemas.knowledge import KnowledgeQueryRequest
+from app.schemas.knowledge import KnowledgeQueryHitResponse, KnowledgeQueryRequest
 
 MAX_KNOWLEDGE_HITS_PER_CALL = 8
 # Normalized cosine floor applied when the model does not pass `similarity`.
@@ -72,8 +72,7 @@ MAX_KNOWLEDGE_CONTENT_CHARS = 12_000
 # dropped to fit a message-size budget: a large unrelated hit used to evict the
 # relevant knowledge base from the tail of the payload, so the model received
 # `hits: []` while the run still reported `evidence_status: found`.
-# `KnowledgeSearchInput.limit` (<= MAX_KNOWLEDGE_HITS_PER_CALL) is the only
-# selection control; oversized hits are truncated in place and flagged.
+# Oversized hits are truncated in place and flagged after relevance selection.
 MAX_KNOWLEDGE_CONTEXT_CONTENT_CHARS = 1_800
 MAX_KNOWLEDGE_SOURCE_METADATA_CHARS = 240
 MAX_KNOWLEDGE_TOOL_DESCRIPTION_CHARS = 1800
@@ -242,12 +241,19 @@ def knowledge_tool_message(payload: dict[str, Any]) -> str:
 
 def knowledge_sources_from_events(
     events: list[dict[str, Any]],
+    result: str,
+    session_inputs: list[dict[str, Any]],
 ) -> list[AgentRunSourceResponse]:
-    # Sources are the observable output of the knowledge plugin.  They are not
-    # filtered by a hidden grounding manifest; the Agent may use, compare, or
-    # ignore any successful tool result.
+    # The search trace keeps all hits. Only resolve citations in the normalized
+    # answers, including completed replies before a follow-up in this Run.
+    cited = {
+        match.group("source_ref")
+        for answer in [result, *(item.get("previous_answer") for item in session_inputs)]
+        for match in _AGENT_SOURCE_LINK_RE.finditer(answer or "")
+    }
+    if not cited:
+        return []
     sources: list[AgentRunSourceResponse] = []
-    seen: set[str] = set()
     for event in events:
         if (
             event.get("type") != "tool"
@@ -265,9 +271,12 @@ def knowledge_sources_from_events(
             if not isinstance(hit, dict):
                 continue
             chunk_id = hit.get("chunk_id")
-            if not isinstance(chunk_id, str) or not chunk_id or chunk_id in seen:
+            if not isinstance(chunk_id, str) or not chunk_id:
                 continue
-            seen.add(chunk_id)
+            ref = knowledge_source_ref(chunk_id)
+            if ref not in cited:
+                continue
+            cited.remove(ref)
             raw_chunk_index = hit.get("chunk_index")
             chunk_index: int | None = (
                 raw_chunk_index
@@ -276,7 +285,7 @@ def knowledge_sources_from_events(
             )
             sources.append(
                 AgentRunSourceResponse(
-                    source_ref=knowledge_source_ref(chunk_id),
+                    source_ref=ref,
                     knowledge_base=str(hit.get("knowledge_base") or "")[:120],
                     document=str(hit.get("document") or "")[:255],
                     parent_title=str(hit.get("parent_title") or "")[:500],
@@ -291,9 +300,7 @@ def knowledge_sources_from_events(
                     ],
                 )
             )
-            # ponytail: keep chat source chips bounded; paginate if answers
-            # routinely need to expose more than twelve evidence packets.
-            if len(sources) == MAX_AGENT_SOURCE_REFERENCES:
+            if not cited or len(sources) == MAX_AGENT_SOURCE_REFERENCES:
                 return sources
     return sources
 
@@ -456,6 +463,8 @@ def run_to_response(run: AgentRun, *, trace_id: str = "") -> AgentRunResponse:
     """
     from app.domain.applications.admission import waiting_state
 
+    result = normalize_agent_source_links(clean_model_text(str(run.result or "")), run.events)
+    session_inputs = session_inputs_to_response(run)
     return AgentRunResponse(
         id=run.id,
         workspace_id=run.workspace_id,
@@ -465,7 +474,7 @@ def run_to_response(run: AgentRun, *, trace_id: str = "") -> AgentRunResponse:
         regenerated_from_run_id=run.regenerated_from_run_id,
         goal=run.goal,
         questions=(run.checkpoint or {}).get("harness", {}).get("questions", []),
-        session_inputs=session_inputs_to_response(run),
+        session_inputs=session_inputs,
         attachments=run.application_snapshot.get("attachments", []),
         approval_mode=run_agent_approval_mode(run),
         model_id=run.model_id,
@@ -474,11 +483,8 @@ def run_to_response(run: AgentRun, *, trace_id: str = "") -> AgentRunResponse:
         waiting=waiting_state(run),
         plan=run.plan,
         events=run.events,
-        result=normalize_agent_source_links(
-            clean_model_text(str(run.result or "")),
-            run.events,
-        ),
-        sources=knowledge_sources_from_events(run.events),
+        result=result,
+        sources=knowledge_sources_from_events(run.events, result, session_inputs),
         suggested_questions=(
             run.suggested_questions if run.status == "succeeded" else []
         ),
@@ -540,6 +546,47 @@ def safe_agent_error(exc: Exception) -> str:
             return str(exc)
         return "Agent model request failed."
     return "Agent execution failed."
+
+
+def _named_subjects(query: str) -> set[str]:
+    # A generic category alone can dominate both keyword and vector search.
+    # Require a name only for distinctive identifiers or an explicit product
+    # query, not every English word or abbreviation in a semantic search.
+    names = {
+        token.casefold()
+        for token in re.findall(r"[A-Za-z][A-Za-z0-9]{3,}", query)
+        if re.search(r"[a-z][A-Z]", token)
+    }
+    product = re.fullmatch(
+        r"([a-z][a-z0-9]{3,})\s*(?:平台|产品|软件|系统|工具|platform|product)",
+        query.strip(),
+        re.IGNORECASE,
+    )
+    if product:
+        names.add(product[1].casefold())
+    return names
+
+
+def _matches_named_subject(
+    names: set[str], knowledge_base: KnowledgeBase, hit: KnowledgeQueryHitResponse
+) -> bool:
+    if not names:
+        return True
+    # A QA answer need not repeat the product from its question. Likewise,
+    # section and document headings often carry the name for an entire chunk.
+    for field in (
+        knowledge_base.name,
+        hit.document_filename,
+        hit.parent_title,
+        *hit.section_path,
+        hit.question,
+        hit.content,
+    ):
+        if field:
+            text = re.sub(r"[\s_-]+", "", field.casefold())
+            if any(name in text for name in names):
+                return True
+    return False
 
 
 def build_knowledge_search_tool(
@@ -703,6 +750,7 @@ def build_knowledge_search_tool(
                 request_payload.query,
                 retrieval_user_id,
             )
+            names = _named_subjects(payload.query)
             for knowledge_base, result in zip(
                 available_knowledge_bases, results, strict=True
             ):
@@ -719,7 +767,12 @@ def build_knowledge_search_tool(
                 stats_entry["rerank_status"] = result.trace.rerank_status
                 stats_entry["reranked"] = result.trace.rerank_status == "applied"
                 stats_entry["trace_id"] = result.trace.trace_id
-                hit_groups.append((knowledge_base, result.hits))
+                hits = [
+                    hit
+                    for hit in result.hits
+                    if _matches_named_subject(names, knowledge_base, hit)
+                ]
+                hit_groups.append((knowledge_base, hits))
 
             selected_hits: list[tuple[KnowledgeBase, Any]] = []
             for index in range(payload.limit):
@@ -757,6 +810,7 @@ def build_knowledge_search_tool(
                         "parent_title": hit.parent_title,
                         "section_path": hit.section_path,
                         "chunk_index": hit.chunk_index,
+                        **({"question": hit.question} if hit.question else {}),
                         "content": hit.content,
                         "content_truncated": hit.content_truncated,
                         "contributing_chunk_ids": hit.contributing_chunk_ids
@@ -800,7 +854,9 @@ def build_knowledge_search_tool(
     instructions = (
         "Search workspace knowledge bases for internal documents, policies, and project "
         "facts. Use for workspace-specific questions or when the answer must be grounded "
-        "in internal sources. Do not use for general knowledge or current external facts.\n"
+        "in internal sources. Do not use for general knowledge or current external facts. "
+        "Check source scope first. Skip unrelated collections, keep product names in the "
+        "query and ignore hits that only share generic terms.\n"
         "Every configured source is searched and the hits are drawn from the sources in "
         "turn, so one source with many weak matches cannot crowd out the source that holds "
         "the answer; `limit` is shared across the sources. Pass `knowledge_base` with one "
