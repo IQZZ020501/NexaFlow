@@ -171,6 +171,7 @@ type SystemPageViewProps = {
   userCreateTeams: Team[]
   isUserCreateTeamsLoading: boolean
   activeWorkspaces: Workspace[]
+  createUserError?: string | null
   isCreatingUser: boolean
   handleCreateUser: React.FormEventHandler<HTMLFormElement>
   handleUserCreateWorkspaceChange: (workspaceId: string) => void
@@ -308,6 +309,7 @@ export function SystemPageView({
   userCreateTeams,
   isUserCreateTeamsLoading,
   activeWorkspaces,
+  createUserError,
   isCreatingUser,
   handleCreateUser,
   handleUserCreateWorkspaceChange,
@@ -368,7 +370,7 @@ export function SystemPageView({
   const activeLabel =
     activePrimary?.label ??
     managementTabs.find((tab) => tab.key === activeSystemTab)?.label ??
-    t("资源授权")
+    t(activeSystemTab === "team-members" ? "团队成员" : "资源授权")
   const navRef = React.useRef<HTMLDivElement | null>(null)
   const [memoryPageState, setMemoryPageState] =
     React.useState<UserMemoryPageState | null>(null)
@@ -379,28 +381,32 @@ export function SystemPageView({
 
   React.useEffect(() => {
     const nav = navRef.current
-    if (!nav || !window.matchMedia("(max-width: 1023px)").matches) {
+    if (!nav || verticalTabs) {
       return
     }
     const active = nav.querySelector<HTMLElement>(
-      activeSystemTab === "permissions"
-        ? "details[open] > summary"
-        : '[aria-selected="true"], [aria-current="page"]'
+      '[aria-selected="true"], [aria-current="page"]'
     )
     if (!active) {
       return
     }
-    const navRect = nav.getBoundingClientRect()
-    const activeRect = active.getBoundingClientRect()
-    const centered =
-      activeRect.left - navRect.left - (navRect.width - activeRect.width) / 2
-    nav.scrollTo({
-      left: Math.max(0, nav.scrollLeft + centered),
-      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
-        ? "instant"
-        : "smooth",
-    })
-  }, [activeSystemTab, resourcePermissionType])
+    const centerActive = () => {
+      const navRect = nav.getBoundingClientRect()
+      const activeRect = active.getBoundingClientRect()
+      const centered =
+        activeRect.left - navRect.left - (navRect.width - activeRect.width) / 2
+      nav.scrollTo({
+        left: Math.max(0, nav.scrollLeft + centered),
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? "instant"
+          : "smooth",
+      })
+    }
+    centerActive()
+    const observer = new ResizeObserver(centerActive)
+    observer.observe(nav)
+    return () => observer.disconnect()
+  }, [activeSystemTab, resourcePermissionType, verticalTabs, locale])
 
   function handleTabClick(
     event: React.MouseEvent<HTMLAnchorElement>,
@@ -434,7 +440,7 @@ export function SystemPageView({
         aria-current={!primary && active ? "page" : undefined}
         aria-controls={active ? `system-panel-${key}` : undefined}
         className={cn(
-          "flex min-w-32 items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-reduce:transition-none max-sm:min-h-11 max-sm:snap-start lg:min-w-0",
+          "flex min-w-32 items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-reduce:transition-none max-lg:min-h-11 max-lg:shrink-0 max-lg:whitespace-nowrap max-sm:snap-start lg:min-w-0",
           active && "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background"
         )}
         onClick={(event) => handleTabClick(event, key)}
@@ -666,6 +672,7 @@ export function SystemPageView({
         activeWorkspaces={activeWorkspaces}
         me={me}
         selectedWorkspaceId={selectedWorkspaceId}
+        createUserError={createUserError}
         isCreatingUser={isCreatingUser}
         handleCreateUser={handleCreateUser}
         handleUserCreateWorkspaceChange={handleUserCreateWorkspaceChange}

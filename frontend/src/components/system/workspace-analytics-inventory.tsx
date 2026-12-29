@@ -20,34 +20,22 @@ import {
 import { useLanguage } from "@/contexts/language-provider"
 import type { WorkspaceAnalytics } from "@/lib/api/analytics"
 import { formatAnalyticsNumber } from "@/components/system/workspace-analytics-metrics"
-import { cn } from "@/lib/utils"
-
-const TONE_TILE = {
-  primary: "bg-primary/10 text-primary",
-  sky: "bg-sky-500/10 text-sky-700 dark:text-sky-400",
-  violet: "bg-violet-500/10 text-violet-700 dark:text-violet-400",
-  emerald: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
-  amber: "bg-amber-500/10 text-amber-700 dark:text-amber-400",
-} as const
 
 /**
  * Renders one compact statistic with an optional icon and supporting detail.
  *
  * @param icon - Optional icon displayed in a tinted tile
- * @param tone - Accent used by the icon tile
  * @param label - Statistic label
  * @param value - Formatted statistic value
  * @param detail - Supporting text rendered beneath the value
  */
 function StatTile({
   icon: Icon,
-  tone = "primary",
   label,
   value,
   detail,
 }: {
   icon?: React.ComponentType<{ className?: string }>
-  tone?: keyof typeof TONE_TILE
   label: string
   value: string
   detail?: string
@@ -57,17 +45,14 @@ function StatTile({
       {Icon ? (
         <span
           aria-hidden="true"
-          className={cn(
-            "flex size-8 shrink-0 items-center justify-center rounded-lg",
-            TONE_TILE[tone]
-          )}
+          className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"
         >
           <Icon className="size-4" />
         </span>
       ) : null}
       <div className="min-w-0">
         <p className="break-words text-xs text-muted-foreground">{label}</p>
-        <p className="mt-0.5 text-lg font-semibold tabular-nums">{value}</p>
+        <p className="mt-0.5 text-lg font-semibold tabular-nums [overflow-wrap:anywhere]">{value}</p>
         {detail ? (
           <p
             className="mt-0.5 break-words text-xs text-muted-foreground"
@@ -113,7 +98,6 @@ export function AnalyticsInventoryPanel({
       <CardContent className="grid min-w-0 grid-cols-1 gap-3 px-5 sm:grid-cols-2 lg:grid-cols-4">
         <StatTile
           icon={BoxesIcon}
-          tone="violet"
           label={t("应用")}
           value={count(inventory.applications.total)}
           detail={t(
@@ -127,7 +111,6 @@ export function AnalyticsInventoryPanel({
         />
         <StatTile
           icon={KnowledgeIcon}
-          tone="emerald"
           label={t("知识库")}
           value={count(inventory.knowledge.bases)}
           detail={t("文档 {documents} · 片段 {chunks}", {
@@ -137,7 +120,6 @@ export function AnalyticsInventoryPanel({
         />
         <StatTile
           icon={WrenchIcon}
-          tone="amber"
           label={t("工具")}
           value={count(inventory.tools.total)}
           detail={t("MCP {mcp} · 内置 {builtin}", {
@@ -147,7 +129,6 @@ export function AnalyticsInventoryPanel({
         />
         <StatTile
           icon={PuzzleIcon}
-          tone="sky"
           label={t("模型")}
           value={count(inventory.models)}
         />
@@ -187,7 +168,6 @@ export function AnalyticsToolUsagePanel({
       <CardContent className="grid min-w-0 grid-cols-1 gap-3 px-5 sm:grid-cols-3">
         <StatTile
           icon={WrenchIcon}
-          tone="amber"
           label={t("调用次数")}
           value={count(usage.calls.value)}
           detail={t("上期 {value} 次", {
@@ -196,14 +176,12 @@ export function AnalyticsToolUsagePanel({
         />
         <StatTile
           icon={ActivityIcon}
-          tone="emerald"
           label={t("调用成功率")}
           value={formatRate(usage.success_rate.value)}
           detail={t("失败 {failed} 次", { failed: count(usage.failed) })}
         />
         <StatTile
           icon={ShieldAlertIcon}
-          tone="violet"
           label={t("需审批调用")}
           value={count(usage.approval_required)}
         />

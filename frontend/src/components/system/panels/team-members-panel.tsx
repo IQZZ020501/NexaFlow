@@ -49,7 +49,8 @@ import {
 } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
 import type { AppNotification } from "@/lib/notifications"
-import { PHONE_LIST_QUERY, useMediaQuery } from "@/lib/use-media-query"
+import { memberRoleClass } from "@/components/system/system-utils"
+import { useListLayout } from "@/lib/use-media-query"
 import { cn } from "@/lib/utils"
 
 type TeamMembersPanelProps = {
@@ -75,7 +76,7 @@ export function TeamMembersPanel({
   onNotify,
 }: TeamMembersPanelProps) {
   const { t } = useLanguage()
-  const isPhoneListLayout = useMediaQuery(PHONE_LIST_QUERY)
+  const { containerRef, showCards } = useListLayout(682)
   const [confirmAction, confirmDialog] = useConfirmDialog()
   const [selectedTeamId, setSelectedTeamId] = React.useState("")
   const [searchQuery, setSearchQuery] = React.useState("")
@@ -271,7 +272,7 @@ export function TeamMembersPanel({
       <div
         id="system-panel-team-members"
         role="tabpanel"
-        aria-labelledby="system-tab-team-members"
+        aria-labelledby="team-members-title"
         className="grid min-w-0 gap-4 lg:h-full lg:min-h-0 lg:overflow-hidden lg:pr-1"
       >
         <Card className="min-w-0 gap-3 overflow-hidden border-border/70 py-4 shadow-sm lg:flex lg:h-full lg:min-h-0 lg:flex-col">
@@ -282,7 +283,7 @@ export function TeamMembersPanel({
               </span>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <CardTitle>{t("团队成员")}</CardTitle>
+                  <CardTitle id="team-members-title">{t("团队成员")}</CardTitle>
                   {selectedTeam ? (
                     <Badge variant="outline">{activeMembers.length}</Badge>
                   ) : null}
@@ -358,7 +359,7 @@ export function TeamMembersPanel({
             ) : null}
           </CardHeader>
 
-          <CardContent className="min-w-0 px-4 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col lg:overflow-hidden">
+          <CardContent ref={containerRef} className="min-w-0 px-4 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col lg:overflow-hidden">
             {isTeamsLoading ? (
               <div className="flex min-h-32 items-center justify-center">
                 <LoaderCircleIcon className="animate-spin text-muted-foreground" />
@@ -452,7 +453,7 @@ export function TeamMembersPanel({
                     <LoaderCircleIcon className="animate-spin text-muted-foreground" />
                   </div>
                 ) : filteredMembers.length ? (
-                  isPhoneListLayout ? (
+                  showCards ? (
                     <ul className="flex flex-col gap-2 overflow-y-auto">
                       {filteredMembers.map((member) => {
                         const isLastAdmin =
@@ -480,9 +481,7 @@ export function TeamMembersPanel({
                                 <span
                                   className={cn(
                                     "inline-flex shrink-0 rounded-md border px-2 py-0.5 text-xs font-medium whitespace-nowrap",
-                                    member.role === "admin"
-                                      ? "border-red-300/60 bg-red-100 text-red-600 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-300"
-                                      : "border-border bg-muted text-muted-foreground"
+                                    memberRoleClass(member.role === "admin")
                                   )}
                                 >
                                   {member.role === "admin"
@@ -644,9 +643,7 @@ export function TeamMembersPanel({
                                     <span
                                       className={cn(
                                         "inline-flex rounded-md border px-2 py-0.5 text-xs font-medium whitespace-nowrap",
-                                        member.role === "admin"
-                                          ? "border-red-300/60 bg-red-100 text-red-600 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-300"
-                                          : "border-border bg-muted text-muted-foreground"
+                                        memberRoleClass(member.role === "admin")
                                       )}
                                     >
                                       {member.role === "admin"

@@ -1,7 +1,7 @@
 import { type MeResponse, type User } from "@/lib/api/auth"
 import { type TFunction } from "@/i18n"
 import { AUDIT_DETAIL_LABEL_KEYS, STATUS_LABEL_KEYS } from "@/lib/constants"
-import { displayTeamName, displayWorkspaceName } from "@/lib/display"
+import { displayTeamName, displayWorkspaceName, formatDateTime } from "@/lib/display"
 import type { Team, UserRoleFilter } from "@/lib/api/system"
 
 export function canManageTeamMembers(me: MeResponse, team: Team) {
@@ -23,6 +23,16 @@ export function canAccessWorkspaceAnalytics(me: MeResponse) {
       me.memberships.some((membership) => membership.role === "admin") ||
       me.user.workspaces.some((workspace) => workspace.role === "admin")
   )
+}
+
+export function formatUserCreatedAt(value: string, locale: string) {
+  return formatDateTime(value, locale, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  })
 }
 
 export function formatUserWorkspaces(user: User, t: TFunction) {
@@ -77,18 +87,28 @@ export function getUserRoleKey(user: User): UserRoleFilter {
   return "member"
 }
 
+export function memberRoleClass(isAdmin: boolean) {
+  return isAdmin
+    ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-300"
+    : "border-border/80 bg-muted/60 text-muted-foreground"
+}
+
 export function getUserRoleClass(user: User) {
   const role = getUserRoleKey(user)
 
-  if (role === "global_admin" || role === "workspace_admin") {
-    return "border-amber-300/60 bg-amber-100 text-amber-700 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-300"
+  if (role === "global_admin") {
+    return "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-300"
+  }
+
+  if (role === "workspace_admin") {
+    return "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:border-sky-400/30 dark:bg-sky-400/10 dark:text-sky-300"
   }
 
   if (role === "team_admin") {
-    return "border-red-300/60 bg-red-100 text-red-600 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-300"
+    return "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:border-rose-400/30 dark:bg-rose-400/10 dark:text-rose-300"
   }
 
-  return "border-border bg-muted text-muted-foreground"
+  return "border-border/80 bg-muted/60 text-muted-foreground"
 }
 
 export type AuditDetailEntry = {

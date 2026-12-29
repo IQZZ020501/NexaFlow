@@ -12,7 +12,7 @@ import {
   systemLogMessage,
 } from "@/lib/constants"
 import { APP_TIME_ZONE, formatDateTime } from "@/lib/display"
-import { PHONE_LIST_QUERY, useMediaQuery } from "@/lib/use-media-query"
+import { useListLayout } from "@/lib/use-media-query"
 
 type SystemLogListProps = {
   logs: SystemLog[]
@@ -66,7 +66,7 @@ function groupLogsByDate(logs: SystemLog[], locale: string) {
 /** Renders system logs grouped by their Asia/Shanghai calendar date. */
 export function SystemLogList({ logs }: SystemLogListProps) {
   const { t, language } = useLanguage()
-  const isPhoneListLayout = useMediaQuery(PHONE_LIST_QUERY)
+  const { containerRef, showCards } = useListLayout(902)
   const locale = languageLocales[language]
   const groups = React.useMemo(
     () => groupLogsByDate(logs, locale),
@@ -84,9 +84,9 @@ export function SystemLogList({ logs }: SystemLogListProps) {
     [locale]
   )
 
-  if (isPhoneListLayout) {
+  if (showCards) {
     return (
-      <div className="grid gap-4">
+      <div ref={containerRef} className="min-w-0 grid gap-4">
         {groups.map((group) => (
           <section key={group.date} className="grid gap-2">
             <DateHeading date={group.date} label={group.label} />
@@ -131,7 +131,7 @@ export function SystemLogList({ logs }: SystemLogListProps) {
   }
 
   return (
-    <div className="hidden overflow-auto rounded-lg border md:block">
+    <div ref={containerRef} className="min-w-0 overflow-auto rounded-lg border">
       <div className="min-w-[900px] text-sm">
         <div className="grid grid-cols-[170px_90px_220px_minmax(0,1fr)_80px] gap-x-6 border-b bg-muted/40 px-3 py-2 font-medium">
           <span>{t("时间")}</span>

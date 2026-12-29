@@ -529,6 +529,7 @@ export function GovernancePanel({
                 <div className="flex gap-2">
                   <Input
                     readOnly
+                    aria-label={t("邀请链接")}
                     value={inviteResult.invite_url ?? inviteResult.token}
                   />
                   <Button

@@ -293,6 +293,13 @@ describe("team admin direct team-members navigation and management", () => {
     expect(notifications).toContainEqual(["success", "团队成员已移除"])
   })
 
+  test("labels the team members panel on a direct administrator visit without its nav tab", () => {
+    sessionState.me = { ...teamAdminMe, user: rootSystemAdmin }
+    renderPage(<SystemShell activeTab="team-members" />)
+    expect(screen.getByRole("heading", { name: "系统管理 · 团队成员" })).toBeTruthy()
+    expect(screen.getByRole("tabpanel", { name: "团队成员" })).toBeTruthy()
+  })
+
   test("ordinary members cannot open team-members tab directly", () => {
     sessionState.me = ordinaryMe
     const { container } = renderPage(<SystemShell activeTab="team-members" />)

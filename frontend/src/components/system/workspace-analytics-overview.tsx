@@ -17,14 +17,6 @@ import {
   formatAnalyticsNumber as formatNumber,
 } from "@/components/system/workspace-analytics-metrics"
 import { formatTokenCount } from "@/lib/display"
-import { cn } from "@/lib/utils"
-
-const TONE_TILE = {
-  sky: "bg-sky-500/10 text-sky-700 dark:text-sky-400",
-  violet: "bg-violet-500/10 text-violet-700 dark:text-violet-400",
-  emerald: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
-  amber: "bg-amber-500/10 text-amber-700 dark:text-amber-400",
-} as const
 
 /**
  * Formats a number with up to one decimal place according to the specified locale.
@@ -75,14 +67,7 @@ function Comparison({ value }: { value: number | null }) {
     value > 0 ? ArrowUpRightIcon : value < 0 ? ArrowDownRightIcon : MinusIcon
   return (
     <span
-      className={cn(
-        "inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium tabular-nums",
-        value > 0
-          ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-          : value < 0
-            ? "bg-destructive/10 text-destructive"
-            : "bg-muted text-foreground/80"
-      )}
+      className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 font-medium text-foreground/80 tabular-nums"
     >
       <Icon aria-hidden="true" className="size-3 shrink-0" />
       {t("较上期 {value}%", { value: formatted })}
@@ -91,10 +76,9 @@ function Comparison({ value }: { value: number | null }) {
 }
 
 /**
- * Renders a headline metric with a tinted icon, value, trend chip, and supporting detail.
+ * Renders a headline metric with a neutral icon, value, trend chip, and supporting detail.
  *
  * @param icon - Icon component displayed in the metric tile
- * @param tone - Accent used by the icon tile
  * @param label - Metric label
  * @param value - Formatted metric value
  * @param comparison - Period-over-period change displayed beside the value
@@ -102,14 +86,12 @@ function Comparison({ value }: { value: number | null }) {
  */
 export function CoreMetricCard({
   icon: Icon,
-  tone = "sky",
   label,
   value,
   comparison,
   detail,
 }: {
   icon: React.ComponentType<{ className?: string }>
-  tone?: keyof typeof TONE_TILE
   label: string
   value: string
   comparison?: number | null
@@ -120,17 +102,14 @@ export function CoreMetricCard({
       <CardContent className="flex flex-col gap-3 px-4">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="truncate text-sm text-muted-foreground">{label}</p>
-            <p className="mt-1 truncate text-2xl font-semibold tracking-tight tabular-nums">
+            <p className="break-words text-sm text-muted-foreground">{label}</p>
+            <p className="mt-1 [overflow-wrap:anywhere] text-2xl font-semibold tracking-tight tabular-nums">
               {value}
             </p>
           </div>
           <span
             aria-hidden="true"
-            className={cn(
-              "flex size-9 shrink-0 items-center justify-center rounded-lg",
-              TONE_TILE[tone]
-            )}
+            className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"
           >
             <Icon className="size-4" />
           </span>
@@ -172,12 +151,12 @@ function KeyMetric({
 }) {
   return (
     <div className="min-w-0 rounded-lg border bg-muted/20 p-3">
-      <p className="truncate text-xs text-muted-foreground">{label}</p>
-      <p className="mt-1 truncate text-base font-semibold tabular-nums">
+      <p className="break-words text-xs text-muted-foreground">{label}</p>
+      <p className="mt-1 [overflow-wrap:anywhere] text-base font-semibold tabular-nums">
         {value}
       </p>
       {detail || comparison !== undefined ? (
-        <p className="mt-1 truncate text-xs text-muted-foreground">
+        <p className="mt-1 break-words text-xs text-muted-foreground">
           {detail ?? <Comparison value={comparison ?? null} />}
         </p>
       ) : null}
@@ -211,7 +190,7 @@ export function AnalyticsKeyMetricsPanel({
           {t("成员、效率与调用概览")}
         </p>
       </CardHeader>
-      <CardContent className="grid min-w-0 grid-cols-2 gap-3 px-5 md:grid-cols-4 xl:grid-cols-7">
+      <CardContent className="grid min-w-0 grid-cols-2 gap-3 px-5 md:grid-cols-4 2xl:grid-cols-7">
         <KeyMetric
           label={t("工作空间成员")}
           value={t("{active} / {total}", {
@@ -291,7 +270,6 @@ export function WorkspaceAnalyticsOverview({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <CoreMetricCard
           icon={UsersIcon}
-          tone="sky"
           label={t("活跃用户")}
           value={formatNumber(data.summary.active_users.value, locale)}
           comparison={data.summary.active_users.change_percent}
@@ -302,7 +280,6 @@ export function WorkspaceAnalyticsOverview({
         />
         <CoreMetricCard
           icon={BarChart3Icon}
-          tone="violet"
           label={t("运行次数")}
           value={formatNumber(data.summary.runs.value, locale)}
           comparison={data.summary.runs.change_percent}
@@ -312,7 +289,6 @@ export function WorkspaceAnalyticsOverview({
         />
         <CoreMetricCard
           icon={ActivityIcon}
-          tone="amber"
           label={t("Token 消耗")}
           value={formatTokenCount(data.summary.tokens.total)}
           comparison={data.summary.tokens.change_percent}
@@ -323,7 +299,6 @@ export function WorkspaceAnalyticsOverview({
         />
         <CoreMetricCard
           icon={CheckCircle2Icon}
-          tone="emerald"
           label={t("运行成功率")}
           value={formatPercent(data.summary.success_rate.value, locale)}
           comparison={data.summary.success_rate.change_percent}

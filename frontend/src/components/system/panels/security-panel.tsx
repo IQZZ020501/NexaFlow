@@ -208,7 +208,7 @@ export function SecurityPanel({
             </CardDescription>
           </div>
           <div className="flex flex-wrap gap-2">
-            <div className={cn("grid gap-2", isGlobal && "grid-cols-2")}>
+            <div className={cn("grid min-w-0 gap-2 max-sm:w-full", isGlobal && "sm:grid-cols-[minmax(0,1fr)_auto]")}>
               {isGlobal ? (
                 <FilterDropdown
                   className="h-7 min-w-0"
@@ -226,6 +226,7 @@ export function SecurityPanel({
               <Button
                 variant="outline"
                 size="sm"
+                className="h-auto min-h-10 whitespace-normal sm:min-h-8"
                 onClick={() => void revokeAll()}
                 disabled={loading || !sessions}
               >

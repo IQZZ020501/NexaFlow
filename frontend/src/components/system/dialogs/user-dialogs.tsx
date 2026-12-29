@@ -49,6 +49,7 @@ type CreateUserDialogProps = {
   activeWorkspaces: Workspace[]
   me: MeResponse
   selectedWorkspaceId: string | null
+  createUserError?: string | null
   isCreatingUser: boolean
   handleCreateUser: React.FormEventHandler<HTMLFormElement>
   handleUserCreateWorkspaceChange: (workspaceId: string) => void
@@ -82,16 +83,25 @@ export function CreateUserDialog({
   activeWorkspaces,
   me,
   selectedWorkspaceId,
+  createUserError,
   isCreatingUser,
   handleCreateUser,
   handleUserCreateWorkspaceChange,
 }: CreateUserDialogProps) {
   const { t } = useLanguage()
+  const [checkedEmail, setCheckedEmail] = React.useState("")
+  const invalidEmail = checkedEmail && checkedEmail === userCreateForm.email
+  const error = invalidEmail ? t("邮箱格式无效") : createUserError
+  const emailError = error === t("邮箱格式无效") || error === t("用户名或邮箱已存在")
+  const usernameError = error === t("用户名格式无效") || error === t("用户名或邮箱已存在")
 
   return (
     <Dialog
       open={isUserCreateDialogOpen}
-      onOpenChange={setIsUserCreateDialogOpen}
+      onOpenChange={(open) => {
+        setCheckedEmail("")
+        setIsUserCreateDialogOpen(open)
+      }}
     >
       <DialogContent
         side="right"
@@ -136,6 +146,8 @@ export function CreateUserDialog({
               <FieldLabel htmlFor="newUserUsername">{t("用户名")}</FieldLabel>
               <Input
                 id="newUserUsername"
+                aria-invalid={usernameError}
+                aria-describedby={usernameError ? "create-user-error" : undefined}
                 value={userCreateForm.username}
                 onChange={(event) =>
                   setUserCreateForm((current) => ({
@@ -150,6 +162,12 @@ export function CreateUserDialog({
               <FieldLabel htmlFor="newUserEmail">{t("邮箱")}</FieldLabel>
               <Input
                 id="newUserEmail"
+                aria-invalid={emailError}
+                aria-describedby={emailError ? "create-user-error" : undefined}
+                onBlur={(event) => {
+                  const field = event.currentTarget
+                  setCheckedEmail(field.validity.typeMismatch ? field.value : "")
+                }}
                 type="email"
                 value={userCreateForm.email}
                 onChange={(event) =>
@@ -160,6 +178,7 @@ export function CreateUserDialog({
                 }
                 required
               />
+              {error && <p id="create-user-error" role="alert" className="text-sm text-destructive">{error}</p>}
             </Field>
             {me.user.is_global_admin ? (
               <Field>
@@ -268,7 +287,10 @@ export function CreateUserDialog({
             <Button
               type="button"
               variant="outline"
-              onClick={() => setIsUserCreateDialogOpen(false)}
+              onClick={() => {
+                setCheckedEmail("")
+                setIsUserCreateDialogOpen(false)
+              }}
             >
               {t("取消")}
             </Button>

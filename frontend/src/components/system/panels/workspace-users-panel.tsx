@@ -21,11 +21,11 @@ import {
 import { Input } from "@/components/ui/input"
 import type { Workspace, WorkspaceMember } from "@/lib/api/system"
 import { cn } from "@/lib/utils"
+import { displayTeamName, displayWorkspaceName } from "@/lib/display"
 import {
-  displayTeamName,
-  displayWorkspaceName,
-  formatDateTime,
-} from "@/lib/display"
+  formatUserCreatedAt,
+  memberRoleClass,
+} from "@/components/system/system-utils"
 import { PHONE_LIST_QUERY, useMediaQuery } from "@/lib/use-media-query"
 import { MobileCardField } from "./mobile-card-field"
 
@@ -42,12 +42,6 @@ type WorkspaceUsersPanelProps = {
 
 type WorkspaceMemberStatusFilter = "all" | "active" | "inactive"
 type WorkspaceMemberRoleFilter = "all" | "admin" | "member"
-
-function workspaceMemberRoleClass(role: string) {
-  return role === "admin"
-    ? "border-amber-300/60 bg-amber-100 text-amber-700 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-300"
-    : "border-border bg-muted text-muted-foreground"
-}
 
 /**
  * Displays workspace details, member-management actions, and workspace users.
@@ -114,8 +108,10 @@ export function WorkspaceUsersPanel({
   }
 
   const desktopGridClass = handleOpenEditUser
-    ? "grid-cols-[minmax(110px,1fr)_minmax(100px,0.9fr)_minmax(180px,1.5fr)_96px_minmax(130px,1.1fr)_96px_156px_76px]"
-    : "grid-cols-[minmax(120px,1fr)_minmax(110px,0.9fr)_minmax(190px,1.5fr)_100px_minmax(140px,1.2fr)_100px_160px]"
+    ? "grid-cols-[150px_176px_minmax(240px,1.4fr)_120px_200px_112px_164px_96px] gap-x-5"
+    : "grid-cols-[150px_176px_minmax(240px,1.4fr)_120px_200px_112px_164px] gap-x-5"
+  const stickyActionRailShadow =
+    "shadow-[-10px_0_18px_-12px_rgba(0,0,0,0.32)] dark:shadow-[-12px_0_20px_-10px_rgba(0,0,0,0.75)]"
 
   return (
     <div
@@ -161,19 +157,20 @@ export function WorkspaceUsersPanel({
             </Button>
           </div>
         </CardHeader>
-        <CardContent className="min-w-0 px-4 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col lg:overflow-hidden">
+        <CardContent className="min-w-0 px-4 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
           {isWorkspaceMembersLoading ? (
             <div className="flex min-h-28 items-center justify-center">
               <LoaderCircleIcon className="animate-spin text-muted-foreground" />
             </div>
           ) : workspaceMembers.length ? (
-            <div className="flex min-w-0 flex-col gap-3 lg:min-h-0 lg:flex-1 lg:overflow-hidden">
+            <div className="flex min-w-0 flex-col gap-3 lg:min-h-0 lg:flex-1">
               <div className="grid shrink-0 gap-2 lg:grid-cols-[minmax(220px,1fr)_150px_150px]">
                 <div className="relative">
                   <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={searchQuery}
                     onChange={(event) => setSearchQuery(event.target.value)}
+                    aria-label={t("搜索姓名、账号、邮箱")}
                     placeholder={t("搜索姓名、账号、邮箱")}
                     className="pl-9"
                   />
@@ -204,18 +201,17 @@ export function WorkspaceUsersPanel({
                 />
               </div>
 
-              {/* phones: card list instead of the desktop grid */}
               {isPhoneListLayout ? (
-                <ul className="flex flex-col gap-2">
+                <ul className="flex min-w-0 flex-col gap-2">
                   {filteredMembers.length ? (
                     filteredMembers.map((member) => (
                       <li
                         key={member.user.id}
-                        className="rounded-xl border bg-background p-3 shadow-xs"
+                        className="min-w-0 rounded-xl border bg-background p-3 shadow-xs"
                       >
-                        <div className="flex items-start justify-between gap-2">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
                           <span
-                            className="min-w-0 flex-1 truncate font-medium"
+                            className="min-w-0 flex-auto truncate font-medium"
                             title={member.user.name}
                           >
                             {member.user.name}
@@ -224,7 +220,7 @@ export function WorkspaceUsersPanel({
                             <span
                               className={cn(
                                 "inline-flex shrink-0 rounded-md border px-2 py-0.5 text-xs font-medium whitespace-nowrap",
-                                workspaceMemberRoleClass(member.role)
+                                memberRoleClass(member.role === "admin")
                               )}
                             >
                               {member.role === "admin"
@@ -267,7 +263,7 @@ export function WorkspaceUsersPanel({
                           />
                           <MobileCardField
                             label={t("创建时间")}
-                            value={formatDateTime(
+                            value={formatUserCreatedAt(
                               member.user.created_at,
                               locale
                             )}
@@ -282,33 +278,37 @@ export function WorkspaceUsersPanel({
                   )}
                 </ul>
               ) : (
-              <div className="min-w-0 overflow-auto rounded-lg border bg-background lg:min-h-0 lg:flex-1">
+              <div className="min-w-0 overflow-auto rounded-xl border border-border/80 bg-background [scrollbar-width:thin] lg:min-h-0 lg:flex-1">
                 <div
                   role="table"
                   aria-label={t("工作空间用户列表")}
                   className={cn(
                     "text-sm",
-                    handleOpenEditUser ? "min-w-[920px]" : "min-w-[860px]"
+                    handleOpenEditUser ? "min-w-[1400px]" : "min-w-[1290px]"
                   )}
                 >
                   <div
                     role="row"
                     className={cn(
-                      "sticky top-0 z-10 grid border-b bg-[color-mix(in_oklch,var(--muted)_40%,var(--background))] px-4 py-3 text-sm font-semibold text-muted-foreground",
+                      "sticky top-0 z-10 grid items-center border-b border-border/80 bg-[color-mix(in_oklch,var(--muted)_55%,var(--background))] text-xs font-medium tracking-wide text-muted-foreground/90",
+                      handleOpenEditUser ? "pl-4 pr-0" : "px-4",
                       desktopGridClass
                     )}
                   >
-                    <span role="columnheader">{t("用户名")}</span>
-                    <span role="columnheader">{t("账号")}</span>
-                    <span role="columnheader">{t("邮箱")}</span>
-                    <span role="columnheader">{t("空间角色")}</span>
-                    <span role="columnheader">{t("所属团队")}</span>
-                    <span role="columnheader">{t("状态")}</span>
-                    <span role="columnheader">{t("创建时间")}</span>
+                    <span role="columnheader" className="py-3">{t("用户名")}</span>
+                    <span role="columnheader" className="py-3">{t("账号")}</span>
+                    <span role="columnheader" className="py-3">{t("邮箱")}</span>
+                    <span role="columnheader" className="py-3">{t("空间角色")}</span>
+                    <span role="columnheader" className="py-3">{t("所属团队")}</span>
+                    <span role="columnheader" className="py-3">{t("状态")}</span>
+                    <span role="columnheader" className="py-3">{t("创建时间")}</span>
                     {handleOpenEditUser ? (
                       <span
                         role="columnheader"
-                        className="sticky right-0 z-20 flex h-full items-center justify-end border-l bg-[color-mix(in_oklch,var(--muted)_40%,var(--background))] px-4"
+                        className={cn(
+                          "sticky right-0 z-20 flex h-full items-center justify-center border-l border-border/70 bg-[color-mix(in_oklch,var(--muted)_55%,var(--background))] px-4 py-3",
+                          stickyActionRailShadow
+                        )}
                       >
                         {t("操作")}
                       </span>
@@ -325,38 +325,39 @@ export function WorkspaceUsersPanel({
                           key={member.user.id}
                           role="row"
                           className={cn(
-                            "group grid items-center border-b bg-background px-4 py-4 last:border-b-0 hover:bg-[color-mix(in_oklch,var(--muted)_40%,var(--background))]",
+                            "group grid items-center border-b border-border/60 bg-background transition-colors last:border-b-0 hover:bg-[color-mix(in_oklch,var(--muted)_46%,var(--background))]",
+                            handleOpenEditUser ? "pl-4 pr-0" : "px-4",
                             desktopGridClass,
                             index % 2 === 1 &&
-                              "bg-[color-mix(in_oklch,var(--muted)_20%,var(--background))]"
+                              "bg-[color-mix(in_oklch,var(--muted)_18%,var(--background))]"
                           )}
                         >
                           <span
                             role="cell"
-                            className="truncate font-medium"
+                            className="truncate py-3.5 font-medium text-foreground"
                             title={member.user.name}
                           >
                             {member.user.name}
                           </span>
                           <span
                             role="cell"
-                            className="truncate text-muted-foreground"
+                            className="truncate py-3.5 font-mono text-[13px] text-muted-foreground"
                             title={member.user.username}
                           >
                             {member.user.username}
                           </span>
                           <span
                             role="cell"
-                            className="truncate text-muted-foreground"
+                            className="truncate py-3.5 text-muted-foreground"
                             title={member.user.email}
                           >
                             {member.user.email}
                           </span>
-                          <span role="cell">
+                          <span role="cell" className="py-3.5">
                             <span
                               className={cn(
-                                "inline-flex rounded-md border px-2 py-0.5 text-xs font-medium whitespace-nowrap",
-                                workspaceMemberRoleClass(member.role)
+                                "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap",
+                                memberRoleClass(member.role === "admin")
                               )}
                             >
                               {roleLabel}
@@ -364,21 +365,27 @@ export function WorkspaceUsersPanel({
                           </span>
                           <span
                             role="cell"
-                            className="truncate text-muted-foreground"
+                            className="truncate py-3.5 text-foreground/90"
                             title={teamsSummary}
                           >
                             {teamsSummary}
                           </span>
                           <span
                             role="cell"
-                            className="flex items-center gap-2 whitespace-nowrap"
+                            className="flex items-center gap-2 py-3.5 whitespace-nowrap"
                           >
                             {member.user.is_active ? (
-                              <CircleCheckIcon className="size-4 text-green-600" />
+                              <CircleCheckIcon className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                             ) : (
-                              <CircleOffIcon className="size-4 text-muted-foreground" />
+                              <CircleOffIcon className="size-4 shrink-0 text-muted-foreground/70" />
                             )}
-                            <span>
+                            <span
+                              className={cn(
+                                member.user.is_active
+                                  ? "text-foreground/90"
+                                  : "text-muted-foreground"
+                              )}
+                            >
                               {member.user.is_active
                                 ? t("已启用")
                                 : t("已停用")}
@@ -386,17 +393,18 @@ export function WorkspaceUsersPanel({
                           </span>
                           <span
                             role="cell"
-                            className="whitespace-nowrap text-muted-foreground"
+                            className="py-3.5 text-[13px] whitespace-nowrap text-muted-foreground/90 tabular-nums"
                           >
-                            {formatDateTime(member.user.created_at, locale)}
+                            {formatUserCreatedAt(member.user.created_at, locale)}
                           </span>
                           {handleOpenEditUser ? (
                             <span
                               role="cell"
                               className={cn(
-                                "sticky right-0 z-[1] flex h-full items-center justify-end border-l bg-background px-4 whitespace-nowrap group-hover:bg-[color-mix(in_oklch,var(--muted)_40%,var(--background))]",
+                                "sticky right-0 z-[1] flex h-full items-center justify-center border-l border-border/70 bg-background px-4 py-2.5 whitespace-nowrap transition-colors group-hover:bg-[color-mix(in_oklch,var(--muted)_46%,var(--background))]",
+                                stickyActionRailShadow,
                                 index % 2 === 1 &&
-                                  "bg-[color-mix(in_oklch,var(--muted)_20%,var(--background))]"
+                                  "bg-[color-mix(in_oklch,var(--muted)_18%,var(--background))]"
                               )}
                             >
                               <Button

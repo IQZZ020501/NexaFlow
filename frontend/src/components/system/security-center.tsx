@@ -386,7 +386,7 @@ function SecurityReference() {
                 key={href}
                 asChild
                 variant="ghost"
-                className="-mx-2 justify-between px-2"
+                className="h-auto min-h-10 justify-between px-2 text-left whitespace-normal"
               >
                 <Link href={href}>
                   {label}
@@ -405,7 +405,7 @@ function DedicatedDomains({ policy }: { policy: NetworkPolicy }) {
   const { t } = useLanguage()
   const { package_domains, deployment_egress, integration_domains } = policy
   const listClassName =
-    "grid grid-cols-1 gap-3 rounded-lg bg-muted/50 p-3 @xl:grid-cols-[max-content_1fr_minmax(0,2fr)]"
+    "grid grid-cols-1 gap-3 rounded-lg bg-muted/50 p-3 @xl:grid-cols-[repeat(2,minmax(0,1fr))_minmax(0,2fr)]"
   const denied = new Set(
     policy.rules
       .filter((rule) => rule.action === "deny")
@@ -420,9 +420,13 @@ function DedicatedDomains({ policy }: { policy: NetworkPolicy }) {
         <dt className="flex flex-wrap items-center gap-2 font-medium @xl:col-span-2 @xl:grid @xl:grid-cols-subgrid">
           {label}
           {(blocked || missing) && (
-            <span className="flex flex-wrap gap-2">
+            <span className="flex min-w-0 flex-wrap gap-2">
               {blocked && <Badge variant="destructive">{t("拒绝")}</Badge>}
-              {missing && <Badge variant="secondary">{t("部署未放行")}</Badge>}
+              {missing && (
+                <Badge variant="secondary" className="max-w-full whitespace-normal">
+                  {t("部署未放行")}
+                </Badge>
+              )}
             </span>
           )}
         </dt>
@@ -442,7 +446,7 @@ function DedicatedDomains({ policy }: { policy: NetworkPolicy }) {
           )}
         </CardDescription>
       </CardHeader>
-      <CardContent className="grid min-w-0 grid-cols-1 gap-4 text-sm">
+      <CardContent className="@container grid min-w-0 grid-cols-1 gap-4 text-sm">
         <dl className={listClassName}>
           {row(t("Python 依赖安装"), package_domains.python, true)}
           {row(t("npm 依赖安装"), package_domains.node, true)}

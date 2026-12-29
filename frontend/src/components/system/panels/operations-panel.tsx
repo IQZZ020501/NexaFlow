@@ -33,6 +33,7 @@ import {
   systemLogLevelLabel,
   systemLogMessage,
 } from "@/lib/constants"
+import { getErrorMessage } from "@/lib/errors"
 import { formatDateTime } from "@/lib/display"
 import { escapeCsvCell } from "@/lib/safe-url"
 import { cn } from "@/lib/utils"
@@ -86,6 +87,7 @@ export function OperationsPanel({
       limit: 20,
     }
   )
+  const [logsError, setLogsError] = React.useState<string | null>(null)
   const [settledQuery, setSettledQuery] = React.useState<LogQuery>()
   const [healthLoading, setHealthLoading] = React.useState(true)
   const healthRequestRef = usePanelRequest()
@@ -126,16 +128,20 @@ export function OperationsPanel({
     if (!token) return
     const requestId = ++logsRequestRef.current
     setSettledQuery(undefined)
+    setLogsError(null)
     try {
       const next = await listSystemLogsPage(token, query)
       if (requestId !== logsRequestRef.current) return
       setResult((current) => ({ ...current, page: { query, ...next } }))
     } catch (error) {
-      if (requestId === logsRequestRef.current) reportError(error)
+      if (requestId === logsRequestRef.current) {
+        setLogsError(getErrorMessage(error, t))
+        reportError(error)
+      }
     } finally {
       if (requestId === logsRequestRef.current) setSettledQuery(query)
     }
-  }, [logsRequestRef, query, reportError, token])
+  }, [logsRequestRef, query, reportError, t, token])
 
   React.useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect
@@ -249,13 +255,13 @@ export function OperationsPanel({
         <CardContent className="grid gap-3 pt-0 sm:grid-cols-2">
           <div className="rounded-lg border bg-muted/20 p-3">
             <div className="text-sm font-medium">{t("待处理任务")}</div>
-            <div className="mt-2 text-2xl font-semibold">
+            <div className="mt-2 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">
               {health?.pending_tasks ?? "—"}
             </div>
           </div>
           <div className="rounded-lg border bg-muted/20 p-3">
             <div className="text-sm font-medium">{t("近 24 小时错误")}</div>
-            <div className="mt-2 text-2xl font-semibold">
+            <div className="mt-2 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">
               {health?.failed_logs_24h ?? "—"}
             </div>
           </div>
@@ -276,6 +282,7 @@ export function OperationsPanel({
               onChange={(event) =>
                 setQuery({ ...query, search: event.target.value, offset: 0 })
               }
+              aria-label={t("搜索日志")}
               placeholder={t("搜索日志")}
             />
             <FilterDropdown
@@ -319,30 +326,35 @@ export function OperationsPanel({
           </div>
         </CardHeader>
         <CardContent aria-busy={logsLoading}>
+          {logsError && !logsLoading && (
+            <p role="alert" className="p-4 text-center text-sm text-destructive">{logsError}</p>
+          )}
           {logsLoading && !page ? (
             <LoaderCircleIcon className="mx-auto my-10 animate-spin" />
           ) : logs.length ? (
             <div className="grid gap-2">
               <SystemLogList logs={logs} />
             </div>
-          ) : (
+          ) : logsError ? null : (
             <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
               {t("暂无运行日志")}
             </div>
           )}
-          <SystemPagination
-            page={Math.floor(offset / limit) + 1}
-            pageSize={limit}
-            itemCount={logs.length}
-            total={page?.total ?? 0}
-            hasNext={offset + logs.length < (page?.total ?? 0)}
-            onPageChange={(nextPage) =>
-              setQuery({ ...query, offset: (nextPage - 1) * limit })
-            }
-            onPageSizeChange={(limit) =>
-              setQuery({ ...query, limit, offset: 0 })
-            }
-          />
+          {page && (
+            <SystemPagination
+              page={Math.floor(offset / limit) + 1}
+              pageSize={limit}
+              itemCount={logs.length}
+              total={page.total}
+              hasNext={offset + logs.length < page.total}
+              onPageChange={(nextPage) =>
+                setQuery({ ...query, offset: (nextPage - 1) * limit })
+              }
+              onPageSizeChange={(limit) =>
+                setQuery({ ...query, limit, offset: 0 })
+              }
+            />
+          )}
         </CardContent>
       </Card>
     </div>

@@ -170,8 +170,8 @@ const originalMatchMedia = window.matchMedia
 
 function setMobileNavMedia(matches: boolean, reducedMotion = false) {
   window.matchMedia = ((query: string) => ({
-    matches: query.includes("1023px")
-      ? matches
+    matches: query.includes("min-width: 1024px")
+      ? !matches
       : query.includes("prefers-reduced-motion")
         ? reducedMotion
         : false,
@@ -567,6 +567,15 @@ describe("SystemShell edit user roles, audit pagination/export/retention, and mo
       renderPage(<SystemShell activeTab="permissions" />)
       await waitFor(() => expect(scrollCalls.length).toBeGreaterThan(0))
       expect(scrollCalls[0]?.behavior).toBe("instant")
+
+      // The selected permission link should be centered within the scrollable navigation.
+      const nav = screen.getByRole("tablist", { name: "系统管理" }).parentElement!
+      const tools = within(nav).getByRole("link", { name: "工具" })
+      nav.getBoundingClientRect = () => new DOMRect(24, 80, 320, 54)
+      tools.getBoundingClientRect = () => new DOMRect(504, 85, 80, 44)
+      fireEvent.click(tools)
+      await waitFor(() => expect(tools.getAttribute("aria-current")).toBe("page"))
+      expect(scrollCalls.at(-1)?.left).toBe(360)
     } finally {
       Element.prototype.scrollTo = origScrollTo
     }

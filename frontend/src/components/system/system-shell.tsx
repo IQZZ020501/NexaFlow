@@ -285,6 +285,7 @@ function SystemPageContent({
   const [isSavingWorkspace, setIsSavingWorkspace] = React.useState(false)
   const [isCreatingTeam, setIsCreatingTeam] = React.useState(false)
   const [isSavingTeam, setIsSavingTeam] = React.useState(false)
+  const [createUserError, setCreateUserError] = React.useState<string | null>(null)
   const [isCreatingUser, setIsCreatingUser] = React.useState(false)
   const [isUserCreateTeamsLoading, setIsUserCreateTeamsLoading] =
     React.useState(false)
@@ -805,6 +806,7 @@ function SystemPageContent({
       teamIds: [],
       isGlobalAdmin: false,
     })
+    setCreateUserError(null)
     setIsUserCreateDialogOpen(true)
     if (me.user.is_global_admin && workspaceId) {
       void loadUserCreateTeams(workspaceId)
@@ -1276,6 +1278,8 @@ function SystemPageContent({
 
   async function handleCreateUser(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (isCreatingUser) return
+    setCreateUserError(null)
 
     if (!me.user.is_global_admin && !selectedWorkspaceId) {
       onNotify("error", t("请选择工作空间"))
@@ -1324,7 +1328,7 @@ function SystemPageContent({
         initialPassword: payload.initial_password,
       })
     } catch (error) {
-      reportError(error)
+      setCreateUserError(reportError(error))
     } finally {
       setIsCreatingUser(false)
     }
@@ -1805,11 +1809,15 @@ function SystemPageContent({
       isUserCreateDialogOpen={isUserCreateDialogOpen}
       setIsUserCreateDialogOpen={setIsUserCreateDialogOpen}
       userCreateForm={userCreateForm}
-      setUserCreateForm={setUserCreateForm}
+      setUserCreateForm={(update) => {
+        setCreateUserError(null)
+        setUserCreateForm(update)
+      }}
       userCreateWorkspace={userCreateWorkspace}
       userCreateTeams={userCreateTeams}
       isUserCreateTeamsLoading={isUserCreateTeamsLoading}
       activeWorkspaces={activeWorkspaces}
+      createUserError={createUserError}
       isCreatingUser={isCreatingUser}
       handleCreateUser={handleCreateUser}
       handleUserCreateWorkspaceChange={handleUserCreateWorkspaceChange}
