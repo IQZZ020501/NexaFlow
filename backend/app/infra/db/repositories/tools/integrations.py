@@ -72,12 +72,12 @@ async def save_authorization(db, entity):
     )
 
 
-async def clear_authorizations(db, connection_id):
-    await db.execute(
-        delete(models.IntegrationAuthorization).where(
-            models.IntegrationAuthorization.connection_id == connection_id
-        )
-    )
+async def clear_authorizations(db, connection_id, *, statuses=None):
+    model = models.IntegrationAuthorization
+    query = delete(model).where(model.connection_id == connection_id)
+    if statuses is not None:
+        query = query.where(model.status.in_(statuses))
+    await db.execute(query)
 
 
 async def archive_user_sources(db, user_id):

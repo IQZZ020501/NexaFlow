@@ -352,6 +352,9 @@ async def delete_file(db, agent_id, actor, project_id, version_id):
 
 async def require_writable_conversation(db, run):
     """Serialize new public input with project moves, archival and dissolution."""
+    if run.application_snapshot.get("feishu_chat_id"):
+        # A browser follow-up must never be delivered to a Feishu group.
+        raise HTTPException(403, "Agent access denied.")
     if run.access_source != "public":
         return
     await runs.lock_agent(db, run.agent_id)

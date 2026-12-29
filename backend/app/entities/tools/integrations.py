@@ -41,3 +41,27 @@ class IntegrationAuthorization:
     redirect_uri: str = ""
     expires_at: datetime = field(default_factory=utc_now)
     next_poll_at: datetime = field(default_factory=utc_now)
+
+
+@dataclass(slots=True)
+class FeishuChat:
+    connection_id: str
+    generation: int
+    agent_id: str
+    app_digest: str
+    owner_digest: str
+    allow_groups: bool
+    id: str = field(default_factory=new_id)
+    created_at: datetime = field(default_factory=utc_now)
+    lease_id: str | None = None
+    lease_until: datetime | None = None
+    online: bool = False
+
+
+@dataclass(slots=True)
+class FeishuReply:
+    run_id: str
+    binding_id: str
+    chat_id: str
+    message_id: str
+    first_attempt_at: datetime | None = None

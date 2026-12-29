@@ -31,12 +31,31 @@ class MailboxConnectRequest(BaseModel):
     smtp_port: Literal[465, 587] = 465
 
 
+class FeishuChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    agent_id: str = Field(min_length=1, max_length=36)
+    allow_groups: bool = False
+
+
+class FeishuChatAgent(BaseModel):
+    id: str
+    name: str
+
+
+class FeishuChatResponse(BaseModel):
+    agents: list[FeishuChatAgent]
+    agent_id: str | None
+    allow_groups: bool
+    online: bool
+
+
 class IntegrationAuthorizeResponse(BaseModel):
     authorization_url: str
     state: str
     mode: Literal["redirect", "device"]
     poll_seconds: int = 5
-    phase: Literal["application", "login"] | None = None
+    phase: Literal["application", "login", "chat"] | None = None
     user_code: (
         Annotated[
             str,

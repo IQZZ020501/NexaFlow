@@ -20,6 +20,11 @@ AGENT_EVENT_PAGE_SIZE = 200
 
 async def require_agent_run_access(db: AsyncSession, run: AgentRun) -> None:
     """Recheck publication scope on initial claim and every worker resume."""
+    if binding_id := run.application_snapshot.get("feishu_chat_id"):
+        from app.infra.db.repositories.tools import feishu_chat
+
+        if not await feishu_chat.can_run(db, binding_id, run):
+            raise HTTPException(403, "Agent access denied.")
     if run.access_source == "automation":
         await require_automation_caller_access(db, run)
         if not run.parent_run_id:

@@ -1475,3 +1475,129 @@ test("approval cards localize integration names and authorization errors while p
     view.unmount()
   }
 })
+
+test("Feishu chat requires a separate confirmation and can be disabled without uninstalling", async () => {
+  installations[1]!.status = "connected"
+  const api = globalThis.fetch
+  let bound = false
+  let disabled = false
+  let selection: unknown
+  withFetch((url, init) => {
+    if (url.endsWith("/feishu/chat/authorize")) {
+      selection = JSON.parse(String(init?.body))
+      return jsonResponse({
+        authorization_url: "https://open.feishu.cn/page/cli?user_code=bot",
+        state: feishuState,
+        mode: "device",
+        poll_seconds: 5,
+        phase: "chat",
+      })
+    }
+    if (url.endsWith("/feishu/chat")) {
+      if (init?.method === "DELETE") {
+        disabled = true
+        return new Response(null, { status: 204 })
+      }
+      return jsonResponse({
+        agents: [{ id: "published", name: "Team assistant" }],
+        allow_groups: bound,
+        agent_id: bound ? "published" : null,
+        online: bound,
+      })
+    }
+    if (url.endsWith("/feishu/callback")) bound = true
+    return api(url, init)
+  })
+  const original = globalThis.setTimeout
+  globalThis.setTimeout = ((
+    call: TimerHandler,
+    delay?: number,
+    ...args: unknown[]
+  ) =>
+    original(
+      call,
+      delay === 5000 && String(call).includes("poll") ? 50 : delay,
+      ...args
+    )) as typeof setTimeout
+  try {
+    catalog()
+    const feishu = within(await card("飞书"))
+    fireEvent.click(feishu.getByRole("button", { name: "飞书对话" }))
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "飞书对话" })
+    )
+    const group = await dialog.findByRole("checkbox")
+    expect((group as HTMLInputElement).checked).toBe(false)
+    expect(
+      dialog.getByText(/默认开启「完全访问」，仅使用发布版模型和知识库/)
+    ).toBeTruthy()
+    expect(dialog.getByText("Team assistant")).toBeTruthy()
+    fireEvent.click(group)
+    fireEvent.click(dialog.getByRole("button", { name: "确认并授权" }))
+    expect(
+      (await dialog.findByRole("link", { name: "前往授权" })).getAttribute(
+        "href"
+      )
+    ).toContain("user_code=bot")
+    expect(selection).toEqual({ agent_id: "published", allow_groups: true })
+    await dialog.findByText("已连接")
+    fireEvent.click(dialog.getByRole("button", { name: "关闭飞书对话" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(disabled).toBe(true)
+    expect(feishu.getByText("已安装")).toBeTruthy()
+    expect(notifications).toEqual([
+      ["success", "飞书对话设置已保存"],
+      ["success", "飞书对话已关闭"],
+    ])
+  } finally {
+    globalThis.setTimeout = original
+  }
+})
+
+test("Feishu chat handles an empty list and lets the owner cancel a pending change", async () => {
+  installations[1]!.status = "connected"
+  let agents: { id: string; name: string }[] = []
+  const api = globalThis.fetch
+  withFetch((url, init) => {
+    if (url.endsWith("/feishu/chat"))
+      return jsonResponse({
+        agents,
+        allow_groups: false,
+        agent_id: null,
+        online: false,
+      })
+    if (url.endsWith("/feishu/chat/authorize"))
+      return jsonResponse({
+        authorization_url: "https://open.feishu.cn/page/cli?user_code=bot",
+        state: feishuState,
+        mode: "device",
+        poll_seconds: 5,
+        phase: "chat",
+      })
+    return api(url, init)
+  })
+  catalog()
+  const open = within(await card("飞书")).getByRole("button", {
+    name: "飞书对话",
+  })
+  fireEvent.click(open)
+  await screen.findByText("暂无可绑定的 Agent，请先发布一个 Agent。")
+  expect(screen.queryByRole("button", { name: "确认并授权" })).toBeNull()
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getAllByRole("button", {
+      name: "关闭",
+    })[0]!
+  )
+  agents = [{ id: "agent", name: "Assistant" }]
+  fireEvent.click(open)
+  fireEvent.click(await screen.findByRole("button", { name: "确认并授权" }))
+  await screen.findByText("等待平台授权")
+  fireEvent.click(screen.getByRole("button", { name: "取消" }))
+  await waitFor(() =>
+    expect(requests.at(-1)).toEqual({
+      url: feishuPath + "/cancel",
+      method: "POST",
+      body: { state: feishuState },
+    })
+  )
+})

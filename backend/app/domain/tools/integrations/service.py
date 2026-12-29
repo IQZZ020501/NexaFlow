@@ -8,6 +8,7 @@ from datetime import UTC, timedelta
 
 from cryptography.fernet import InvalidToken
 from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
 
 from app.domain.tools.catalog.service import canonical_definition_hash
 from app.domain.tools.integrations import cli_login
@@ -18,9 +19,11 @@ from app.domain.tools.integrations.redirects import browser_redirect_uri
 from app.entities.defaults import new_id, utc_now
 from app.entities.tools import Tool, ToolPolicy, ToolSource, ToolVersion
 from app.entities.tools.integrations import (
+    FeishuChat,
     IntegrationAuthorization,
     IntegrationConnection,
 )
+from app.infra.db.repositories.tools import feishu_chat
 from app.infra.db.repositories.tools import integrations as repository
 from app.infra.db.repositories.tools import repository as tools
 from app.infra.db.repositories.workspaces import repository as workspaces
@@ -124,7 +127,7 @@ async def _archive_source(db, connection):
                 await tools.save_tool(db, tool)
 
 
-async def reauthorize_feishu(db, workspace_id, actor, settings):
+async def reauthorize_feishu(db, workspace_id, actor, settings, *, chat=None):
     """Request fresh consent without disconnecting the existing personal app."""
     connection = await repository.connection(
         db, workspace_id, actor.id, "feishu", lock=True
@@ -145,7 +148,7 @@ async def reauthorize_feishu(db, workspace_id, actor, settings):
         connection_id=connection.id,
         state_hash=hashlib.sha256(state.encode()).hexdigest(),
         generation=connection.generation,
-        status="registering",
+        status="chat_registering" if chat is not None else "registering",
         expires_at=utc_now() + timedelta(minutes=5),
     )
     await repository.save_authorization(db, attempt)
@@ -158,14 +161,46 @@ async def reauthorize_feishu(db, workspace_id, actor, settings):
         raise HTTPException(409, provider_api.CLI_BUSY) from exc
     except provider_api.IntegrationProviderError as exc:
         raise HTTPException(502, str(exc)) from exc
+    if chat is not None:
+        grant = {**grant, "chat": chat}
     return await _start_feishu(db, attempt, state, settings, grant=grant)
 
 
-async def _start_feishu(db, attempt, state, settings, *, grant=None):
-    try:
-        response = await provider_api.feishu_authorization(
-            "reauthorize" if grant is not None else "start", grant or {}
+async def _bind_feishu_chat(db, connection, values, settings):
+    grant = unseal(connection.secrets_ciphertext, settings)
+    if (
+        grant["client_id"] != values["client_id"]
+        or grant["brand"] != values["expected_brand"]
+    ):
+        raise HTTPException(
+            409, "Integration authorization changed. Please install again."
         )
+    chat = values["chat"]
+    choices = await feishu_chat.choices(db, connection.workspace_id, connection.user_id)
+    if not any(item["id"] == chat["agent_id"] for item in choices):
+        raise HTTPException(404, "Published agent not found.")
+    binding = FeishuChat(
+        connection_id=connection.id,
+        generation=connection.generation,
+        app_digest=hashlib.sha256(
+            f"{grant['brand']}:{grant['client_id']}".encode()
+        ).hexdigest(),
+        owner_digest=hashlib.sha256(values["expected_open_id"].encode()).hexdigest(),
+        **chat,
+    )
+    try:
+        await feishu_chat.replace(db, binding)
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "This Feishu bot is already bound.") from exc
+
+
+async def _start_feishu(db, attempt, state, settings, *, grant=None):
+    action = "start" if grant is None else "reauthorize"
+    if attempt.status == "chat_registering":
+        action = "chat"
+    try:
+        response = await provider_api.feishu_authorization(action, grant or {})
     except provider_api.IntegrationProviderError as exc:
         raise HTTPException(502, str(exc)) from exc
     current = await repository.connection_by_id(db, attempt.connection_id, lock=True)
@@ -175,14 +210,18 @@ async def _start_feishu(db, attempt, state, settings, *, grant=None):
         or current.generation != attempt.generation
         or (grant is not None and current.status != "connected")
         or not pending
-        or pending.status != "registering"
+        or pending.status != attempt.status
         or utc(pending.expires_at) <= utc_now()
     ):
         raise HTTPException(
             409, "Integration authorization was cancelled. Please install again."
         )
     authorization = response["authorization"]
-    pending.status = "reauthorizing" if grant is not None else "pending"
+    pending.status = {
+        "start": "pending",
+        "reauthorize": "reauthorizing",
+        "chat": "chat_pending",
+    }[action]
     pending.secrets_ciphertext = seal(response["credentials"], settings)
     pending.expires_at = utc_now() + timedelta(seconds=authorization["expires_in"])
     pending.next_poll_at = utc_now() + timedelta(seconds=authorization["poll_seconds"])
@@ -220,6 +259,8 @@ async def begin(db, workspace_id, actor, provider, settings, *, browser_origin=N
             "This integration is already installed. Uninstall it before connecting another account.",
         )
     await _archive_source(db, connection)
+    if provider == "feishu":
+        await feishu_chat.remove(db, connection.id)
     connection.generation += 1
     connection.application_revision = (
         cli_login.TENCENT_PROFILE_REVISION if provider == "tencent_meeting" else 0
@@ -551,7 +592,8 @@ async def complete(db, workspace_id, actor, provider, payload, settings):
         await repository.save_authorization(db, attempt)
         await db.commit()
         return await status(db, workspace_id, actor.id, provider)
-    renewal = provider == "feishu" and attempt.status == "reauthorizing"
+    chat = provider == "feishu" and attempt.status == "chat_pending"
+    renewal = chat or (provider == "feishu" and attempt.status == "reauthorizing")
     if attempt.status != "pending" and not renewal:
         raise HTTPException(
             409, "Integration authorization was already used. Please install again."
@@ -566,7 +608,9 @@ async def complete(db, workspace_id, actor, provider, payload, settings):
         raise HTTPException(
             409, "Integration authorization changed. Please install again."
         )
-    attempt.status, attempt.secrets_ciphertext = "processing", ""
+    pending_status = attempt.status
+    processing_status = "chat_processing" if chat else "processing"
+    attempt.status, attempt.secrets_ciphertext = processing_status, ""
     await repository.save_authorization(db, attempt)
     await db.commit()
     try:
@@ -597,7 +641,7 @@ async def complete(db, workspace_id, actor, provider, payload, settings):
             or not _application_matches(provider, current)
             or (renewal and current.status != "connected")
             or not active
-            or active.status != "processing"
+            or active.status != processing_status
             or utc(active.expires_at) <= utc_now()
         ):
             raise HTTPException(
@@ -606,7 +650,7 @@ async def complete(db, workspace_id, actor, provider, payload, settings):
         attempt = active
         if provider == "feishu" and response.get("pending"):
             next_values = response["credentials"]
-            attempt.status = "reauthorizing" if renewal else "pending"
+            attempt.status = pending_status
             attempt.secrets_ciphertext = seal(next_values, settings)
             attempt.next_poll_at = utc_now() + timedelta(
                 seconds=next_values["poll_seconds"]
@@ -622,11 +666,18 @@ async def complete(db, workspace_id, actor, provider, payload, settings):
             if authorization:
                 result["authorization"] = {**authorization, "state": payload.state}
             return {**result, "authorization_pending": True}
-        accept_tokens(current, response, settings, values)
-        if renewal:
-            await repository.save_connection(db, current)
+        if chat:
+            if not response.get("chat_confirmed"):
+                raise provider_api.IntegrationProviderError(
+                    "Integration authorization failed. Please authorize again."
+                )
+            await _bind_feishu_chat(db, current, values, settings)
         else:
-            await install_tools(db, current)
+            accept_tokens(current, response, settings, values)
+            if renewal:
+                await repository.save_connection(db, current)
+            else:
+                await install_tools(db, current)
         attempt.status = "completed"
         await repository.save_authorization(db, attempt)
         await db.commit()
@@ -637,7 +688,7 @@ async def complete(db, workspace_id, actor, provider, payload, settings):
         if (
             failed
             and failed.generation == attempt.generation
-            and failed.status == "processing"
+            and failed.status == processing_status
         ):
             failed.status = "failed"
             failed.secrets_ciphertext = seal(
@@ -691,6 +742,8 @@ async def uninstall(db, workspace_id, actor, provider):
     )
     if connection:
         await _archive_source(db, connection)
+        if provider == "feishu":
+            await feishu_chat.remove(db, connection.id)
         connection.generation += 1
         connection.status, connection.secrets_ciphertext = "disconnected", ""
         connection.access_expires_at = None

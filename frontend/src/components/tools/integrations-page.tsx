@@ -38,6 +38,7 @@ import {
 import { getErrorMessage } from "@/lib/errors"
 import { integrationCatalog, integrationName } from "@/lib/integrations"
 
+import { FeishuChatDialog } from "./feishu-chat-dialog"
 import { IntegrationDeviceCode } from "./integration-device-code"
 import { MailboxDialog } from "./mailbox-dialog"
 import {
@@ -72,6 +73,7 @@ export function IntegrationsCatalog({
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [query, setQuery] = React.useState("")
+  const [feishuChat, setFeishuChat] = React.useState(false)
   const [mailbox, setMailbox] = React.useState<Integration | null>(null)
   const [busy, setBusy] = React.useState<{
     provider: IntegrationProvider
@@ -314,6 +316,16 @@ export function IntegrationsCatalog({
                     )}
                   </Badge>
                   <div className="flex flex-wrap items-center gap-2">
+                    {installed && entry.provider === "feishu" ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={!integration.configured || Boolean(busy)}
+                        onClick={() => setFeishuChat(true)}
+                      >
+                        {t("飞书对话")}
+                      </Button>
+                    ) : null}
                     {installed &&
                     (entry.provider === "feishu" ||
                       entry.provider === "mailbox") ? (
@@ -380,6 +392,13 @@ export function IntegrationsCatalog({
             </p>
           ) : null}
         </div>
+      )}
+      {feishuChat && (
+        <FeishuChatDialog
+          token={token}
+          workspaceId={workspaceId}
+          onClose={() => setFeishuChat(false)}
+        />
       )}
       {mailbox && (
         <MailboxDialog

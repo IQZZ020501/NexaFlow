@@ -28,7 +28,7 @@ export type IntegrationAuthorization = {
   state: string
   mode: "redirect" | "device"
   poll_seconds: number
-  phase?: "application" | "login" | null
+  phase?: "application" | "login" | "chat" | null
   expires_in?: number
 }
 
@@ -73,6 +73,43 @@ export function authorizeIntegration(
     path(workspaceId, `/${provider}/authorize`),
     { token, method: "POST" }
   )
+}
+
+export type FeishuChatOptions = { agent_id: string; allow_groups: boolean }
+export type FeishuChatSettings = {
+  agents: { id: string; name: string }[]
+  agent_id: string | null
+  allow_groups: boolean
+  online: boolean
+}
+
+export function getFeishuChat(
+  token: AccessToken,
+  workspaceId: string,
+  signal: AbortSignal
+) {
+  return request<FeishuChatSettings>(path(workspaceId, "/feishu/chat"), {
+    token,
+    signal,
+  })
+}
+
+export function authorizeFeishuChat(
+  token: AccessToken,
+  workspaceId: string,
+  options: FeishuChatOptions
+) {
+  return request<IntegrationAuthorization>(
+    path(workspaceId, "/feishu/chat/authorize"),
+    { token, method: "POST", body: JSON.stringify(options) }
+  )
+}
+
+export function disableFeishuChat(token: AccessToken, workspaceId: string) {
+  return request<void>(path(workspaceId, "/feishu/chat"), {
+    token,
+    method: "DELETE",
+  })
 }
 
 export function reauthorizeFeishu(token: AccessToken, workspaceId: string) {

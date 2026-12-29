@@ -4,6 +4,8 @@ from fastapi import HTTPException
 
 from app.domain.tools.integrations import mailbox, service
 from app.domain.tools.integrations.catalog import OPERATIONS, PROVIDERS
+from app.infra.db.repositories.tools import feishu_chat
+from app.infra.db.repositories.tools import integrations as repository
 from app.ports import integrations as provider_api
 
 
@@ -35,6 +37,51 @@ async def authorize(
     return await service.begin(
         db, workspace_id, actor, provider, settings, browser_origin=browser_origin
     )
+
+
+async def feishu_chat_settings(db, workspace_id, actor):
+    connection = await repository.connection(db, workspace_id, actor.id, "feishu")
+    binding = (
+        await feishu_chat.for_connection(db, connection.id) if connection else None
+    )
+    online = bool(
+        binding
+        and binding.online
+        and binding.lease_id
+        and await feishu_chat.current(db, binding.id, lease_id=binding.lease_id)
+    )
+    return {
+        "agents": await feishu_chat.choices(db, workspace_id, actor.id),
+        "agent_id": binding.agent_id if binding else None,
+        "allow_groups": binding.allow_groups if binding else False,
+        "online": online,
+    }
+
+
+async def authorize_feishu_chat(db, workspace_id, actor, settings, payload):
+    if not settings.execution_enabled:
+        raise HTTPException(503, provider_api.CLI_REQUIRED)
+    choices = await feishu_chat.choices(db, workspace_id, actor.id)
+    if not any(item["id"] == payload.agent_id for item in choices):
+        raise HTTPException(404, "Published agent not found.")
+    return await service.reauthorize_feishu(
+        db, workspace_id, actor, settings, chat=payload.model_dump()
+    )
+
+
+async def disable_feishu_chat(db, workspace_id, actor):
+    connection = await repository.connection(
+        db, workspace_id, actor.id, "feishu", lock=True
+    )
+    if connection:
+        await feishu_chat.remove(db, connection.id)
+        # A late approval in another window must not re-enable the listener.
+        await repository.clear_authorizations(
+            db,
+            connection.id,
+            statuses=("chat_registering", "chat_pending", "chat_processing"),
+        )
+        await db.commit()
 
 
 async def reauthorize_feishu(db, workspace_id, actor, settings):
@@ -79,6 +126,9 @@ async def sync_tools(db, workspace_id, actor, provider, settings):
 
 __all__ = [
     "authorize",
+    "authorize_feishu_chat",
+    "disable_feishu_chat",
+    "feishu_chat_settings",
     "callback",
     "cancel",
     "connect_mailbox",

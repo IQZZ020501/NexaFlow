@@ -1030,6 +1030,7 @@ async def _execute_claimed_agent_run(
             not delivery_error
             and run.depth == 0
             and run.access_source in {"console", "public"}
+            and not run.application_snapshot.get("feishu_chat_id")
             and not lease_lost.is_set()
         ):
             inputs = result.harness.get("inputs", [])

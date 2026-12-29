@@ -119,6 +119,8 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Web search is unavailable.": "联网搜索暂时不可用。",
   "No external task was created. For scheduled work use create_automation. If unavailable or declined, explain that scheduling did not succeed. Ask before creating a separate reminder.":
     "未写入第三方应用。定时执行请使用平台自动化，创建待办或日程需要明确指定。",
+  "This Feishu bot is already bound.": "此飞书机器人已绑定，请先解除原绑定。",
+  "Published agent not found.": "此 Agent 未发布或不可访问。",
   "Use the originally connected Feishu account. The existing connection was kept.":
     "请使用原先连接的飞书账号。已保留原连接。",
   "Feishu did not grant the requested permissions. The existing connection was kept.":

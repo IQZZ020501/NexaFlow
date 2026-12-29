@@ -6,12 +6,13 @@ No CLI config files or application credentials are shared between users.
 
 import asyncio
 import base64
+import gzip
 import hashlib
 import json
 import re
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 from jsonschema import Draft202012Validator, ValidationError
 
@@ -78,6 +79,8 @@ def _authorization(response, values, phase):
         url = response.get("verification_uri_complete") or response.get(
             "verification_uri"
         )
+        if phase == "chat" and not url and response.get("user_code"):
+            url = _ENDPOINTS["feishu"][1] + "/page/cli"
         if not isinstance(url, str) or len(url) > 4096:
             raise _auth_error("invalid_verification_url")
         parsed = urlsplit(url)
@@ -95,6 +98,33 @@ def _authorization(response, values, phase):
             raise _auth_error(
                 "invalid_verification_host:" + (host if official else "untrusted")
             )
+        if phase == "chat":
+            # Match register_app's incremental application update. Keep the
+            # original verification URL and never expose the device code.
+            scopes = ["im:message.p2p_msg:readonly", "im:message:send_as_bot"]
+            if values["chat"]["allow_groups"]:
+                scopes.append("im:message.group_at_msg:readonly")
+            addons = {
+                "scopes": {"tenant": scopes},
+                "events": {"items": {"tenant": ["im.message.receive_v1"]}},
+            }
+            payload = json.dumps(addons, separators=(",", ":")).encode()
+            params = dict(parse_qsl(parsed.query))
+            if "device_code" in params:
+                raise _auth_error("invalid_verification_url")
+            if "user_code" not in params and response.get("user_code"):
+                params["user_code"] = _secret(response["user_code"], 256)
+            params.update(
+                {
+                    "from": "sdk",
+                    "tp": "sdk",
+                    "clientID": values["client_id"],
+                    "addons": base64.urlsafe_b64encode(gzip.compress(payload, mtime=0))
+                    .decode()
+                    .rstrip("="),
+                }
+            )
+            url = parsed._replace(query=urlencode(params)).geturl()
     expiry = response.get("expire_in", response.get("expires_in", 600))
     if type(expiry) is not int or not 1 <= expiry <= 3600:
         raise _auth_error("invalid_authorization_expiry")
@@ -193,7 +223,20 @@ async def _begin_login(request, brand, application, *, reauthorize=False):
 
 
 async def authorize(action, credentials, request):
-    if action == "start":
+    if action in {"start", "chat"}:
+        values = {"stage": "application", "brand": "feishu"}
+        if action == "chat":
+            brand = _brand(credentials.get("brand"))
+            values.update(
+                {
+                    "chat": credentials["chat"],
+                    "client_id": _secret(credentials.get("client_id"), 256),
+                    "expected_brand": brand,
+                    "expected_open_id": await _open_id(
+                        request, brand, credentials.get("access_token")
+                    ),
+                }
+            )
         response = await _oauth(
             request,
             _ENDPOINTS["feishu"][0] + "/oauth/v1/app/registration",
@@ -205,7 +248,7 @@ async def authorize(action, credentials, request):
             },
         )
         return _authorization(
-            response, {"stage": "application", "brand": "feishu"}, "application"
+            response, values, "chat" if action == "chat" else "application"
         )
     values = dict(credentials)
     brand = _brand(values.get("brand"))
@@ -249,6 +292,16 @@ async def authorize(action, credentials, request):
             raise IntegrationProviderError(_AUTH_ERROR)
         if not response.get("client_id") or not response.get("client_secret"):
             return _pending(values, response)
+        if "chat" in values:
+            if (
+                brand != values["expected_brand"]
+                or response["client_id"] != values["client_id"]
+                or info.get("open_id") != values["expected_open_id"]
+            ):
+                raise IntegrationProviderError(
+                    "Use the originally connected Feishu account. The existing connection was kept."
+                )
+            return {"chat_confirmed": True}
         return await _begin_login(request, brand, response)
     if values.get("stage") != "login":
         raise IntegrationProviderError(_AUTH_ERROR)

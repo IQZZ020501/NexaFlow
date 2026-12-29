@@ -1402,6 +1402,7 @@ async def prepare_agent_run(
     attachments: list[dict[str, Any]] | None = None,
     allow_pinned_publication: bool = False,
     schedule_grants: dict[str, str] | None = None,
+    feishu_chat_id: str | None = None,
     authorized_by_parent: bool = False,
     settings: Settings | None = None,
     approval_mode: AgentApprovalMode = DEFAULT_AGENT_APPROVAL_MODE,
@@ -1434,6 +1435,18 @@ async def prepare_agent_run(
     Returns:
     	tuple[AgentRun, Any]: The prepared agent run and its resolved model.
     """
+    if feishu_chat_id and (
+        access_source != "public" or not publication_version or not consumer_id
+        or persist or integration or authorized_by_parent or use_memory
+        or not conversation_id or not conversation_id.startswith("fs:")
+        or approval_mode != DEFAULT_AGENT_APPROVAL_MODE
+    ):
+        raise ValueError("Feishu chat requires a published, owner-scoped Run and atomic reply registration.")
+    if (
+        access_source == "public" and conversation_id
+        and conversation_id.startswith("fs:") and not feishu_chat_id
+    ):
+        raise HTTPException(403, "Agent access denied.")
     if access_source not in {"console", "public", "api", "automation"}:
         raise ValueError("Invalid Agent run access source.")
     if integration and (
@@ -1449,6 +1462,9 @@ async def prepare_agent_run(
         raise ValueError("API features require a published top-level API run.")
     if access_source == "api":
         approval_mode = "always_ask" if responses else "ask_risky"
+    elif feishu_chat_id:
+        # Only server-side channel bindings select this default, never a conversation ID.
+        approval_mode = "full_access"
     else:
         approval_mode = normalize_agent_approval_mode(approval_mode)
     if access_source == "console":
@@ -1532,7 +1548,7 @@ async def prepare_agent_run(
         user_id=actor.id if access_source == "console" or personal_mailbox or private else None,
     )
     runtime_settings = settings or Settings.from_env(require_bootstrap=False)
-    execution_enabled = runtime_settings.execution_enabled
+    execution_enabled = runtime_settings.execution_enabled and feishu_chat_id is None
     if integration and not execution_enabled and integration.provider != "mailbox":
         raise HTTPException(422, INTEGRATION_UNAVAILABLE)
     restricted_operations: dict[str, set[str]] | None = (
@@ -1572,6 +1588,10 @@ async def prepare_agent_run(
             workspace_id,
             agent.id,
         )
+    if feishu_chat_id:
+        # The bot has no trusted surface for tool consent, approvals or files.
+        # Only the published model, instructions and knowledge bases are used.
+        selected_mcp_tools, tool_snapshots, skill_snapshots = [], [], []
     tool_snapshots = configurable_agent_tools(workspace_id, tool_snapshots)
     # Legacy shared versions contain the publisher's concrete snapshots. Recover
     # only their operation names. Never run them or look up the publisher's account.
@@ -1589,7 +1609,7 @@ async def prepare_agent_run(
         if legacy and access_source == "automation":
             raise HTTPException(409, "Republish the Agent and authorize your personal integrations.")
         tool_snapshots = [t for t in tool_snapshots if t.kind != "integration"]
-    if authorized_by_parent or access_source == "api":
+    if authorized_by_parent or access_source == "api" or feishu_chat_id:
         contracts = {}
     if not execution_enabled and access_source != "automation":
         contracts = {key: value for key, value in contracts.items() if key == "mailbox"}
@@ -1852,7 +1872,9 @@ async def prepare_agent_run(
             },
             "execution_profile": execution_profile(runtime_settings),
         }
-    if not authorized_by_parent and access_source in {"console", "public"}:
+    if feishu_chat_id:
+        execution_snapshot["feishu_chat_id"] = feishu_chat_id
+    elif not authorized_by_parent and access_source in {"console", "public"}:
         from app.application.agents.tools.interactive import interactive_tools_snapshot
 
         execution_snapshot["interactive_tools"] = await interactive_tools_snapshot(

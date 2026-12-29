@@ -122,6 +122,7 @@ SUITES = (
     "tools.dida",
     "tools.dida_cli",
     "tools.feishu",
+    "tools.feishu_chat",
     "tools.feishu_cli",
     "tools.github",
     "tools.notion",

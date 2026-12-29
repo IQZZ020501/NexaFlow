@@ -388,6 +388,13 @@ not trigger unrelated cleanup.
   after the final network and connection checks. Use the existing invocation
   ledger. Instruction-only integration Skills grant no access. See
   `docs/INTEGRATIONS.md` for upgrade requirements.
+- Feishu chat is separately authorized for the connected owner. The API
+  lifespan runs one leased bot WebSocket per binding. Keep application
+  credentials separate from personal CLI calls. Only owner text and opted-in
+  owner group mentions may trigger a published Agent, restricted to model and
+  knowledge. Persist the Run and pending reply atomically. Recheck access,
+  binding and publication version before delivery. Revalidate protocol helpers
+  and concurrent connections when upgrading the pinned `lark-channel-sdk`.
 - MCP tools use workspace-scoped Streamable HTTP or legacy SSE Server
   registrations owned and managed by their creator (local stdio MCP is retired;
   historical stdio rows stay disabled with their stored credentials cleared
@@ -738,7 +745,7 @@ examples.
   knowledge.organization, knowledge.move, knowledge.pagination, knowledge.batch_indexing,
   knowledge.knowledge_domain_coverage,
   knowledge.knowledge_api_coverage, tools.tools, tools.unit, tools.shell_unit,
-  tools.integrations, tools.integration_providers, tools.cli, tools.feishu,
+  tools.integrations, tools.integration_providers, tools.cli, tools.feishu, tools.feishu_chat,
   tools.dida, tools.github, tools.notion, tools.tencent_meeting, tools.mailbox,
   tools.mailbox_transport, artifacts.conversations, identity.identity,
   identity.enterprise_identity, identity.email, identity.smtp,

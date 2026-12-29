@@ -12,6 +12,8 @@ from app.api.deps import (
 from app.application.tools import integrations
 from app.schemas.tools.integrations import (
     CliIntegrationProvider,
+    FeishuChatRequest,
+    FeishuChatResponse,
     IntegrationAuthorizeResponse,
     IntegrationCallbackRequest,
     IntegrationCancelRequest,
@@ -77,6 +79,32 @@ async def authorize_integration(
         settings,
         browser_origin=origin,
     )
+
+
+@router.get("/feishu/chat")
+async def feishu_chat_settings(
+    context: Context, db: DbSessionDep
+) -> FeishuChatResponse:
+    return await integrations.feishu_chat_settings(
+        db, context.workspace.id, context.user
+    )
+
+
+@router.post("/feishu/chat/authorize", response_model=IntegrationAuthorizeResponse)
+async def authorize_feishu_chat(
+    payload: FeishuChatRequest,
+    context: Context,
+    db: DbSessionDep,
+    settings: AppSettingsDep,
+):
+    return await integrations.authorize_feishu_chat(
+        db, context.workspace.id, context.user, settings, payload
+    )
+
+
+@router.delete("/feishu/chat", status_code=204)
+async def disable_feishu_chat(context: Context, db: DbSessionDep) -> None:
+    await integrations.disable_feishu_chat(db, context.workspace.id, context.user)
 
 
 @router.post("/feishu/reauthorize", response_model=IntegrationAuthorizeResponse)
