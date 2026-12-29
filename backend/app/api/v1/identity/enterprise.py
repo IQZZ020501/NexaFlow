@@ -134,19 +134,29 @@ async def finish_enterprise_login(
     request: Request,
     settings: Annotated[Settings, Depends(get_settings)],
     db: Annotated[AsyncSession, Depends(get_db)],
-    state_value: Annotated[str, Query(alias="state", min_length=20, max_length=255)],
-    code: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
-    auth_code: Annotated[str | None, Query(alias="authCode", min_length=1, max_length=4096)] = None,
+    state_value: Annotated[str | None, Query(alias="state")] = None,
+    code: str | None = None,
+    auth_code: Annotated[str | None, Query(alias="authCode")] = None,
     nonce: Annotated[str | None, Cookie(alias=SSO_NONCE_COOKIE)] = None,
-    issuer: Annotated[str | None, Query(alias="iss", max_length=255)] = None,
+    issuer: Annotated[str | None, Query(alias="iss")] = None,
 ) -> RedirectResponse:
     await _enforce_rate_limit(request, settings)
     authorization_code = auth_code if provider == "dingtalk" else code
-    if not authorization_code or (provider == "oidc" and (
-        "error" in request.query_params
-        or any(len(request.query_params.getlist(key)) > 1 for key in ("code", "state", "iss"))
-    )):
+    # Callbacks are browser navigations. Redirect malformed responses instead of returning JSON.
+    if (
+        not authorization_code
+        or len(authorization_code) > 4096
+        or not authorization_code.strip()
+        or "error" in request.query_params
+        or (issuer is not None and len(issuer) > 255)
+        or any(
+            len(request.query_params.getlist(key)) > 1
+            for key in ("code", "authCode", "state", "iss")
+        )
+    ):
         return _login_error_redirect(settings, "provider_error", None)
+    if not state_value or not 20 <= len(state_value) <= 255:
+        return _login_error_redirect(settings, "invalid_state", None)
     try:
         refresh_token, workspace_id, next_path = await complete_login(
             db,

@@ -11,7 +11,8 @@ NexaFlow 支持飞书、钉钉、企业微信和通用 OpenID Connect（OIDC）�
 - 同一连接下的同一身份再次登录时复用该账号。不同连接分别开户，即使同名或邮箱相同
   也不会合并。企业账号使用系统生成的用户名和 `@sso.nexaflow.invalid` 占位邮箱。
 - 管理页和 API 均不再提供企业身份列表、改绑或解绑。升级不批量改写历史关联。
-  如果旧版本曾手动改绑，升级前应逐一核实原账号归属。
+  旧版本中手动停用的企业身份仍会被拒绝登录（`identity_disabled`），新版管理页无法恢复。
+  升级前请核实手动改绑的账号归属和需要恢复的停用记录。
 - 在用户管理中停用账号或移除工作空间成员资格后，该身份无法再进入此工作空间。
   在身份源中移除应用访问权限可以阻止后续授权。已有 NexaFlow 会话需另行撤销。
 - 停用连接会撤销该连接的登录会话及待完成的授权。以相同配置重新启用后仍复用原账号。
@@ -65,8 +66,9 @@ HTTP 会明文传输密钥和令牌，发现文档和验签公钥也可能被篡
 | Microsoft Entra ID（Azure AD） | `https://login.microsoftonline.com/<租户 GUID>/v2.0`，须指定租户，不能使用 `common` |
 
 NexaFlow 请求 `openid profile email`。服务器用发现文档指定的 JWKS 验证 ID Token
-的非对称签名，校验签发方、受众、授权方、时间、`nonce` 和 `sub`。同一连接以
-`sub` 识别用户。显示名依次取 `name`、`preferred_username` 或 `sub`。
+的非对称签名，校验签发方、受众、授权方、时间、`nonce` 和 `sub`。
+ID Token 的时间校验允许最多 60 秒的时钟偏差。同一连接以 `sub` 识别用户。
+显示名依次取 `name`、`preferred_username` 或 `sub`。
 仅在 `email_verified` 为真时记录邮箱作为身份资料。登录不依赖 UserInfo 接口。
 
 ## 飞书、钉钉和企业微信

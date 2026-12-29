@@ -249,8 +249,20 @@ def check_oidc():
             assert response.status_code == 303, response.text
             return response.headers["location"]
 
+        for params, error in (
+            ({"error": "access_denied"}, "provider_error"),
+            ({"code": "test-code"}, "invalid_state"),
+            ({"state": "short", "code": "test-code"}, "invalid_state"),
+            ({"state": "s" * 32, "code": ""}, "provider_error"),
+        ):
+            failed = client.get(CALLBACK, params=params, follow_redirects=False)
+            assert failed.status_code == 303, failed.text
+            assert f"/login?error={error}" in failed.headers["location"]
+        assert provider.token_requests == 0
         original = start()
+        provider.overrides = {"iat": int(time.time()) + 30, "nbf": int(time.time()) + 30}
         redirect = finish(original)
+        provider.overrides = {}
         assert "/auth/complete?" in redirect and "next=%2Fapp%2Fmodels" in redirect, (
             redirect
         )
@@ -288,6 +300,9 @@ def check_oidc():
             {"sub": ""},
             {"sub": "x" * 256},
             {"exp": 1},
+            {"exp": int(time.time()) - 90},
+            {"nbf": int(time.time()) + 90},
+            {"iat": int(time.time()) + 90},
             {"iat": int(time.time()) + 3600},
         ):
             provider.overrides = overrides

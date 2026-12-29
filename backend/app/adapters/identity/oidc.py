@@ -321,6 +321,7 @@ def _verify(
         algorithms=[alg],
         issuer=request["issuer"],
         audience=request["client_id"],
+        leeway=60,
         options={"require": ["iss", "sub", "aud", "exp", "iat", "nonce"]},
     )
     subject = claims["sub"]
