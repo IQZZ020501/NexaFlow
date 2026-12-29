@@ -83,6 +83,7 @@ export function LoginScreen({
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (isSubmitting) return
     setIsSubmitting(true)
 
     try {
@@ -174,7 +175,7 @@ export function LoginScreen({
                 <div className="flex justify-end">
                   <Link
                     href="/forgot-password"
-                    className="rounded-sm text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none max-sm:-mr-2 max-sm:inline-flex max-sm:min-h-10 max-sm:items-center max-sm:px-2"
+                    className="rounded-sm text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none max-sm:inline-flex max-sm:min-h-10 max-sm:items-center max-sm:pl-2"
                   >
                     {t("忘记密码")}
                   </Link>

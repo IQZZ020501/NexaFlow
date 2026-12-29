@@ -13,7 +13,6 @@ import {
 } from "@/components/ui/dialog"
 import {
   Field,
-  FieldDescription,
   FieldGroup,
   FieldLabel,
 } from "@/components/ui/field"
@@ -21,13 +20,11 @@ import { Input } from "@/components/ui/input"
 import { changePassword, login } from "@/lib/api/auth"
 import { getErrorMessage } from "@/lib/errors"
 import type { AppNotification } from "@/lib/notifications"
-import { getNewPasswordError } from "@/lib/password"
+import { NewPasswordFields, useNewPassword } from "./new-password-fields"
 
 type ChangePasswordForm = {
   username: string
   currentPassword: string
-  newPassword: string
-  confirmPassword: string
 }
 
 /**
@@ -64,22 +61,21 @@ export function ChangePasswordDialog({
   const [form, setForm] = React.useState<ChangePasswordForm>({
     username: "",
     currentPassword: "",
-    newPassword: "",
-    confirmPassword: "",
   })
   const [isSubmitting, setIsSubmitting] = React.useState(false)
 
+  const password = useNewPassword()
+
   function resetForm() {
+    password.reset()
     setForm({
       username: "",
       currentPassword: "",
-      newPassword: "",
-      confirmPassword: "",
     })
   }
 
   function handleOpenChange(nextOpen: boolean) {
-    if (nextOpen || !canDismiss) {
+    if (nextOpen || !canDismiss || isSubmitting) {
       return
     }
 
@@ -89,17 +85,14 @@ export function ChangePasswordDialog({
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (isSubmitting) return
 
     if (requireCurrentPassword && !form.currentPassword) {
       onNotify("error", t("请输入当前密码"))
       return
     }
 
-    const passwordError = getNewPasswordError(
-      form.newPassword,
-      form.confirmPassword,
-      t
-    )
+    const passwordError = password.validate()
     if (passwordError) {
       onNotify("error", passwordError)
       return
@@ -111,7 +104,7 @@ export function ChangePasswordDialog({
         token ?? (await login(form.username, form.currentPassword)).access_token
       await changePassword(
         accessToken,
-        form.newPassword,
+        password.password,
         requireCurrentPassword ? form.currentPassword : undefined
       )
       resetForm()
@@ -180,43 +173,7 @@ export function ChangePasswordDialog({
                 />
               </Field>
             ) : null}
-            <Field>
-              <FieldLabel htmlFor="newPassword">{t("新密码")}</FieldLabel>
-              <Input
-                id="newPassword"
-                type="password"
-                autoComplete="new-password"
-                minLength={6}
-                value={form.newPassword}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    newPassword: event.target.value,
-                  }))
-                }
-                required
-              />
-              <FieldDescription>
-                {t("至少 6 位，并且包含一个大写字母")}
-              </FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="confirmPassword">{t("确认密码")}</FieldLabel>
-              <Input
-                id="confirmPassword"
-                type="password"
-                autoComplete="new-password"
-                minLength={6}
-                value={form.confirmPassword}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    confirmPassword: event.target.value,
-                  }))
-                }
-                required
-              />
-            </Field>
+            <NewPasswordFields state={password} disabled={isSubmitting} />
           </FieldGroup>
           <DialogFooter className="pt-4">
             <Button

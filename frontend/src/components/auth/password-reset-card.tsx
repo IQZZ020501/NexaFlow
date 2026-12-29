@@ -56,7 +56,7 @@ export function PasswordResetCard({
           successDescription: t("密码重置成功，请使用新密码登录"),
         }
   const submitButton = (
-    <Button type="submit" disabled={isSubmitting}>
+    <Button type="submit" disabled={isSubmitting} aria-busy={isSubmitting}>
       {isSubmitting ? (
         <LoaderCircleIcon className="animate-spin" aria-hidden="true" />
       ) : null}
@@ -103,7 +103,7 @@ export function PasswordResetCard({
             >
               <FieldGroup>{children}</FieldGroup>
               {error ? (
-                <p className="text-sm text-destructive" role="alert">
+                <p id="reset-error" className="text-sm text-destructive" role="alert">
                   {error}
                 </p>
               ) : null}

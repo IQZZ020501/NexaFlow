@@ -7,7 +7,7 @@ import { CheckCircle2Icon, LoaderCircleIcon, UserPlusIcon } from "lucide-react"
 import { useLanguage } from "@/contexts/language-provider"
 import { acceptWorkspaceInvitation } from "@/lib/api/auth"
 import { getErrorMessage } from "@/lib/errors"
-import { getNewPasswordError } from "@/lib/password"
+import { NewPasswordFields, useNewPassword } from "./new-password-fields"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -24,27 +24,23 @@ export function InvitationPage({ token, generic = false }: { token: string; gene
   const [username, setUsername] = React.useState("")
   const [email, setEmail] = React.useState("")
   const [name, setName] = React.useState("")
-  const [password, setPassword] = React.useState("")
-  const [confirm, setConfirm] = React.useState("")
   const [error, setError] = React.useState<string | null>(null)
+  const password = useNewPassword(() => setError(null))
   const [accepted, setAccepted] = React.useState(false)
   const [submitting, setSubmitting] = React.useState(false)
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const passwordError = getNewPasswordError(password, confirm, t)
-    if (passwordError) {
-      setError(passwordError)
-      return
-    }
+    if (submitting || password.validate()) return
     setSubmitting(true)
     setError(null)
     try {
       await acceptWorkspaceInvitation(
         token,
-        password,
+        password.password,
         generic ? { username, email, name } : undefined
       )
+      password.reset()
       setAccepted(true)
     } catch (requestError) {
       setError(getErrorMessage(requestError, t))
@@ -72,11 +68,9 @@ export function InvitationPage({ token, generic = false }: { token: string; gene
                   <label className="grid gap-1 text-sm"><span>{t("姓名")}</span><Input autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} required /></label>
                 </>
               ) : null}
-              <label className="grid gap-1 text-sm"><span>{t("新密码")}</span><Input type="password" minLength={6} autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
-              <label className="grid gap-1 text-sm"><span>{t("确认密码")}</span><Input type="password" minLength={6} autoComplete="new-password" value={confirm} onChange={(event) => setConfirm(event.target.value)} required /></label>
-              <p className="text-xs text-muted-foreground">{t("至少 6 位，并且包含一个大写字母")}</p>
-              {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
-              <Button disabled={submitting}>{submitting ? <LoaderCircleIcon className="animate-spin" /> : null}{t("接受邀请")}</Button>
+              <NewPasswordFields state={password} disabled={submitting} />
+              {error && !password.error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+              <Button disabled={submitting} aria-busy={submitting}>{submitting ? <LoaderCircleIcon className="animate-spin" /> : null}{t("接受邀请")}</Button>
             </form>
           )}
         </CardContent>

@@ -26,6 +26,34 @@ afterEach(() => {
 })
 
 describe("password reset", () => {
+  test("associates password errors on blur and clears them as the user edits", () => {
+    renderPage(<ResetPasswordPage token="test" />)
+    const password = screen.getByLabelText("新密码")
+    const confirm = screen.getByLabelText("确认密码")
+    fireEvent.change(password, { target: { value: "abcdef" } })
+    fireEvent.blur(password)
+    expect(password.getAttribute("aria-invalid")).toBe("true")
+    expect(screen.getByRole("alert").textContent).toContain("大写")
+    fireEvent.change(password, { target: { value: "Abcdef" } })
+    expect(screen.queryByRole("alert")).toBeNull()
+    fireEvent.change(confirm, { target: { value: "Abcde1" } })
+    fireEvent.blur(confirm)
+    expect(confirm.getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id)
+    fireEvent.change(confirm, { target: { value: "Abcdef" } })
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  test("points invalid emails to their error and removes it after correction", () => {
+    renderPage(<ForgotPasswordPage />)
+    const email = screen.getByLabelText("邮箱")
+    fireEvent.change(email, { target: { value: "unfinished" } })
+    fireEvent.blur(email)
+    expect(email.getAttribute("aria-invalid")).toBe("true")
+    expect(email.getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id)
+    fireEvent.change(email, { target: { value: "valid@example.com" } })
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
   test("links the login form to password recovery", () => {
     renderPage(
       <LoginScreen onLogin={() => undefined} onNotify={() => undefined} />
