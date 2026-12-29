@@ -35,7 +35,7 @@
 | [第三方应用集成](INTEGRATIONS.md) | 滴答清单、飞书/Lark、腾讯会议、GitHub 和 Notion 的安装、授权与工具范围 |
 | [MCP](MCP.md) | HTTP/SSE 接入、OAuth、持久远端任务和副作用边界 |
 | [模型供应商](model-providers.md) | 供应商目录、适配路径和单次输出预算 |
-| [企业身份](ENTERPRISE_IDENTITY.md) | 飞书、钉钉、企业微信登录配置 |
+| [企业身份](ENTERPRISE_IDENTITY.md) | 飞书、钉钉、企业微信与通用 OIDC 登录配置 |
 
 ## 高级开发与运维
 

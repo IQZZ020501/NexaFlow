@@ -75,62 +75,12 @@ describe("EnterpriseIdentityPage coverage", () => {
     expect(screen.getByText("暂无可管理工作空间")).toBeTruthy()
   })
 
-  test("handles load error, refresh, editing fields, saving with secret/agentId, save error, and binding/unbinding identities", async () => {
+  test("handles load error, refresh, editing fields, saving with secret/agentId, and save error without requesting member identities", async () => {
     let failLoad = true
     let failSave = false
-    let failBind = false
     let lastSaveBody: Record<string, unknown> | null = null
-    let lastBindBody: Record<string, unknown> | null = null
-
-    let identities = [
-      {
-        id: "id-1",
-        workspace_id: "ws-1",
-        provider: "feishu",
-        subject_id: "ou_123",
-        display_name: "Alice Feishu",
-        email: "alice@feishu.cn",
-        user_id: null as string | null,
-      },
-      {
-        id: "id-2",
-        workspace_id: "ws-1",
-        provider: "dingtalk",
-        subject_id: "dt_456",
-        display_name: "",
-        email: "",
-        user_id: "u-1",
-      },
-      {
-        id: "id-3",
-        workspace_id: "ws-1",
-        provider: "wecom",
-        subject_id: "wc_789",
-        display_name: "WeCom User",
-        email: "wc@corp.cn",
-        user_id: null,
-      },
-    ]
-
-    const members = [
-      {
-        user: {
-          id: "u-1",
-          username: "alice",
-          email: "alice@app.local",
-          name: "Alice",
-          is_global_admin: false,
-          must_change_password: false,
-          is_active: true,
-          created_at: "2026-08-01T00:00:00Z",
-          workspaces: [],
-          teams: [],
-        },
-        role: "member",
-      },
-    ]
-
     withFetch((url, init) => {
+      expect(url).toContain("/connections")
       const method = init?.method ?? "GET"
       if (failLoad && method === "GET") {
         return jsonResponse({ detail: "identity load failed" }, 500)
@@ -153,12 +103,6 @@ describe("EnterpriseIdentityPage coverage", () => {
             updated_at: "2026-09-01T00:00:00Z",
           },
         ])
-      }
-      if (method === "GET" && url.includes("/identities")) {
-        return jsonResponse(identities)
-      }
-      if (method === "GET" && url.includes("/members")) {
-        return jsonResponse(members)
       }
       if (method === "PUT" && url.includes("/connections/")) {
         if (failSave) {
@@ -184,26 +128,6 @@ describe("EnterpriseIdentityPage coverage", () => {
           updated_at: "2026-09-01T00:00:00Z",
         })
       }
-      if (method === "PUT" && url.includes("/identities/")) {
-        if (failBind) {
-          return jsonResponse({ detail: "bind failed" }, 400)
-        }
-        lastBindBody = JSON.parse(String(init?.body ?? "{}")) as Record<
-          string,
-          unknown
-        >
-        const match = url.match(/\/identities\/([^/]+)\/binding/)
-        const targetId = match?.[1] ?? ""
-        const target = identities.find((item) => item.id === targetId)!
-        const updated = {
-          ...target,
-          user_id: (lastBindBody.user_id as string | null) ?? null,
-        }
-        identities = identities.map((item) =>
-          item.id === targetId ? updated : item
-        )
-        return jsonResponse(updated)
-      }
       return jsonResponse([])
     })
 
@@ -220,10 +144,6 @@ describe("EnterpriseIdentityPage coverage", () => {
     failLoad = false
     fireEvent.click(screen.getByRole("button", { name: "刷新" }))
     expect(await screen.findByDisplayValue("Feishu App")).toBeTruthy()
-    expect(screen.getByText("Alice Feishu")).toBeTruthy()
-    expect(screen.getByText("dt_456")).toBeTruthy()
-    expect(screen.getByText("WeCom User")).toBeTruthy()
-
     // Edit Feishu fields (name, clientId, secret, tenantId, enabled checkbox)
     fireEvent.change(screen.getByLabelText("显示名称"), {
       target: { value: "Feishu Updated" },
@@ -277,37 +197,8 @@ describe("EnterpriseIdentityPage coverage", () => {
     )
     expect(notifications).toContainEqual(["success", "企业登录配置已保存"])
 
-    // Bind identity 1 to Alice (success)
-    const bindButtons = screen.getAllByRole("button", {
-      name: "绑定 NexaFlow 成员",
-    })
-    fireEvent.pointerDown(bindButtons[0]!)
-    fireEvent.click(
-      within(await screen.findByRole("menu")).getByText("Alice (alice)")
-    )
-    await waitFor(() => expect(lastBindBody).toEqual({ user_id: "u-1" }))
-    expect(notifications).toContainEqual(["success", "企业身份已绑定"])
-
-    // Unbind identity 2 (success)
-    fireEvent.pointerDown(bindButtons[1]!)
-    fireEvent.click(
-      within(await screen.findByRole("menu")).getByText("停用此身份")
-    )
-    await waitFor(() => expect(lastBindBody).toEqual({ user_id: null }))
-    expect(notifications).toContainEqual(["success", "企业身份已解除绑定"])
-
-    // Bind error
-    const errBeforeBind = notifications.filter(([k]) => k === "error").length
-    failBind = true
-    fireEvent.pointerDown(bindButtons[2]!)
-    fireEvent.click(
-      within(await screen.findByRole("menu")).getByText("Alice (alice)")
-    )
-    await waitFor(() =>
-      expect(notifications.filter(([k]) => k === "error").length).toBeGreaterThan(
-        errBeforeBind
-      )
-    )
+    expect(screen.queryByText("企业身份绑定")).toBeNull()
+    expect(screen.queryByLabelText("绑定 NexaFlow 成员")).toBeNull()
     expect(snapshots.length).toBeGreaterThan(0)
   })
 })

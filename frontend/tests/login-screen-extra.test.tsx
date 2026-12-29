@@ -97,6 +97,11 @@ describe("LoginScreen submission", () => {
             name: "公司企微",
             start_url: "/api/v1/auth/enterprise/connection-3/start",
           },
+          {
+            provider: "oidc",
+            name: "Example SSO",
+            start_url: "/api/v1/auth/enterprise/connection-4/start",
+          },
         ]}
       />
     )
@@ -127,6 +132,12 @@ describe("LoginScreen submission", () => {
         .getByRole("link", { name: "使用 公司企微 扫码登录" })
         .getAttribute("href")
     ).toBe("/api/v1/auth/enterprise/connection-3/start?next=%2Fapp%2Fagents")
+    const oidcLink = screen.getByRole("link", { name: "使用 Example SSO 登录" })
+    expect(oidcLink.textContent).toBe("Example SSO")
+    expect(oidcLink.getAttribute("href")).toBe(
+      "/api/v1/auth/enterprise/connection-4/start?next=%2Fapp%2Fagents"
+    )
+    expect(oidcLink.querySelector('[data-provider-icon="oidc"]')).toBeTruthy()
   })
 
   test("discovers enabled providers on the main login page", async () => {

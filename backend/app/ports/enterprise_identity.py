@@ -1,7 +1,7 @@
 """Enterprise identity provider port.
 
 Public error and principal types plus delegate entry points for the
-external identity providers (Feishu, DingTalk, WeCom). The concrete
+external identity providers (Feishu, DingTalk, WeCom and OIDC). The concrete
 HTTP implementations live in ``app.adapters.identity.enterprise``; this
 module never imports adapters at module load.
 """
@@ -41,6 +41,29 @@ class ExternalPrincipal:
     email: str | None = None
 
 
+@dataclass(frozen=True)
+class OidcCallback:
+    request_ciphertext: str
+    issuer: str | None
+
+
+async def check_oidc_issuer(issuer: str, *, enabled: bool) -> None:
+    from app.adapters.identity.oidc import check_issuer
+
+    await check_issuer(issuer, enabled=enabled)
+
+
+async def begin_oidc_login(
+    connection: EnterpriseIdentityConnection,
+    redirect_uri: str,
+    state: str,
+    settings: Settings,
+) -> tuple[str, str]:
+    from app.adapters.identity.oidc import begin
+
+    return await begin(connection, redirect_uri, state, settings)
+
+
 class EnterpriseIdentityProvider(Protocol):
     def build_authorization_url(
         self,
@@ -57,6 +80,7 @@ class EnterpriseIdentityProvider(Protocol):
         redirect_uri: str,
         *,
         settings: Settings,
+        oidc: OidcCallback | None = None,
     ) -> ExternalPrincipal: ...
 
 
@@ -83,6 +107,7 @@ async def resolve_external_principal(
     redirect_uri: str,
     *,
     settings: Settings,
+    oidc: OidcCallback | None = None,
 ) -> ExternalPrincipal:
     from app.adapters.identity.enterprise import (
         resolve_external_principal as _resolve_external_principal,
@@ -94,6 +119,7 @@ async def resolve_external_principal(
         code,
         redirect_uri,
         settings=settings,
+        oidc=oidc,
     )
 
 
@@ -101,6 +127,9 @@ __all__ = [
     "EnterpriseIdentityProvider",
     "EnterpriseProviderError",
     "ExternalPrincipal",
+    "OidcCallback",
+    "begin_oidc_login",
     "build_authorization_url",
+    "check_oidc_issuer",
     "resolve_external_principal",
 ]

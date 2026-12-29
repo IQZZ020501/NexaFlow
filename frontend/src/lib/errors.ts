@@ -443,6 +443,12 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Model connection test timed out.": "模型连接测试超时，请检查供应商后重试",
   "Current password is invalid.": "当前密码错误",
   "Too many login attempts.": "登录尝试过于频繁，请稍后重试",
+  "OIDC issuer and client ID are required.": "请填写 OIDC 签发方地址和客户端 ID。",
+  "Issuer URL requires OIDC.": "仅 OIDC 连接可以设置签发方地址。",
+  "Invalid OIDC issuer URL.": "请输入有效的 HTTP 或 HTTPS 签发方地址。",
+  "OIDC discovery failed.": "无法获取 OIDC 配置。请核对 Issuer URL，并确认服务器可以访问身份源的各个端点。",
+  "Re-enter the client secret for the new OIDC issuer or client ID.": "更改 Issuer 或 Client ID 会撤销此连接的会话，下次登录将创建新账号。请重新输入密钥。",
+  "Client secret is required.": "请输入应用密钥",
   "Too many enterprise login attempts.": "登录尝试过于频繁，请稍后重试",
   "Login rate limiter is unavailable.": "登录服务暂时不可用，请稍后重试",
   "Enterprise login rate limiter is unavailable.":

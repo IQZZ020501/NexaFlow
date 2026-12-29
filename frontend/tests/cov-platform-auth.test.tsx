@@ -134,12 +134,12 @@ describe("LoginPageContent, LoginScreen, InvitationPage coverage", () => {
     )
     withFetch(() => Promise.reject(new Error("offline")))
     const v1 = renderPage(
-      <LoginPageContent next="/app/tools" workspace="ws-1" error="identity_not_bound" />
+      <LoginPageContent next="/app/tools" workspace="ws-1" error="identity_disabled" />
     )
     await waitFor(() => expect(routerReplace).toHaveBeenCalledWith("/app/tools"))
     expect(session.notify).toHaveBeenCalledWith(
       "error",
-      "企业身份尚未绑定，请联系系统管理员"
+      "企业身份已停用，请联系系统管理员"
     )
     v1.unmount()
 

@@ -20,7 +20,7 @@ class EnterpriseIdentityConnection(Base):
     __table_args__ = (
         UniqueConstraint("workspace_id", "provider", name="uq_enterprise_connection_provider"),
         CheckConstraint(
-            "provider IN ('feishu', 'dingtalk', 'wecom')",
+            "provider IN ('feishu', 'dingtalk', 'wecom', 'oidc')",
             name="ck_enterprise_connections_provider",
         ),
     )

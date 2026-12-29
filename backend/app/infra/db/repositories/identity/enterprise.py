@@ -1,6 +1,7 @@
 from datetime import datetime
+from typing import cast
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import CursorResult, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.identity.enterprise.models import (
@@ -92,7 +93,7 @@ async def get_connection_by_provider(
     db: AsyncSession, workspace_id: str, provider: str
 ) -> EnterpriseIdentityConnection | None:
     row = await db.scalar(
-        select(EnterpriseIdentityConnectionOrm).where(
+        select(EnterpriseIdentityConnectionOrm).with_for_update().where(
             EnterpriseIdentityConnectionOrm.workspace_id == workspace_id,
             EnterpriseIdentityConnectionOrm.provider == provider,
         )
@@ -114,28 +115,6 @@ async def save_connection(
 ) -> EnterpriseIdentityConnection:
     row = await mapping.save(db, EnterpriseIdentityConnectionOrm, entity)
     return mapping.to_entity(EnterpriseIdentityConnection, row)
-
-
-async def list_identities(
-    db: AsyncSession, workspace_id: str
-) -> list[EnterpriseIdentity]:
-    rows = await db.scalars(
-        select(EnterpriseIdentityOrm)
-        .join(
-            EnterpriseIdentityConnectionOrm,
-            EnterpriseIdentityOrm.connection_id == EnterpriseIdentityConnectionOrm.id,
-        )
-        .where(EnterpriseIdentityConnectionOrm.workspace_id == workspace_id)
-        .order_by(EnterpriseIdentityOrm.created_at.desc())
-    )
-    return [mapping.to_entity(EnterpriseIdentity, row) for row in rows.all()]
-
-
-async def get_identity_by_id(
-    db: AsyncSession, identity_id: str
-) -> EnterpriseIdentity | None:
-    row = await db.get(EnterpriseIdentityOrm, identity_id)
-    return mapping.to_entity(EnterpriseIdentity, row) if row else None
 
 
 async def get_identity_by_subject(
@@ -170,28 +149,21 @@ async def save_identity(db: AsyncSession, entity: EnterpriseIdentity) -> Enterpr
 
 
 async def reset_identities_for_connection(db: AsyncSession, connection_id: str) -> int:
-    rows = (
-        await db.scalars(
-            select(EnterpriseIdentityOrm).where(
-                EnterpriseIdentityOrm.connection_id == connection_id
-            )
+    # Subjects are scoped to the old issuer and client. Keep the users and their memberships.
+    result = await db.execute(
+        delete(EnterpriseIdentityOrm).where(
+            EnterpriseIdentityOrm.connection_id == connection_id
         )
-    ).all()
-    identity_ids = [row.id for row in rows]
-    if identity_ids:
-        await db.execute(
-            delete(RefreshSessionOrm).where(
-                RefreshSessionOrm.enterprise_identity_id.in_(identity_ids)
-            )
-        )
-    for row in rows:
-        row.user_id = None
-        row.status = "disabled"
-    await db.flush()
-    return len(rows)
+    )
+    return cast(CursorResult, result).rowcount
 
 
 async def delete_sessions_for_connection(db: AsyncSession, connection_id: str) -> None:
+    await db.execute(
+        delete(EnterpriseLoginStateOrm).where(
+            EnterpriseLoginStateOrm.connection_id == connection_id
+        )
+    )
     identity_ids = select(EnterpriseIdentityOrm.id).where(
         EnterpriseIdentityOrm.connection_id == connection_id
     )

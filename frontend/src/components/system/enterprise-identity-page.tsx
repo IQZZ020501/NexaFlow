@@ -11,12 +11,7 @@ import {
 
 import { FilterDropdown } from "@/components/app/filter-dropdown"
 import { Button } from "@/components/ui/button"
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { useLanguage } from "@/contexts/language-provider"
@@ -25,19 +20,21 @@ import { copyText } from "@/lib/clipboard"
 import { displayWorkspaceName } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
 import {
-  bindEnterpriseIdentity,
   listEnterpriseConnections,
-  listEnterpriseIdentities,
   saveEnterpriseConnection,
   type EnterpriseConnection,
-  type EnterpriseIdentity,
   type EnterpriseProvider,
 } from "@/lib/api/enterprise-identity"
-import { listAllWorkspaceMembers, type WorkspaceMember } from "@/lib/api/system"
 import { usePanelRequest, type SystemPanelProps } from "./system-panel"
 
-const providers: EnterpriseProvider[] = ["feishu", "dingtalk", "wecom"]
-const providerConsoleUrls: Record<EnterpriseProvider, string> = {
+const providerLabels = {
+  feishu: "飞书",
+  dingtalk: "钉钉",
+  wecom: "企业微信",
+  oidc: "通用 OIDC",
+} as const satisfies Record<EnterpriseProvider, string>
+const providers = Object.keys(providerLabels) as EnterpriseProvider[]
+const providerConsoleUrls = {
   feishu: "https://open.feishu.cn/app",
   dingtalk: "https://open-dev.dingtalk.com/",
   wecom: "https://work.weixin.qq.com/wework_admin/frame#apps",
@@ -55,8 +52,6 @@ type ConnectionForm = {
 export type EnterpriseIdentitySnapshot = {
   workspaceId: string
   connections: EnterpriseConnection[]
-  identities: EnterpriseIdentity[]
-  members: WorkspaceMember[]
 }
 
 export function EnterpriseIdentityPage({
@@ -100,18 +95,9 @@ export function EnterpriseIdentityPage({
     setLoading(true)
     setLoadError("")
     try {
-      const [nextConnections, nextIdentities, nextMembers] = await Promise.all([
-        listEnterpriseConnections(token, workspaceId),
-        listEnterpriseIdentities(token, workspaceId),
-        listAllWorkspaceMembers(token, workspaceId),
-      ])
+      const connections = await listEnterpriseConnections(token, workspaceId)
       if (requestId !== loadRequestRef.current) return
-      const next = {
-        workspaceId,
-        connections: nextConnections,
-        identities: nextIdentities,
-        members: nextMembers.filter((item) => item.user.is_active),
-      }
+      const next = { workspaceId, connections }
       setSettings(next)
       setDrafts({})
       onSnapshot?.(next)
@@ -135,23 +121,21 @@ export function EnterpriseIdentityPage({
   }, [token, workspaceId])
 
   const provider = selectedProvider
+  const isOidc = provider === "oidc"
   const current = data?.connections.find((item) => item.provider === provider)
   const form = drafts[provider] ?? {
-    name:
-      current?.name ??
-      t(
-        provider === "feishu"
-          ? "飞书"
-          : provider === "dingtalk"
-            ? "钉钉"
-            : "企业微信"
-      ),
+    name: current?.name ?? t(providerLabels[provider]),
     clientId: current?.client_id ?? "",
     clientSecret: "",
-    tenantId: current?.tenant_id ?? "",
+    tenantId: current?.issuer_url ?? current?.tenant_id ?? "",
     agentId: current?.agent_id ?? "",
     enabled: current?.enabled ?? true,
   }
+  const changingSource =
+    current &&
+    ((provider !== "wecom" && current.client_id !== form.clientId.trim()) ||
+      (current.issuer_url ?? current.tenant_id) !== form.tenantId.trim())
+  const requiresSecret = !current?.has_client_secret || (isOidc && changingSource)
 
   function updateForm(field: keyof ConnectionForm, value: string | boolean) {
     setDrafts((previous) => ({
@@ -173,7 +157,9 @@ export function EnterpriseIdentityPage({
           name: form.name,
           ...(provider === "wecom" ? {} : { client_id: form.clientId }),
           ...(form.clientSecret ? { client_secret: form.clientSecret } : {}),
-          tenant_id: form.tenantId.trim(),
+          ...(isOidc
+            ? { issuer_url: form.tenantId.trim() }
+            : { tenant_id: form.tenantId.trim() }),
           ...(form.agentId ? { agent_id: form.agentId } : {}),
           enabled: form.enabled,
         }
@@ -194,36 +180,6 @@ export function EnterpriseIdentityPage({
       }
     } finally {
       setSaving(null)
-    }
-  }
-
-  async function bind(identity: EnterpriseIdentity, userId: string) {
-    if (!token || !data || busy) return
-    const requestId = loadRequestRef.current
-    setLoading(true)
-    try {
-      const updated = await bindEnterpriseIdentity(
-        token,
-        workspaceId,
-        identity.id,
-        userId || null
-      )
-      if (requestId !== loadRequestRef.current) return
-      const next = {
-        ...data,
-        identities: data.identities.map((item) =>
-          item.id === updated.id ? updated : item
-        ),
-      }
-      setSettings(next)
-      onSnapshot?.(next)
-      notify("success", t(userId ? "企业身份已绑定" : "企业身份已解除绑定"))
-    } catch (error) {
-      if (requestId === loadRequestRef.current) {
-        notify("error", getErrorMessage(error, t))
-      }
-    } finally {
-      if (requestId === loadRequestRef.current) setLoading(false)
     }
   }
 
@@ -302,7 +258,6 @@ export function EnterpriseIdentityPage({
     )
   }
 
-  const { identities, members } = data
   return (
     <div className="grid gap-4 pb-6">
       {header}
@@ -318,17 +273,22 @@ export function EnterpriseIdentityPage({
             ariaLabel={t("选择登录平台")}
             options={providers.map((item) => ({
               value: item,
-              label: t(
-                item === "feishu"
-                  ? "飞书"
-                  : item === "dingtalk"
-                    ? "钉钉"
-                    : "企业微信"
-              ),
+              label: t(providerLabels[item]),
             }))}
           />
         </CardHeader>
         <CardContent className="grid min-w-0 gap-4 md:grid-cols-2">
+          <FieldDescription className="md:col-span-2">
+            {t("首次企业登录会创建独立的普通成员账号。再次登录时会使用同一账号。")}
+            {isOidc && (
+              <>
+                {" "}
+                {t(
+                  "支持 Keycloak、Authing、Okta 和 Microsoft Entra ID 等。请在身份源限制应用访问范围。"
+                )}
+              </>
+            )}
+          </FieldDescription>
           <Field>
             <FieldLabel htmlFor={`${provider}-name`}>
               {t("显示名称")}
@@ -343,7 +303,7 @@ export function EnterpriseIdentityPage({
           {provider !== "wecom" ? (
             <Field>
               <FieldLabel htmlFor={`${provider}-client`}>
-                {t("应用 ID")}
+                {t(isOidc ? "Client ID" : "应用 ID")}
               </FieldLabel>
               <Input
                 id={`${provider}-client`}
@@ -355,7 +315,7 @@ export function EnterpriseIdentityPage({
           ) : null}
           <Field>
             <FieldLabel htmlFor={`${provider}-secret`}>
-              {t("应用密钥")}
+              {t(isOidc ? "Client Secret" : "应用密钥")}
             </FieldLabel>
             <Input
               id={`${provider}-secret`}
@@ -364,15 +324,21 @@ export function EnterpriseIdentityPage({
               maxLength={4096}
               autoComplete="new-password"
               placeholder={
-                current?.has_client_secret
-                  ? t("留空以保留当前密钥")
-                  : t("请输入应用密钥")
+                !requiresSecret ? t("留空以保留当前密钥") : t("请输入应用密钥")
               }
               onChange={(event) =>
                 updateForm("clientSecret", event.target.value)
               }
             />
-            {current?.client_secret_hint ? (
+            {changingSource ? (
+              <FieldDescription className="text-destructive">
+                {t(
+                  isOidc
+                    ? "更改 Issuer 或 Client ID 会撤销此连接的会话，下次登录将创建新账号。请重新输入密钥。"
+                    : "更改应用或企业 ID 会撤销此连接的会话，下次登录将创建新账号。"
+                )}
+              </FieldDescription>
+            ) : current?.client_secret_hint ? (
               <FieldDescription>
                 {t("当前密钥提示：{hint}", {
                   hint: current.client_secret_hint,
@@ -382,15 +348,33 @@ export function EnterpriseIdentityPage({
           </Field>
           <Field>
             <FieldLabel htmlFor={`${provider}-tenant`}>
-              {t("企业 ID")}
+              {t(isOidc ? "Issuer URL" : "企业 ID")}
             </FieldLabel>
             <Input
               id={`${provider}-tenant`}
+              type={isOidc ? "url" : "text"}
+              placeholder={
+                isOidc
+                  ? t("例如 https://sso.example.com/realms/company")
+                  : undefined
+              }
               value={form.tenantId}
               maxLength={255}
               required
               onChange={(event) => updateForm("tenantId", event.target.value)}
             />
+            {isOidc && (
+              <FieldDescription>
+                {t(
+                  "填写身份源的签发方地址，支持内网域名和 IP。无需填写发现文档路径。"
+                )}
+              </FieldDescription>
+            )}
+            {isOidc && form.tenantId.trim().startsWith("http://") && (
+              <FieldDescription className="text-destructive">
+                {t("HTTP 会明文传输客户端密钥和令牌，请仅在可信网络中使用。")}
+              </FieldDescription>
+            )}
           </Field>
           {provider === "wecom" ? (
             <Field>
@@ -406,20 +390,22 @@ export function EnterpriseIdentityPage({
             </Field>
           ) : null}
           <div className="flex flex-wrap items-center justify-between gap-3 md:col-span-2">
-            <Button
-              variant="link"
-              className="h-auto w-fit justify-start px-0 py-0"
-              asChild
-            >
-              <a
-                href={providerConsoleUrls[provider]}
-                target="_blank"
-                rel="noreferrer"
+            {!isOidc && (
+              <Button
+                variant="link"
+                className="h-auto w-fit justify-start px-0 py-0"
+                asChild
               >
-                {t("获取应用凭证")}
-                <ExternalLinkIcon data-icon="inline-end" />
-              </a>
-            </Button>
+                <a
+                  href={providerConsoleUrls[provider]}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {t("获取应用凭证")}
+                  <ExternalLinkIcon data-icon="inline-end" />
+                </a>
+              </Button>
+            )}
             <label className="flex items-center gap-2 text-sm text-muted-foreground max-sm:min-h-11">
               <input
                 type="checkbox"
@@ -438,9 +424,11 @@ export function EnterpriseIdentityPage({
               </div>
               <FieldDescription>
                 {t(
-                  provider === "wecom"
-                    ? "回调由系统自动处理。将此域名复制到企业微信应用的 Web 登录授权回调域，并配置应用可信域名。"
-                    : "回调由系统自动处理。将此地址复制到开放平台的重定向 URL，扫码确认后会自动返回 NexaFlow。"
+                  isOidc
+                    ? "在身份源中创建支持授权码和 PKCE（S256）的 Web 应用，将此地址登记为重定向 URI。"
+                    : provider === "wecom"
+                      ? "回调由系统自动处理。将此域名复制到企业微信应用的 Web 登录授权回调域，并配置应用可信域名。"
+                      : "回调由系统自动处理。将此地址复制到开放平台的重定向 URL，扫码确认后会自动返回 NexaFlow。"
                 )}
               </FieldDescription>
               <div className="flex min-w-0 items-center gap-2">
@@ -483,7 +471,14 @@ export function EnterpriseIdentityPage({
           <Button
             className="md:col-span-2"
             onClick={() => void save()}
-            disabled={busy}
+            disabled={
+              busy ||
+              (isOidc &&
+                (!form.name.trim() ||
+                  !form.clientId.trim() ||
+                  !form.tenantId.trim() ||
+                  (!!requiresSecret && !form.clientSecret.trim())))
+            }
           >
             {saving === provider ? (
               <LoaderCircleIcon className="animate-spin" />
@@ -492,57 +487,6 @@ export function EnterpriseIdentityPage({
             )}
             {t("保存")}
           </Button>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>{t("企业身份绑定")}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {identities.length ? (
-            <div className="grid gap-2">
-              {identities.map((identity) => (
-                <div
-                  key={identity.id}
-                  className="grid gap-3 rounded-lg border p-3 md:grid-cols-[minmax(0,1fr)_minmax(14rem,20rem)] md:items-center"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate text-sm font-medium">
-                      {identity.display_name || identity.subject_id}
-                    </div>
-                    <div className="truncate text-xs text-muted-foreground">
-                      {t(
-                        identity.provider === "feishu"
-                          ? "飞书"
-                          : identity.provider === "dingtalk"
-                            ? "钉钉"
-                            : "企业微信"
-                      )}{" "}
-                      · {identity.email || identity.subject_id}
-                    </div>
-                  </div>
-                  <FilterDropdown
-                    disabled={busy}
-                    value={identity.user_id ?? ""}
-                    onChange={(value) => void bind(identity, value)}
-                    ariaLabel={t("绑定 NexaFlow 成员")}
-                    options={[
-                      { value: "", label: t("停用此身份") },
-                      ...members.map((member) => ({
-                        value: member.user.id,
-                        label: `${member.user.name} (${member.user.username})`,
-                      })),
-                    ]}
-                  />
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
-              {t("暂无企业身份")}
-            </div>
-          )}
         </CardContent>
       </Card>
     </div>

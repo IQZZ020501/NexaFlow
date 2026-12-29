@@ -165,7 +165,7 @@ NexaFlow/
 | MCP 接入、OAuth 与服务授权 | [MCP 接入](docs/MCP.md) |
 | 第三方应用账号与工具 | [集成配置](docs/INTEGRATIONS.md) |
 | 模型供应商与适配方式 | [模型接入矩阵](docs/model-providers.md) |
-| 飞书、钉钉、企业微信登录 | [企业身份接入](docs/ENTERPRISE_IDENTITY.md) |
+| 飞书、钉钉、企业微信与通用 OIDC 登录 | [企业身份接入](docs/ENTERPRISE_IDENTITY.md) |
 | 认证、工作空间与接口约定 | [HTTP API 与契约](docs/API.md) |
 | 前端路由、交互与文件预览 | [前端模块](docs/FRONTEND.md) |
 

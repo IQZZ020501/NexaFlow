@@ -3,7 +3,7 @@ from datetime import datetime
 
 from app.entities.defaults import new_id, utc_now
 
-ENTERPRISE_IDENTITY_PROVIDERS = {"feishu", "dingtalk", "wecom"}
+ENTERPRISE_IDENTITY_PROVIDERS = {"feishu", "dingtalk", "wecom", "oidc"}
 
 
 @dataclass(slots=True)

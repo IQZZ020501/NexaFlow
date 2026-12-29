@@ -59,7 +59,6 @@ export function LoginPageContent({
   React.useEffect(() => {
     if (!error) return
     const messages: Record<string, TranslationKey> = {
-      identity_not_bound: "企业身份尚未绑定，请联系系统管理员",
       identity_disabled: "企业身份已停用，请联系系统管理员",
       tenant_mismatch: "企业身份不属于当前工作空间",
       access_denied: "你已不在当前工作空间中",

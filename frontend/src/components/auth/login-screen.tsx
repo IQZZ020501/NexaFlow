@@ -1,5 +1,5 @@
 import * as React from "react"
-import { LoaderCircleIcon } from "lucide-react"
+import { KeyRoundIcon, LoaderCircleIcon } from "lucide-react"
 import Image from "next/image"
 import Link from "next/link"
 import { useLanguage } from "@/contexts/language-provider"
@@ -26,6 +26,9 @@ function EnterpriseProviderIcon({
 }: {
   provider: EnterpriseProvider
 }) {
+  if (provider === "oidc") {
+    return <KeyRoundIcon aria-hidden="true" data-provider-icon={provider} />
+  }
   if (provider === "feishu") {
     return (
       <Image
@@ -212,21 +215,30 @@ export function LoginScreen({
                   const params = new URLSearchParams()
                   if (next) params.set("next", safeAuthDestination(next))
                   const href = `${connection.start_url}${params.size ? `?${params}` : ""}`
-                  const label = t("使用 {provider} 扫码登录", {
-                    provider: connection.name,
-                  })
+                  const isOidc = connection.provider === "oidc"
+                  const label = t(
+                    isOidc ? "使用 {provider} 登录" : "使用 {provider} 扫码登录",
+                    { provider: connection.name }
+                  )
                   return (
                     <Button
                       key={connection.start_url}
                       variant="outline"
-                      size="icon-lg"
-                      className="size-10 rounded-full"
+                      size={isOidc ? "lg" : "icon-lg"}
+                      className={
+                        isOidc
+                          ? "h-10 max-w-full min-w-0 rounded-full"
+                          : "size-10 rounded-full"
+                      }
                       asChild
                     >
                       <a href={href} aria-label={label} title={connection.name}>
                         <EnterpriseProviderIcon
                           provider={connection.provider}
                         />
+                        {isOidc && (
+                          <span className="truncate">{connection.name}</span>
+                        )}
                       </a>
                     </Button>
                   )

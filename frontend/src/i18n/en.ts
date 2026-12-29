@@ -1236,8 +1236,6 @@ export const en = {
   或使用企业账号登录: "Or use a company account",
   "使用 {provider} 登录": "Continue with {provider}",
   "使用 {provider} 扫码登录": "Scan to sign in with {provider}",
-  "企业身份尚未绑定，请联系系统管理员":
-    "Your company identity is not linked. Contact a system administrator.",
   "企业身份已停用，请联系系统管理员":
     "Your company identity is disabled. Contact a system administrator.",
   企业身份不属于当前工作空间:
@@ -3390,6 +3388,22 @@ export const en = {
   配置服务商应用凭证和租户标识:
     "Configure the provider app credentials and tenant identifier.",
   显示名称: "Display name",
+  "通用 OIDC": "Generic OIDC",
+  "Client ID": "Client ID",
+  "Client Secret": "Client Secret",
+  "Issuer URL": "Issuer URL",
+  "例如 https://sso.example.com/realms/company": "e.g. https://sso.example.com/realms/company",
+  "首次企业登录会创建独立的普通成员账号。再次登录时会使用同一账号。": "The first enterprise sign-in creates a separate member account. Subsequent sign-ins use the same account.",
+  "支持 Keycloak、Authing、Okta 和 Microsoft Entra ID 等。请在身份源限制应用访问范围。": "Works with Keycloak, Authing, Okta, Microsoft Entra ID and other providers. Restrict app access at the provider.",
+  "更改 Issuer 或 Client ID 会撤销此连接的会话，下次登录将创建新账号。请重新输入密钥。": "Changing the issuer or client ID revokes sessions for this connection. The next sign-in creates a new account. Re-enter the client secret.",
+  "更改应用或企业 ID 会撤销此连接的会话，下次登录将创建新账号。": "Changing the app or organization ID revokes sessions for this connection. The next sign-in creates a new account.",
+  "填写身份源的签发方地址，支持内网域名和 IP。无需填写发现文档路径。": "Enter the issuer URL without the discovery document path. Internal hostnames and IP addresses are supported.",
+  "HTTP 会明文传输客户端密钥和令牌，请仅在可信网络中使用。": "HTTP sends the client secret and tokens in plain text. Use it only on a trusted network.",
+  "在身份源中创建支持授权码和 PKCE（S256）的 Web 应用，将此地址登记为重定向 URI。": "Create a web client with authorization code flow and PKCE (S256) at the provider. Register this address as its redirect URI.",
+  "请填写 OIDC 签发方地址和客户端 ID。": "Enter the OIDC issuer URL and client ID.",
+  "仅 OIDC 连接可以设置签发方地址。": "Only OIDC connections accept an issuer URL.",
+  "无法获取 OIDC 配置。请核对 Issuer URL，并确认服务器可以访问身份源的各个端点。": "Could not discover OIDC settings. Check the issuer URL and make sure the server can reach the provider’s endpoints.",
+  "请输入有效的 HTTP 或 HTTPS 签发方地址。": "Enter a valid HTTP or HTTPS issuer URL.",
   "应用 ID": "App ID",
   应用密钥: "App secret",
   留空以保留当前密钥: "Leave blank to keep the current secret",
@@ -3410,14 +3424,6 @@ export const en = {
   复制回调地址: "Copy callback URL",
   复制登录地址: "Copy sign-in URL",
   企业登录配置已保存: "Enterprise sign-in configuration saved",
-  企业身份绑定: "Enterprise identity links",
-  "首次扫码会自动创建普通成员；管理员可在此调整绑定或停用身份":
-    "First-time users are created as members automatically; administrators can relink or disable identities here.",
-  "绑定 NexaFlow 成员": "Link a NexaFlow member",
-  停用此身份: "Disable this identity",
-  暂无企业身份: "No enterprise identities",
-  企业身份已绑定: "Enterprise identity linked",
-  企业身份已解除绑定: "Enterprise identity unlinked",
   会话已撤销: "Session revoked",
   保存策略: "Save policy",
   "先限制运行规模，再根据用量告警调整":

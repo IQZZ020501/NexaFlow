@@ -112,7 +112,7 @@ test("discards stale provider settings after switching workspaces", async () => 
   })
 
   renderPage(<WorkspaceSwitchHarness />)
-  await waitFor(() => expect(resolveWorkspaceA).toHaveLength(3))
+  await waitFor(() => expect(resolveWorkspaceA).toHaveLength(1))
 
   await act(async () => {
     screen.getByRole("button", { name: "switch workspace" }).click()
@@ -169,6 +169,74 @@ test("shows one provider form and switches it from the dropdown", async () => {
   expect(screen.getByDisplayValue("钉钉")).toBeTruthy()
   expect(screen.getByLabelText("企业 ID")).toBeTruthy()
   expect(screen.queryByDisplayValue("Feishu A")).toBeNull()
+})
+
+test("saves an OIDC issuer, shows its redirect URI and protects existing secrets", async () => {
+  const issuer = "http://keycloak.internal:8080/realms/company"
+  const callback =
+    "https://app.example.org/api/v1/auth/enterprise/callback/oidc"
+  const saved = {
+    ...connection("ws-1", "Team SSO"),
+    provider: "oidc",
+    issuer_url: issuer,
+    client_id: "web-client",
+    callback_url: callback,
+  }
+  const bodies: unknown[] = []
+  withFetch((url, init) => {
+    if (init?.method === "PUT") {
+      expect(url).toEndWith("/ws-1/connections/oidc")
+      bodies.push(JSON.parse(String(init.body)))
+      return jsonResponse(saved)
+    }
+    return jsonResponse(
+      url.endsWith("/connections") && bodies.length ? [saved] : []
+    )
+  })
+  renderPage(<EnterpriseIdentityPage />)
+  fireEvent.pointerDown(
+    await screen.findByRole("button", { name: "选择登录平台" })
+  )
+  fireEvent.click(
+    within(await screen.findByRole("menu")).getByRole("menuitem", {
+      name: "通用 OIDC",
+    })
+  )
+  expect(screen.getByText(/首次企业登录会创建独立的普通成员账号/)).toBeTruthy()
+  expect(screen.queryByLabelText("企业 ID")).toBeNull()
+  expect(screen.queryByText("获取应用凭证")).toBeNull()
+  const save = () =>
+    screen.getByRole("button", { name: "保存" }) as HTMLButtonElement
+  const enter = (label: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } })
+  expect(save().disabled).toBeTrue()
+  enter("显示名称", "Team SSO")
+  expect(screen.getByText(/支持内网域名和 IP/)).toBeTruthy()
+  enter("Issuer URL", issuer)
+  expect(screen.getByText(/HTTP 会明文传输/)).toBeTruthy()
+  enter("Client ID", "web-client")
+  enter("Client Secret", "test-secret")
+  fireEvent.click(save())
+  await screen.findByText(callback)
+  expect(bodies).toEqual([
+    {
+      name: "Team SSO",
+      issuer_url: issuer,
+      client_id: "web-client",
+      client_secret: "test-secret",
+      enabled: true,
+    },
+  ])
+  expect(
+    (screen.getByLabelText("Client Secret") as HTMLInputElement).value
+  ).toBe("")
+  expect(save().disabled).toBeFalse()
+  enter("Issuer URL", "https://id.example.org/realms/company")
+  expect(screen.queryByText(/HTTP 会明文传输/)).toBeNull()
+  expect(screen.getByText(/下次登录将创建新账号/)).toBeTruthy()
+  expect(save().disabled).toBeTrue()
+  enter("Client Secret", "rotated")
+  expect(save().disabled).toBeFalse()
 })
 
 test("notifies after copying enterprise login addresses", async () => {
@@ -249,7 +317,7 @@ test("copies the WeCom callback domain with its port", async () => {
 
   try {
     renderPage(<EnterpriseIdentityPage />)
-    await waitFor(() => expect(screen.getByText("企业身份绑定")).toBeTruthy())
+    await screen.findByRole("button", { name: "选择登录平台" })
     fireEvent.pointerDown(screen.getByRole("button", { name: "选择登录平台" }))
     fireEvent.click(
       within(await screen.findByRole("menu")).getByRole("menuitem", {
