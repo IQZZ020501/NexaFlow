@@ -25,6 +25,7 @@ from app.domain.agents.access.publications import (
     normalized_interaction_config,
     publication_from_snapshots,
 )
+from app.domain.agents.appearance import change_avatar, retire_agent_avatars
 from app.domain.agents.integrations import (
     connected_tools,
     integration_operations,
@@ -1183,6 +1184,8 @@ async def update_agent(
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         interaction_config = payload.interaction_config.model_dump(mode="json")
+        if agent.app_type == "agent":
+            await change_avatar(db, agent, actor.id, interaction_config)
         configuration_changed = (
             configuration_changed
             or interaction_config
@@ -1426,6 +1429,8 @@ async def delete_agent(
         workspace_id=agent.workspace_id,
     )
     await queue_upload_cleanups(db, agent_id=agent.id)
+    if agent.app_type == "agent":
+        await retire_agent_avatars(db, agent.workspace_id, agent.id)
     await agent_repository.delete_agent_graph(
         db,
         agent.workspace_id,

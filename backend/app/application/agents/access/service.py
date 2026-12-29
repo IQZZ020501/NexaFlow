@@ -42,6 +42,7 @@ from app.application.uploads.service import (
     resolve_public_agent_files,
 )
 from app.domain.agents.access.permissions import require_agent_edit, require_agent_ops
+from app.domain.agents.appearance import avatar_data
 from app.domain.agents.approval import (
     DEFAULT_AGENT_APPROVAL_MODE,
     AgentApprovalMode,
@@ -636,6 +637,7 @@ async def get_public_agent_profile(
     db: AsyncSession,
     agent_id: str,
     user: User,
+    settings: Settings | None = None,
 ) -> PublicAgentProfileResponse:
     context = await get_workspace_published_agent_context(db, agent_id, user)
     if context.publication is None:
@@ -653,6 +655,9 @@ async def get_public_agent_profile(
     ]
     return PublicAgentProfileResponse(
         id=context.agent.id,
+        avatar_data=await avatar_data(
+            context.agent, context.publication.interaction_config, settings
+        ) if settings else None,
         name=context.publication.name,
         description=context.publication.description,
         # A member can open a shared chat while another workspace is selected.

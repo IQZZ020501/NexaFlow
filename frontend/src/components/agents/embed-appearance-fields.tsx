@@ -42,9 +42,11 @@ export function EmbedOptions<T extends string>({
 export function EmbedAppearanceFields({
   appearance,
   setAppearance,
+  useAgentAppearance,
 }: {
   appearance: EmbedAppearance
   setAppearance: (next: EmbedAppearance) => void
+  useAgentAppearance: boolean
 }) {
   const { t } = useLanguage()
   const widget = appearance.mode === "widget"
@@ -69,28 +71,30 @@ export function EmbedAppearanceFields({
         ]}
         onChange={(theme) => setAppearance({ ...appearance, theme })}
       />
-      <label className="grid cursor-pointer grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-2 font-medium">
-        {t("主题色")}
-        <span className="relative flex h-8 items-center gap-2.5 rounded-lg border border-input px-2 font-mono text-xs font-normal uppercase focus-within:ring-2 focus-within:ring-ring">
-          <span
-            className="size-5 rounded-md border border-black/10"
-            style={{ backgroundColor: appearance.color }}
-          />
-          {appearance.color}
-          <input
-            type="color"
-            aria-label={t("主题色")}
-            className="absolute inset-0 size-full cursor-pointer opacity-0"
-            value={appearance.color}
-            onChange={(event) =>
-              setAppearance({
-                ...appearance,
-                color: event.target.value,
-              })
-            }
-          />
-        </span>
-      </label>
+      {!useAgentAppearance && (
+        <label className="grid cursor-pointer grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-2 font-medium">
+          {t("主题色")}
+          <span className="relative flex h-8 items-center gap-2.5 rounded-lg border border-input px-2 font-mono text-xs font-normal uppercase focus-within:ring-2 focus-within:ring-ring">
+            <span
+              className="size-5 rounded-md border border-black/10"
+              style={{ backgroundColor: appearance.color }}
+            />
+            {appearance.color}
+            <input
+              type="color"
+              aria-label={t("主题色")}
+              className="absolute inset-0 size-full cursor-pointer opacity-0"
+              value={appearance.color}
+              onChange={(event) =>
+                setAppearance({
+                  ...appearance,
+                  color: event.target.value,
+                })
+              }
+            />
+          </span>
+        </label>
+      )}
       {widget && (
         <EmbedOptions
           label={t("位置")}

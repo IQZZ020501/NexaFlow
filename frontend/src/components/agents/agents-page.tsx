@@ -137,6 +137,7 @@ import {
   type AppType,
   type AgentRun,
   type AgentRunStreamEvent,
+  type AgentAvatar,
   type AgentToolCall,
 } from "@/lib/api/agents"
 import type { AgentSkillRef } from "@/lib/api/agent-skills"
@@ -186,6 +187,8 @@ const WorkflowDetailWorkspace = dynamic(
 
 export type AgentFormState = {
   id: string | null
+  avatarPreview?: AgentAvatar
+  avatarUploading?: boolean
   appType: AppType
   name: string
   description: string
@@ -1259,6 +1262,7 @@ export function AgentsPage({
   )
   const saveDisabled =
     isSaving ||
+    form.avatarUploading ||
     !form.name.trim() ||
     !form.modelId ||
     (creatingKnowledgeWorkflow && !templateBase)
@@ -1393,6 +1397,7 @@ export function AgentsPage({
       !token ||
       !selectedWorkspaceId ||
       !selectedAgent?.can_edit ||
+      form.avatarUploading ||
       (scope === "workspace" && !canManagePublishing) ||
       (scope === null &&
         selectedAgent.publication_scope !== "private" &&

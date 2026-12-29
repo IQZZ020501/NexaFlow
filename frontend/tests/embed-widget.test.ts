@@ -32,13 +32,13 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-function runScript(script: HTMLScriptElement | null) {
+function runScript(script: HTMLScriptElement | null, fetch?: unknown) {
   Object.defineProperty(document, "currentScript", {
     value: script,
     configurable: true,
   })
   try {
-    runInNewContext(launcher, { document, URL })
+    runInNewContext(launcher, { document, URL, fetch })
   } finally {
     Reflect.deleteProperty(document, "currentScript")
   }
@@ -102,6 +102,27 @@ test("the copied script creates a lazy, isolated, reusable frame on the app orig
   expect(frame.hidden).toBe(false)
   button.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))
   expect(frame.hidden).toBe(true)
+})
+
+test("Agent widget loads only approved presentation without cookies or opening a session", async () => {
+  const script = document.createElement("script")
+  script.src = "https://app.example/embed.js"
+  Object.assign(script.dataset, { agentId: "app-1", appearance: "agent" })
+  const requests: string[] = []
+  runScript(script, async (url: URL, options: RequestInit) => {
+    requests.push(url.href)
+    expect(options.credentials).toBe("omit")
+    expect(options.redirect).toBe("error")
+    return { ok: true, json: () => ({ primary_color: "#ffa000" }) }
+  })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const root = document.body.firstElementChild!.shadowRoot!
+  const button = root.querySelector("button")!
+  expect(requests).toEqual(["https://app.example/api/v1/embed/app-1/launcher"])
+  expect(button.style.color).toBe(foregroundCss("#ffa000"))
+  expect(root.querySelector("iframe")).toBeNull()
+  button.click()
+  expect(root.querySelector("iframe")!.src).toBe("https://app.example/embed/app-1?theme=auto")
 })
 
 test("invalid presentation options use safe defaults", () => {

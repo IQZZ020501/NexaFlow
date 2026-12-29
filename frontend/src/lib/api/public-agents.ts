@@ -28,6 +28,7 @@ import type { AgentInteractionConfig, AgentRunSource } from "@/lib/api/agents"
 
 export type PublicAgentProfile = {
   id: string
+  avatar_data?: string
   name: string
   description: string
   model_name?: string

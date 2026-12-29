@@ -61,7 +61,28 @@ class PromptVariable(BaseModel):
     value: str = Field(min_length=1, max_length=500, pattern=r"\S")
 
 
+class AgentAppearance(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    avatar_key: str | None = Field(
+        default=None,
+        pattern=r"^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$",
+        exclude_if=lambda v: v is None,
+    )
+    primary_color: str | None = Field(
+        default=None, pattern=r"^#[a-fA-F0-9]{6}$", exclude_if=lambda v: v is None
+    )
+    welcome_message: Annotated[
+        str, StringConstraints(strip_whitespace=True, max_length=200)
+    ] = Field(default="", exclude_if=lambda v: not v)
+    hide_branding: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
+
+
 class AgentChatConfig(BaseModel):
+    # Empty settings must not change the hashes of old publications.
+    appearance: AgentAppearance | None = Field(
+        default=None, exclude_if=lambda v: v is None or not v.model_dump()
+    )
     quick_tasks: list[QuickTask] = Field(
         default_factory=list, max_length=4, exclude_if=lambda v: not v
     )
@@ -135,7 +156,9 @@ def validate_agent_interaction_config(
         if value.stt_type == "BROWSER":
             value.stt_type = "NONE"
     if app_type != "agent" and (
-        value.quick_tasks or value.model_dump(exclude=set(AgentChatConfig.model_fields))
+        value.appearance
+        or value.quick_tasks
+        or value.model_dump(exclude=set(AgentChatConfig.model_fields))
     ):
         raise ValueError("Advanced settings require an Agent.")
     if any(
@@ -222,6 +245,11 @@ class AgentCreateRequest(BaseModel):
     @model_validator(mode="after")
     def validate_interaction_config(self) -> "AgentCreateRequest":
         validate_agent_interaction_config(self.interaction_config, self.app_type)
+        if (
+            self.interaction_config.appearance
+            and self.interaction_config.appearance.avatar_key
+        ):
+            raise ValueError("Upload the avatar after creating the Agent.")
         if "tools" in self.model_fields_set and "mcp_tools" in self.model_fields_set:
             raise ValueError("Use tools or legacy mcp_tools, not both.")
         return self
@@ -551,6 +579,7 @@ class AgentApiCredentialCreateResponse(BaseModel):
 
 
 class PublicAgentProfileResponse(BaseModel):
+    avatar_data: str | None = Field(default=None, exclude_if=lambda v: v is None)
     id: str
     name: str
     description: str
@@ -558,6 +587,11 @@ class PublicAgentProfileResponse(BaseModel):
     interaction_config: AgentChatConfig = Field(default_factory=AgentChatConfig)
     workspace_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
     integrations: list[AgentIntegration] = Field(default_factory=list, exclude_if=lambda v: not v)
+
+
+class AgentAvatarResponse(BaseModel):
+    avatar_key: str
+    avatar_data: str
 
 
 class AgentUploadResponse(BaseModel):

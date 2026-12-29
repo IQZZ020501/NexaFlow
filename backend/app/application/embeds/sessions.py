@@ -17,6 +17,7 @@ from app.application.publications.service import (
 )
 from app.application.uploads.service import published_interaction_config
 from app.application.workspaces.service import build_workspace_context
+from app.domain.agents.appearance import avatar_data
 from app.entities.defaults import new_id, utc_now
 from app.entities.identity.user import User
 from app.infra.config.settings import Settings
@@ -31,7 +32,11 @@ from app.infra.security.auth import ALGORITHM, decode_access_session
 from app.infra.security.keyring import jwt_signing_key
 from app.schemas.agents.contracts import PublicAgentProfileResponse
 from app.schemas.agents.embed import EmbedSettings
-from app.schemas.agents.embed_runtime import EmbedSessionRequest, EmbedSessionResponse
+from app.schemas.agents.embed_runtime import (
+    EmbedLauncher,
+    EmbedSessionRequest,
+    EmbedSessionResponse,
+)
 
 
 @dataclass(frozen=True)
@@ -111,6 +116,23 @@ async def limit_embed_requests(
         raise HTTPException(503, "Rate limiter is unavailable.") from exc
 
 
+async def embed_launcher(
+    db: AsyncSession, settings: Settings, application_id: str, origin: str
+) -> EmbedLauncher:
+    context = await embed_context(db, application_id, origin)
+    publication = context.publication
+    if context.app_type != "agent" or publication.publication is None:
+        raise HTTPException(404, "Embedded application not found.")
+    config = publication.publication.interaction_config
+    # A host never receives the welcome text, credentials or a member-only image.
+    return EmbedLauncher(
+        primary_color=config.get("appearance", {}).get("primary_color"),
+        avatar_data=await avatar_data(publication.agent, config, settings)
+        if context.policy.access_mode == "anonymous"
+        else None,
+    )
+
+
 async def open_embed_session(
     db: AsyncSession,
     settings: Settings,
@@ -169,6 +191,8 @@ async def open_embed_session(
         app_type=context.app_type,
         profile=PublicAgentProfileResponse(
             id=application_id,
+            avatar_data=await avatar_data(publication.agent, snapshot.interaction_config, settings)
+            if snapshot and context.app_type == "agent" else None,
             name=snapshot.name if snapshot else publication.agent.name,
             description=snapshot.description
             if snapshot

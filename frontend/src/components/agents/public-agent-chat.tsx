@@ -1,5 +1,6 @@
 "use client"
-import { AgentChatIcon } from "./agent-chat-icon"
+import { AgentAppearanceContext, AgentAvatarImage } from "./agent-chat-icon"
+import { chatAccentStyle } from "@/lib/embed-color"
 import { AgentChatTurn } from "./agent-chat-turn"
 import {
   AgentConversationStarters,
@@ -2067,6 +2068,7 @@ export function PublicAgentChat({
   const visibleRuns = [...runs].reverse()
   const latestRun = visibleRuns.at(-1)
   const isEmptyConversation = !isRunsLoading && visibleRuns.length === 0
+  const appearance = profile.interaction_config.appearance
   const headerDescription = currentProject ? profile.name : profile.description
   const weixinWorkspaceId = profile.id === agentId ? profile.workspace_id : null
   const compactHeader =
@@ -2104,11 +2106,11 @@ export function PublicAgentChat({
     exportingConversationId,
   }
 
-  return (
+  const chat = (
     <AgentArtifactPreviewContext value={artifactPreview}>
       <main
         className="grid h-dvh min-h-0 overflow-hidden bg-muted/20 lg:h-svh lg:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[280px_minmax(0,1fr)]"
-        style={viewportStyle}
+        style={{ ...viewportStyle, ...chatAccentStyle(appearance?.primary_color) }}
       >
         <aside className="hidden min-h-0 border-r lg:block">
           <ConversationHistory {...historyProps} />
@@ -2136,7 +2138,7 @@ export function PublicAgentChat({
               <span
                 className={`hidden size-9 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground ${isEmptyConversation ? "sm:max-lg:flex" : "sm:flex"}`}
               >
-                <AgentChatIcon className="size-4" />
+                <AgentAvatarImage />
               </span>
               <div className="min-w-0 flex-1">
                 <h1 className="truncate text-sm font-semibold">
@@ -2371,5 +2373,10 @@ export function PublicAgentChat({
         {confirmDialog}
       </main>
     </AgentArtifactPreviewContext>
+  )
+  return (
+    <AgentAppearanceContext value={{ appearance, avatar: profile.avatar_data }}>
+      {chat}
+    </AgentAppearanceContext>
   )
 }

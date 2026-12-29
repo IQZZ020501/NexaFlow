@@ -13,7 +13,7 @@ import {
   type EmbedSession,
 } from "@/lib/api/embed-chat"
 import { ApiError } from "@/lib/api-client"
-import { embedForeground } from "@/lib/embed-color"
+import { chatAccentStyle } from "@/lib/embed-color"
 import { authorizeEmbed } from "@/lib/embed-login"
 import { getErrorMessage } from "@/lib/errors"
 import { useMediaQuery } from "@/lib/use-media-query"
@@ -21,7 +21,7 @@ import { useMediaQuery } from "@/lib/use-media-query"
 type EmbedChatProps = {
   applicationId: string
   theme: "auto" | "light" | "dark"
-  color: string
+  color?: string
 }
 
 export function EmbedChat({ applicationId, theme, color }: EmbedChatProps) {
@@ -44,16 +44,12 @@ export function EmbedChat({ applicationId, theme, color }: EmbedChatProps) {
     <main
       data-palette="neutral"
       className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-sm text-foreground"
-      style={
-        {
-          "--primary": color,
-          "--primary-foreground": embedForeground(color),
-        } as React.CSSProperties
-      }
+      style={chatAccentStyle(color ?? "#2563eb")}
     >
       <EmbedConnection
         key={`${applicationId}:${attempt}`}
         applicationId={applicationId}
+        color={color}
         retry={() => setAttempt((value) => value + 1)}
       />
     </main>
@@ -73,9 +69,11 @@ type Connection =
 
 function EmbedConnection({
   applicationId,
+  color,
   retry,
 }: {
   applicationId: string
+  color?: string
   retry: () => void
 }) {
   const { t } = useLanguage()
@@ -135,6 +133,7 @@ function EmbedConnection({
         applicationId={applicationId}
         policy={connection.policy}
         session={connection.session}
+        color={color}
         onExpired={() => setConnection({ state: "expired" })}
       />
     )

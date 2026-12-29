@@ -167,6 +167,8 @@ async def _read_draft(
         "app_type": agent.app_type,
         "knowledge_base_ids": bindings[agent_id],
     }
+    # Object references are scoped to the original Agent, including for clones.
+    config["interaction_config"].get("appearance", {}).pop("avatar_key", None)
     graph = None
     if agent.app_type == "workflow":
         definition = await workflow_repository.get_definition(

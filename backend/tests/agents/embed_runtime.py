@@ -1,9 +1,17 @@
 """Frame access, identity isolation, uploads and real eager Agent/Workflow runs."""
 
+import asyncio
+from base64 import b64decode
 from datetime import timedelta
+from io import BytesIO
 from unittest.mock import patch
 
-from tests.agents.agents import agent_model_server, model_payload
+from PIL import Image
+from tests.agents.agents import (
+    agent_model_server,
+    assert_upload_cleanup_queued,
+    model_payload,
+)
 from tests.support import (
     activate_admin,
     auth_headers,
@@ -233,10 +241,139 @@ def check_limits(client, base, guest):
     assert client.get(f"{base}/runs", headers=auth_headers(expired)).status_code == 401
 
 
+def check_appearance(client, base, management, admin, workflow):
+    avatar = f"{management}/avatar"
+    collection, agent_id = management.rsplit("/", 1)
+    workspace_id = collection.split("/")[-2]
+    public = f"/api/v1/public/agents/{agent_id}/profile"
+    launcher = f"{base}/launcher"
+    original = client.get(management, headers=admin).json()["interaction_config"]
+    assert "appearance" not in original
+
+    def object_key(uploaded):
+        return f"agent-avatars/{workspace_id}/{agent_id}/{uploaded['avatar_key']}.webp"
+
+    def save(appearance, **changes):
+        return client.patch(
+            management,
+            headers=admin,
+            json={
+                "interaction_config": {**original, "appearance": appearance},
+                **changes,
+            },
+        )
+
+    def upload(color):
+        stream = BytesIO()
+        Image.new("RGB", (230, 100), color).save(stream, "PNG")
+        response = client.post(
+            avatar, headers=admin, files={"file": ("avatar.png", stream.getvalue())}
+        )
+        assert response.status_code == 201, response.text
+        result = response.json()
+        with Image.open(
+            BytesIO(b64decode(result["avatar_data"].split(",")[1]))
+        ) as thumbnail:
+            assert thumbnail.size == (160, 160) and thumbnail.format == "WEBP"
+        return result
+
+    assert save({}).json()["has_unpublished_changes"] is False
+    for invalid in (
+        {"primary_color": "red"},
+        {"avatar_key": "../avatar"},
+        {"welcome_message": "x" * 201},
+    ):
+        assert save(invalid).status_code == 422
+    assert (
+        client.post(
+            avatar, headers=admin, files={"file": ("a.jpg", b"<svg/>")}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            avatar, headers=admin, files={"file": ("a.png", b"x" * 2097153)}
+        ).status_code
+        == 413
+    )
+    a = upload("red")
+    style = {
+        "avatar_key": a["avatar_key"],
+        "primary_color": "#aabbcc",
+        "welcome_message": "Ask me anything",
+        "hide_branding": True,
+    }
+    assert (
+        client.patch(
+            workflow, headers=admin, json={"interaction_config": {"appearance": style}}
+        ).status_code
+        == 422
+    )
+    assert save(style).json()["has_unpublished_changes"]
+    assert client.get(avatar, headers=admin).json() == a
+    assert (
+        "appearance"
+        not in client.get(public, headers=admin).json()["interaction_config"]
+    )
+    assert save(style, published=True).json()["has_unpublished_changes"] is False
+    clone = client.post(f"{management}/clone", headers=admin)
+    assert clone.status_code == 201, clone.text
+    assert clone.json()["interaction_config"]["appearance"] == {
+        key: value for key, value in style.items() if key != "avatar_key"
+    }
+    b = upload("green")
+    updated = {**style, "avatar_key": b["avatar_key"], "welcome_message": "Second"}
+    foreign = client.patch(
+        f"{collection}/{clone.json()['id']}",
+        headers=admin,
+        json={"interaction_config": {"appearance": updated}},
+    )
+    assert foreign.status_code == 422
+    assert save(updated).json()["has_unpublished_changes"]
+    assert client.get(avatar, headers=admin).json() == b
+    assert (
+        client.get(launcher, headers={"Origin": "https://unlisted.example"}).status_code
+        == 404
+    )
+    authorized = client.get(launcher, headers={"Origin": SITE})
+    assert authorized.headers["Access-Control-Allow-Origin"] == SITE
+    assert authorized.json() == {
+        "primary_color": "#aabbcc",
+        "avatar_data": a["avatar_data"],
+    }
+    for profile in (
+        client.get(public, headers=admin).json(),
+        client.post(f"{base}/session", json={"origin": SITE}).json()["profile"],
+    ):
+        assert profile["interaction_config"]["appearance"] == style
+        assert profile["avatar_data"] == a["avatar_data"]
+    assert save(updated, published=True).json()["has_unpublished_changes"] is False
+    assert client.get(public, headers=admin).json()["avatar_data"] == b["avatar_data"]
+    assert (
+        client.post(f"{base}/session", json={"origin": SITE}).json()["profile"][
+            "interaction_config"
+        ]["appearance"]
+        == updated
+    )
+    # Old IDs are neither reusable temporary uploads nor portable references.
+    assert save(style).status_code == 422
+    draft = upload("blue")
+    assert save({"avatar_key": draft["avatar_key"]}).status_code == 200
+    assert save(None).status_code == 200
+    asyncio.run(assert_upload_cleanup_queued(object_key(draft)))
+    assert client.get(avatar, headers=admin).status_code == 404
+    assert client.get(public, headers=admin).json()["avatar_data"] == b["avatar_data"]
+    return object_key(a), object_key(b)
+
+
 def check_login(client, base, management, admin_token, guest):
     admin = auth_headers(admin_token)
     runs = f"{base}/runs"
     configure(client, management, admin, access_mode="login")
+    assert (
+        client.get(f"{base}/launcher", headers={"Origin": SITE}).json()["avatar_data"]
+        is None
+    )
     assert client.get(runs, headers=guest).status_code == 401
     assert client.post(f"{base}/session", json={"origin": SITE}).status_code == 401
     member_id, token = create_active_user(client, admin_token, "outsider")
@@ -251,6 +388,12 @@ def check_login(client, base, management, admin_token, guest):
     )
     assert membership.status_code == 201, membership.text
     member = auth_headers(token)
+    assert (
+        client.post(
+            f"{management}/avatar", headers=member, files={"file": ("a.png", b"test")}
+        ).status_code
+        == 403
+    )
     authorized = auth_headers(session(client, base, headers=member))
     assert client.get(runs, headers=authorized).json() == {"items": []}
     created = client.post(
@@ -309,12 +452,20 @@ def run():
             client.post(f"{workflow}/session", json={"origin": SITE}).status_code == 404
         )
 
+        historical = check_appearance(client, agent, management, admin, wf_management)
         check_login(client, agent, management, token, visitor)
         active = auth_headers(session(client, agent, headers=admin))
         unpublished = client.patch(management, headers=admin, json={"published": False})
         assert unpublished.status_code == 200, unpublished.text
         assert client.get(f"{agent}/runs", headers=active).status_code == 404
         assert client.get(f"{agent}/policy", params={"origin": SITE}).status_code == 404
+        assert (
+            client.get(f"{agent}/launcher", headers={"Origin": SITE}).status_code == 404
+        )
+        deleted = client.delete(management, headers=admin)
+        assert deleted.status_code == 204, deleted.text
+        for key in historical:
+            asyncio.run(assert_upload_cleanup_queued(key))
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ import type { ExternalAgentRun } from "@/lib/api/public-agents"
 import { getErrorMessage } from "@/lib/errors"
 import { withAgentAnswerLinks } from "@/lib/tool-display"
 import { RunAttachmentCards } from "./agent-attachment-list"
-import { AgentChatIcon } from "./agent-chat-icon"
+import { AgentAvatarImage } from "./agent-chat-icon"
 import {
   AgentExecutionProcess,
   isAnswerEvent,
@@ -104,7 +104,7 @@ export function AgentChatTurn({
     return (
       <div className="flex items-start gap-3">
         <span className="mt-0.5 hidden size-8 shrink-0 items-center justify-center rounded-lg bg-foreground text-background shadow-sm sm:flex">
-          <AgentChatIcon className="size-4" />
+          <AgentAvatarImage />
         </span>
         <div className="min-w-0 flex-1">
           <div className="rounded-2xl rounded-tl-md border bg-background p-3 shadow-xs sm:p-4">

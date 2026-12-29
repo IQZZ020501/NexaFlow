@@ -13,23 +13,28 @@ import { embedForeground } from "@/lib/embed-color"
 import { useMediaQuery } from "@/lib/use-media-query"
 import { cn } from "@/lib/utils"
 import type { EmbedAppearance } from "./embed-snippet"
+import { AgentAvatarImage } from "./agent-chat-icon"
 
 /** A local illustration. Changing settings never starts a visitor session. */
 export function EmbedPreview({
   agent,
+  avatar,
   settings,
   appearance,
 }: {
   agent: Pick<Agent, "name" | "app_type" | "interaction_config" | "description">
+  avatar?: string
   settings: EmbedSettings
   appearance: EmbedAppearance
 }) {
   const { t } = useLanguage()
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)")
-  const { theme, mode, color, width, height, position } = appearance
+  const { theme, mode, width, height, position } = appearance
   const dark = theme === "dark" || (theme === "auto" && systemDark)
   const widget = mode === "widget"
   const interaction = agent.interaction_config
+  const style = agent.app_type === "agent" ? interaction.appearance : undefined
+  const color = style?.primary_color ?? appearance.color
   const accent = { backgroundColor: color, color: embedForeground(color) }
 
   return (
@@ -56,9 +61,15 @@ export function EmbedPreview({
         }}
       >
         <div className="flex shrink-0 items-center gap-2.5 border-b border-current/10 px-3 py-2.5">
-          <span className="shrink-0 rounded-lg p-1.5" style={accent}>
-            <MessageCircleIcon className="size-4" />
-          </span>
+          {avatar ? (
+            <span className="size-7 shrink-0 rounded-lg">
+              <AgentAvatarImage src={avatar} />
+            </span>
+          ) : (
+            <span className="shrink-0 rounded-lg p-1.5" style={accent}>
+              <MessageCircleIcon className="size-4" />
+            </span>
+          )}
           <span className="min-w-0 flex-1 truncate font-semibold">
             {agent.name}
           </span>
@@ -69,7 +80,8 @@ export function EmbedPreview({
         </div>
         <div className="min-h-0 flex-1 overflow-hidden p-3">
           <p className="line-clamp-3 w-fit max-w-[90%] rounded-2xl rounded-tl-md bg-current/5 px-3 py-2 text-xs leading-5 [overflow-wrap:anywhere]">
-            {(agent.app_type === "workflow" && interaction.prologue) ||
+            {style?.welcome_message ||
+              (agent.app_type === "workflow" && interaction.prologue) ||
               agent.description ||
               t("你好！有什么可以帮你？")}
           </p>

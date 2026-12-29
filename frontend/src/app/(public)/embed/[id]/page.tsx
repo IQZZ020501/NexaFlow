@@ -20,7 +20,7 @@ export default async function EmbedPage({ params, searchParams }: Props) {
       color={
         typeof color === "string" && /^#[a-f0-9]{6}$/i.test(color)
           ? color
-          : "#2563eb"
+          : undefined
       }
     />
   )

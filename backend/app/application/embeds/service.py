@@ -7,6 +7,7 @@ from app.application import agents
 from app.application.embeds.sessions import (
     EmbedSession,
     embed_context,
+    embed_launcher,
     limit_embed_requests,
     open_embed_session,
     verify_embed_session,
@@ -210,6 +211,7 @@ async def submit_embed_form(
 __all__ = [
     "EmbedSession",
     "embed_context",
+    "embed_launcher",
     "open_embed_session",
     "verify_embed_session",
     "create_embed_run",

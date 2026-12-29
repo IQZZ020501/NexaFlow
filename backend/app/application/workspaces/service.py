@@ -14,6 +14,7 @@ from app.application.identity.service import create_user
 from app.application.knowledge.documents.service import (
     enqueue_knowledge_storage_cleanup,
 )
+from app.domain.agents.appearance import retire_agent_avatars
 from app.domain.audit.services import record_audit_log
 from app.domain.knowledge.service import delete_workspace_knowledge_bases
 from app.domain.teams.services import ensure_member_is_not_last_team_admin
@@ -533,6 +534,7 @@ async def delete_workspace_permanently(
         },
         workspace_id=workspace.id,
     )
+    await retire_agent_avatars(db, workspace.id)
     await agent_repository.delete_workspace_agent_graph(db, workspace.id)
     await tombstone_workspace_mcp_catalog(db, workspace.id)
     for server in await mcp_repository.list_mcp_servers(db, workspace.id):

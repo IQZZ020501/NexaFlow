@@ -251,6 +251,41 @@ async def lock_agent(db: AsyncSession, agent_id: str) -> AgentEntity | None:
     return to_entity(AgentEntity, row) if row is not None else None
 
 
+async def agent_avatar_refs(
+    db: AsyncSession,
+    workspace_id: str,
+    agent_id: str | None = None,
+    *,
+    published_only: bool = False,
+) -> set[tuple[str, str, str]]:
+    """Select just owner, Agent and avatar IDs, including historical private versions."""
+    version = AgentPublicationVersion
+    draft_key = Agent.interaction_config["appearance"]["avatar_key"].as_string()
+    published_key = version.configuration_snapshot["interaction_config"]["appearance"][
+        "avatar_key"
+    ].as_string()
+    conditions = [Agent.workspace_id == workspace_id, Agent.app_type == "agent"]
+    if agent_id is not None:
+        conditions.append(Agent.id == agent_id)
+    published = (
+        select(Agent.created_by_user_id, Agent.id, published_key)
+        .join(version, version.agent_id == Agent.id)
+        .where(
+            *conditions,
+            version.workspace_id == workspace_id,
+            published_key.is_not(None),
+        )
+    )
+    if published_only:
+        query = published
+    else:
+        drafts = select(Agent.created_by_user_id, Agent.id, draft_key).where(
+            *conditions, draft_key.is_not(None)
+        )
+        query = published.union(drafts)
+    return {(owner, agent, key) for owner, agent, key in await db.execute(query)}
+
+
 async def create_agent(db: AsyncSession, entity: AgentEntity) -> AgentEntity:
     orm = to_orm(Agent, replace(entity, embed_settings=None))
     db.add(orm)

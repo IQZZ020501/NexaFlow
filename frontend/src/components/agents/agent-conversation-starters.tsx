@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { useLanguage } from "@/contexts/language-provider"
 import type { AgentInteractionConfig } from "@/lib/api/agents"
 import { cn } from "@/lib/utils"
+import { AgentAppearanceContext } from "./agent-chat-icon"
 
 const greetings = [
   "今天想做点什么？",
@@ -24,12 +25,15 @@ export function AgentConversationWelcome({
   compact?: boolean
 }) {
   const { t } = useLanguage()
+  const { appearance, avatar } = React.useContext(AgentAppearanceContext)
+  const welcome = appearance?.welcome_message?.trim()
   // Both chats mount the welcome after their agent data loads on the client.
   const [index, setIndex] = React.useState(() =>
     Math.floor(Math.random() * greetings.length)
   )
 
   React.useEffect(() => {
+    if (welcome) return
     const delay = 20_000 + Math.floor(Math.random() * 20_001)
     const timer = window.setTimeout(() => {
       // Choose from the other greetings, even if the random value repeats.
@@ -37,7 +41,7 @@ export function AgentConversationWelcome({
       setIndex((index + offset) % greetings.length)
     }, delay)
     return () => window.clearTimeout(timer)
-  }, [index])
+  }, [index, welcome])
 
   return (
     <div
@@ -46,26 +50,29 @@ export function AgentConversationWelcome({
         compact ? "mb-5 gap-2" : "mb-8 gap-4"
       )}
     >
-      <Image
-        src="/NexaFlow-welcome.svg"
-        alt=""
-        loading="eager"
-        width={compact ? 48 : 80}
-        height={compact ? 48 : 80}
-        className={cn(
-          "shrink-0 dark:invert",
-          compact ? "size-12" : "size-16 @lg:size-20"
-        )}
-      />
+      {(avatar || !appearance?.hide_branding) && (
+        <Image
+          src={avatar || "/NexaFlow-welcome.svg"}
+          alt=""
+          loading="eager"
+          width={compact ? 48 : 80}
+          height={compact ? 48 : 80}
+          className={cn(
+            "shrink-0",
+            avatar ? "rounded-2xl object-cover" : "dark:invert",
+            compact ? "size-12" : "size-16 @lg:size-20"
+          )}
+        />
+      )}
       <h2
         className={cn(
           compact
             ? "text-[1.375rem] font-semibold tracking-tight"
             : "text-2xl font-medium @lg:text-[1.75rem]",
-          "leading-tight text-balance"
+          "max-w-full leading-tight text-balance whitespace-pre-wrap wrap-anywhere"
         )}
       >
-        {t(greetings[index])}
+        {welcome || t(greetings[index])}
       </h2>
     </div>
   )

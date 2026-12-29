@@ -16,6 +16,7 @@ import {
 } from "lucide-react"
 
 import { AgentPromptEditor } from "./agent-prompt-editor"
+import { AgentAppearanceFields } from "./agent-appearance-fields"
 import { AgentGuidanceFields } from "./agent-guidance"
 import { AgentAdvancedSettings } from "./agent-advanced-settings"
 import { AgentChatIcon } from "./agent-chat-icon"
@@ -605,6 +606,11 @@ export function AgentConfigFields({
                 setForm((current) => ({ ...current, interactionConfig }))
               }
               onGenerate={form.modelId ? generateQuickTasks : undefined}
+            />
+            <AgentAppearanceFields
+              {...basicFields}
+              token={token}
+              workspaceId={workspaceId}
             />
             <AgentAdvancedSettings {...basicFields} />
           </>

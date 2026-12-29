@@ -1,4 +1,42 @@
-import type { ComponentPropsWithoutRef } from "react"
+"use client"
+
+import { createContext, useContext, type ComponentPropsWithoutRef } from "react"
+import Image from "next/image"
+import { MessageCircleIcon } from "lucide-react"
+
+import type { AgentAppearance } from "@/lib/api/agents"
+
+export const AgentAppearanceContext = createContext<{
+  appearance?: AgentAppearance
+  avatar?: string
+}>({})
+
+export function AgentAvatarImage({
+  src,
+  hideBranding,
+}: {
+  src?: string
+  hideBranding?: boolean
+}) {
+  const { avatar, appearance } = useContext(AgentAppearanceContext)
+  const image = src ?? avatar
+  if (image) {
+    return (
+      <Image
+        src={image}
+        alt=""
+        width={160}
+        height={160}
+        className="size-full rounded-[inherit] object-cover"
+      />
+    )
+  }
+  return (hideBranding ?? appearance?.hide_branding) ? (
+    <MessageCircleIcon className="size-4" />
+  ) : (
+    <AgentChatIcon className="size-4" />
+  )
+}
 
 export function AgentChatIcon(props: ComponentPropsWithoutRef<"svg">) {
   return (

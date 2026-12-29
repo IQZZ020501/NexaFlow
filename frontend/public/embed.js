@@ -10,13 +10,12 @@
   const theme = ["dark", "light"].includes(options.theme)
     ? options.theme
     : "auto"
-  const color = /^#[0-9a-f]{6}$/i.test(options.color)
-    ? options.color
-    : "#2563eb"
+  const useAgentAppearance = options.appearance === "agent" && !options.color
+  let color = /^#[0-9a-f]{6}$/i.test(options.color) ? options.color : "#2563eb"
   const title = options.title?.trim() || "NexaFlow"
   const side = options.position === "bottom-left" ? "left" : "right"
   url.searchParams.set("theme", theme)
-  url.searchParams.set("color", color)
+  if (!useAgentAppearance) url.searchParams.set("color", color)
 
   function dimension(value, min, max, fallback) {
     const size = Number(value)
@@ -79,6 +78,50 @@
     button.append(svg)
 
     let frame
+    let avatar
+    function showIcon() {
+      const open = frame && !frame.hidden
+      icon.setAttribute("d", open ? "M6 6l12 12M6 18 18 6" : bubble)
+      if (avatar) button.replaceChildren(open ? svg : avatar)
+    }
+
+    if (useAgentAppearance) {
+      // Keep the iframe lazy. Only request the origin-approved launcher artwork.
+      const endpoint = new URL(`/api/v1/embed/${id}/launcher`, script.src)
+      fetch(endpoint, {
+        credentials: "omit",
+        cache: "no-store",
+        redirect: "error",
+        referrerPolicy: "origin",
+      })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((style) => {
+          if (/^#[0-9a-f]{6}$/i.test(style?.primary_color)) {
+            color = style.primary_color
+            button.style.backgroundColor = color
+            button.style.color = foreground()
+          }
+          if (style?.avatar_data?.startsWith("data:image/webp;base64,")) {
+            const image = document.createElement("img")
+            image.alt = ""
+            Object.assign(image.style, {
+              width: "52px",
+              height: "52px",
+              borderRadius: "50%",
+            })
+            image.onload = () => {
+              avatar = image
+              button.style.padding = "0"
+              showIcon()
+            }
+            image.src = style.avatar_data
+          }
+        })
+        .catch(() => {
+          // The host may disallow connect-src. Keep the default button usable.
+        })
+    }
+
     function toggle() {
       if (!frame) {
         frame = document.createElement("iframe")
@@ -108,7 +151,7 @@
       }
       frame.hidden = !frame.hidden
       button.setAttribute("aria-expanded", String(!frame.hidden))
-      icon.setAttribute("d", frame.hidden ? bubble : "M6 6l12 12M6 18 18 6")
+      showIcon()
     }
     button.addEventListener("click", toggle)
     button.addEventListener("keydown", (event) => {

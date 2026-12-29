@@ -35,11 +35,13 @@ const writeText = mock(async (text: string) => text)
 function Panel({
   manager = true,
   published = true,
+  changed = false,
   kind = "agent",
   prologue = "",
 }: {
   manager?: boolean
   published?: boolean
+  changed?: boolean
   kind?: "agent" | "workflow"
   prologue?: string
 }) {
@@ -58,7 +60,7 @@ function Panel({
         knowledge_base_ids: [],
         status: "active",
         published,
-        has_unpublished_changes: false,
+        has_unpublished_changes: changed,
         published_by_user_id: null,
         published_at: null,
         created_by_user_id: "user-1",
@@ -244,6 +246,46 @@ test("restores saved settings after a load retry and keeps unsaved edits on fail
   expect(button("复制代码").disabled).toBe(false)
   fireEvent.keyDown(document, { key: "Escape" })
   expect(screen.queryByRole("dialog")).toBeNull()
+})
+
+test("Agent snippets follow the publication and never freeze a local accent", async () => {
+  withFetch(() => jsonResponse(active))
+  renderPage(<Panel />)
+  fireEvent.click(button("获取嵌入代码"))
+  await screen.findByRole("switch")
+  expect(screen.queryByLabelText("主题色")).toBeNull()
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "嵌入代码" }), {
+    button: 0,
+  })
+  const iframe = screen.getByRole("tabpanel").textContent
+  expect(iframe).toContain("/embed/app-1?theme=auto")
+  expect(iframe).not.toContain("color=")
+  fireEvent.click(button("悬浮窗口"))
+  const script = screen.getByRole("tabpanel").textContent
+  expect(script).toContain('data-appearance="agent"')
+  expect(script).not.toContain("data-color")
+})
+
+test("previews and copies the published Agent when the draft has changed", async () => {
+  withFetch((url) =>
+    jsonResponse(
+      url.endsWith("/profile")
+        ? {
+            id: "app-1",
+            name: "Published assistant",
+            interaction_config: {
+              ...defaultInteractionConfig(),
+              appearance: { welcome_message: "Published greeting" },
+            },
+          }
+        : active
+    )
+  )
+  renderPage(<Panel changed />)
+  fireEvent.click(button("获取嵌入代码"))
+  await screen.findByText("Published greeting")
+  fireEvent.click(button("复制代码"))
+  expect(writeText.mock.calls[0]![0]).toContain('title="Published assistant"')
 })
 
 test("explains the publication requirement before copying", async () => {

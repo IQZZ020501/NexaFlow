@@ -18,7 +18,17 @@ import type { AgentSkillRef } from "@/lib/api/agent-skills"
 export type AppType = "agent" | "workflow"
 export type AgentPublicationScope = "private" | "workspace"
 
+export type AgentAppearance = {
+  avatar_key?: string
+  primary_color?: string
+  welcome_message?: string
+  hide_branding?: boolean
+}
+
+export type AgentAvatar = { avatar_key: string; avatar_data: string }
+
 export type AgentInteractionConfig = {
+  appearance?: AgentAppearance
   quick_tasks?: { title: string; prompt: string }[]
   temperature?: number
   reasoning_effort?: "low" | "medium" | "high"
@@ -460,6 +470,33 @@ export function getAgent(
   agentId: string
 ) {
   return request<Agent>(agentsPath(workspaceId, `/${agentId}`), { token })
+}
+
+export function getAgentAvatar(
+  token: AccessToken,
+  workspaceId: string,
+  agentId: string,
+  signal: AbortSignal
+) {
+  return request<AgentAvatar>(agentsPath(workspaceId, `/${agentId}/avatar`), {
+    token,
+    signal,
+  })
+}
+
+export function uploadAgentAvatar(
+  token: AccessToken,
+  workspaceId: string,
+  agentId: string,
+  file: File
+) {
+  const body = new FormData()
+  body.append("file", file)
+  return request<AgentAvatar>(agentsPath(workspaceId, `/${agentId}/avatar`), {
+    method: "POST",
+    token,
+    body,
+  })
 }
 
 export function createAgent(

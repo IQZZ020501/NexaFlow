@@ -16,7 +16,7 @@ import {
   SquarePenIcon,
   XIcon,
 } from "lucide-react"
-import { AgentChatIcon } from "./agent-chat-icon"
+import { AgentAvatarImage } from "./agent-chat-icon"
 import { Button } from "@/components/ui/button"
 import {
   AttentionGroup,
@@ -264,7 +264,7 @@ export function PublicChatHistory({
       {renameDialog}
       <div className="flex min-h-16 items-center gap-3 border-b px-4 pt-[env(safe-area-inset-top)]">
         <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-          <AgentChatIcon className="size-4" />
+          <AgentAvatarImage />
         </span>
         <p className="min-w-0 flex-1 truncate text-sm font-semibold">
           {profile?.name ?? t("Agent")}
