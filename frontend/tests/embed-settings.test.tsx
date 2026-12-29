@@ -267,25 +267,46 @@ test("Agent snippets follow the publication and never freeze a local accent", as
 })
 
 test("previews and copies the published Agent when the draft has changed", async () => {
+  const avatar = "data:image/webp;base64,AAAA"
   withFetch((url) =>
     jsonResponse(
       url.endsWith("/profile")
         ? {
             id: "app-1",
             name: "Published assistant",
+            avatar_data: avatar,
             interaction_config: {
               ...defaultInteractionConfig(),
               appearance: { welcome_message: "Published greeting" },
             },
           }
-        : active
+        : { ...active, allow_uploads: true }
     )
   )
   renderPage(<Panel changed />)
   fireEvent.click(button("获取嵌入代码"))
   await screen.findByText("Published greeting")
+  expect(
+    screen.getByRole("tabpanel").querySelector(`img[src="${avatar}"]`)
+  ).toBeTruthy()
   fireEvent.click(button("复制代码"))
   expect(writeText.mock.calls[0]![0]).toContain('title="Published assistant"')
+})
+
+test("an unavailable publication never exposes the draft in the preview or snippet", async () => {
+  const profile = Promise.withResolvers<Response>()
+  withFetch((url) =>
+    url.endsWith("/profile") ? profile.promise : jsonResponse(active)
+  )
+  renderPage(<Panel changed />)
+  fireEvent.click(button("获取嵌入代码"))
+  await screen.findByRole("switch")
+  expect(button("复制代码").disabled).toBe(true)
+  profile.resolve(jsonResponse({ detail: "Published agent not found." }, 404))
+  await screen.findByText("暂时无法预览已发布的外观。")
+  expect(screen.getByRole("tabpanel").textContent).not.toContain("My")
+  fireEvent.click(button("复制代码"))
+  expect(writeText.mock.calls[0]![0]).toContain('title="智能体"')
 })
 
 test("explains the publication requirement before copying", async () => {

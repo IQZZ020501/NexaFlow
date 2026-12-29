@@ -59,6 +59,73 @@ test("an unavailable chat target never falls back to another Agent", async () =>
   expect(screen.queryByText("断开连接")).toBeNull()
 })
 
+test("retrying settings keeps the binding visible if disconnect fails", async () => {
+  let loaded = false
+  withFetch((_url, init) => {
+    if (!loaded || init?.method === "DELETE") {
+      loaded = true
+      return jsonResponse({ detail: "Weixin service unavailable." }, 503)
+    }
+    return jsonResponse({
+      ...settings,
+      agent_id: "one",
+      status: "connected",
+      last_error: "delivery",
+    })
+  })
+  dialog()
+  fireEvent.click(await screen.findByRole("button", { name: "重试" }))
+  await screen.findByText("上次回复可能未送达，请在网页查看对话。")
+  fireEvent.click(screen.getByText("断开连接"))
+  const confirm = await screen.findByRole("dialog", { name: "断开微信连接？" })
+  fireEvent.click(within(confirm).getByText("断开连接"))
+  await screen.findByText("微信服务暂时不可用，请检查网络后重试。")
+  expect(screen.getByText(/已连接到 Notes/)).toBeTruthy()
+  expect(screen.getByText("断开连接").hasAttribute("disabled")).toBe(false)
+  expect(screen.queryByText("获取微信二维码")).toBeNull()
+})
+
+test("a channel with a missing publication can still be disconnected", async () => {
+  withFetch(() =>
+    jsonResponse({
+      ...settings,
+      status: "connected",
+      agent_id: "unpublished",
+      last_error: "network",
+    })
+  )
+  dialog()
+  await screen.findByText("此 Agent 未发布或不可访问。")
+  expect(screen.getByText("微信连接暂时中断，系统将自动重试。")).toBeTruthy()
+  expect(screen.getByRole("button", { name: "断开连接" })).toBeTruthy()
+})
+
+test("a polling error cancels the old QR before another attempt", async () => {
+  const cancelled: unknown[] = []
+  let attempt = 0
+  withFetch((url, init) => {
+    if (url.endsWith("/qr"))
+      return jsonResponse({ state: String(++attempt), content: "qr" })
+    if (url.endsWith("/poll"))
+      return attempt === 1
+        ? jsonResponse({ detail: "Weixin service unavailable." }, 503)
+        : jsonResponse({ status: "connected" })
+    if (url.endsWith("/cancel")) {
+      cancelled.push(JSON.parse(String(init?.body)))
+      return new Response(null, { status: 204 })
+    }
+    return jsonResponse(settings)
+  })
+  dialog()
+  fireEvent.click(await screen.findByText("获取微信二维码"))
+  await screen.findByRole("alert")
+  expect(screen.queryByAltText("微信绑定二维码")).toBeNull()
+  expect(cancelled).toEqual([{ state: "1" }])
+  fireEvent.click(screen.getByText("获取微信二维码"))
+  await screen.findByText(/已连接到 Notes/)
+  expect(attempt).toBe(2)
+})
+
 test("already connected to this Agent does not request a QR, even after disconnect", async () => {
   const calls: string[] = []
   let closed = false

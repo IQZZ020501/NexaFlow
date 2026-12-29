@@ -1608,3 +1608,79 @@ test("Feishu chat handles an empty list and lets the owner cancel a pending chan
     })
   )
 })
+
+test("Feishu chat can retry a load and close a binding with an unavailable Agent", async () => {
+  installations[1]!.status = "connected"
+  const api = globalThis.fetch
+  let loads = 0
+  let deletes = 0
+  withFetch((url, init) => {
+    if (!url.endsWith("/feishu/chat")) return api(url, init)
+    if (init?.method === "DELETE") {
+      return ++deletes === 1
+        ? jsonResponse({ detail: "Forbidden" }, 403)
+        : new Response(null, { status: 204 })
+    }
+    return ++loads === 1
+      ? jsonResponse({ detail: "Forbidden" }, 403)
+      : jsonResponse({
+          agents: [],
+          agent_id: "unpublished",
+          online: false,
+          allow_groups: false,
+        })
+  })
+  catalog()
+  const feishu = within(await card("飞书"))
+  fireEvent.click(feishu.getByRole("button", { name: "飞书对话" }))
+  const dialog = within(await screen.findByRole("dialog", { name: "飞书对话" }))
+  fireEvent.click(await dialog.findByText("刷新"))
+  await dialog.findByText("此 Agent 未发布或不可访问。")
+  expect(dialog.queryByRole("alert")).toBeNull()
+  fireEvent.click(dialog.getByText("关闭飞书对话"))
+  await dialog.findByRole("alert")
+  expect(notifications).toEqual([])
+  fireEvent.click(dialog.getByText("关闭飞书对话"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(notifications).toEqual([["success", "飞书对话已关闭"]])
+})
+
+test("Feishu status refresh preserves unsaved group preferences", async () => {
+  installations[1]!.status = "connected"
+  const api = globalThis.fetch
+  const online = Promise.withResolvers<Response>()
+  const settings = {
+    agents: [{ id: "published", name: "Team assistant" }],
+    agent_id: "published",
+    allow_groups: false,
+    online: false,
+  }
+  let loads = 0
+  withFetch((url, init) => {
+    if (!url.endsWith("/feishu/chat")) return api(url, init)
+    return ++loads === 1 ? jsonResponse(settings) : online.promise
+  })
+  catalog()
+  const feishu = within(await card("飞书"))
+  const original = globalThis.setTimeout
+  globalThis.setTimeout = ((
+    callback: TimerHandler,
+    delay?: number,
+    ...args: unknown[]
+  ) =>
+    original(callback, delay === 5000 ? 10 : delay, ...args)) as typeof setTimeout
+  try {
+    await React.act(async () => {
+      fireEvent.click(feishu.getByRole("button", { name: "飞书对话" }))
+    })
+  } finally {
+    globalThis.setTimeout = original
+  }
+  const dialog = within(screen.getByRole("dialog", { name: "飞书对话" }))
+  await dialog.findByText(/机器人尚未连接/)
+  fireEvent.click(dialog.getByRole("checkbox"))
+  online.resolve(jsonResponse({ ...settings, online: true }))
+  await dialog.findByText("已连接")
+  expect((dialog.getByRole("checkbox") as HTMLInputElement).checked).toBe(true)
+  expect(loads).toBe(2)
+})
