@@ -376,8 +376,11 @@ not trigger unrelated cleanup.
   cursor and pending replies in `weixin_channels` under a database lease.
   The API listener accepts only the owner's direct messages. Reserve `wx:`
   conversations for this channel, with approvals and questions answered on
-  the web. Keep personal integration tools, automations, long-term memory
-  and subagents disabled for these Runs. See `docs/INTEGRATIONS.md`.
+  the web. Reuse only the channel owner's existing consent to the published
+  Agent's declared integration operations, including writes. Recheck the
+  binding at dispatch and preserve mandatory approvals. Keep new account
+  authorization, automations, long-term memory and subagents disabled for
+  these Runs. See `docs/INTEGRATIONS.md`.
 - The personal mailbox integration uses native IMAP/SMTP over verified TLS on
   public destinations only. Keep mailbox credentials out of system SMTP, model
   inputs, CLI jobs and logs. Require the owner's

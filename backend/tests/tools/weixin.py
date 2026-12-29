@@ -19,18 +19,25 @@ from tests.support import (
     settings,
     test_client,
 )
+from tests.tools.mailbox import ACCOUNT, OUTGOING
 
 from app.adapters.integrations import weixin as adapter
+from app.application.agents.tools.integrations import can_connect
 from app.application.artifacts.service import create_generated_artifact
 from app.application.runs.lifecycle import require_agent_run_access
+from app.application.weixin import disconnect
 from app.application.weixin.receiver import StaleChannel, process
 from app.domain.tools.catalog.web_search import build_web_search_tool
+from app.domain.tools.integrations import service
+from app.domain.tools.integrations.guides import integration_guides
 from app.domain.tools.integrations.models import WeixinChannel
 from app.domain.tools.integrations.service import unseal
 from app.domain.tools.integrations.weixin import message_content, receive
+from app.domain.tools.runtime import tool_snapshot_from_payload
 from app.entities.defaults import utc_now
+from app.entities.tools.integrations import IntegrationConnection
 from app.infra.db.repositories.agents import repository as runs
-from app.infra.db.repositories.tools import weixin
+from app.infra.db.repositories.tools import integrations, weixin
 from app.infra.db.session import get_session_factory
 from app.ports import weixin as api
 from app.ports.llm import ModelCompletion
@@ -342,6 +349,220 @@ def channel_test():
         assert fake.send_text.await_count == 3
 
 
+async def install_github(workspace, user_id):
+    connection = IntegrationConnection(
+        workspace_id=workspace, user_id=user_id, provider="github", generation=1
+    )
+    service.accept_tokens(
+        connection, {"access_token": "fixture-" + user_id}, settings()
+    )
+    async with get_session_factory()() as db:
+        await integrations.save_connection(db, connection)
+        await service.install_tools(db, connection)
+        await db.commit()
+
+
+def personal_integrations_test():
+    """Only the channel owner's existing web consents can supply personal tools."""
+    fake = AsyncMock()
+    fake.qr.return_value = ("qr-private", "weixin://test")
+    fake.login.return_value = GRANT
+    done = ModelCompletion("Done", (), "stop")
+    with (
+        test_client() as client,
+        patch("app.ports.weixin.client", return_value=fake),
+        patch("app.application.agents.access.service.enqueue_prepared_agent_run"),
+        patch("app.application.agents.runs.session.enqueue_prepared_agent_run"),
+        patch("app.application.agents.runs.service.enqueue_prepared_agent_run"),
+        patch("app.ports.integrations.verify_mailbox"),
+        patch(
+            "app.ports.integrations.call_mailbox", return_value={"sent": True}
+        ) as mail,
+        patch("app.adapters.llm.network.public_addresses", return_value=("8.8.8.8",)),
+    ):
+        token, workspace = activate_admin(client)
+        admin = auth_headers(token)
+        publisher = client.get("/api/v1/auth/me", headers=admin).json()["user"]["id"]
+        owner, user_token = create_active_user(client, token, "wechat-member")
+        member = auth_headers(user_token)
+        root = f"/api/v1/workspaces/{workspace}"
+        client.post(
+            root + "/members", headers=admin, json={"user_id": owner, "role": "member"}
+        ).raise_for_status()
+        for user_id in (publisher, owner):
+            asyncio.run(install_github(workspace, user_id))
+        agent = client.post(
+            root + "/agents",
+            headers=admin,
+            json={
+                "name": "Shared helper",
+                "model_id": _seed_model(client, token, workspace),
+                "integrations": [
+                    {
+                        "provider": "github",
+                        "operations": ["list_commits", "create_issue"],
+                    },
+                    {"provider": "mailbox", "operations": ["send_email"]},
+                ],
+            },
+        )
+        agent.raise_for_status()
+        agent_id = agent.json()["id"]
+        client.patch(
+            root + "/agents/" + agent_id, headers=admin, json={"published": True}
+        ).raise_for_status()
+        chat = f"/api/v1/public/agents/{agent_id}/runs"
+
+        def consent(headers, provider, generation):
+            response = client.post(
+                chat,
+                headers=headers,
+                json={"goal": "Use account", "integration": {"provider": provider}},
+            )
+            response.raise_for_status()
+            identity = response.json()["id"]
+            assert _drive(identity, model()) == "awaiting_input"
+            endpoint = f"{chat}/{identity}"
+            (question,) = client.get(endpoint, headers=headers).json()["questions"]
+            client.post(
+                endpoint + "/answers",
+                headers=headers,
+                json={
+                    "answer": "connect",
+                    "question_id": question["id"],
+                    "connection_generation": generation,
+                },
+            ).raise_for_status()
+            assert _drive(identity, model(done)) == "finished"
+
+        url = root + "/integrations/weixin"
+
+        def bind(headers, *messages):
+            qr = client.post(url + "/qr", headers=headers, json={"agent_id": agent_id})
+            poll = client.post(
+                url + "/poll", headers=headers, json={"state": qr.json()["state"]}
+            )
+            assert poll.json()["status"] == "connected"
+            fake.updates.return_value = {"msgs": [message(mid) for mid in messages]}
+            asyncio.run(step())
+
+        def next_run(consumer=owner):
+            identity = asyncio.run(step())["inbox"][0]["run"]
+            run = asyncio.run(_current(identity))
+            assert run.consumer_id == consumer and run.execution_user_id == publisher
+            assert not can_connect(run)
+            return run
+
+        # Installation and the publisher's consent are both insufficient.
+        consent(admin, "github", 1)
+        bind(member, 1, 2, 3)
+        first = next_run()
+        assert not any(t["kind"] == "integration" for t in first.tool_snapshots)
+        assert _drive(first.id, model(done)) == "finished"
+        asyncio.run(step())
+        asyncio.run(step())
+
+        consent(member, "github", 1)
+        mailbox = client.post(
+            root + "/integrations/mailbox/connect", headers=member, json=ACCOUNT
+        )
+        consent(member, "mailbox", mailbox.json()["generation"])
+        run = next_run()
+        personal = [t for t in run.tool_snapshots if t["kind"] == "integration"]
+        assert {t["bound_by_user_id"] for t in personal} == {owner}
+        names = {t["execution_spec"]["operation"]: t["function_name"] for t in personal}
+        assert set(names) == {"list_commits", "create_issue", "send_email"}
+        (guide,) = integration_guides(
+            run, [tool_snapshot_from_payload(t) for t in personal]
+        )
+
+        async def github(
+            provider, operation, args, grant, *_, check_connection, **kwargs
+        ):
+            await check_connection()
+            assert provider == "github" and grant == {
+                "access_token": "fixture-" + owner
+            }
+            return {"operation": operation}
+
+        repo = {"repo": "example/demo"}
+        stream = model(
+            _call("load_skill", {"version_id": guide.version_id}),
+            _call("search_tools", {"query": "github"}),
+            _call("activate_tools", {"names": list(names.values())}),
+            _call(names["list_commits"], repo),
+            _call(names["create_issue"], {**repo, "title": "Review changes"}),
+            _call(names["send_email"], OUTGOING),
+            done,
+        )
+        with patch(
+            "app.application.tools.runtime.adapters.integration.call_integration",
+            side_effect=github,
+        ) as cli:
+            assert _drive(run.id, stream) == "awaiting_approval"
+            assert [c.args[1] for c in cli.await_args_list] == [
+                "list_commits",
+                "create_issue",
+            ]
+            assert guide.version_id in str(stream.requests[0])
+            assert names["list_commits"] in str(stream.requests[2])
+            assert "connect_integration" not in str(stream.requests)
+            mail.assert_not_awaited()
+            calls = f"{chat}/{run.id}/tool-calls"
+            pending = client.get(calls, headers=member).json()[-1]
+            approve = f"{calls}/{pending['call_id']}/approve"
+            assert client.post(approve, headers=admin).status_code == 404
+            client.post(approve, headers=member).raise_for_status()
+            assert _drive(run.id, stream) == "finished"
+            mail.assert_awaited_once()
+            assert mail.await_args.args[1] == "send_email"
+        asyncio.run(step())
+        asyncio.run(step())
+
+        # The next message must not reuse revoked or replaced connections.
+        client.delete(root + "/integrations/github", headers=member).raise_for_status()
+        client.post(
+            root + "/integrations/mailbox/connect", headers=member, json=ACCOUNT
+        ).raise_for_status()
+        assert not any(t["kind"] == "integration" for t in next_run().tool_snapshots)
+
+        # Even a private Agent must stop if Weixin disconnects during CLI staging.
+        client.delete(url, headers=member).raise_for_status()
+        client.patch(
+            root + "/agents/" + agent_id,
+            headers=admin,
+            json={"published": True, "publication_scope": "private"},
+        ).raise_for_status()
+        consent(admin, "github", 1)
+        bind(admin, 4)
+        private = next_run(publisher)
+        write = next(
+            t["function_name"]
+            for t in private.tool_snapshots
+            if t["execution_spec"].get("operation") == "create_issue"
+        )
+
+        async def disconnect_before_write(*args, check_connection, **kwargs):
+            async with get_session_factory()() as db:
+                await disconnect(db, workspace, publisher)
+            await check_connection()
+            return {"created": True}
+
+        stream = model(
+            _call("activate_tools", {"names": [write]}),
+            _call(write, {**repo, "title": "Cancelled"}),
+            done,
+        )
+        with patch(
+            "app.application.tools.runtime.adapters.integration.call_integration",
+            side_effect=disconnect_before_write,
+        ) as late:
+            assert _drive(private.id, stream) == "finished"
+            late.assert_awaited_once()
+        (call,) = client.get(f"{chat}/{private.id}/tool-calls", headers=admin).json()
+        assert call["status"] == "failed"
+
+
 async def http_test():
     calls = []
     responses = iter(
@@ -478,4 +699,5 @@ if __name__ == "__main__":
     asyncio.run(http_test())
     asyncio.run(protocol_test())
     channel_test()
+    personal_integrations_test()
     print("Weixin iLink checks passed.")

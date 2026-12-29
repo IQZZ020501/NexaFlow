@@ -694,7 +694,11 @@ async def _execute_claimed_agent_run(
         ]
     )
 
-    guides = integration_guides(run, scope.tool_snapshots) if can_connect(run) else []
+    guides = (
+        integration_guides(run, scope.tool_snapshots)
+        if can_connect(run) or run.application_snapshot.get("weixin_channel_id")
+        else []
+    )
     skills = [*scope.skill_snapshots, *guides]
 
     async def authorize_skill(snapshot):

@@ -1605,7 +1605,8 @@ async def prepare_agent_run(
         # Only the published model, instructions and knowledge bases are used.
         selected_mcp_tools, tool_snapshots, skill_snapshots = [], [], []
     if weixin_channel_id:
-        # Never inherit personal connections (including legacy concrete grants).
+        # Resolve only the owner's consent to declared operations below. Never
+        # inherit a publication's concrete account bindings, even for private chats.
         tool_snapshots = [tool for tool in tool_snapshots if tool.kind != "integration"]
     tool_snapshots = configurable_agent_tools(workspace_id, tool_snapshots)
     # Legacy shared versions contain the publisher's concrete snapshots. Recover
@@ -1624,7 +1625,7 @@ async def prepare_agent_run(
         if legacy and access_source == "automation":
             raise HTTPException(409, "Republish the Agent and authorize your personal integrations.")
         tool_snapshots = [t for t in tool_snapshots if t.kind != "integration"]
-    if authorized_by_parent or access_source == "api" or feishu_chat_id or weixin_channel_id:
+    if authorized_by_parent or access_source == "api" or feishu_chat_id:
         contracts = {}
     if not execution_enabled and access_source != "automation":
         contracts = {key: value for key, value in contracts.items() if key == "mailbox"}
@@ -1898,7 +1899,8 @@ async def prepare_agent_run(
             actor.id if access_source == "console" else None,
             shell=execution_enabled,
             published_chat=access_source == "public" and publication_version is not None,
-            integrations=contracts,
+            # Weixin can reuse existing consents but cannot request new ones.
+            integrations=None if weixin_channel_id else contracts,
         )
         if weixin_channel_id:
             execution_snapshot["weixin_channel_id"] = weixin_channel_id

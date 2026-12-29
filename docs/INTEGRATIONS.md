@@ -21,7 +21,11 @@
 
 微信和飞书对话的「完全访问」默认值仅对这两个渠道新建的任务生效。已有绑定无需重新授权，正在执行或等待审批的任务沿用原模式，网页和 API 的审批规则不变。安装命令或技能依赖仍需逐次批准。联网命令仅在管理员已将本次请求的所有域名设为始终允许时免于确认。
 
-微信会话独立保存，关闭个人集成、自动化、长期记忆和子代理。其他成员无法通过管理日志或共享问题分析查看会话内容。渠道不读取联系人和普通微信聊天记录，不处理群聊、视频或未转写的语音，也不主动向好友发消息。
+微信私聊会自动使用绑定者本人已向该发布版 Agent 授权的个人集成，只能执行发布时勾选的操作。读写均可用。例如，勾选并授权后，可在微信中查询 GitHub 提交记录、创建 Issue 或发表评论。邮箱写入仍须本人在网页逐次审批。微信不会借用发布者的账号，也不会发起新的集成授权。
+
+首次使用或换绑集成账号后，请先在该 Agent 的[网页聊天中确认授权](#对话中连接账号)，再从微信发起新任务。仅安装集成不会授予 Agent 使用权限。已有授权仍然有效时，无需重新扫码。每次调用个人集成前，系统会复核微信绑定、成员身份和发布版本。
+
+微信会话独立保存，关闭自动化、长期记忆和子代理。其他成员无法通过管理日志或共享问题分析查看会话内容。渠道不读取联系人和普通微信聊天记录，不处理群聊、视频或未转写的语音，也不主动向好友发消息。
 
 API 进程按[腾讯 iLink 协议](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md)发起 HTTPS 长轮询，无需公网回调或单独安装 CLI。需允许 API 访问 `ilinkai.weixin.qq.com`、受限的微信区域 API 主机和 `novac2c.cdn.weixin.qq.com`。管理员域名禁用规则仍然生效。每个 API 实例最多并发处理 64 个渠道。数据库租约协调多个实例，机器人凭据、消息游标和待回复内容加密保存。网络中断会重试拉取，送达结果不明的回复不会自动重发，以免重复发送。
 
@@ -235,7 +239,7 @@ Notion 使用[官方 Notion CLI](https://developers.notion.com/cli/get-started/a
 
 ## 验证
 
-在 `backend/` 运行 `uv run python -m tests.tools.weixin`，在 `frontend/` 运行 `bun test --parallel tests/weixin.test.tsx`。测试使用模拟 iLink 和模型响应，覆盖扫码与验证码、会话隔离、去重、附件、网页追问、版本失效和断开。上线前还需用已开通 ClawBot 的测试账号验证真实扫码、收发消息和附件传输。
+在 `backend/` 运行 `uv run python -m tests.tools.weixin`，在 `frontend/` 运行 `bun test --parallel tests/weixin.test.tsx`。测试使用模拟 iLink、模型和外部集成，覆盖扫码与验证码、会话隔离、去重、附件、网页追问、个人授权复用、GitHub 读写、邮箱审批、版本失效和断开。上线前还需用已开通 ClawBot 的测试账号验证真实扫码、收发消息和附件传输。
 
 从 `backend/` 运行 `uv run python -m tests.agents.personal_integrations`，使用模拟邮箱验证未安装时选取操作、两名成员授权和发信审批、换绑与范围变更、Webhook 限制及跨版本会话脱敏。前端覆盖见 `frontend/tests/agents-page.test.tsx`、`frontend/tests/agent-integration-question.test.tsx` 和 `frontend/tests/public-agent-chat.test.tsx`。
 
