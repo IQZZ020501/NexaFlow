@@ -3227,6 +3227,7 @@ def assert_external_agent_access() -> None:
                 "id",
                 "name",
                 "description",
+                "workspace_id",
                 "model_name",
                 "interaction_config",
             }
@@ -3407,6 +3408,8 @@ def assert_external_agent_access() -> None:
                 headers=auth_headers(member_token),
             )
             assert member_profile.status_code == 200, member_profile.text
+            assert member_profile.json()["workspace_id"] == workspace_id
+            assert "integrations" not in member_profile.json()
             new_chat_one = client.post(
                 f"{public_base}/runs",
                 headers=auth_headers(admin_token),

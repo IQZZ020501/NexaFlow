@@ -655,7 +655,8 @@ async def get_public_agent_profile(
         id=context.agent.id,
         name=context.publication.name,
         description=context.publication.description,
-        workspace_id=context.agent.workspace_id if integrations else None,
+        # A member can open a shared chat while another workspace is selected.
+        workspace_id=context.agent.workspace_id,
         integrations=integrations,
         model_name=await model_repository.get_visible_llm_name(
             db,
@@ -935,6 +936,7 @@ async def create_external_agent_run(
     responses: dict | None = None,
     api_files: list[UploadFile] | None = None,
     api_memory: dict | None = None,
+    weixin_channel_id: str | None = None,
 ) -> ExternalAgentRunResponse:
     from app.application.agents.runs.requests import replay_run_request
 
@@ -952,6 +954,7 @@ async def create_external_agent_run(
             "file_ids": file_ids or [],
             **({"integration": integration.model_dump(exclude_none=True)} if integration else {}),
             **({"use_memory": False} if not use_memory else {}),
+            **({"weixin_channel_id": weixin_channel_id} if weixin_channel_id else {}),
             **({"from_suggestion": True} if from_suggestion else {}),
             **({"responses": responses} if responses else {}),
             "approval_mode": DEFAULT_AGENT_APPROVAL_MODE
@@ -1008,6 +1011,7 @@ async def create_external_agent_run(
             request_hash=fingerprint,
             responses=responses,
             api_memory=api_memory,
+            weixin_channel_id=weixin_channel_id,
         )
     await enqueue_prepared_agent_run(
         run.id,

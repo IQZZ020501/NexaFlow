@@ -121,6 +121,7 @@ SUITES = (
     "tools.web_search",
     "tools.dida",
     "tools.dida_cli",
+    "tools.weixin",
     "tools.feishu",
     "tools.feishu_chat",
     "tools.feishu_cli",

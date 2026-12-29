@@ -42,6 +42,7 @@ flowchart TD
 | agents | Agent 管理与执行；`agents/__init__.py`、`agents/integration.py`、`agents/runs/session.py` |
 | workflows | Workflow 定义、版本与运行；`workflows/definitions/service.py` 用例门面 |
 | tools | 工具目录、策略与统一调用账本；`tools/__init__.py`、`tools/runtime/service.py` 等 |
+| weixin | 微信 iLink 个人授权与消息收发，复用已发布 Agent 的运行流程。`weixin/__init__.py` 提供绑定接口，`bootstrap/weixin.py` 在 API 进程中启动轮询。 |
 | agent_skills | Skill 包、固定版本加载、脚本与依赖安装；`agent_skills/__init__.py` 及专门的能力入口 |
 | knowledge | 知识库和文档生命周期、检索；`knowledge/{documents,retrieval}/service.py` |
 | projects | 对话文件持久化、公开 Agent 个人项目及运行时工作区；`projects/{service,chat,runtime}.py` |

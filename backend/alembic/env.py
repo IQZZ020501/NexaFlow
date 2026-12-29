@@ -94,6 +94,7 @@ from app.domain.tools.integrations.models import (  # noqa: F401
     IntegrationApplication,
     IntegrationAuthorization,
     IntegrationConnection,
+    WeixinChannel,
 )
 from app.domain.tools.mcp.oauth_models import (  # noqa: F401
     McpOAuthAttempt,

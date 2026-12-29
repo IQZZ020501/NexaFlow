@@ -23,6 +23,7 @@ import {
 import { AgentAnswer } from "@/components/agents/agent-source-references"
 import { PublicApplicationChat } from "@/components/apps/public-application-chat"
 import { PublicWorkflowChat } from "@/components/workflows/public-workflow-chat"
+import { LanguageProvider } from "@/contexts/language-provider"
 import { ApiError } from "@/lib/api-client"
 import {
   applyToolDecision,
@@ -1735,6 +1736,7 @@ describe("PublicWorkflowChat", () => {
       />
     )
     await screen.findByRole("heading", { name: "公开流程" })
+    expect(screen.queryByText("接入微信")).toBeNull()
     expect(requests).toEqual([
       "/api/v1/public/agents/wf-1/profile",
       "/api/v1/public/workflows/wf-1/profile",
@@ -2647,6 +2649,9 @@ describe("PublicAgentChat", () => {
     )
     const add = await screen.findByRole("button", { name: "添加" })
     fireEvent.keyDown(add, { key: "ArrowDown" })
+    expect(
+      await screen.findByRole("menuitem", { name: "接入微信" })
+    ).toBeTruthy()
     fireEvent.click(await screen.findByRole("menuitem", { name: "邮箱" }))
     fireEvent.click(await screen.findByRole("button", { name: "阅读邮件" }))
     expect(screen.getByText("邮箱 · 阅读邮件")).toBeTruthy()
@@ -2882,6 +2887,114 @@ describe("PublicAgentChat", () => {
 
     expect(replaced).toEqual(["/login?next=%2Fchat%2Fagent-1"])
     expect(screen.getByText("正在加载")).toBeTruthy()
+    expect(screen.queryByText("接入微信")).toBeNull()
+  })
+
+  test("changing login closes WeChat setup without starting it for the next user", async () => {
+    const requests: AbortSignal[] = []
+    const chat = agentFetchHandler({
+      profile: { ...PROFILE, workspace_id: "shared" },
+    })
+    fetchHandler = (url, init) => {
+      if (!url.endsWith("/integrations/weixin")) return chat(url, init)
+      requests.push(init!.signal!)
+      return new Promise<Response>(() => {})
+    }
+    const { rerender } = renderPage(<PublicAgentChat agentId={PROFILE.id} />)
+    const add = await screen.findByRole("button", { name: "添加" })
+    fireEvent.keyDown(add, { key: "ArrowDown" })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "接入微信" }))
+    await screen.findByRole("dialog")
+    const original = session.getToken
+    try {
+      session.getToken = () => "another-session"
+      await act(async () => {
+        rerender(
+          <LanguageProvider defaultLanguage="zh-Hans">
+            <PublicAgentChat agentId={PROFILE.id} />
+          </LanguageProvider>
+        )
+      })
+      expect(requests).toHaveLength(1)
+      expect(requests[0].aborted).toBe(true)
+      expect(screen.queryByRole("dialog")).toBeNull()
+    } finally {
+      session.getToken = original
+    }
+  })
+
+  test("opens one QR for this Agent from the plus menu without submitting the draft", async () => {
+    const root = "/api/v1/workspaces/shared/integrations/weixin"
+    const calls: string[] = []
+    const requests: string[] = []
+    const poll = Promise.withResolvers<Response>()
+    const chat = agentFetchHandler(
+      { profile: { ...PROFILE, description: "", workspace_id: "shared" } },
+      requests
+    )
+    fetchHandler = (url, init) => {
+      if (!url.includes("/integrations/weixin")) return chat(url, init)
+      calls.push(url)
+      if (url === root)
+        return jsonResponse({
+          agents: [{ id: "first", name: "其他助手" }, PROFILE],
+          agent_id: null,
+          status: "disconnected",
+          last_error: null,
+        })
+      if (url === root + "/qr") {
+        expect(JSON.parse(String(init?.body))).toEqual({ agent_id: PROFILE.id })
+        return jsonResponse({ state: "attempt", content: "test-qr" })
+      }
+      if (url === root + "/poll")
+        return JSON.parse(String(init?.body)).pin
+          ? jsonResponse({ status: "pin" })
+          : poll.promise
+      return new Response(null, { status: 204 })
+    }
+    configure({ reactStrictMode: true })
+    try {
+      renderPage(<PublicAgentChat agentId={PROFILE.id} />)
+      const add = await screen.findByRole("button", { name: "添加" })
+      expect(screen.queryByText("接入微信")).toBeNull()
+      fireEvent.change(screen.getByLabelText("请输入问题"), {
+        target: { value: "未发送的草稿" },
+      })
+      fireEvent.keyDown(add, { key: "ArrowDown" })
+      const connect = await screen.findByRole("menuitem", { name: "接入微信" })
+      expect(screen.getByRole("menuitem", { name: "选择文件" })).toBeTruthy()
+      expect(screen.getByRole("menuitem", { name: "选择文件夹" })).toBeTruthy()
+      expect(calls).toEqual([])
+      fireEvent.click(connect)
+      await screen.findByAltText("微信绑定二维码")
+      expect(screen.queryByRole("menu")).toBeNull()
+      // Strict Mode can restart the settings read. It must not issue a second QR.
+      expect(calls[0]).toBe(root)
+      expect(calls.filter((url) => url !== root)).toEqual([
+        root + "/qr",
+        root + "/poll",
+      ])
+      expect(
+        within(screen.getByRole("dialog")).getByText(/公开助手/)
+      ).toBeTruthy()
+      expect(
+        screen.queryByRole("button", { name: "绑定已发布的 Agent" })
+      ).toBeNull()
+      poll.resolve(jsonResponse({ status: "pin" }))
+      const pin = await screen.findByLabelText("输入微信显示的验证码")
+      fireEvent.change(pin, { target: { value: "1234" } })
+      fireEvent.submit(pin.closest("form")!)
+      await screen.findByText("验证码不正确，请核对手机上的数字。")
+      fireEvent.click(screen.getByRole("button", { name: "取消" }))
+      await waitFor(() => expect(calls.at(-1)).toBe(root + "/cancel"))
+      expect(screen.queryByRole("dialog")).toBeNull()
+      await waitFor(() => expect(document.activeElement === add).toBe(true))
+      expect(screen.getByDisplayValue("未发送的草稿")).toBeTruthy()
+      expect(requests.some((url) => url.startsWith("POST "))).toBe(false)
+      expect(replaced).toEqual([])
+    } finally {
+      configure({ reactStrictMode: false })
+    }
   })
 
   test("renders the empty conversation state", async () => {

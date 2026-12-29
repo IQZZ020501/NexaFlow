@@ -13,6 +13,7 @@ from app.api.v1.api import api_router
 from app.api.v1.chat_completions import router as chat_completions_router
 from app.api.v1.responses import router as responses_router
 from app.bootstrap.feishu_chat import listen as listen_for_feishu_chat
+from app.bootstrap.weixin import listen as listen_for_weixin
 from app.infra.bootstrap.seed import seed_bootstrap_admin
 from app.infra.config.settings import Settings
 from app.infra.db.session import configure_database, get_session_factory
@@ -150,7 +151,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Create or adopt the signing/encryption keys before serving traffic.
         await initialize_secret_keys(settings)
         try:
-            async with listen_for_feishu_chat(settings):
+            async with listen_for_feishu_chat(settings), listen_for_weixin(settings):
                 yield
         finally:
             await close_http_clients()

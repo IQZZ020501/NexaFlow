@@ -25,6 +25,11 @@ async def require_agent_run_access(db: AsyncSession, run: AgentRun) -> None:
 
         if not await feishu_chat.can_run(db, binding_id, run):
             raise HTTPException(403, "Agent access denied.")
+    if channel_id := run.application_snapshot.get("weixin_channel_id"):
+        from app.infra.db.repositories.tools import weixin
+
+        if not await weixin.can_run(db, channel_id, run):
+            raise HTTPException(403, "Agent access denied.")
     if run.access_source == "automation":
         await require_automation_caller_access(db, run)
         if not run.parent_run_id:

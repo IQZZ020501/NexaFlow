@@ -33,6 +33,7 @@ def private_conversation():
             turn.conversation_id == AgentRun.conversation_id,
             or_(
                 snapshot.application_snapshot["feishu_chat_id"].as_string().is_not(None),
+                snapshot.application_snapshot["weixin_channel_id"].as_string().is_not(None),
                 resources["publication_scope"].as_string() == "private",
                 resources["personal_mailbox"].as_boolean().is_(True),
                 resources["integrations"].as_string().is_not(None),

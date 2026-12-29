@@ -52,6 +52,7 @@ import { InterestSuggestionPrompt } from "@/components/agents/interest-suggestio
 import { useAgentFileDrop } from "@/components/agents/use-agent-file-drop"
 import { isPastedTextUpload } from "@/lib/agent-upload"
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
+import { WeixinDialog } from "@/components/tools/weixin-dialog"
 import { Button } from "@/components/ui/button"
 import {
   appendAttachmentFiles,
@@ -853,6 +854,16 @@ export function PublicAgentChat({
   const [fatalError, setFatalError] = React.useState<string | null>(null)
   const [sendError, setSendError] = React.useState<string | null>(null)
   const [isHistoryOpen, setIsHistoryOpen] = React.useState(false)
+  const [weixinDialog, setWeixinDialog] = React.useState<{
+    trigger: HTMLButtonElement
+    agentId: string
+    getToken: typeof getToken
+  } | null>(null)
+  const openWeixin = React.useCallback(
+    (trigger: HTMLButtonElement) =>
+      setWeixinDialog({ trigger, agentId, getToken }),
+    [agentId, getToken]
+  )
   const [deletingConversationId, setDeletingConversationId] = React.useState<
     string | null
   >(null)
@@ -2057,6 +2068,7 @@ export function PublicAgentChat({
   const latestRun = visibleRuns.at(-1)
   const isEmptyConversation = !isRunsLoading && visibleRuns.length === 0
   const headerDescription = currentProject ? profile.name : profile.description
+  const weixinWorkspaceId = profile.id === agentId ? profile.workspace_id : null
   const compactHeader =
     isEmptyConversation && !currentProjectId && !headerDescription
   const historyProps = {
@@ -2244,6 +2256,9 @@ export function PublicAgentChat({
                   mode="public"
                   integrations={profile.integrations}
                   integrationWorkspaceId={profile.workspace_id}
+                  onConnectWeixin={
+                    token && weixinWorkspaceId ? openWeixin : undefined
+                  }
                   modelName={profile.model_name}
                   isEmptyConversation={isEmptyConversation}
                   speech={
@@ -2284,6 +2299,20 @@ export function PublicAgentChat({
           <AgentArtifactPreviewPanel headerClassName="md:min-h-16 md:pt-[env(safe-area-inset-top)] md:pb-0" />
         </div>
 
+        {weixinDialog?.agentId === agentId &&
+          weixinDialog.getToken === token &&
+          weixinWorkspaceId && (
+            <WeixinDialog
+              token={token}
+              workspaceId={weixinWorkspaceId}
+              targetAgentId={agentId}
+              onClose={() => setWeixinDialog(null)}
+              onCloseAutoFocus={(event) => {
+                event.preventDefault()
+                weixinDialog.trigger.focus({ preventScroll: true })
+              }}
+            />
+          )}
         <Dialog open={isHistoryOpen} onOpenChange={setIsHistoryOpen}>
           <DialogContent
             side="right"

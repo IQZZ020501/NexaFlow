@@ -2,6 +2,11 @@ import { ApiError } from "@/lib/api-client"
 import { zhHans, type TFunction, type TranslationKey } from "@/i18n"
 
 const INTEGRATION_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
+  "Weixin service unavailable.": "微信服务暂时不可用，请检查网络后重试。",
+  "Weixin authorization expired.": "二维码已失效，请重新获取。",
+  "Weixin already connected.": "微信已绑定，请先断开原有连接。",
+  "Weixin connection blocked.": "网络策略禁止连接微信，请联系管理员。",
+  "Invalid Weixin PIN.": "请输入微信显示的数字验证码。",
   "Mailbox authentication failed.": "邮箱认证失败，请检查授权码并重新绑定。",
   "Mailbox request rejected.": "邮箱服务器拒绝了请求。",
   "Mailbox operation failed.": "邮箱操作失败，请检查服务器连接和授权。",
@@ -955,7 +960,8 @@ export function getErrorMessage(error: unknown, t: TFunction) {
     if (error.status === 401) return t("请重新登录")
     if (
       error.status === 403 &&
-      (error.message === "Mailbox server is not allowed." ||
+      (error.message === "Weixin connection blocked." ||
+        error.message === "Mailbox server is not allowed." ||
         error.message === "Mailbox access requires the account owner." ||
         error.message === "Only the task owner can authorize this integration." ||
         error.message === "Integration authorization request is no longer valid. Start a new task." ||

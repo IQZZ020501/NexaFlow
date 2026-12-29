@@ -56,6 +56,7 @@ type PublicComposerProps = {
   mode: "public"
   authorizing?: boolean
   projectUnavailable: boolean
+  onConnectWeixin?: (trigger: HTMLButtonElement) => void
   onClearSendError: () => void
   onSubmitDraft: (
     draftText: string,
@@ -319,6 +320,9 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
               onFiles={addFiles}
               integrations={props.integrations}
               integrationWorkspaceId={props.integrationWorkspaceId}
+              onConnectWeixin={
+                props.mode === "public" ? props.onConnectWeixin : undefined
+              }
               selectedIntegration={selectedIntegration}
               onIntegrationChange={(choice) => {
                 setSelection(choice)

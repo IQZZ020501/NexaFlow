@@ -1402,6 +1402,7 @@ async def prepare_agent_run(
     attachments: list[dict[str, Any]] | None = None,
     allow_pinned_publication: bool = False,
     schedule_grants: dict[str, str] | None = None,
+    weixin_channel_id: str | None = None,
     feishu_chat_id: str | None = None,
     authorized_by_parent: bool = False,
     settings: Settings | None = None,
@@ -1447,6 +1448,17 @@ async def prepare_agent_run(
         and conversation_id.startswith("fs:") and not feishu_chat_id
     ):
         raise HTTPException(403, "Agent access denied.")
+    if weixin_channel_id and (
+        access_source != "public" or not publication_version or not consumer_id
+        or authorized_by_parent or integration or approval_mode != DEFAULT_AGENT_APPROVAL_MODE
+        or use_memory or conversation_id != "wx:" + weixin_channel_id.replace("-", "")
+    ):
+        raise ValueError("Weixin requires an owner-scoped published chat.")
+    if (
+        access_source == "public" and conversation_id
+        and conversation_id.startswith("wx:") and not weixin_channel_id
+    ):
+        raise HTTPException(403, "Agent access denied.")
     if access_source not in {"console", "public", "api", "automation"}:
         raise ValueError("Invalid Agent run access source.")
     if integration and (
@@ -1462,7 +1474,7 @@ async def prepare_agent_run(
         raise ValueError("API features require a published top-level API run.")
     if access_source == "api":
         approval_mode = "always_ask" if responses else "ask_risky"
-    elif feishu_chat_id:
+    elif weixin_channel_id or feishu_chat_id:
         # Only server-side channel bindings select this default, never a conversation ID.
         approval_mode = "full_access"
     else:
@@ -1592,6 +1604,9 @@ async def prepare_agent_run(
         # The bot has no trusted surface for tool consent, approvals or files.
         # Only the published model, instructions and knowledge bases are used.
         selected_mcp_tools, tool_snapshots, skill_snapshots = [], [], []
+    if weixin_channel_id:
+        # Never inherit personal connections (including legacy concrete grants).
+        tool_snapshots = [tool for tool in tool_snapshots if tool.kind != "integration"]
     tool_snapshots = configurable_agent_tools(workspace_id, tool_snapshots)
     # Legacy shared versions contain the publisher's concrete snapshots. Recover
     # only their operation names. Never run them or look up the publisher's account.
@@ -1609,7 +1624,7 @@ async def prepare_agent_run(
         if legacy and access_source == "automation":
             raise HTTPException(409, "Republish the Agent and authorize your personal integrations.")
         tool_snapshots = [t for t in tool_snapshots if t.kind != "integration"]
-    if authorized_by_parent or access_source == "api" or feishu_chat_id:
+    if authorized_by_parent or access_source == "api" or feishu_chat_id or weixin_channel_id:
         contracts = {}
     if not execution_enabled and access_source != "automation":
         contracts = {key: value for key, value in contracts.items() if key == "mailbox"}
@@ -1885,6 +1900,10 @@ async def prepare_agent_run(
             published_chat=access_source == "public" and publication_version is not None,
             integrations=contracts,
         )
+        if weixin_channel_id:
+            execution_snapshot["weixin_channel_id"] = weixin_channel_id
+            execution_snapshot["interactive_tools"].pop("automations", None)
+            execution_snapshot["interactive_tools"].pop("subagents", None)
         if selection:
             execution_snapshot["interactive_tools"]["selected_integration"] = selection
         if private:

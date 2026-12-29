@@ -77,6 +77,13 @@ beforeEach(() => {
       method,
       body: init?.body ? JSON.parse(String(init.body)) : null,
     })
+    if (url.endsWith("/integrations/weixin"))
+      return jsonResponse({
+        agents: [],
+        agent_id: null,
+        status: "disconnected",
+        last_error: null,
+      })
     if (url.endsWith("/mailbox/connect")) {
       const mailbox = installations.find(
         (entry) => entry.provider === "mailbox"
@@ -188,7 +195,7 @@ test("missing OpenSandbox blocks CLI installation and updates but allows uninsta
   const feishu = within(await card("飞书"))
   const meeting = within(await card("腾讯会议"))
   expect(
-    screen.getByText("除邮箱外，其他集成需要 OpenSandbox，请联系管理员启用。")
+    screen.getByText("微信和邮箱可直接连接。其他集成需要管理员启用 OpenSandbox。")
   ).toBeTruthy()
   expect(
     within(await card("邮箱"))
@@ -254,7 +261,7 @@ test.each(["qq.com", "foxmail.com", "163.com", "126.com"])(
     fillMailboxField("邮箱授权码", "test-code")
     fireEvent.click(screen.getByRole("button", { name: "验证并绑定" }))
     await mailbox.findByText(email)
-    expect(requests.slice(1)).toEqual([
+    expect(requests.slice(2)).toEqual([
       {
         url: `/api/v1/workspaces/${workspace}/integrations/mailbox/connect`,
         method: "POST",
@@ -281,7 +288,7 @@ test.each(["qq.com", "foxmail.com", "163.com", "126.com"])(
     ).toBe("")
     expect(screen.getByText(/需再次授权 Agent 使用此邮箱/)).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "取消" }))
-    expect(requests).toHaveLength(2)
+    expect(requests).toHaveLength(3)
   }
 )
 
@@ -299,7 +306,7 @@ test("updates the authorization link only for recognized mailbox domains", async
     expect(link()).toBeNull()
     expect(screen.getByText(/生成客户端授权码或应用专用密码/)).toBeTruthy()
   }
-  expect(requests).toHaveLength(1)
+  expect(requests).toHaveLength(2)
 })
 
 test("custom servers support STARTTLS and changing a server clears the code", async () => {
@@ -320,7 +327,7 @@ test("custom servers support STARTTLS and changing a server clears the code", as
   fillMailboxField("邮箱授权码", "new-code")
   fireEvent.click(screen.getByRole("button", { name: "验证并绑定" }))
   await mailbox.findByText("已安装")
-  expect(requests[1]?.body).toEqual({
+  expect(requests.at(-1)?.body).toEqual({
     email: "user@163.com.example",
     password: "new-code",
     imap_host: "imap.example.org",

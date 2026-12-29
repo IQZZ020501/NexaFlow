@@ -371,6 +371,13 @@ not trigger unrelated cleanup.
   their content from other users in management logs, including later turns.
   Migration `202612270001` adds Agent operation selections, consent records
   and pinned automation grants.
+- Weixin iLink is an owner-only chat channel under Integrations. Bind one
+  published Agent version per connection. Keep its encrypted credentials,
+  cursor and pending replies in `weixin_channels` under a database lease.
+  The API listener accepts only the owner's direct messages. Reserve `wx:`
+  conversations for this channel, with approvals and questions answered on
+  the web. Keep personal integration tools, automations, long-term memory
+  and subagents disabled for these Runs. See `docs/INTEGRATIONS.md`.
 - The personal mailbox integration uses native IMAP/SMTP over verified TLS on
   public destinations only. Keep mailbox credentials out of system SMTP, model
   inputs, CLI jobs and logs. Require the owner's
@@ -747,7 +754,7 @@ examples.
   knowledge.knowledge_api_coverage, tools.tools, tools.unit, tools.shell_unit,
   tools.integrations, tools.integration_providers, tools.cli, tools.feishu, tools.feishu_chat,
   tools.dida, tools.github, tools.notion, tools.tencent_meeting, tools.mailbox,
-  tools.mailbox_transport, artifacts.conversations, identity.identity,
+  tools.mailbox_transport, tools.weixin, artifacts.conversations, identity.identity,
   identity.enterprise_identity, identity.email, identity.smtp,
   platform.workspaces, platform.unit, platform.workspace_admin_coverage,
   platform.teams, platform.system_governance, platform.resource_folders,

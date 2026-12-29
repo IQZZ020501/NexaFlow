@@ -142,3 +142,20 @@ class FeishuReply(Base):
     chat_id: Mapped[str] = mapped_column(String(256))
     message_id: Mapped[str] = mapped_column(String(256))
     first_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class WeixinChannel(Base):
+    __tablename__ = "weixin_channels"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    connection_id: Mapped[str] = mapped_column(
+        ForeignKey("integration_connections.id", ondelete="CASCADE"), unique=True
+    )
+    agent_id: Mapped[str] = mapped_column(
+        ForeignKey("agents.id", ondelete="CASCADE"), index=True
+    )
+    bot_digest: Mapped[str] = mapped_column(String(64), unique=True)
+    state_ciphertext: Mapped[str] = mapped_column(Text)
+    lease_id: Mapped[str | None] = mapped_column(String(36))
+    lease_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    last_error: Mapped[str | None] = mapped_column(String(24))
