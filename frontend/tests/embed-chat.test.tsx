@@ -132,6 +132,24 @@ test.each(["agent", "workflow"] as const)(
   }
 )
 
+test.each([undefined, "#012345"])("renders published Agent appearance with snippet override %s", async (color) => {
+  respond(() => jsonResponse({}), policy, {
+    ...session,
+    profile: {
+      ...session.profile,
+      interaction_config: {
+        ...defaultInteractionConfig(),
+        appearance: { primary_color: "#aa22cc", welcome_message: "New greeting" },
+      },
+    },
+  })
+  renderPage(<EmbedChat applicationId="app" theme="auto" color={color} />)
+  const greeting = await screen.findByText("New greeting")
+  const style = greeting.closest("section")!.style
+  expect(style.getPropertyValue("--primary")).toBe(color ?? "#aa22cc")
+  expect(style.getPropertyValue("--primary-foreground")).toBe("#ffffff")
+})
+
 test("isolates anonymous credentials, sends turns, starts a new chat and resumes a visitor", async () => {
   const requests = respond(() =>
     jsonResponse({ ...run, id: crypto.randomUUID() })

@@ -128,6 +128,105 @@ class ApiReloadTests(unittest.TestCase):
         self.assertIn("--timeout-graceful-shutdown", args)
 
 
+class WorkerReloadTests(unittest.TestCase):
+    WORKER = """
+import signal, sys, time
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd()))
+from app.tasks.job import version
+
+def record(event):
+    with Path("events").open("a") as output:
+        print(event, version, file=output)
+
+def drain(*args):
+    record("draining")
+    while not Path("done").exists():
+        time.sleep(0.02)
+    record("stopped")
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, drain)
+record("started")
+while True:
+    signal.pause()
+"""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.job = self.root / "app/tasks/job.py"
+        self.job.parent.mkdir(parents=True)
+        self.job.write_text("version = 1")
+        self.mtime = 1_700_000_000_000_000_000
+        os.utime(self.job, ns=(self.mtime, self.mtime))
+        worker = self.root / "scripts/worker.py"
+        worker.parent.mkdir()
+        worker.write_text(self.WORKER)
+        self.events = self.root / "events"
+        self.log = self.root / "worker.log"
+        self.done = self.root / "done"
+
+    def start(self) -> subprocess.Popen:
+        script = Path(__file__).resolve().parents[1] / "backend/scripts/dev_worker.py"
+        with self.log.open("w") as log:
+            process = subprocess.Popen(
+                [sys.executable, str(script)], cwd=self.root, process_group=0,
+                stdout=log, stderr=subprocess.STDOUT,
+            )
+        self.addCleanup(stop_group, process, timeout=2)
+        self.addCleanup(self.done.touch)
+        return process
+
+    def wait_for_events(self, *expected: str) -> None:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            lines = self.events.read_text().splitlines() if self.events.exists() else []
+            if len(lines) >= len(expected):
+                break
+            time.sleep(0.02)
+        self.assertEqual(lines, list(expected), self.log.read_text())
+
+    def test_reload_drains_once_and_loads_latest_edit_before_next_task(self) -> None:
+        process = self.start()
+        self.wait_for_events("started 1")
+        (self.root / "test.py").touch()
+        self.job.with_suffix(".txt").touch()
+        time.sleep(1)
+        self.wait_for_events("started 1")
+        self.job.write_text("version = 2")
+        self.wait_for_events("started 1", "draining 1")
+        # The final edit has the original size and whole-second timestamp.
+        self.job.write_text("version = 3")
+        os.utime(self.job, ns=(self.mtime, self.mtime + 100_000_000))
+        self.done.touch()
+        events = ("started 1", "draining 1", "stopped 1", "started 3")
+        self.wait_for_events(*events)
+        process.terminate()
+        self.assertEqual(process.wait(timeout=5), 0)
+        self.wait_for_events(*events, "draining 3", "stopped 3")
+
+    def test_initial_worker_failure_reaches_supervisor(self) -> None:
+        self.job.write_text("raise SystemExit(7)")
+        self.assertEqual(self.start().wait(timeout=5), 7)
+
+    def test_broken_import_waits_for_a_fix_without_restarting_the_stack(self) -> None:
+        process = self.start()
+        self.wait_for_events("started 1")
+        self.done.touch()
+        self.job.unlink()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if "Celery reload failed" in self.log.read_text():
+                break
+            time.sleep(0.02)
+        self.assertIn("Celery reload failed", self.log.read_text())
+        self.job.write_text("version = 2")
+        self.wait_for_events("started 1", "draining 1", "stopped 1", "started 2")
+        self.assertIsNone(process.poll())
+
+
 class OpenSandboxConfigurationTests(unittest.TestCase):
     def test_managed_development_ports_avoid_ephemeral_range(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -687,6 +786,7 @@ class DevelopmentPreparationTests(unittest.TestCase):
             call.args[1] for call in start.call_args_list if call.args[0] in {"api", "worker"}
         )
         self.assertEqual([command[1] for command in commands], ["sync", "run", "run", "run"])
+        self.assertEqual(commands[-1][-1], "scripts/dev_worker.py")
         for command in commands:
             with self.subTest(command=command):
                 options = command[2:command.index("python")] if "python" in command else command[2:]

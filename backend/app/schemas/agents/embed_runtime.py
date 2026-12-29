@@ -11,6 +11,11 @@ from app.schemas.agents.contracts import (
 from app.schemas.workflows.contracts import ExternalWorkflowRunResponse
 
 
+class EmbedLauncher(BaseModel):
+    primary_color: str | None = None
+    avatar_data: str | None = None
+
+
 class EmbedSessionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

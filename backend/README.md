@@ -30,6 +30,8 @@ Windows 上异步 psycopg 需要 Selector 事件循环。开发入口已自动�
 make worker
 ```
 
+根目录的 `make dev` 和这里的 `make worker` 都通过 `scripts/dev_worker.py` 监听 `app/` 下的 Python 文件及 `scripts/worker.py`。连续保存会合并。旧 Worker 完成正在执行的任务并退出后，才会启动新的 Worker 和内嵌 Beat。若重载时出现导入错误，修复后再次保存即可重试。直接运行 `uv run python scripts/worker.py` 和 Compose 部署均不启用热重载。
+
 `scripts/worker.py` 支持以下角色。
 
 | 角色 | 队列与调度 |

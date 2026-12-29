@@ -7,6 +7,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   FileTextIcon,
+  LoaderCircleIcon,
   MegaphoneIcon,
   PencilIcon,
   PinIcon,
@@ -178,6 +179,7 @@ export function AnnouncementAdminPage() {
   const [total, setTotal] = React.useState(0)
   const [isLoading, setIsLoading] = React.useState(true)
   const [isSaving, setIsSaving] = React.useState(false)
+  const [actingId, setActingId] = React.useState<string | null>(null)
   const [deletingId, setDeletingId] = React.useState<string | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [editingId, setEditingId] = React.useState<string | null>(null)
@@ -325,6 +327,7 @@ export function AnnouncementAdminPage() {
 
   const handleSave = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (isSaving) return
     if (!token) return
     if (scope === "workspace" && !effectiveWorkspaceId) {
       session.notify("error", t("请先选择工作空间"))
@@ -372,7 +375,8 @@ export function AnnouncementAdminPage() {
     action: "publish" | "archive",
     item: Announcement
   ) => {
-    if (!token) return
+    if (!token || actingId) return
+    setActingId(item.id)
     try {
       if (action === "publish") {
         await publishAnnouncement(
@@ -394,6 +398,8 @@ export function AnnouncementAdminPage() {
       await loadAnnouncements()
     } catch (cause) {
       session.notify("error", getErrorMessage(cause, t))
+    } finally {
+      setActingId(null)
     }
   }
 
@@ -649,9 +655,12 @@ export function AnnouncementAdminPage() {
                   <Button
                     type="submit"
                     className="sm:min-w-32"
+                    aria-busy={isSaving}
                     disabled={isSaving || !title.trim() || !body.trim()}
                   >
-                    {editingId ? (
+                    {isSaving ? (
+                      <LoaderCircleIcon data-icon="inline-start" className="motion-safe:animate-spin" />
+                    ) : editingId ? (
                       <CheckIcon data-icon="inline-start" />
                     ) : (
                       <PlusIcon data-icon="inline-start" />
@@ -763,11 +772,13 @@ export function AnnouncementAdminPage() {
                                 size="icon-sm"
                                 aria-label={t("发布")}
                                 title={t("发布")}
+                                disabled={Boolean(actingId)}
+                                aria-busy={actingId === item.id}
                                 onClick={() =>
                                   void handleAction("publish", item)
                                 }
                               >
-                                <SendIcon />
+                                {actingId === item.id ? <RefreshCwIcon className="motion-safe:animate-spin" /> : <SendIcon />}
                               </Button>
                             ) : null}
                             {item.status === "published" ? (
@@ -777,11 +788,13 @@ export function AnnouncementAdminPage() {
                                 size="icon-sm"
                                 aria-label={t("归档")}
                                 title={t("归档")}
+                                disabled={Boolean(actingId)}
+                                aria-busy={actingId === item.id}
                                 onClick={() =>
                                   void handleAction("archive", item)
                                 }
                               >
-                                <ArchiveIcon />
+                                {actingId === item.id ? <RefreshCwIcon className="motion-safe:animate-spin" /> : <ArchiveIcon />}
                               </Button>
                             ) : null}
                             {item.status === "archived" ? (

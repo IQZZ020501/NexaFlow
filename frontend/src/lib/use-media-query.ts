@@ -5,10 +5,9 @@ import * as React from "react"
 /**
  * Matches phones and everything narrower than Tailwind's `md` breakpoint.
  *
- * List surfaces render a card layout below `md` and their table layout at `md`
- * and above. Both representations carry the same copy, so rendering them
- * together would duplicate content for assistive technology and for DOM
- * queries; components select one with {@link useMediaQuery} instead.
+ * Lists render only the card or table representation, keeping duplicate
+ * content out of both the accessibility tree and DOM queries. Wider
+ * viewports may still need cards when the list shares space with a sidebar.
  */
 export const PHONE_LIST_QUERY = "(max-width: 767.98px)"
 
@@ -44,4 +43,22 @@ export function useMediaQuery(query: string) {
     () => window.matchMedia(query).matches,
     () => false
   )
+}
+
+/** Compare the available content width (after sidebars and padding) with the table. */
+export function useListLayout(tableWidth: number) {
+  const phone = useMediaQuery(PHONE_LIST_QUERY)
+  const [narrow, setNarrow] = React.useState(false)
+  const containerRef = React.useCallback((element: HTMLDivElement | null) => {
+    if (!element || typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width > 0) {
+        setNarrow(entry.contentRect.width < tableWidth)
+      }
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [tableWidth])
+
+  return { containerRef, showCards: phone || narrow }
 }

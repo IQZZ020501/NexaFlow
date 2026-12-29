@@ -13,7 +13,6 @@ import { useLanguage } from "@/contexts/language-provider"
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
@@ -41,7 +40,7 @@ import {
   SystemPagination,
   type SystemPageSize,
 } from "@/components/system/pagination-footer"
-import { PHONE_LIST_QUERY, useMediaQuery } from "@/lib/use-media-query"
+import { useListLayout } from "@/lib/use-media-query"
 import { MobileCardField } from "./mobile-card-field"
 
 const RETENTION_PRESET_DAYS = [30, 90, 180, 365] as const
@@ -116,7 +115,7 @@ export function AuditPanel({
   const { t } = useLanguage()
   const [exporting, setExporting] = React.useState(false)
   const [exportError, setExportError] = React.useState<string | null>(null)
-  const isPhoneListLayout = useMediaQuery(PHONE_LIST_QUERY)
+  const { containerRef, showCards } = useListLayout(688)
   const [isEditingCustomDays, setIsEditingCustomDays] = React.useState(false)
   const [customDaysInput, setCustomDaysInput] = React.useState("")
   const [expandedLogId, setExpandedLogId] = React.useState<string | null>(null)
@@ -215,16 +214,13 @@ export function AuditPanel({
             <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background">
               <HistoryIcon className="size-4" />
             </span>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <CardTitle>{t("审计日志")}</CardTitle>
-                {workspaceScope ? (
-                  <span className="inline-flex max-w-full items-center rounded-md bg-muted px-2 py-0.5 text-xs font-normal break-all text-muted-foreground">
-                    {t("工作空间范围")}: {workspaceScope}
-                  </span>
-                ) : null}
-              </div>
-              <CardDescription>{t("系统管理写操作")}</CardDescription>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+              <CardTitle>{t("审计日志")}</CardTitle>
+              {workspaceScope ? (
+                <span className="inline-flex max-w-full items-center rounded-md bg-muted px-2 py-0.5 text-xs font-normal break-all text-muted-foreground">
+                  {t("工作空间范围")}: {workspaceScope}
+                </span>
+              ) : null}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -362,7 +358,7 @@ export function AuditPanel({
           />
         </div>
 
-        <CardContent className="min-w-0 px-0 sm:px-0 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col lg:overflow-hidden">
+        <CardContent ref={containerRef} className="min-w-0 px-0 sm:px-0 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col lg:overflow-hidden">
           {exportError && !auditError ? (
             <p role="alert" className="border-b px-4 py-2 text-sm text-destructive">
               {t("导出")} · {exportError}
@@ -388,13 +384,13 @@ export function AuditPanel({
             </div>
           ) : auditLogs.length ? (
             <>
-              {isPhoneListLayout ? (
-                <ul className="flex flex-col divide-y">
+              {showCards ? (
+                <ul className="flex min-h-0 flex-col divide-y overflow-y-auto overscroll-contain lg:flex-1">
                   {auditLogs.map((log) => (
                     <li key={log.id} className="bg-background px-4 py-3.5">
-                      <div className="flex items-start justify-between gap-2">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
                         <span
-                          className="min-w-0 flex-1 break-all font-medium"
+                          className="min-w-0 flex-auto break-all font-medium"
                           title={log.resource_name}
                         >
                           {log.resource_name}

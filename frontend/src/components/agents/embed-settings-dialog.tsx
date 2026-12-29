@@ -16,6 +16,10 @@ import { useLanguage } from "@/contexts/language-provider"
 import type { AccessToken } from "@/lib/api-client"
 import type { Agent } from "@/lib/api/agents"
 import {
+  getPublicAgentProfile,
+  type PublicAgentProfile,
+} from "@/lib/api/public-agents"
+import {
   getEmbedSettings,
   saveEmbedSettings,
   type EmbedSettings,
@@ -34,6 +38,7 @@ type Props = {
     | "description"
     | "published"
     | "interaction_config"
+    | "has_unpublished_changes"
   >
   token: AccessToken
   workspaceId: string
@@ -78,6 +83,33 @@ export function EmbedSettingsDialog({
   const [draft, setDraft] = React.useState<EmbedSettings | null>(null)
   const [origins, setOrigins] = React.useState("")
   const [appearance, setAppearance] = React.useState(defaultEmbedAppearance)
+  const useAgentAppearance = agent.app_type === "agent"
+  const [profile, setProfile] = React.useState<PublicAgentProfile | null>()
+  // Never preview an unpublished draft as the live site's branding.
+  const needsProfile =
+    useAgentAppearance &&
+    agent.published &&
+    (agent.has_unpublished_changes ||
+      !!agent.interaction_config.appearance?.avatar_key)
+  React.useEffect(() => {
+    if (!needsProfile) return
+    let active = true
+    void getPublicAgentProfile(agent.id, token).then(
+      (result) => {
+        if (active) setProfile(result)
+      },
+      () => {
+        if (active) setProfile(null)
+      }
+    )
+    return () => {
+      active = false
+    }
+  }, [agent.id, needsProfile, token])
+  const published =
+    needsProfile && profile?.id === agent.id ? profile : undefined
+  const preview = published ? { ...published, app_type: agent.app_type } : agent
+  const loadingProfile = needsProfile && profile === undefined
 
   function applySettings(settings: EmbedSettings) {
     setSaved(settings)
@@ -140,7 +172,13 @@ export function EmbedSettingsDialog({
 
   const code =
     draft &&
-    embedSnippet(window.location.origin, agent.id, agent.name, appearance)
+    embedSnippet(
+      window.location.origin,
+      agent.id,
+      needsProfile && !published ? t("智能体") : preview.name,
+      appearance,
+      useAgentAppearance
+    )
 
   return (
     <Dialog
@@ -154,7 +192,11 @@ export function EmbedSettingsDialog({
           <div className="min-w-0 space-y-1.5">
             <DialogTitle>{t("嵌入网站")}</DialogTitle>
             <DialogDescription className="text-xs leading-5 max-sm:sr-only">
-              {t("访问设置对所有嵌入生效。外观随代码复制。")}
+              {t(
+                useAgentAppearance
+                  ? "头像、主题色和欢迎语跟随已发布的 Agent。"
+                  : "访问设置对所有嵌入生效。外观随代码复制。"
+              )}
             </DialogDescription>
           </div>
           <div className="flex shrink-0 items-center gap-3 sm:gap-5">
@@ -298,6 +340,7 @@ export function EmbedSettingsDialog({
                 <EmbedAppearanceFields
                   appearance={appearance}
                   setAppearance={setAppearance}
+                  useAgentAppearance={useAgentAppearance}
                 />
               </div>
               <Tabs.Root
@@ -325,7 +368,7 @@ export function EmbedSettingsDialog({
                     type="button"
                     variant="outline"
                     size="xs"
-                    disabled={Boolean(copyHint)}
+                    disabled={Boolean(copyHint) || loadingProfile}
                     onClick={() => {
                       if (code) onCopy(code)
                     }}
@@ -338,11 +381,23 @@ export function EmbedSettingsDialog({
                   value="preview"
                   className="relative h-72 min-h-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-auto md:flex-1"
                 >
-                  <EmbedPreview
-                    agent={agent}
-                    settings={draft}
-                    appearance={appearance}
-                  />
+                  {needsProfile && !published ? (
+                    <p
+                      role="status"
+                      className="p-4 text-xs text-muted-foreground"
+                    >
+                      {loadingProfile
+                        ? t("加载中")
+                        : t("暂时无法预览已发布的外观。")}
+                    </p>
+                  ) : (
+                    <EmbedPreview
+                      agent={preview}
+                      avatar={published?.avatar_data}
+                      settings={draft}
+                      appearance={appearance}
+                    />
+                  )}
                 </Tabs.Content>
                 <Tabs.Content
                   value="code"

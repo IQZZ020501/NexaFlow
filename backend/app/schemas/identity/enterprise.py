@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 
 from app.schemas.time import AppDateTime
 
-EnterpriseProvider = Literal["feishu", "dingtalk", "wecom"]
+EnterpriseProvider = Literal["feishu", "dingtalk", "wecom", "oidc"]
 
 
 class EnterpriseConnectionUpdateRequest(BaseModel):
@@ -12,6 +12,7 @@ class EnterpriseConnectionUpdateRequest(BaseModel):
     client_id: str | None = Field(default=None, min_length=1, max_length=255)
     client_secret: str | None = Field(default=None, min_length=1, max_length=4096)
     tenant_id: str | None = Field(default=None, min_length=1, max_length=255)
+    issuer_url: str | None = Field(default=None, min_length=1, max_length=255)
     agent_id: str | None = Field(default=None, max_length=255)
     enabled: bool = True
 
@@ -23,6 +24,7 @@ class EnterpriseConnectionResponse(BaseModel):
     name: str
     client_id: str
     tenant_id: str
+    issuer_url: str | None = Field(default=None, exclude_if=lambda value: value is None)
     agent_id: str | None
     enabled: bool
     has_client_secret: bool
@@ -40,22 +42,3 @@ class PublicEnterpriseConnectionResponse(BaseModel):
 
 class PublicEnterpriseConnectionsResponse(BaseModel):
     connections: list[PublicEnterpriseConnectionResponse]
-
-
-class EnterpriseIdentityBindingRequest(BaseModel):
-    user_id: str | None = Field(default=None, max_length=36)
-
-
-class EnterpriseIdentityResponse(BaseModel):
-    id: str
-    connection_id: str
-    provider: EnterpriseProvider
-    user_id: str | None
-    username: str | None
-    user_name: str | None
-    subject_id: str
-    display_name: str
-    email: str | None
-    status: str
-    last_login_at: AppDateTime | None
-    created_at: AppDateTime

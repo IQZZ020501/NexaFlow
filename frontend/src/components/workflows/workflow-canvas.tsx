@@ -596,10 +596,10 @@ function CanvasInner(props: WorkflowCanvasProps) {
 
   return (
     <div className="flex min-h-0 flex-1 border-t bg-background">
-      <div className="flex min-w-0 flex-1 flex-col lg:min-h-0">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div
           ref={flowPaneRef}
-          className="relative h-[56vh] min-h-[440px] max-sm:flex-1 lg:h-full"
+          className="relative min-h-0 flex-1"
         >
           <ReactFlow<WorkflowNode, WorkflowEdge>
             nodes={renderedNodes}

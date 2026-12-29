@@ -28,14 +28,15 @@ export function embedSnippet(
   origin: string,
   agentId: string,
   name: string,
-  appearance: EmbedAppearance
+  appearance: EmbedAppearance,
+  useAgentAppearance = false
 ) {
   const { mode, theme, color, position, width, height } = appearance
   const title = escapeAttribute(name)
   if (mode === "iframe") {
     const url = new URL(`/embed/${encodeURIComponent(agentId)}`, origin)
     url.searchParams.set("theme", theme)
-    url.searchParams.set("color", color)
+    if (!useAgentAppearance) url.searchParams.set("color", color)
     return `<iframe
   title="${title}"
   src="${escapeAttribute(url.href)}"
@@ -50,7 +51,7 @@ export function embedSnippet(
   data-agent-id="${escapeAttribute(agentId)}"
   data-title="${title}"
   data-theme="${theme}"
-  data-color="${color}"
+  ${useAgentAppearance ? 'data-appearance="agent"' : `data-color="${color}"`}
   data-position="${position}"
   data-width="${width}"
   data-height="${height}"

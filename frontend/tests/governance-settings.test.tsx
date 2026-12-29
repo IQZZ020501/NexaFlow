@@ -942,7 +942,8 @@ describe("system operation logs", () => {
     await waitFor(() =>
       expect(notifications).toContainEqual(["error", "服务暂时不可用，请稍后重试"])
     )
-    expect(await screen.findByText("暂无运行日志")).toBeTruthy()
+    expect((await screen.findByRole("alert")).textContent).toContain("服务暂时不可用")
+    expect(screen.queryByText("暂无运行日志")).toBeNull()
   })
 
   test("renders degraded component details and refreshes health on the interval", async () => {

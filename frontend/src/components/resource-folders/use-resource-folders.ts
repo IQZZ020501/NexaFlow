@@ -2,6 +2,7 @@
 
 import * as React from "react"
 
+import { canKeepSnapshot } from "@/components/resource-folders/resource-page-cache"
 import { useLanguage } from "@/contexts/language-provider"
 import { useSession } from "@/contexts/session-context"
 import { getErrorMessage } from "@/lib/errors"
@@ -16,14 +17,18 @@ import {
   type ResourceFolder,
 } from "@/lib/api/resource-folders"
 
-export function useResourceFolders(resourceType: FolderResourceType) {
+export function useResourceFolders(
+  resourceType: FolderResourceType,
+  initial?: { folders: ResourceFolder[]; selectedFolderId: string | null }
+) {
   const { t } = useLanguage()
   const { getToken, isAuthenticated, selectedWorkspaceId, notify } = useSession()
   const token = isAuthenticated ? getToken : null
-  const [folders, setFolders] = React.useState<ResourceFolder[]>([])
+  const [folders, setFolders] = React.useState<ResourceFolder[]>(initial?.folders ?? [])
   const [selectedFolderId, setSelectedFolderId] = React.useState<string | null>(
-    null
+    initial?.selectedFolderId ?? null
   )
+  const revision = React.useRef(0)
   const [isLoading, setIsLoading] = React.useState(false)
 
   const load = React.useCallback(async () => {
@@ -32,24 +37,32 @@ export function useResourceFolders(resourceType: FolderResourceType) {
       setSelectedFolderId(null)
       return
     }
-    setIsLoading(true)
+    const request = ++revision.current
+    setIsLoading(!initial)
     try {
-      setFolders(
-        await listResourceFolders(token, selectedWorkspaceId, resourceType)
-      )
+      const next = await listResourceFolders(token, selectedWorkspaceId, resourceType)
+      if (request !== revision.current) return
+      setFolders(next)
+      setSelectedFolderId((id) => next.some((item) => item.id === id) ? id : null)
     } catch (error) {
-      setFolders([])
+      if (request !== revision.current) return
+      if (!initial || !canKeepSnapshot(error)) {
+        setFolders([])
+        setSelectedFolderId(null)
+      }
       notify("error", getErrorMessage(error, t))
     } finally {
-      setIsLoading(false)
+      if (request === revision.current) setIsLoading(false)
     }
-  }, [notify, resourceType, selectedWorkspaceId, t, token])
+  }, [initial, notify, resourceType, selectedWorkspaceId, t, token])
 
   React.useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect
-    setSelectedFolderId(null)
     void load()
-  }, [load, selectedWorkspaceId])
+    return () => {
+      revision.current += 1
+    }
+  }, [load])
 
   async function create(name: string, parentId: string | null) {
     if (!token || !selectedWorkspaceId) return
@@ -58,6 +71,8 @@ export function useResourceFolders(resourceType: FolderResourceType) {
       resource_type: resourceType,
       parent_id: parentId,
     })
+    revision.current += 1
+    setIsLoading(false)
     setFolders((current) => [...current, folder])
     notify("success", t("文件夹已创建"))
   }
@@ -70,6 +85,8 @@ export function useResourceFolders(resourceType: FolderResourceType) {
       folderId,
       { name }
     )
+    revision.current += 1
+    setIsLoading(false)
     setFolders((current) =>
       current.map((item) => (item.id === folder.id ? folder : item))
     )
@@ -80,6 +97,8 @@ export function useResourceFolders(resourceType: FolderResourceType) {
     if (!token || !selectedWorkspaceId) return
     const folder = folders.find((item) => item.id === folderId)
     await deleteResourceFolder(token, selectedWorkspaceId, folderId)
+    revision.current += 1
+    setIsLoading(false)
     setFolders((current) =>
       current
         .filter((item) => item.id !== folderId)

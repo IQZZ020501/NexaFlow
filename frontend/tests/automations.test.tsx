@@ -13,6 +13,7 @@ import {
   cleanup,
   fireEvent,
   jsonResponse,
+  makeSession,
   mockNextImage,
   mockNextLink,
   mockNextNavigation,
@@ -39,7 +40,8 @@ mockNextNavigation({
 })
 mockNextImage()
 mockNextLink()
-mockUseSession()
+const session = makeSession()
+mockUseSession(session)
 
 function sampleAutomation(overrides: Partial<Automation> = {}): Automation {
   return {
@@ -189,9 +191,20 @@ afterEach(() => {
   pushCalls.length = 0
   replaceCalls.length = 0
   currentSearch = ""
+  session.selectedWorkspaceId = "ws-1"
 })
 
 describe("Automations UI", () => {
+  test("explains a missing workspace on both the list and a deep link", () => {
+    Object.assign(session, { selectedWorkspaceId: null })
+    const list = renderPage(<AutomationsPage />)
+    expect(screen.getByRole("status").textContent).toContain("当前没有可用工作空间")
+    expect(screen.queryByRole("button", { name: "创建自动化" })).toBeNull()
+    list.unmount()
+    renderPage(<AutomationDetailPage automationId="auto-1" />)
+    expect(screen.getByRole("status").textContent).toContain("联系管理员加入工作空间")
+  })
+
   test("keeps the automation and its latest execution independently linked on the resource card", async () => {
     const task = sampleAutomation({
       name: "归档通知",

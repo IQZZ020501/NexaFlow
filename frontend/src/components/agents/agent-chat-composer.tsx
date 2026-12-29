@@ -56,6 +56,7 @@ type PublicComposerProps = {
   mode: "public"
   authorizing?: boolean
   projectUnavailable: boolean
+  onConnectWeixin?: (trigger: HTMLButtonElement) => void
   onClearSendError: () => void
   onSubmitDraft: (
     draftText: string,
@@ -285,7 +286,7 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
               </span>
               <button
                 type="button"
-                className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                className="inline-flex size-6 max-sm:size-10 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 aria-label={t("移除集成工具")}
                 onClick={() => setSelection(undefined)}
               >
@@ -319,6 +320,9 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
               onFiles={addFiles}
               integrations={props.integrations}
               integrationWorkspaceId={props.integrationWorkspaceId}
+              onConnectWeixin={
+                props.mode === "public" ? props.onConnectWeixin : undefined
+              }
               selectedIntegration={selectedIntegration}
               onIntegrationChange={(choice) => {
                 setSelection(choice)

@@ -3,6 +3,7 @@
 import json
 from typing import Any
 
+from app.domain.agents.history import is_interactive_chat
 from app.domain.agents.runtime.tools import AgentToolResult
 from app.entities.runs import AgentRun
 from app.infra.db.repositories.agents import repository as runs
@@ -90,8 +91,16 @@ async def read_conversation_history(
             }
         else:
             source = await runs.get_agent_run_by_id(db, source_run_id)
-            if not same_conversation(run, source) or (
-                source.id != run.id and source.status != "succeeded"
+            if source is None or not same_conversation(run, source) or not (
+                source.id == run.id
+                or source.status == "succeeded"
+                or (
+                    source.status == "failed"
+                    and field in {"goal", "result"}
+                    and is_interactive_chat(run)
+                    and is_interactive_chat(source)
+                    and not source.regenerated_from_run_id
+                )
             ):
                 return AgentToolResult(
                     content="Conversation source is unavailable.",
@@ -116,6 +125,7 @@ async def read_conversation_history(
                 value = getattr(source, field) or ""
             page = {
                 "run_id": source.id,
+                "status": source.status,
                 "field": field,
                 "content": value[offset : offset + limit],
                 "offset": offset,

@@ -5,7 +5,9 @@ import * as React from "react"
 import type { TFunction } from "@/i18n"
 import type { AccessToken } from "@/lib/api-client"
 import {
+  authorizeFeishuChat,
   authorizeIntegration,
+  type FeishuChatOptions,
   cancelIntegrationAuthorization,
   completeIntegrationAuthorization,
   listIntegrations,
@@ -161,9 +163,13 @@ export function useIntegrationAuthorization({
 
   async function start(
     provider: CliIntegrationProvider,
-    action: "install" | "reauthorize" = "install"
+    action: "install" | "reauthorize" | FeishuChatOptions = "install"
   ) {
     if (current.current) return
+    const chat =
+      !inChat && provider === "feishu" && typeof action === "object"
+        ? action
+        : null
     const reauthorizing =
       !inChat && provider === "feishu" && action === "reauthorize"
     const attempt: Attempt = { popup: null }
@@ -194,7 +200,7 @@ export function useIntegrationAuthorization({
     function invalidAuthorization() {
       return new Error(
         t(
-          reauthorizing
+          reauthorizing || chat
             ? "平台返回的授权信息无效，请重试。"
             : "平台返回的授权信息无效，请重新安装。"
         )
@@ -205,6 +211,7 @@ export function useIntegrationAuthorization({
       if (
         !validAuthorization(provider, step) ||
         (reauthorizing && step.phase !== "login") ||
+        Boolean(chat) !== (step.phase === "chat") ||
         (advance && step.state !== attempt.state)
       )
         throw invalidAuthorization()
@@ -236,7 +243,7 @@ export function useIntegrationAuthorization({
           if (Date.now() >= deadline)
             throw new Error(
               t(
-                reauthorizing
+                reauthorizing || chat
                   ? "重新授权超时，请重试。"
                   : "授权已超时，请重新安装。"
               )
@@ -288,9 +295,11 @@ export function useIntegrationAuthorization({
         // Feishu navigates this window twice, across different origins.
         if (attempt.popup && provider !== "feishu") attempt.popup.opener = null
       }
-      const step = reauthorizing
-        ? await reauthorizeFeishu(token, workspaceId)
-        : await authorizeIntegration(token, workspaceId, provider)
+      const step = chat
+        ? await authorizeFeishuChat(token, workspaceId, chat)
+        : reauthorizing
+          ? await reauthorizeFeishu(token, workspaceId)
+          : await authorizeIntegration(token, workspaceId, provider)
       if (attempt.cancelled) {
         await cancelIntegrationAuthorization(
           token,

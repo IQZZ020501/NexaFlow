@@ -20,10 +20,8 @@ from app.api.v1.identity.auth import get_request_ip, set_refresh_cookie
 from app.application.identity.enterprise import (
     EnterpriseLoginRejected,
     begin_login,
-    bind_identity,
     complete_login,
     list_connections,
-    list_identities,
     list_public_connections,
     upsert_connection,
 )
@@ -38,8 +36,6 @@ from app.infra.security.enterprise_login_rate_limit import (
 from app.schemas.identity.enterprise import (
     EnterpriseConnectionResponse,
     EnterpriseConnectionUpdateRequest,
-    EnterpriseIdentityBindingRequest,
-    EnterpriseIdentityResponse,
     EnterpriseProvider,
     PublicEnterpriseConnectionsResponse,
 )
@@ -123,7 +119,10 @@ async def start_enterprise_login(
 ) -> RedirectResponse:
     await _enforce_rate_limit(request, settings)
     browser_nonce = secrets.token_urlsafe(32)
-    destination = await begin_login(db, connection_id, browser_nonce, next_path, settings)
+    try:
+        destination = await begin_login(db, connection_id, browser_nonce, next_path, settings)
+    except EnterpriseLoginRejected as exc:
+        return _login_error_redirect(settings, exc.code, exc.workspace_id)
     response = RedirectResponse(destination, status_code=status.HTTP_302_FOUND)
     _set_nonce_cookie(response, browser_nonce, settings)
     return response
@@ -135,15 +134,29 @@ async def finish_enterprise_login(
     request: Request,
     settings: Annotated[Settings, Depends(get_settings)],
     db: Annotated[AsyncSession, Depends(get_db)],
-    state_value: Annotated[str, Query(alias="state", min_length=20, max_length=255)],
-    code: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
-    auth_code: Annotated[str | None, Query(alias="authCode", min_length=1, max_length=4096)] = None,
+    state_value: Annotated[str | None, Query(alias="state")] = None,
+    code: str | None = None,
+    auth_code: Annotated[str | None, Query(alias="authCode")] = None,
     nonce: Annotated[str | None, Cookie(alias=SSO_NONCE_COOKIE)] = None,
+    issuer: Annotated[str | None, Query(alias="iss")] = None,
 ) -> RedirectResponse:
     await _enforce_rate_limit(request, settings)
     authorization_code = auth_code if provider == "dingtalk" else code
-    if not authorization_code:
+    # Callbacks are browser navigations. Redirect malformed responses instead of returning JSON.
+    if (
+        not authorization_code
+        or len(authorization_code) > 4096
+        or not authorization_code.strip()
+        or "error" in request.query_params
+        or (issuer is not None and len(issuer) > 255)
+        or any(
+            len(request.query_params.getlist(key)) > 1
+            for key in ("code", "authCode", "state", "iss")
+        )
+    ):
         return _login_error_redirect(settings, "provider_error", None)
+    if not state_value or not 20 <= len(state_value) <= 255:
+        return _login_error_redirect(settings, "invalid_state", None)
     try:
         refresh_token, workspace_id, next_path = await complete_login(
             db,
@@ -154,6 +167,7 @@ async def finish_enterprise_login(
             settings,
             ip_address=get_request_ip(request),
             user_agent=request.headers.get("user-agent"),
+            response_issuer=issuer,
         )
     except EnterpriseLoginRejected as exc:
         return _login_error_redirect(settings, exc.code, exc.workspace_id)
@@ -193,29 +207,3 @@ async def write_connection(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> EnterpriseConnectionResponse:
     return await upsert_connection(db, workspace_id, provider, payload, actor, settings)
-
-
-@admin_router.get(
-    "/workspaces/{workspace_id}/identities",
-    response_model=list[EnterpriseIdentityResponse],
-)
-async def read_identities(
-    workspace_id: str,
-    _: Annotated[User, Depends(require_global_admin)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-) -> list[EnterpriseIdentityResponse]:
-    return await list_identities(db, workspace_id)
-
-
-@admin_router.put(
-    "/workspaces/{workspace_id}/identities/{identity_id}/binding",
-    response_model=EnterpriseIdentityResponse,
-)
-async def write_identity_binding(
-    workspace_id: str,
-    identity_id: str,
-    payload: EnterpriseIdentityBindingRequest,
-    actor: Annotated[User, Depends(require_global_admin)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-) -> EnterpriseIdentityResponse:
-    return await bind_identity(db, workspace_id, identity_id, payload.user_id, actor)

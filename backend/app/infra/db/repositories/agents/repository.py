@@ -24,6 +24,7 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.domain.agents.history import is_interactive_chat
 from app.domain.agents.models import (
     AGENT_RUN_ACTIVE_STATUSES,
     AGENT_RUN_AWAITING_APPROVAL_STATUS,
@@ -145,6 +146,7 @@ def _memory_run_query():
         AgentRun.agent_id,
         AgentRun.access_source,
         AgentRun.consumer_id,
+        AgentRun.execution_user_id,
         AgentRun.conversation_id,
         AgentRun.goal,
         AgentRun.attachment_context,
@@ -247,6 +249,41 @@ async def lock_agent(db: AsyncSession, agent_id: str) -> AgentEntity | None:
         select(Agent).where(Agent.id == agent_id).with_for_update()
     )
     return to_entity(AgentEntity, row) if row is not None else None
+
+
+async def agent_avatar_refs(
+    db: AsyncSession,
+    workspace_id: str,
+    agent_id: str | None = None,
+    *,
+    published_only: bool = False,
+) -> set[tuple[str, str, str]]:
+    """Select just owner, Agent and avatar IDs, including historical private versions."""
+    version = AgentPublicationVersion
+    draft_key = Agent.interaction_config["appearance"]["avatar_key"].as_string()
+    published_key = version.configuration_snapshot["interaction_config"]["appearance"][
+        "avatar_key"
+    ].as_string()
+    conditions = [Agent.workspace_id == workspace_id, Agent.app_type == "agent"]
+    if agent_id is not None:
+        conditions.append(Agent.id == agent_id)
+    published = (
+        select(Agent.created_by_user_id, Agent.id, published_key)
+        .join(version, version.agent_id == Agent.id)
+        .where(
+            *conditions,
+            version.workspace_id == workspace_id,
+            published_key.is_not(None),
+        )
+    )
+    if published_only:
+        query = published
+    else:
+        drafts = select(Agent.created_by_user_id, Agent.id, draft_key).where(
+            *conditions, draft_key.is_not(None)
+        )
+        query = published.union(drafts)
+    return {(owner, agent, key) for owner, agent, key in await db.execute(query)}
 
 
 async def create_agent(db: AsyncSession, entity: AgentEntity) -> AgentEntity:
@@ -1003,11 +1040,30 @@ async def latest_agent_conversation_id(
 
 
 
+def _history_turn_condition(run: AgentRunEntity):
+    succeeded = AgentRunState.status == AGENT_RUN_SUCCEEDED_STATUS
+    if not is_interactive_chat(run):
+        return succeeded
+    # A failed regeneration must not displace or duplicate its original.
+    return or_(
+        succeeded,
+        and_(
+            AgentRunState.status == AGENT_RUN_FAILED_STATUS,
+            AgentRun.depth == 0,
+            AgentRun.regenerated_from_run_id.is_(None),
+        ),
+    )
+
+
 async def list_conversation_source_runs(db, run, *, offset: int, limit: int):
     rows = (
         (
             await db.execute(
-                select(AgentRun.id, func.substr(AgentRun.goal, 1, 160).label("goal"))
+                select(
+                    AgentRun.id,
+                    func.substr(AgentRun.goal, 1, 160).label("goal"),
+                    AgentRunState.status,
+                )
                 .join(AgentRunState, AgentRunState.run_id == AgentRun.id)
                 .where(
                     AgentRun.workspace_id == run.workspace_id,
@@ -1016,7 +1072,7 @@ async def list_conversation_source_runs(db, run, *, offset: int, limit: int):
                     AgentRun.consumer_id == run.consumer_id,
                     AgentRun.execution_user_id == run.execution_user_id,
                     AgentRun.conversation_id == run.conversation_id,
-                    AgentRunState.status == AGENT_RUN_SUCCEEDED_STATUS,
+                    _history_turn_condition(run),
                 )
                 .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
                 .offset(offset)
@@ -1036,7 +1092,7 @@ async def list_conversation_memory_runs(
     limit: int,
 ) -> tuple[AgentRunEntity | None, list[AgentRunEntity]]:
     """
-    Find prior successful runs with conversation memory for an agent run.
+    Find prior completed turns, including interrupted interactive chat.
     
     Parameters:
         run (AgentRunEntity): Run whose workspace, agent, consumer, access source, and conversation define the search scope.
@@ -1050,7 +1106,9 @@ async def list_conversation_memory_runs(
         AgentRun.agent_id == run.agent_id,
         AgentRun.access_source == run.access_source,
         AgentRun.consumer_id == run.consumer_id,
+        AgentRun.execution_user_id == run.execution_user_id,
         AgentRun.conversation_id == run.conversation_id,
+        _history_turn_condition(run),
     )
     successor = aliased(AgentRun)
     successor_state = aliased(AgentRunState)
@@ -1063,7 +1121,6 @@ async def list_conversation_memory_runs(
         _memory_run_query()
         .where(
             *scope,
-            AgentRunState.status == AGENT_RUN_SUCCEEDED_STATUS,
             AgentRunState.context_summary != "",
             before_current,
             ~exists(
@@ -1095,7 +1152,6 @@ async def list_conversation_memory_runs(
         _memory_run_query()
         .where(
             *scope,
-            AgentRunState.status == AGENT_RUN_SUCCEEDED_STATUS,
             before_current,
             ~exists(
                 select(successor.id)
@@ -1136,7 +1192,7 @@ async def save_conversation_summary(
             AgentRunState.access_source == anchor_run.access_source,
             AgentRunState.consumer_id == anchor_run.consumer_id,
             AgentRunState.conversation_id == anchor_run.conversation_id,
-            AgentRunState.status == AGENT_RUN_SUCCEEDED_STATUS,
+            AgentRunState.status.in_((AGENT_RUN_SUCCEEDED_STATUS, AGENT_RUN_FAILED_STATUS)),
         )
         .values(
             context_summary=summary,

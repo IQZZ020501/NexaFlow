@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from "react"
-import { ChevronRightIcon, FileTextIcon } from "lucide-react"
 import { Popover as PopoverPrimitive } from "radix-ui"
 import type { Components, ExtraProps } from "react-markdown"
 
@@ -24,14 +23,6 @@ import {
 import type { AgentRunSource } from "@/lib/api/agents"
 import { cn } from "@/lib/utils"
 
-type AgentSourceEvent = {
-  type?: string
-  tool_kind?: string
-  status?: string
-  output?: unknown
-  hits?: unknown
-}
-
 const SOURCE_HREF_PATTERN = /(?:^|#)nex(?:aflow|faow)-source-([^\s)>'"]+)$/i
 const SOURCE_HREF_MARKER_PATTERN = /(?:^|#)nex(?:aflow|faow)-source-/i
 const SOURCE_LINK_PATTERN =
@@ -52,69 +43,6 @@ function normalizeSourceRef(value: string) {
     // Keep the original token when a legacy answer contains malformed escapes.
   }
   return decoded.toLowerCase()
-}
-
-function sourceHitSignature(value: Record<string, unknown>) {
-  const document =
-    typeof value.document === "string" ? value.document.trim() : ""
-  const content = typeof value.content === "string" ? value.content : ""
-  if (!document || !content) return null
-  const knowledgeBase =
-    typeof value.knowledge_base === "string" ? value.knowledge_base.trim() : ""
-  return JSON.stringify([knowledgeBase, document, content])
-}
-
-export function agentSourcesForEvents(
-  sources: AgentRunSource[] | undefined,
-  events: readonly AgentSourceEvent[]
-) {
-  if (!sources?.length) return []
-
-  const sourceRefs = new Set<string>()
-  const sourceSignatures = new Set<string>()
-  for (const event of events) {
-    if (
-      event.status !== "succeeded" ||
-      (event.tool_kind !== "knowledge" && event.type !== "knowledge")
-    ) {
-      continue
-    }
-    const output =
-      event.output && typeof event.output === "object"
-        ? (event.output as Record<string, unknown>)
-        : null
-    const hits = Array.isArray(event.hits)
-      ? event.hits
-      : Array.isArray(output?.hits)
-        ? output.hits
-        : []
-    for (const hit of hits) {
-      if (!hit || typeof hit !== "object") continue
-      const value = hit as Record<string, unknown>
-      if (typeof value.source_ref === "string" && value.source_ref.trim()) {
-        sourceRefs.add(normalizeSourceRef(value.source_ref))
-      }
-      const signature = sourceHitSignature(value)
-      if (signature) sourceSignatures.add(signature)
-    }
-  }
-
-  const seen = new Set<string>()
-  return sources.filter((source) => {
-    const sourceRef = normalizeSourceRef(source.source_ref)
-    const matches =
-      sourceRefs.has(sourceRef) ||
-      sourceSignatures.has(
-        sourceHitSignature({
-          knowledge_base: source.knowledge_base,
-          document: source.document,
-          content: source.content,
-        }) ?? ""
-      )
-    if (!matches || seen.has(sourceRef)) return false
-    seen.add(sourceRef)
-    return true
-  })
 }
 
 function sourceRefFromHref(href?: string) {
@@ -193,11 +121,9 @@ function sourceLabel(source: AgentRunSource, t: TFunction) {
 function AgentSourceReference({
   source,
   t,
-  inline = false,
 }: {
   source: AgentRunSource
   t: TFunction
-  inline?: boolean
 }) {
   const label = sourceLabel(source, t)
   const displayLabel = source.document || t("未知文档")
@@ -206,10 +132,7 @@ function AgentSourceReference({
       <PopoverPrimitive.Trigger asChild>
         <button
           type="button"
-          className={cn(
-            "agent-beautiful bui-source-chip",
-            inline && "bui-source-chip-inline"
-          )}
+          className="agent-beautiful bui-source-chip bui-source-chip-inline"
           aria-label={`${t("来源")}：${label}`}
           title={label}
         >
@@ -244,37 +167,6 @@ function AgentSourceReference({
         </PopoverPrimitive.Content>
       </PopoverPrimitive.Portal>
     </PopoverPrimitive.Root>
-  )
-}
-
-export function AgentSourceReferences({
-  sources,
-  t,
-}: {
-  sources?: AgentRunSource[]
-  t: TFunction
-}) {
-  if (!sources?.length) return null
-
-  return (
-    <details
-      className="agent-beautiful group/sources mt-3"
-      aria-label={t("回答来源")}
-    >
-      <summary className="flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded-md py-1 text-xs font-medium text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
-        <FileTextIcon className="size-3.5 shrink-0" aria-hidden="true" />
-        <span>{t("回答来源（{count}）", { count: sources.length })}</span>
-        <ChevronRightIcon
-          className="size-3.5 shrink-0 transition-transform group-open/sources:rotate-90 motion-reduce:transition-none"
-          aria-hidden="true"
-        />
-      </summary>
-      <div className="mt-2 flex flex-wrap gap-2">
-        {sources.map((source) => (
-          <AgentSourceReference key={source.source_ref} source={source} t={t} />
-        ))}
-      </div>
-    </details>
   )
 }
 
@@ -316,9 +208,7 @@ function AgentAnswerLink(
     )
   }
   const source = context.sourceByRef.get(sourceRef)
-  return source ? (
-    <AgentSourceReference source={source} t={context.t} inline />
-  ) : null
+  return source ? <AgentSourceReference source={source} t={context.t} /> : null
 }
 
 export const AgentAnswer = React.memo(function AgentAnswer({
@@ -369,36 +259,6 @@ export const AgentAnswer = React.memo(function AgentAnswer({
     () => deliverySections(deduplicatedContent, hasCards),
     [deduplicatedContent, hasCards]
   )
-  const hasInlineSource = React.useMemo(
-    () =>
-      Array.from(deduplicatedContent.matchAll(SOURCE_LINK_PATTERN)).some(
-        (match) => sourceByRef.has(normalizeSourceRef(match[1]))
-      ),
-    [deduplicatedContent, sourceByRef]
-  )
-  const hasUnresolvedSource = React.useMemo(
-    () =>
-      Array.from(deduplicatedContent.matchAll(SOURCE_LINK_PATTERN)).some(
-        (match) => !sourceByRef.has(normalizeSourceRef(match[1]))
-      ),
-    [deduplicatedContent, sourceByRef]
-  )
-  const inlineSourceRefs = React.useMemo(
-    () =>
-      new Set(
-        Array.from(deduplicatedContent.matchAll(SOURCE_LINK_PATTERN))
-          .map((match) => normalizeSourceRef(match[1]))
-          .filter((sourceRef) => sourceByRef.has(sourceRef))
-      ),
-    [deduplicatedContent, sourceByRef]
-  )
-  const fallbackSources = React.useMemo(
-    () =>
-      (sources ?? []).filter(
-        (source) => !inlineSourceRefs.has(normalizeSourceRef(source.source_ref))
-      ),
-    [inlineSourceRefs, sources]
-  )
   const components = React.useMemo<Components>(
     () => ({
       img: AgentAnswerImage,
@@ -443,12 +303,6 @@ export const AgentAnswer = React.memo(function AgentAnswer({
         captions={captions}
         images={images}
       />
-      {hasInlineSource && !hasUnresolvedSource ? null : (
-        <AgentSourceReferences
-          sources={hasInlineSource ? fallbackSources : sources}
-          t={t}
-        />
-      )}
     </>
   )
 })

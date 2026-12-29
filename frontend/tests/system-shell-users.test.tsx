@@ -236,6 +236,43 @@ afterEach(() => {
   resetFetch()
 })
 
+test.each([
+  { name: "用户列表", width: 1071, user: adminUser },
+  { name: "工作空间用户列表", width: 800, user: alice },
+])("keeps $name in rows beside a sidebar at $width px", async ({ name, width, user }) => {
+  const original = globalThis.ResizeObserver
+  globalThis.ResizeObserver = class {
+    constructor(private callback: ResizeObserverCallback) {}
+    observe(target: Element) {
+      this.callback([{ target, contentRect: { width } } as ResizeObserverEntry], this)
+    }
+    unobserve() {}
+    disconnect() {}
+  }
+
+  try {
+    setSession({ me: { ...adminMe, user } })
+    const email = "alice.with.a.long.account.name@subdomain.example.org"
+    const member = { ...alice, email }
+    handler = routeHandler([
+      { path: "/api/v1/admin/users", handle: () => jsonResponse([member]) },
+      {
+        path: "/api/v1/workspaces/ws-1/members",
+        handle: () => jsonResponse([{ user: member, role: "admin" }]),
+      },
+    ])
+    renderPage(<SystemShell activeTab="users" />)
+    await screen.findByText(email)
+    const table = screen.getByRole("table", { name })
+    expect(within(table).getAllByRole("row")).toHaveLength(2)
+    const row = within(userRow("Alice"))
+    expect(row.getByTitle(email).textContent).toBe(email)
+    expect(row.getByRole("button", { name: "编辑用户" })).toBeTruthy()
+  } finally {
+    globalThis.ResizeObserver = original
+  }
+})
+
 // ---------------------------------------------------------------------------
 // Global admin users tab
 // ---------------------------------------------------------------------------

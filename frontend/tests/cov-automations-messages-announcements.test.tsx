@@ -315,6 +315,20 @@ describe("AnnouncementAdminPage comprehensive coverage", () => {
     )
   })
 
+  test("guards repeated submissions while a draft is being saved", async () => {
+    renderPage(<AnnouncementAdminPage />)
+    await screen.findByText("Draft Notice")
+    fireEvent.change(screen.getByLabelText("公告标题"), { target: { value: "Test" } })
+    fireEvent.change(screen.getByLabelText("公告正文"), { target: { value: "Body" } })
+    const save = screen.getByRole("button", { name: "创建草稿" })
+    const form = save.closest("form")!
+    fireEvent.submit(form)
+    expect(save.getAttribute("aria-busy")).toBe("true")
+    fireEvent.submit(form)
+    await waitFor(() => expect(save.getAttribute("aria-busy")).toBe("false"))
+    expect(createdPayloads).toHaveLength(1)
+  })
+
   test("covers form add/edit/cancel, severity & pinned toggles, save error, publish/archive success & error, delete cancel/error, and detail dialogs", async () => {
     resetSession()
     renderPage(<AnnouncementAdminPage />)

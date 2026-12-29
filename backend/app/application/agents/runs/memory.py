@@ -56,11 +56,19 @@ def _run_messages(
     *,
     compact_attachments: bool = False,
 ) -> list[dict[str, str]]:
-    if run.status != "succeeded":
+    if run.status not in {"succeeded", "failed"}:
         return []
     goal = _bounded(run.goal)
     answer = _bounded(run.result)
-    attachment_context = _bounded(run.attachment_context)
+    if run.status == "failed":
+        # Preserve the comparison subjects even if no answer reached storage.
+        # Do not replay attachments or present a draft as an established fact.
+        answer = (
+            "[Previous turn failed. This answer is incomplete and unverified.]\n" + answer
+        ).rstrip()
+        attachment_context = ""
+    else:
+        attachment_context = _bounded(run.attachment_context)
     if not answer or not (goal or attachment_context):
         return []
     user_content = f"Historical source run_id: {run.id}\n{goal}"
@@ -298,6 +306,8 @@ def _build_compaction_prompt(
                 "not invent facts. Organize plain text with short headings covering: "
                 "Goals, Active Constraints, Key Decisions, Completed Work & Exact References "
                 "(keep run_id, file paths, artifact_id, result_id), and Open Pending Items. "
+                "Retain subjects of interrupted requests. Never treat an incomplete answer "
+                "as a decision or completed work. "
                 "Later user changes supersede earlier conflicting constraints; completed "
                 "work resolves prior pending items; keep unresolved errors and uncertainty "
                 "explicit. Return at most "

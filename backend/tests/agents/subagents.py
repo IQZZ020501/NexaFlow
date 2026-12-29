@@ -402,6 +402,11 @@ def _tool_scope(parent):
             restricted, AgentToolCall(), SpawnAgent(role="Reader", task="Read")
         )
         assert child.tool_snapshots == list(map(tool_snapshot_payload, expected))
+        spawn = next(t for t in subagent_tools(restricted) if t.name == "spawn_agent")
+        assert ("lookup" in spawn.description) == (mcp in expected)
+        assert (search.function_name in spawn.description) == (search in expected)
+        if not expected:
+            assert "no web or MCP tools" in spawn.description
 
 
 def _partial_wait_and_replay(client, base, owner, enqueue, foreign_id):
@@ -451,7 +456,8 @@ def _budget_and_sources(client, base, owner):
     policy = AgentRuntimePolicy(120, 3, 2, 1, 1, 100_000)
     with patch.object(AgentRuntimePolicy, "from_settings", return_value=policy):
         identity = _start(client, base, owner)
-    provider = _provider(_spawn(1), _answer("With sources"))
+    answer = "With sources [source](#nexaflow-source-chunk)"
+    provider = _provider(_spawn(1), _answer(answer))
     assert _drive(identity, provider) == "awaiting_child"
     parent = _read_run(identity)
     (child,) = asyncio.run(_children(parent))
@@ -494,7 +500,7 @@ def _budget_and_sources(client, base, owner):
     assert asyncio.run(reconcile_workflow_agent_children()) == [identity]
     assert _drive(identity, provider) == "finished"
     final = _read_run(identity)
-    assert final.result == "With sources" and final.checkpoint["tool_call_count"] == 2
+    assert final.result == answer and final.checkpoint["tool_call_count"] == 2
     joined = [m.content for m in provider.requests[-1] if isinstance(m, ToolMessage)][
         -1
     ]
@@ -554,6 +560,7 @@ def _messages_and_followup(client, base, owner, enqueue):
     (child,) = asyncio.run(_children(parent))
     assert parent.application_snapshot["interactive_tools"]["subagents"] == 2
     assert "without waiting for the user" in str(provider.requests[0][0].content)
+    assert "one task per candidate" in str(provider.requests[0][0].content)
     assert len(child.session_inputs) == 1
     assert child.session_inputs[0]["status"] == "queued"
     first = _provider(_answer("Initial estimate"))

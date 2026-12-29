@@ -13,7 +13,7 @@ migrate:
 	$(BACKEND_PYTHON) -m alembic upgrade head
 
 worker:
-	$(BACKEND_PYTHON) scripts/worker.py
+	$(BACKEND_PYTHON) scripts/dev_worker.py
 
 coverage:
 	$(BACKEND_PYTHON) scripts/coverage.py

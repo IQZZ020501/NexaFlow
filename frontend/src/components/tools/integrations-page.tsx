@@ -3,7 +3,7 @@
 import type { AccessToken } from "@/lib/api-client"
 import * as React from "react"
 import Image from "next/image"
-import { CheckIcon, LoaderCircleIcon, SearchIcon } from "lucide-react"
+import { CheckIcon, LoaderCircleIcon } from "lucide-react"
 
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { ToolsCatalogTabs } from "@/components/tools/catalog-tabs"
@@ -17,7 +17,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
+import { ResourceSearchInput } from "@/components/resource-folders/resource-list-filters"
 import {
   ResourceCard,
   ResourceCardFooter,
@@ -26,6 +26,7 @@ import {
   resourceCardGridClass,
 } from "@/components/ui/resource-card"
 import { useLanguage } from "@/contexts/language-provider"
+import { NoWorkspace } from "@/components/app/no-workspace"
 import { useSession } from "@/contexts/session-context"
 import {
   listIntegrations,
@@ -35,20 +36,24 @@ import {
   type Integration,
   type IntegrationProvider,
 } from "@/lib/api/integrations"
+import { weixinChannel } from "@/lib/api/weixin"
 import { getErrorMessage } from "@/lib/errors"
 import { integrationCatalog, integrationName } from "@/lib/integrations"
 
+import { FeishuChatDialog } from "./feishu-chat-dialog"
 import { IntegrationDeviceCode } from "./integration-device-code"
 import { MailboxDialog } from "./mailbox-dialog"
 import {
   authorizationInstructions,
   useIntegrationAuthorization,
 } from "./use-integration-authorization"
+import { WeixinDialog } from "./weixin-dialog"
 
 export function IntegrationsPage() {
   const { getToken, isAuthenticated, me, selectedWorkspaceId } = useSession()
   const token = isAuthenticated ? getToken : null
-  if (!token || !me || !selectedWorkspaceId) return null
+  if (!token || !me) return null
+  if (!selectedWorkspaceId) return <NoWorkspace />
   return (
     <IntegrationsCatalog
       key={`${me.user.id}:${selectedWorkspaceId}`}
@@ -72,6 +77,9 @@ export function IntegrationsCatalog({
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [query, setQuery] = React.useState("")
+  const [weixinOpen, setWeixinOpen] = React.useState(false)
+  const [weixinConnected, setWeixinConnected] = React.useState<boolean>()
+  const [feishuChat, setFeishuChat] = React.useState(false)
   const [mailbox, setMailbox] = React.useState<Integration | null>(null)
   const [busy, setBusy] = React.useState<{
     provider: IntegrationProvider
@@ -106,6 +114,21 @@ export function IntegrationsCatalog({
       requestId.current += 1
     }
   }, [load])
+
+  React.useEffect(() => {
+    // The dialog takes over status updates as soon as it opens.
+    if (weixinOpen || weixinConnected !== undefined) return
+    const controller = new AbortController()
+    void weixinChannel(token, workspaceId)
+      .settings(controller.signal)
+      .then(({ status }) => {
+        if (!controller.signal.aborted) setWeixinConnected(status === "connected")
+      })
+      .catch(() => {
+        // Keep the neutral channel label. Opening the dialog retries the lookup.
+      })
+    return () => controller.abort()
+  }, [token, workspaceId, weixinOpen, weixinConnected])
 
   function replaceIntegration(result: Integration) {
     setIntegrations((current) =>
@@ -205,13 +228,17 @@ export function IntegrationsCatalog({
     }
   }
 
+  const weixinDescription = t("用微信 ClawBot 与已发布的 Agent 私聊，收发消息、图片和文件。")
+  const showWeixin = `WeChat Weixin iLink ${t("微信")} ${weixinDescription}`
+    .toLocaleLowerCase()
+    .includes(query.trim().toLocaleLowerCase())
   const filtered = integrationCatalog.filter((entry) =>
     `${t(entry.name)} ${t(entry.description)}`
       .toLocaleLowerCase()
       .includes(query.trim().toLocaleLowerCase())
   )
   return (
-    <div className="min-w-0 space-y-6">
+    <>
       <div>
         <h1 className="text-2xl font-semibold">{t("工具")}</h1>
         <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
@@ -219,7 +246,7 @@ export function IntegrationsCatalog({
             integrations.some(
               (entry) => entry.provider !== "mailbox" && !entry.configured
             )
-              ? "除邮箱外，其他集成需要 OpenSandbox，请联系管理员启用。"
+              ? "微信和邮箱可直接连接。其他集成需要管理员启用 OpenSandbox。"
               : "在此管理你的个人账号连接。首次使用时，分别确认每个 Agent 的访问范围。"
           )}
         </p>
@@ -228,17 +255,12 @@ export function IntegrationsCatalog({
         role="search"
         className="flex min-w-0 flex-col gap-3 rounded-lg border bg-background p-3 shadow-sm sm:flex-row sm:items-center sm:justify-between"
       >
-        <div className="relative min-w-0 sm:w-[320px]">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            role="searchbox"
-            aria-label={t("搜索集成")}
-            placeholder={t("搜索集成")}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            className="pl-9"
-          />
-        </div>
+        <ResourceSearchInput
+          role="searchbox"
+          placeholder={t("搜索集成")}
+          value={query}
+          onChange={setQuery}
+        />
         <ToolsCatalogTabs activeKind="integration" />
       </div>
       {loading ? (
@@ -314,6 +336,16 @@ export function IntegrationsCatalog({
                     )}
                   </Badge>
                   <div className="flex flex-wrap items-center gap-2">
+                    {installed && entry.provider === "feishu" ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={!integration.configured || Boolean(busy)}
+                        onClick={() => setFeishuChat(true)}
+                      >
+                        {t("飞书对话")}
+                      </Button>
+                    ) : null}
                     {installed &&
                     (entry.provider === "feishu" ||
                       entry.provider === "mailbox") ? (
@@ -374,12 +406,49 @@ export function IntegrationsCatalog({
               </ResourceCard>
             )
           })}
-          {!filtered.length ? (
+          {showWeixin && (
+            <ResourceCard as="article" aria-label={t("微信")}>
+              <ResourceCardHeader>
+                <div className="flex min-w-0 items-center gap-3">
+                  <Image src="/integration-icons/weixin.svg" alt="" width={24} height={24} />
+                  <ResourceCardTitle as="h2">{t("微信")}</ResourceCardTitle>
+                </div>
+              </ResourceCardHeader>
+              <p className="mt-3 min-h-10 text-sm leading-5 text-muted-foreground">
+                {weixinDescription}
+              </p>
+              <ResourceCardFooter className="flex-wrap items-center">
+                <Badge variant={weixinConnected ? "secondary" : "outline"}>
+                  {weixinConnected && <CheckIcon className="size-3" />}
+                  {t(weixinConnected ? "已接入" : "对话渠道")}
+                </Badge>
+                <Button size="sm" disabled={Boolean(busy)} onClick={() => setWeixinOpen(true)}>
+                  {t("微信对话")}
+                </Button>
+              </ResourceCardFooter>
+            </ResourceCard>
+          )}
+          {!filtered.length && !showWeixin ? (
             <p className="text-sm text-muted-foreground">
               {t("未找到匹配的集成")}
             </p>
           ) : null}
         </div>
+      )}
+      {feishuChat && (
+        <FeishuChatDialog
+          token={token}
+          workspaceId={workspaceId}
+          onClose={() => setFeishuChat(false)}
+        />
+      )}
+      {weixinOpen && (
+        <WeixinDialog
+          token={token}
+          workspaceId={workspaceId}
+          onConnectionChange={setWeixinConnected}
+          onClose={() => setWeixinOpen(false)}
+        />
       )}
       {mailbox && (
         <MailboxDialog
@@ -451,6 +520,6 @@ export function IntegrationsCatalog({
         </Dialog>
       ) : null}
       {confirmDialog}
-    </div>
+    </>
   )
 }

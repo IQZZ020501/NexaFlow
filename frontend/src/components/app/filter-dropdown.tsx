@@ -50,7 +50,7 @@ export function FilterDropdown({
           id={id}
           type="button"
           className={cn(
-            "flex h-8 w-full items-center justify-between gap-2 rounded-lg border bg-background px-2 text-sm disabled:pointer-events-none disabled:opacity-50",
+            "flex h-8 w-full items-center max-sm:min-h-10 justify-between gap-2 rounded-lg border bg-background px-2 text-sm disabled:pointer-events-none disabled:opacity-50",
             className,
           )}
           aria-label={ariaLabel}

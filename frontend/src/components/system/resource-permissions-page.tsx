@@ -105,12 +105,12 @@ export function ResourcePermissionNavGroup({
 
   return (
     <details
-      className="group max-sm:flex max-sm:min-w-0 max-sm:items-center max-sm:gap-1"
+      className="group max-lg:flex max-lg:shrink-0 max-lg:items-center max-lg:gap-1"
       open={Boolean(activeType)}
     >
       <summary
         className={cn(
-          "flex min-w-32 cursor-pointer list-none items-center justify-between gap-2 rounded-md px-3 py-1.5 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground max-sm:min-h-11 max-sm:w-auto max-sm:shrink-0 max-sm:snap-start max-sm:whitespace-nowrap lg:min-w-0 [&::-webkit-details-marker]:hidden",
+          "flex min-w-32 cursor-pointer list-none items-center justify-between gap-2 rounded-md px-3 py-1.5 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground max-lg:min-h-11 max-lg:shrink-0 max-lg:whitespace-nowrap max-sm:snap-start lg:min-w-0 [&::-webkit-details-marker]:hidden",
           activeType &&
             "bg-foreground text-background hover:bg-foreground hover:text-background"
         )}
@@ -121,7 +121,7 @@ export function ResourcePermissionNavGroup({
         </span>
         <ChevronDownIcon className="size-4 shrink-0 transition-transform group-open:rotate-180" />
       </summary>
-      <div className="mt-1 space-y-0.5 border-l pl-3 max-sm:mt-0 max-sm:flex max-sm:min-w-0 max-sm:shrink-0 max-sm:gap-1 max-sm:space-y-0 max-sm:border-l-0 max-sm:pl-0 lg:ml-3">
+      <div className="flex gap-1 lg:mt-1 lg:ml-3 lg:block lg:space-y-0.5 lg:border-l lg:pl-3">
         {RESOURCE_PERMISSION_TYPES.map((type) => {
           const config = PAGE_CONFIG[type]
           const Icon = config.icon
@@ -132,7 +132,7 @@ export function ResourcePermissionNavGroup({
               aria-current={activeType === type ? "page" : undefined}
               onClick={(event) => onSelect(event, type)}
               className={cn(
-                "flex w-full items-center justify-start gap-2 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-sm:w-auto max-sm:shrink-0 max-sm:snap-start max-sm:whitespace-nowrap",
+                "flex items-center justify-start gap-2 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-lg:min-h-11 max-lg:shrink-0 max-lg:whitespace-nowrap max-sm:snap-start lg:w-full",
                 activeType === type && "bg-primary/10 text-primary"
               )}
             >
@@ -701,6 +701,7 @@ export function ResourcePermissionsPage({
                     className="shrink-0"
                     value={memberSearch}
                     onChange={(event) => setMemberSearch(event.target.value)}
+                    aria-label={t("搜索成员")}
                     placeholder={t("搜索成员")}
                   />
                   <div className="mt-2 space-y-1 overflow-y-auto max-lg:max-h-[max(8rem,100svh-26rem)] lg:min-h-16 lg:flex-1 lg:overscroll-contain">

@@ -92,6 +92,7 @@ PUBLIC_INTERFACES = {
     "uploads": {
         "app.application.uploads.service",
     },
+    "weixin": {"app.application.weixin"},
     "workflows": {
         "app.application.workflows.definitions.service",
     },
@@ -143,6 +144,7 @@ MODULE_DEPENDENCIES = {
     "teams": set(),
     "tools": {"agent_skills", "artifacts", "projects"},
     "uploads": set(),
+    "weixin": {"agents", "artifacts", "publications"},
     "workflows": {
         "agent_skills",
         "agents",

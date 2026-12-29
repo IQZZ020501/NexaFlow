@@ -116,6 +116,8 @@ make dev
 
 访问 <http://localhost:3000>，API 文档为 <http://localhost:8000/docs>。按 `Ctrl+C`、关闭终端或开发启动脚本异常退出时，会清理本次启动的服务进程组，保留基础容器、数据和复用的 OpenSandbox。`make dev-sandbox` 是 `make dev` 的兼容别名。仅做隔离测试时可运行 `uv run --project backend python scripts/dev.py --no-sandbox`，本次跳过沙箱。
 
+保存 `backend/app/` 下的 Python 文件会自动重载 API 和 Celery Worker。Worker 会等正在执行的任务结束，再加载最新代码。长任务会延后重载，期间新任务在队列中等待。
+
 端口冲突时可用 `NEXAFLOW_DEV_API_PORT=8001 NEXAFLOW_DEV_FRONTEND_PORT=3001 make dev`。强制重建镜像使用 `make dev-rebuild`；仅刷新文件预览资源时，在 `frontend/` 运行 `bun run build:file-preview`。原生 Windows 请使用 WSL2，其他开发入口见[后端](backend/README.md)与[前端](frontend/README.md)说明。
 
 ## 技术与仓库结构
@@ -163,7 +165,7 @@ NexaFlow/
 | MCP 接入、OAuth 与服务授权 | [MCP 接入](docs/MCP.md) |
 | 第三方应用账号与工具 | [集成配置](docs/INTEGRATIONS.md) |
 | 模型供应商与适配方式 | [模型接入矩阵](docs/model-providers.md) |
-| 飞书、钉钉、企业微信登录 | [企业身份接入](docs/ENTERPRISE_IDENTITY.md) |
+| 飞书、钉钉、企业微信与通用 OIDC 登录 | [企业身份接入](docs/ENTERPRISE_IDENTITY.md) |
 | 认证、工作空间与接口约定 | [HTTP API 与契约](docs/API.md) |
 | 前端路由、交互与文件预览 | [前端模块](docs/FRONTEND.md) |
 

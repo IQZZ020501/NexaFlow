@@ -12,6 +12,7 @@ import {
 } from "lucide-react"
 import { Popover as PopoverPrimitive } from "radix-ui"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
+import { PageLoading } from "@/components/app/page-loading"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import {
@@ -46,7 +47,7 @@ import { formatDateTime } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
 import { taskStatusLabel } from "@/components/knowledge/status-labels"
 import { KnowledgeHitTest } from "@/components/knowledge/knowledge-hit-test"
-import { PHONE_LIST_QUERY, useMediaQuery } from "@/lib/use-media-query"
+import { useListLayout } from "@/lib/use-media-query"
 
 type KnowledgeEvaluationProps = {
   initialQuery?: string
@@ -92,7 +93,7 @@ export function KnowledgeEvaluation({
 }: KnowledgeEvaluationProps) {
   const { language, t } = useLanguage()
   const locale = languageLocales[language]
-  const isPhoneListLayout = useMediaQuery(PHONE_LIST_QUERY)
+  const { containerRef, showCards } = useListLayout(772)
   const activeDocuments = React.useMemo(
     () => documents.filter((document) => document.is_active),
     [documents],
@@ -144,78 +145,84 @@ export function KnowledgeEvaluation({
     setSimilarity(payload.similarity)
   }, [activeDocuments])
 
+  const request = React.useRef(0)
+  const [loading, setLoading] = React.useState(true)
+  const [loaded, setLoaded] = React.useState(false)
+  const [resultError, setResultError] = React.useState<string | null>(null)
+
+  function selectRun(task: KnowledgeTask | null) {
+    setResultError(null)
+    setSummary(null)
+    setActiveTask(task)
+  }
+
+  const [loadError, setLoadError] = React.useState<string | null>(null)
+
   const load = React.useCallback(async () => {
+    const id = ++request.current
+    setLoading(true)
+    setLoadError(null)
     try {
       const [nextCases, nextRuns] = await Promise.all([
         listKnowledgeEvaluationCases(token, workspaceId, knowledgeBaseId),
         listKnowledgeEvaluationRuns(token, workspaceId, knowledgeBaseId),
       ])
+      if (id !== request.current) return
+      setLoaded(true)
       setCases(nextCases)
       setRuns(nextRuns)
       setSelectedCaseIds((current) =>
         current.filter((id) => nextCases.some((item) => item.id === id)),
       )
-      if (nextRuns[0]) {
-        setActiveTask(nextRuns[0])
-        setSummary(
-          await getKnowledgeEvaluationSummary(
-            token,
-            workspaceId,
-            knowledgeBaseId,
-            nextRuns[0].id,
-          ),
-        )
-      } else {
-        setActiveTask(null)
-        setSummary(null)
-      }
+      selectRun(nextRuns[0] ?? null)
     } catch (error) {
+      if (id !== request.current) return
+      setLoadError(getErrorMessage(error, t))
       reportError(error)
+    } finally {
+      if (id === request.current) setLoading(false)
     }
-  }, [knowledgeBaseId, reportError, token, workspaceId])
+  }, [knowledgeBaseId, reportError, t, token, workspaceId])
 
   React.useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect
     void load()
+    return () => { request.current += 1 }
   }, [load])
 
   React.useEffect(() => {
-    if (!activeTask || !["queued", "running"].includes(activeTask.status)) return
+    if (!activeTask) return
     let cancelled = false
-    let timeout: ReturnType<typeof setTimeout>
-    const poll = async () => {
+    const pending = ["queued", "running"].includes(activeTask.status)
+    const update = async () => {
       try {
-        const task = await getKnowledgeEvaluationRun(
-          token,
-          workspaceId,
-          knowledgeBaseId,
-          activeTask.id,
-        )
-        if (cancelled) return
-        setActiveTask(task)
-        setRuns((current) => [task, ...current.filter((item) => item.id !== task.id)])
-        if (["succeeded", "failed", "cancelled"].includes(task.status)) {
-          setSummary(
-            await getKnowledgeEvaluationSummary(
-              token,
-              workspaceId,
-              knowledgeBaseId,
-              task.id,
-            ),
+        if (pending) {
+          const task = await getKnowledgeEvaluationRun(
+            token, workspaceId, knowledgeBaseId, activeTask.id,
           )
+          if (cancelled) return
+          setRuns((current) => [task, ...current.filter((item) => item.id !== task.id)])
+          setActiveTask(task)
         } else {
-          timeout = setTimeout(() => void poll(), 1000)
+          const result = await getKnowledgeEvaluationSummary(
+            token, workspaceId, knowledgeBaseId, activeTask.id,
+          )
+          if (!cancelled) setSummary(result)
         }
       } catch (error) {
-        if (!cancelled) reportError(error)
+        if (cancelled) return
+        setResultError(getErrorMessage(error, t))
+        reportError(error)
       }
     }
-    timeout = setTimeout(() => void poll(), 1000)
+    // Each response changes the selected task, scheduling the next poll or its results.
+    const timer = pending ? setTimeout(update, 1000) : undefined
+    if (!pending) void update()
     return () => {
       cancelled = true
-      clearTimeout(timeout)
+      clearTimeout(timer)
     }
-  }, [activeTask, knowledgeBaseId, reportError, token, workspaceId])
+  }, [activeTask, knowledgeBaseId, reportError, t, token, workspaceId])
 
   async function addCase(payload: {
     question: string
@@ -233,6 +240,7 @@ export function KnowledgeEvaluation({
   }
 
   async function importCases() {
+    if (isSaving) return
     const rows = importText.trim().split(/\r?\n/).filter((row) => row.trim())
     const pending = []
     for (const row of rows) {
@@ -265,7 +273,7 @@ export function KnowledgeEvaluation({
   }
 
   async function handleSaveTest() {
-    if (!testedQuery.trim() || !expectedDocumentIds.length) return
+    if (isSaving || !testedQuery.trim() || !expectedDocumentIds.length) return
     setIsSaving(true)
     try {
       await addCase({
@@ -297,8 +305,7 @@ export function KnowledgeEvaluation({
     )
     setRuns((current) => current.filter((entry) => entry.id !== item.id))
     if (activeTask?.id === item.id) {
-      setActiveTask(null)
-      setSummary(null)
+      selectRun(null)
     }
   }
 
@@ -325,7 +332,7 @@ export function KnowledgeEvaluation({
   }
 
   async function handleRun() {
-    if (!selectedCaseIds.length) return
+    if (loading || isSaving || !selectedCaseIds.length) return
     setIsSaving(true)
     try {
       const task = await createKnowledgeEvaluationRun(
@@ -339,30 +346,13 @@ export function KnowledgeEvaluation({
           similarity,
         },
       )
-      setActiveTask(task)
-      setSummary(null)
+      selectRun(task)
       setRuns((current) => [task, ...current])
       onMessage("success", t("已提交评测任务"))
     } catch (error) {
       reportError(error)
     } finally {
       setIsSaving(false)
-    }
-  }
-
-  async function openRun(task: KnowledgeTask) {
-    setActiveTask(task)
-    try {
-      setSummary(
-        await getKnowledgeEvaluationSummary(
-          token,
-          workspaceId,
-          knowledgeBaseId,
-          task.id,
-        ),
-      )
-    } catch (error) {
-      reportError(error)
     }
   }
 
@@ -373,8 +363,8 @@ export function KnowledgeEvaluation({
           <div>
             <h1 className="text-xl font-semibold">{t("检索评测")}</h1>
           </div>
-          <Button type="button" variant="outline" onClick={() => void load()}>
-            <RotateCcwIcon data-icon="inline-start" />
+          <Button type="button" variant="outline" disabled={loading || isSaving} onClick={() => void load()}>
+            <RotateCcwIcon data-icon="inline-start" className={loading ? "motion-safe:animate-spin" : undefined} />
             {t("刷新")}
           </Button>
         </div>
@@ -434,13 +424,16 @@ export function KnowledgeEvaluation({
         ) : null}
 
         </div>
-        <div hidden={!batch}>
+        {loadError && <p role="alert" className="mt-4 text-sm text-destructive">{loadError}</p>}
+        {batch && loading && !loaded && <PageLoading />}
+        {loaded && (
+        <div hidden={!batch} aria-busy={loading}>
         {canEdit ? (
           <details className="mt-4 rounded-lg border p-4">
             <summary className="cursor-pointer text-sm font-medium">{t("批量添加用例")}</summary>
             <p className="my-2 text-sm text-muted-foreground">{t("从表格粘贴，第一列填写问题，后续列填写期望文档路径或 ID，每行一个用例。")}</p>
             <textarea aria-label={t("批量添加用例")} value={importText} disabled={isSaving} onChange={(event) => setImportText(event.target.value)} className="min-h-28 w-full rounded-md border p-2 text-sm" />
-            <Button disabled={isSaving || !importText.trim()} onClick={() => void importCases()}>{t("导入用例")}</Button>
+            <Button disabled={loading || isSaving || !importText.trim()} onClick={() => void importCases()}>{t("导入用例")}</Button>
           </details>
         ) : null}
         <section className="mt-4 rounded-lg border">
@@ -541,7 +534,7 @@ export function KnowledgeEvaluation({
                 type="button"
                 size="lg"
                 className="col-span-2 @xl:col-span-1"
-                disabled={isSaving || !Number.isInteger(limit) || limit < 1 || limit > 20 || !(similarity >= 0 && similarity <= 1) || !selectedCaseIds.length || Boolean(activeTask && ["queued", "running"].includes(activeTask.status))}
+                disabled={loading || isSaving || !Number.isInteger(limit) || limit < 1 || limit > 20 || !(similarity >= 0 && similarity <= 1) || !selectedCaseIds.length || Boolean(activeTask && ["queued", "running"].includes(activeTask.status))}
                 onClick={() => void handleRun()}
               >
                 <PlayIcon data-icon="inline-start" />
@@ -568,7 +561,9 @@ export function KnowledgeEvaluation({
                 <button
                   type="button"
                   className="min-w-0 flex-1 p-3 text-left text-sm"
-                  onClick={() => void openRun(task)}
+                  aria-pressed={activeTask?.id === task.id}
+                  disabled={loading}
+                  onClick={() => selectRun({ ...task })}
                 >
                   <span className="block font-medium">{taskStatusLabel(task.status, t)}</span>
                   <span className="mt-1 block text-xs text-muted-foreground">{formatDateTime(task.created_at, locale)}</span>
@@ -594,7 +589,7 @@ export function KnowledgeEvaluation({
             )) : <div className="p-4 text-sm text-muted-foreground">{t("暂无评测记录")}</div>}
           </section>
 
-          <section className="min-w-0 rounded-lg border">
+          <section ref={containerRef} className="min-w-0 rounded-lg border">
             <div className="flex items-center gap-1 border-b p-4">
               <h2 className="text-sm font-semibold">{t("评测结果")}</h2>
               <PopoverPrimitive.Root>
@@ -650,8 +645,12 @@ export function KnowledgeEvaluation({
                 </PopoverPrimitive.Portal>
               </PopoverPrimitive.Root>
             </div>
-            {summary ? (
-              <div>
+            {resultError ? (
+              <p role="alert" className="p-4 text-sm text-destructive">{resultError}</p>
+            ) : activeTask && !summary ? (
+              <PageLoading className="min-h-40" />
+            ) : summary ? (
+              <div className="tabular-nums">
                 <div className="flex flex-wrap items-center gap-3 px-4 pt-3 text-sm">
                   <Button variant="outline" size="sm" onClick={() => setComparison(comparison ? null : summary)}>
                     {comparison ? t("清除对比") : t("设为对比基准")}
@@ -677,12 +676,13 @@ export function KnowledgeEvaluation({
                   ].map(([label, value]) => (
                     <div key={label} className="rounded-md bg-muted/50 p-3">
                       <dt className="text-xs text-muted-foreground">{t(label as TranslationKey)}</dt>
-                      <dd className="mt-1 font-semibold">{value}</dd>
+                      <dd className="mt-1 font-semibold [overflow-wrap:anywhere]">{value}</dd>
                     </div>
                   ))}
                 </dl>
-                <div className="hidden overflow-x-auto border-t md:block">
-                  <div className="min-w-[760px]">
+                {!showCards ? (
+                <div className="overflow-x-auto border-t tabular-nums">
+                  <div className="min-w-[772px]">
                     <div className="grid grid-cols-[minmax(260px,1fr)_90px_90px_90px_90px_120px] border-b px-4 py-2 text-xs font-medium text-muted-foreground">
                       <span>{t("问题 / 错误")}</span><span>{t("Hit@K")}</span><span>{t("Recall@K")}</span><span>{t("MRR")}</span><span>{t("nDCG@K")}</span><span>{t("延迟")}</span>
                     </div>
@@ -708,9 +708,7 @@ export function KnowledgeEvaluation({
                     ))}
                   </div>
                 </div>
-
-                {/* phones */}
-                {isPhoneListLayout ? (
+                ) : (
                   <ul className="divide-y border-t">
                   {summary.results.map((result) => (
                     <li key={result.id} className="p-4 text-sm">
@@ -754,7 +752,7 @@ export function KnowledgeEvaluation({
                     </li>
                   ))}
                   </ul>
-                ) : null}
+                )}
               </div>
             ) : (
               <div className="flex min-h-40 items-center justify-center text-sm text-muted-foreground">
@@ -764,6 +762,7 @@ export function KnowledgeEvaluation({
           </section>
         </div>
         </div>
+        )}
       </div>
       <Dialog
         open={deleteTarget !== null}

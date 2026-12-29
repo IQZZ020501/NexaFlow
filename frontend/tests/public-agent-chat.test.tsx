@@ -23,6 +23,7 @@ import {
 import { AgentAnswer } from "@/components/agents/agent-source-references"
 import { PublicApplicationChat } from "@/components/apps/public-application-chat"
 import { PublicWorkflowChat } from "@/components/workflows/public-workflow-chat"
+import { LanguageProvider } from "@/contexts/language-provider"
 import { ApiError } from "@/lib/api-client"
 import {
   applyToolDecision,
@@ -1735,6 +1736,7 @@ describe("PublicWorkflowChat", () => {
       />
     )
     await screen.findByRole("heading", { name: "公开流程" })
+    expect(screen.queryByText("接入微信")).toBeNull()
     expect(requests).toEqual([
       "/api/v1/public/agents/wf-1/profile",
       "/api/v1/public/workflows/wf-1/profile",
@@ -2647,6 +2649,9 @@ describe("PublicAgentChat", () => {
     )
     const add = await screen.findByRole("button", { name: "添加" })
     fireEvent.keyDown(add, { key: "ArrowDown" })
+    expect(
+      await screen.findByRole("menuitem", { name: "接入微信" })
+    ).toBeTruthy()
     fireEvent.click(await screen.findByRole("menuitem", { name: "邮箱" }))
     fireEvent.click(await screen.findByRole("button", { name: "阅读邮件" }))
     expect(screen.getByText("邮箱 · 阅读邮件")).toBeTruthy()
@@ -2882,6 +2887,114 @@ describe("PublicAgentChat", () => {
 
     expect(replaced).toEqual(["/login?next=%2Fchat%2Fagent-1"])
     expect(screen.getByText("正在加载")).toBeTruthy()
+    expect(screen.queryByText("接入微信")).toBeNull()
+  })
+
+  test("changing login closes WeChat setup without starting it for the next user", async () => {
+    const requests: AbortSignal[] = []
+    const chat = agentFetchHandler({
+      profile: { ...PROFILE, workspace_id: "shared" },
+    })
+    fetchHandler = (url, init) => {
+      if (!url.endsWith("/integrations/weixin")) return chat(url, init)
+      requests.push(init!.signal!)
+      return new Promise<Response>(() => {})
+    }
+    const { rerender } = renderPage(<PublicAgentChat agentId={PROFILE.id} />)
+    const add = await screen.findByRole("button", { name: "添加" })
+    fireEvent.keyDown(add, { key: "ArrowDown" })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "接入微信" }))
+    await screen.findByRole("dialog")
+    const original = session.getToken
+    try {
+      session.getToken = () => "another-session"
+      await act(async () => {
+        rerender(
+          <LanguageProvider defaultLanguage="zh-Hans">
+            <PublicAgentChat agentId={PROFILE.id} />
+          </LanguageProvider>
+        )
+      })
+      expect(requests).toHaveLength(1)
+      expect(requests[0].aborted).toBe(true)
+      expect(screen.queryByRole("dialog")).toBeNull()
+    } finally {
+      session.getToken = original
+    }
+  })
+
+  test("opens one QR for this Agent from the plus menu without submitting the draft", async () => {
+    const root = "/api/v1/workspaces/shared/integrations/weixin"
+    const calls: string[] = []
+    const requests: string[] = []
+    const poll = Promise.withResolvers<Response>()
+    const chat = agentFetchHandler(
+      { profile: { ...PROFILE, description: "", workspace_id: "shared" } },
+      requests
+    )
+    fetchHandler = (url, init) => {
+      if (!url.includes("/integrations/weixin")) return chat(url, init)
+      calls.push(url)
+      if (url === root)
+        return jsonResponse({
+          agents: [{ id: "first", name: "其他助手" }, PROFILE],
+          agent_id: null,
+          status: "disconnected",
+          last_error: null,
+        })
+      if (url === root + "/qr") {
+        expect(JSON.parse(String(init?.body))).toEqual({ agent_id: PROFILE.id })
+        return jsonResponse({ state: "attempt", content: "test-qr" })
+      }
+      if (url === root + "/poll")
+        return JSON.parse(String(init?.body)).pin
+          ? jsonResponse({ status: "pin" })
+          : poll.promise
+      return new Response(null, { status: 204 })
+    }
+    configure({ reactStrictMode: true })
+    try {
+      renderPage(<PublicAgentChat agentId={PROFILE.id} />)
+      const add = await screen.findByRole("button", { name: "添加" })
+      expect(screen.queryByText("接入微信")).toBeNull()
+      fireEvent.change(screen.getByLabelText("请输入问题"), {
+        target: { value: "未发送的草稿" },
+      })
+      fireEvent.keyDown(add, { key: "ArrowDown" })
+      const connect = await screen.findByRole("menuitem", { name: "接入微信" })
+      expect(screen.getByRole("menuitem", { name: "选择文件" })).toBeTruthy()
+      expect(screen.getByRole("menuitem", { name: "选择文件夹" })).toBeTruthy()
+      expect(calls).toEqual([])
+      fireEvent.click(connect)
+      await screen.findByAltText("微信绑定二维码")
+      expect(screen.queryByRole("menu")).toBeNull()
+      // Strict Mode can restart the settings read. It must not issue a second QR.
+      expect(calls[0]).toBe(root)
+      expect(calls.filter((url) => url !== root)).toEqual([
+        root + "/qr",
+        root + "/poll",
+      ])
+      expect(
+        within(screen.getByRole("dialog")).getByText(/公开助手/)
+      ).toBeTruthy()
+      expect(
+        screen.queryByRole("button", { name: "绑定已发布的 Agent" })
+      ).toBeNull()
+      poll.resolve(jsonResponse({ status: "pin" }))
+      const pin = await screen.findByLabelText("输入微信显示的验证码")
+      fireEvent.change(pin, { target: { value: "1234" } })
+      fireEvent.submit(pin.closest("form")!)
+      await screen.findByText("验证码不正确，请核对手机上的数字。")
+      fireEvent.click(screen.getByRole("button", { name: "取消" }))
+      await waitFor(() => expect(calls.at(-1)).toBe(root + "/cancel"))
+      expect(screen.queryByRole("dialog")).toBeNull()
+      await waitFor(() => expect(document.activeElement === add).toBe(true))
+      expect(screen.getByDisplayValue("未发送的草稿")).toBeTruthy()
+      expect(requests.some((url) => url.startsWith("POST "))).toBe(false)
+      expect(replaced).toEqual([])
+    } finally {
+      configure({ reactStrictMode: false })
+    }
   })
 
   test("renders the empty conversation state", async () => {
@@ -3395,10 +3508,10 @@ describe("PublicAgentChat", () => {
 
     expect(screen.queryByRole("link", { name: "source" })).toBeNull()
     expect(
-      screen.getByRole("button", {
+      screen.queryByRole("button", {
         name: "来源：劳动制度.pdf · 处理流程",
       })
-    ).toBeTruthy()
+    ).toBeNull()
   })
 
   test("does not flash an incomplete source marker during streaming", () => {
@@ -3422,9 +3535,44 @@ describe("PublicAgentChat", () => {
 
     expect(screen.queryByText("source")).toBeNull()
     expect(
-      screen.getByRole("button", {
+      screen.queryByRole("button", {
         name: "来源：劳动制度.pdf · 处理流程",
       })
+    ).toBeNull()
+  })
+
+  test("shows an interrupted comparison without turning unrelated hits into citations", async () => {
+    fetchHandler = agentFetchHandler({
+      conversations: { items: [conversation("conv-1", "调研两个平台")] },
+      history: {
+        items: [
+          run({
+            status: "failed",
+            error: "模型超时",
+            result: "NexaFlow 与 MaxKB 的对比",
+            sources: [
+              {
+                source_ref: "unused",
+                knowledge_base: "法律条文",
+                document: "电子商务法.md",
+                parent_title: "",
+                section_path: [],
+                chunk_index: 0,
+                content: "电子商务平台经营者",
+              },
+            ],
+          }),
+        ],
+      },
+    })
+
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
+    )
+    expect(await screen.findByText("NexaFlow 与 MaxKB 的对比")).toBeTruthy()
+    expect(screen.queryByText("电子商务法.md")).toBeNull()
+    expect(
+      screen.getByText("以下是中断前生成的内容，回答尚未完成。")
     ).toBeTruthy()
   })
 
@@ -5274,7 +5422,7 @@ describe("PublicAgentChat", () => {
     )
   })
 
-  test("keeps public artifacts and sources with their answer turns", async () => {
+  test("resolves a follow-up citation from an earlier search without citing it in the first answer", async () => {
     const downloadUrl = "/api/v1/artifacts/83ccbf9c-7c17-4d78-a46d-637bb88ef48e"
     const source = {
       source_ref: "law-source",
@@ -5290,7 +5438,8 @@ describe("PublicAgentChat", () => {
       history: {
         items: [
           run({
-            result: "死刑只适用于罪行极其严重的犯罪分子。",
+            result:
+              "死刑只适用于罪行极其严重的犯罪分子。[source](#nexaflow-source-law-source)",
             sources: [source],
             session_inputs: [
               {
@@ -5315,17 +5464,8 @@ describe("PublicAgentChat", () => {
                   preview_url: `${downloadUrl}/preview`,
                 },
               }),
-              {
-                id: "answer-1",
-                type: "answer",
-                status: "succeeded",
-                stage: "succeeded",
-                turn: 2,
-                count: null,
-                hits: [],
-              },
               knowledgeEvent("knowledge", "succeeded", {
-                turn: 3,
+                turn: 1,
                 count: 1,
                 hits: [
                   {
@@ -5335,6 +5475,15 @@ describe("PublicAgentChat", () => {
                   },
                 ],
               }),
+              {
+                id: "answer-1",
+                type: "answer",
+                status: "succeeded",
+                stage: "succeeded",
+                turn: 2,
+                count: null,
+                hits: [],
+              },
               {
                 id: "answer-2",
                 type: "answer",

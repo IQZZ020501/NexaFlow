@@ -71,6 +71,40 @@ afterEach(() => {
 })
 
 describe("knowledge evaluation", () => {
+  test("distinguishes a failed evaluation catalog from an empty catalog", async () => {
+    let failed = true
+    withFetch(() => failed ? jsonResponse({}, 503) : jsonResponse([]))
+    renderPage(
+      <KnowledgeEvaluation
+        onMessage={onMessage}
+        token="token"
+        workspaceId="ws-1"
+        knowledgeBaseId="kb-1"
+        documents={[document]}
+        canEdit
+        reportError={() => {}}
+      />
+    )
+    fireEvent.click(screen.getByRole("button", { name: "批量评测" }))
+    await screen.findByRole("alert")
+    expect(screen.queryByText("暂无评测用例")).toBeNull()
+    expect(screen.queryByText("暂无评测记录")).toBeNull()
+    failed = false
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }))
+    expect(await screen.findByText("暂无评测用例")).toBeTruthy()
+    expect(screen.queryByRole("alert")).toBeNull()
+
+    const draft = screen.getByLabelText("批量添加用例") as HTMLTextAreaElement
+    draft.closest("details")!.open = true
+    fireEvent.change(draft, { target: { value: "Question\tguide.md" } })
+    failed = true
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }))
+    await screen.findByRole("alert")
+    expect(screen.getByLabelText("批量添加用例") === draft).toBe(true)
+    expect(draft.closest("details")!.open).toBe(true)
+    expect(draft.value).toBe("Question\tguide.md")
+  })
+
   test("creates a case, polls a run, and renders metrics", async () => {
     const requestBodies: Array<Record<string, unknown>> = []
     const inspectBodies: Array<Record<string, unknown>> = []

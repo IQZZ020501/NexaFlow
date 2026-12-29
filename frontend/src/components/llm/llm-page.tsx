@@ -35,6 +35,7 @@ import {
   ResourceSortDropdown,
 } from "@/components/resource-folders/resource-list-filters"
 import type { ResourceSortKey } from "@/lib/resource-sort"
+import { canKeepSnapshot, refreshCards, useResourcePage } from "@/components/resource-folders/resource-page-cache"
 import { useResourceFolders } from "@/components/resource-folders/use-resource-folders"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -258,15 +259,17 @@ export function LlmPage() {
   const { language, t } = useLanguage()
   const { getToken, isAuthenticated, me, selectedWorkspaceId, notify } = useSession()
   const token = isAuthenticated ? getToken : null
-  const resourceFolders = useResourceFolders("model")
+  const pageCache = useResourcePage("model")
+  const cached = pageCache.initial
+  const resourceFolders = useResourceFolders("model", cached)
   const { isInSelectedFolder } = resourceFolders
   const [confirmAction, confirmDialog] = useConfirmDialog()
 
   const [providerCatalog, setProviderCatalog] = React.useState<
     ModelProviderCatalog[]
-  >([])
-  const [models, setModels] = React.useState<RegisteredModel[]>([])
-  const [modelsHasMore, setModelsHasMore] = React.useState(false)
+  >(cached?.providers ?? [])
+  const [models, setModels] = React.useState<RegisteredModel[]>(cached?.items ?? [])
+  const [modelsHasMore, setModelsHasMore] = React.useState(cached?.hasMore ?? false)
   const [modelsError, setModelsError] = React.useState<string | null>(null)
   const [isModelsLoadingMore, setIsModelsLoadingMore] = React.useState(false)
   const modelsLoadingRef = React.useRef(false)
@@ -275,13 +278,13 @@ export function LlmPage() {
   const [credentialFields, setCredentialFields] = React.useState<
     ModelCredentialField[]
   >([])
-  const [selectedProvider, setSelectedProvider] = React.useState("")
+  const [selectedProvider, setSelectedProvider] = React.useState(cached?.provider ?? "")
   const [visibilityFilter, setVisibilityFilter] = React.useState<
     "all" | ModelVisibility
-  >("all")
-  const [search, setSearch] = React.useState("")
+  >(cached?.visibility ?? "all")
+  const [search, setSearch] = React.useState(cached?.search ?? "")
   const [modelSortKey, setModelSortKey] =
-    React.useState<ResourceSortKey>("updated_at")
+    React.useState<ResourceSortKey>(cached?.sort ?? "updated_at")
   const [moveTarget, setMoveTarget] = React.useState<ResourceMoveTarget>(null)
   const [selectedModelIds, setSelectedModelIds] = React.useState<string[]>([])
   const [isBatchManaging, setIsBatchManaging] = React.useState(false)
@@ -350,11 +353,27 @@ export function LlmPage() {
     }
   }, [reportError, token])
 
+  const queryKey = JSON.stringify([resourceFolders.selectedFolderId, modelSortKey, visibilityFilter])
+  const [loadedQuery, setLoadedQuery] = React.useState(cached ? queryKey : null)
+
+  React.useLayoutEffect(() => {
+    if (!selectedWorkspaceId || modelsError || loadedQuery !== queryKey) return
+    pageCache.save({
+      items: models, hasMore: modelsHasMore, providers: providerCatalog,
+      provider: selectedProvider, visibility: visibilityFilter,
+      search, sort: modelSortKey,
+      folders: resourceFolders.folders, selectedFolderId: resourceFolders.selectedFolderId,
+    })
+  })
+
   const loadModels = React.useCallback(async () => {
     const requestId = ++modelsRequestId.current
     setModelsError(null)
     setIsModelsLoadingMore(false)
-    setModelsHasMore(false)
+    const previous = pageCache.read()
+    const sameQuery = previous && previous.selectedFolderId === resourceFolders.selectedFolderId &&
+      previous.sort === modelSortKey && previous.visibility === visibilityFilter
+    if (!sameQuery) setModelsHasMore(false)
     if (!token) {
       setModels([])
       return
@@ -368,18 +387,29 @@ export function LlmPage() {
     setIsModelsLoading(true)
     modelsLoadingRef.current = true
     try {
-      const batch = await listRegisteredModels(token, selectedWorkspaceId, {
-        limit: CARD_BATCH_SIZE,
-        offset: 0,
-        folderId: resourceFolders.selectedFolderId ?? undefined,
-        sort: modelSortKey,
-        visibility: visibilityFilter === "all" ? undefined : visibilityFilter,
-      })
+      const { items, hasMore } = await refreshCards(
+        sameQuery ? previous.items.length : 0,
+        (options) => listRegisteredModels(token, selectedWorkspaceId, {
+          ...options,
+          folderId: resourceFolders.selectedFolderId ?? undefined,
+          sort: modelSortKey,
+          visibility: visibilityFilter === "all" ? undefined : visibilityFilter,
+        }),
+        () => requestId === modelsRequestId.current
+      )
       if (requestId !== modelsRequestId.current) return
-      setModels(batch)
-      setModelsHasMore(batch.length === CARD_BATCH_SIZE)
+      if (sameQuery && previous.items !== pageCache.read()?.items) return
+      setModels(items)
+      setLoadedQuery(queryKey)
+      setModelsHasMore(hasMore)
     } catch (error) {
       if (requestId !== modelsRequestId.current) return
+      if (sameQuery && canKeepSnapshot(error)) {
+        reportError(error)
+        return
+      }
+      pageCache.clear()
+      setLoadedQuery(null)
       setModels([])
       setModelsError(reportError(error))
     } finally {
@@ -389,6 +419,8 @@ export function LlmPage() {
       }
     }
   }, [
+    pageCache,
+    queryKey,
     visibilityFilter,
     modelSortKey,
     reportError,
@@ -547,6 +579,9 @@ export function LlmPage() {
   React.useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect
     void loadModels()
+    return () => {
+      modelsRequestId.current += 1
+    }
   }, [loadModels])
 
   const visibleModels = React.useMemo(() => {
@@ -859,7 +894,7 @@ export function LlmPage() {
             {t("管理自己的模型，或使用工作空间共享模型。")}
           </p>
         </div>
-        {selectedWorkspaceId ? (
+        {selectedWorkspaceId && (models.length > 0 || modelsError) ? (
           <Button type="button" className="shrink-0" onClick={openCreateModel}>
             <PlusIcon data-icon="inline-start" />
             {t("接入模型")}
@@ -875,6 +910,7 @@ export function LlmPage() {
         />
       ) : (
         <ResourceFolderLayout
+          panelRef={pageCache.panelRef}
           sidebar={
             <ResourceFolderSidebar
               state={resourceFolders}
@@ -885,7 +921,7 @@ export function LlmPage() {
         >
           <section className="rounded-lg border bg-background p-3 shadow-sm">
             <div className="flex flex-col gap-3 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between">
-              <div className="grid min-w-0 grid-cols-2 gap-2 sm:flex">
+              <div className="grid min-w-0 grid-cols-2 gap-2 sm:flex sm:flex-wrap">
                 <ResourceSearchInput
                   className="col-span-full"
                   value={search}
@@ -951,11 +987,26 @@ export function LlmPage() {
                     setIsBatchManaging(false)
                   }}
                 />
+                {selectedProvider || visibilityFilter !== "all" ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => {
+                      setSelectedProvider("")
+                      setVisibilityFilter("all")
+                      setSelectedModelIds([])
+                      setIsBatchManaging(false)
+                      setSearch("")
+                    }}
+                  >
+                    {t("清除筛选")}
+                  </Button>
+                ) : null}
                 <ResourceSortDropdown
                   value={modelSortKey}
                   onChange={setModelSortKey}
                 />
-                {isCatalogLoading ? (
+                {isCatalogLoading && !cached ? (
                   <LoaderCircleIcon className="size-4 animate-spin self-center text-muted-foreground motion-reduce:animate-none max-sm:self-start" />
                 ) : null}
               </div>
@@ -971,7 +1022,7 @@ export function LlmPage() {
           </section>
 
           <section>
-            {isModelsLoading ? (
+            {isModelsLoading && loadedQuery !== queryKey ? (
               <PageLoading className="min-h-[280px]" />
             ) : modelsError ? (
               <div

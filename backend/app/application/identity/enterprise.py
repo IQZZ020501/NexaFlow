@@ -1,6 +1,7 @@
 import secrets
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from typing import cast
 
 from fastapi import HTTPException, status
 from sqlalchemy.exc import IntegrityError
@@ -30,13 +31,15 @@ from app.infra.security.keyring import application_secret_key
 from app.infra.security.secrets import decrypt_secret, encrypt_secret, secret_hint
 from app.ports.enterprise_identity import (
     EnterpriseProviderError,
+    OidcCallback,
+    begin_oidc_login,
     build_authorization_url,
+    check_oidc_issuer,
     resolve_external_principal,
 )
 from app.schemas.identity.enterprise import (
     EnterpriseConnectionResponse,
     EnterpriseConnectionUpdateRequest,
-    EnterpriseIdentityResponse,
     EnterpriseProvider,
     PublicEnterpriseConnectionResponse,
     PublicEnterpriseConnectionsResponse,
@@ -69,8 +72,7 @@ async def _provision_enterprise_user(
     connection: EnterpriseIdentityConnection,
     identity: EnterpriseIdentity,
 ) -> User:
-    account_key = _digest(f"{connection.id}:{identity.subject_id}")[:24]
-    username = f"{connection.provider}_{account_key}"
+    username = f"{connection.provider}_{secrets.token_hex(12)}"
     user = await user_repository.create_user(
         db,
         User(
@@ -115,10 +117,11 @@ def _connection_response(
     return EnterpriseConnectionResponse(
         id=connection.id,
         workspace_id=connection.workspace_id,
-        provider=connection.provider,  # type: ignore[arg-type]
+        provider=cast(EnterpriseProvider, connection.provider),
         name=connection.name,
         client_id=connection.client_id,
         tenant_id=connection.tenant_id,
+        issuer_url=connection.tenant_id if connection.provider == "oidc" else None,
         agent_id=connection.agent_id,
         enabled=connection.enabled,
         has_client_secret=bool(connection.client_secret_ciphertext),
@@ -151,7 +154,14 @@ async def upsert_connection(
     workspace = await workspace_repository.get_workspace_by_id(db, workspace_id)
     if workspace is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Workspace not found.")
+    # The exact OIDC issuer is the tenant boundary, including its path and trailing slash.
     submitted_tenant_id = (payload.tenant_id or "").strip()
+    if provider == "oidc":
+        submitted_tenant_id = (payload.issuer_url or "").strip()
+        if not submitted_tenant_id or not (payload.client_id or "").strip() or payload.agent_id:
+            raise HTTPException(422, "OIDC issuer and client ID are required.")
+    elif payload.issuer_url is not None:
+        raise HTTPException(422, "Issuer URL requires OIDC.")
     client_id = (
         submitted_tenant_id
         if provider == "wecom"
@@ -161,6 +171,15 @@ async def upsert_connection(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Name is required.")
     if payload.client_secret is not None and not payload.client_secret.strip():
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Client secret is required.")
+    if provider == "oidc":
+        # Do not keep a database connection checked out during discovery.
+        await db.commit()
+        try:
+            await check_oidc_issuer(submitted_tenant_id, enabled=payload.enabled)
+        except EnterpriseProviderError as exc:
+            if exc.operation == "oidc-issuer":
+                raise HTTPException(422, "Invalid OIDC issuer URL.") from exc
+            raise HTTPException(422, "OIDC discovery failed.") from exc
     connection = await identity_repository.get_connection_by_provider(db, workspace_id, provider)
     tenant_id = submitted_tenant_id
     if (
@@ -188,6 +207,8 @@ async def upsert_connection(
             or connection.tenant_id != tenant_id
         )
         disable_sessions = connection.enabled and not payload.enabled
+        if provider == "oidc" and reset_identities and payload.client_secret is None:
+            raise HTTPException(422, "Re-enter the client secret for the new OIDC issuer or client ID.")
     connection.name = payload.name.strip()
     connection.client_id = client_id
     connection.tenant_id = tenant_id
@@ -201,13 +222,13 @@ async def upsert_connection(
         )
         connection.client_secret_hint = secret_hint(payload.client_secret)
     connection = await identity_repository.save_connection(db, connection)
+    if reset_identities or disable_sessions:
+        await identity_repository.delete_sessions_for_connection(db, connection.id)
     reset_count = (
         await identity_repository.reset_identities_for_connection(db, connection.id)
         if reset_identities
         else 0
     )
-    if disable_sessions:
-        await identity_repository.delete_sessions_for_connection(db, connection.id)
     record_audit_log(
         db,
         actor,
@@ -237,106 +258,13 @@ async def list_public_connections(
     return PublicEnterpriseConnectionsResponse(
         connections=[
             PublicEnterpriseConnectionResponse(
-                provider=provider,
+                provider=cast(EnterpriseProvider, provider),
                 name=name,
                 # The browser nonce must be set on the same host as the callback.
                 start_url=f"{_base_url(settings)}/api/v1/auth/enterprise/{connection_id}/start",
             )
             for connection_id, provider, name in connections
         ],
-    )
-
-
-async def list_identities(
-    db: AsyncSession, workspace_id: str
-) -> list[EnterpriseIdentityResponse]:
-    connections = {
-        item.id: item for item in await identity_repository.list_connections(db, workspace_id)
-    }
-    identities = await identity_repository.list_identities(db, workspace_id)
-    users = {
-        user.id: user
-        for user in await user_repository.list_users_by_ids(
-            db, list({item.user_id for item in identities if item.user_id})
-        )
-    }
-    return [
-        EnterpriseIdentityResponse(
-            id=item.id,
-            connection_id=item.connection_id,
-            provider=connections[item.connection_id].provider,  # type: ignore[arg-type]
-            user_id=item.user_id,
-            username=users[item.user_id].username if item.user_id in users else None,
-            user_name=users[item.user_id].name if item.user_id in users else None,
-            subject_id=item.subject_id,
-            display_name=item.display_name,
-            email=item.email,
-            status=item.status,
-            last_login_at=item.last_login_at,
-            created_at=item.created_at,
-        )
-        for item in identities
-    ]
-
-
-async def bind_identity(
-    db: AsyncSession,
-    workspace_id: str,
-    identity_id: str,
-    user_id: str | None,
-    actor: User,
-) -> EnterpriseIdentityResponse:
-    identity = await identity_repository.get_identity_by_id(db, identity_id)
-    if identity is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Enterprise identity not found.")
-    connection = await identity_repository.get_connection_by_id(db, identity.connection_id)
-    if connection is None or connection.workspace_id != workspace_id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Enterprise identity not found.")
-    user = None
-    if user_id:
-        member = await workspace_repository.get_workspace_member_row(db, workspace_id, user_id)
-        if member is None or not member[1].is_active:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Active workspace member required.")
-        user = member[1]
-    if identity.user_id != (user.id if user else None):
-        await user_repository.delete_refresh_sessions_for_enterprise_identity(
-            db, identity.id
-        )
-    identity.user_id = user.id if user else None
-    identity.status = "active" if user else "disabled"
-    identity.updated_at = utc_now()
-    try:
-        identity = await identity_repository.save_identity(db, identity)
-        record_audit_log(
-            db,
-            actor,
-            "enterprise_identity.bind" if user else "enterprise_identity.unbind",
-            "enterprise_identity",
-            identity.id,
-            identity.display_name or identity.subject_id,
-            {"provider": connection.provider, "user_id": user.id if user else None},
-            workspace_id=workspace_id,
-        )
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "This user already has an identity for the selected provider.",
-        ) from exc
-    return EnterpriseIdentityResponse(
-        id=identity.id,
-        connection_id=identity.connection_id,
-        provider=connection.provider,  # type: ignore[arg-type]
-        user_id=identity.user_id,
-        username=user.username if user else None,
-        user_name=user.name if user else None,
-        subject_id=identity.subject_id,
-        display_name=identity.display_name,
-        email=identity.email,
-        status=identity.status,
-        last_login_at=identity.last_login_at,
-        created_at=identity.created_at,
     )
 
 
@@ -353,6 +281,18 @@ async def begin_login(
     ) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Enterprise login is not available.")
     raw_state = secrets.token_urlsafe(32)
+    redirect_uri = callback_url(settings, connection.provider)
+    request_ciphertext = ""
+    if connection.provider == "oidc":
+        await db.commit()
+        try:
+            destination, request_ciphertext = await begin_oidc_login(
+                connection, redirect_uri, raw_state, settings
+            )
+        except EnterpriseProviderError as exc:
+            raise EnterpriseLoginRejected("provider_error", connection.workspace_id) from exc
+    else:
+        destination = build_authorization_url(connection, redirect_uri, raw_state)
     now = utc_now()
     await identity_repository.save_login_state(
         db,
@@ -360,16 +300,13 @@ async def begin_login(
             connection_id=connection.id,
             state_hash=_digest(raw_state),
             browser_nonce_hash=_digest(browser_nonce),
+            code_verifier_ciphertext=request_ciphertext,
             next_path=safe_next_path(next_path),
             expires_at=now + timedelta(seconds=LOGIN_STATE_TTL_SECONDS),
         ),
     )
     await db.commit()
-    return build_authorization_url(
-        connection,
-        callback_url(settings, connection.provider),
-        raw_state,
-    )
+    return destination
 
 
 async def complete_login(
@@ -382,6 +319,7 @@ async def complete_login(
     *,
     ip_address: str | None = None,
     user_agent: str | None = None,
+    response_issuer: str | None = None,
 ) -> tuple[str, str, str]:
     now = utc_now()
     login_state = await identity_repository.lock_login_state(db, _digest(raw_state))
@@ -395,6 +333,8 @@ async def complete_login(
         await db.rollback()
         raise EnterpriseLoginRejected("invalid_state")
     login_state.used_at = now
+    request_ciphertext = login_state.code_verifier_ciphertext
+    login_state.code_verifier_ciphertext = ""
     await identity_repository.save_login_state(db, login_state)
     connection = await identity_repository.get_connection_by_id(
         db, login_state.connection_id, enabled_only=True
@@ -407,6 +347,7 @@ async def complete_login(
         raise EnterpriseLoginRejected("tenant_mismatch", connection.workspace_id)
     authenticated_client_id = connection.client_id
     authenticated_tenant_id = connection.tenant_id
+    authenticated_revision = connection.updated_at
 
     try:
         principal = await resolve_external_principal(
@@ -415,6 +356,7 @@ async def complete_login(
             code,
             callback_url(settings, provider),
             settings=settings,
+            oidc=OidcCallback(request_ciphertext, response_issuer) if provider == "oidc" else None,
         )
     except EnterpriseProviderError as exc:
         record_system_log(
@@ -443,6 +385,10 @@ async def complete_login(
         or connection.provider != provider
         or connection.client_id != authenticated_client_id
         or connection.tenant_id != authenticated_tenant_id
+        or (provider == "oidc" and (
+            connection.updated_at != authenticated_revision
+            or await identity_repository.get_active_workspace_name(db, connection.workspace_id) is None
+        ))
     ):
         await db.rollback()
         raise EnterpriseLoginRejected("invalid_state")
@@ -520,10 +466,8 @@ async def complete_login(
 __all__ = [
     "EnterpriseLoginRejected",
     "begin_login",
-    "bind_identity",
     "complete_login",
     "list_connections",
-    "list_identities",
     "list_public_connections",
     "upsert_connection",
 ]

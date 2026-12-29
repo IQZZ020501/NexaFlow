@@ -259,6 +259,18 @@ describe("CreateUserDialog", () => {
     expect(within(dialog).getByRole("button", { name: "取消" })).toBeTruthy()
   })
 
+  test("identifies an invalid email on blur without clearing the draft", () => {
+    renderPage(<CreateHarness />)
+    const email = screen.getByLabelText("邮箱") as HTMLInputElement
+    fireEvent.change(email, { target: { value: "alice" } })
+    fireEvent.blur(email)
+    expect(email.getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id)
+    expect(email.getAttribute("aria-invalid")).toBe("true")
+    expect(email.value).toBe("alice")
+    fireEvent.change(email, { target: { value: "alice@example.com" } })
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
   test("updates the basic-info fields through onChange", () => {
     renderPage(<CreateHarness />)
     const dialog = screen.getByRole("dialog")

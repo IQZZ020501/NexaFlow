@@ -225,6 +225,20 @@ describe("system health", () => {
     })
   })
 
+  test("does not mistake failed log requests for an empty page", async () => {
+    withFetch((url) => url.endsWith("/health") ? jsonResponse(health) : jsonResponse({}, 503))
+    renderPage(<SystemGovernancePage section="operations" />)
+    await screen.findByRole("alert")
+    expect(screen.queryByText("暂无运行日志")).toBeNull()
+    withFetch((url) => url.endsWith("/health") ? jsonResponse(health) : logPage("recovered"))
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }))
+    expect(await screen.findByText("recovered")).toBeTruthy()
+    withFetch((url) => url.endsWith("/health") ? jsonResponse(health) : jsonResponse({}, 503))
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }))
+    await screen.findByRole("alert")
+    expect(screen.getByText("recovered")).toBeTruthy()
+  })
+
   test("keeps confirmed empty logs and ignores late responses after leaving", async () => {
     const stale = Promise.withResolvers<Response>()
     const fresh = Promise.withResolvers<Response>()

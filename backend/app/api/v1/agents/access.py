@@ -142,8 +142,9 @@ async def public_agent_profile(
     agent_id: str,
     db: Annotated[AsyncSession, Depends(get_db)],
     user: Annotated[User, Depends(require_password_changed)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> PublicAgentProfileResponse:
-    return await get_public_agent_profile(db, agent_id, user)
+    return await get_public_agent_profile(db, agent_id, user, settings)
 
 
 @public_router.get(

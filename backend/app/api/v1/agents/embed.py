@@ -11,6 +11,7 @@ from app.application.embeds.service import (
     cancel_embed_run,
     create_embed_run,
     embed_context,
+    embed_launcher,
     get_embed_run,
     list_embed_runs,
     open_embed_session,
@@ -20,6 +21,7 @@ from app.application.embeds.service import (
 )
 from app.schemas.agents.embed import EmbedSettings
 from app.schemas.agents.embed_runtime import (
+    EmbedLauncher,
     EmbedRun,
     EmbedRuns,
     EmbedSessionRequest,
@@ -63,6 +65,26 @@ async def policy(
     db: DbSessionDep,
 ) -> EmbedSettings:
     return (await embed_context(db, application_id, origin)).policy
+
+
+@router.get("/launcher")
+async def launcher(
+    application_id: str,
+    request: Request,
+    response: Response,
+    db: DbSessionDep,
+    settings: AppSettingsDep,
+) -> EmbedLauncher:
+    # Same-origin browser GETs omit Origin. The widget sends only the origin as referrer.
+    origin = request.headers.get("origin") or request.headers.get(
+        "referer", ""
+    ).removesuffix("/")
+    result = await embed_launcher(
+        db, settings, application_id, origin, request.client.host if request.client else None
+    )
+    response.headers["Access-Control-Allow-Origin"] = origin
+    response.headers["Vary"] = "Origin"
+    return result
 
 
 @router.post("/session")

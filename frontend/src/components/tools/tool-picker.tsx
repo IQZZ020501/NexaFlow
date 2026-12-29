@@ -352,6 +352,7 @@ export function ToolPicker({
                 optionRefs.current[0]?.focus()
               }}
               className="bg-muted/20 pl-9"
+              aria-label={t("按名称、描述或来源搜索工具")}
               placeholder={t("按名称、描述或来源搜索工具")}
               disabled={Boolean(error)}
             />

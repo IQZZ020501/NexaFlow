@@ -20,7 +20,7 @@ are mocked or monkeypatched so each unit is tested in isolation. Run from
 import asyncio
 import json
 from dataclasses import FrozenInstanceError, replace
-from datetime import UTC
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import AsyncMock, patch
@@ -227,6 +227,39 @@ def test_agent_publication_snapshot_is_canonical_and_tool_versioned() -> None:
         pass
     else:
         raise AssertionError("A drifted Agent publication version was accepted.")
+
+
+def test_avatar_expiry_compares_instants() -> None:
+    from app.domain.agents import appearance
+
+    agent = Agent(id="app", workspace_id="ws", interaction_config={})
+    config = {"appearance": {"avatar_key": "image"}}
+    pending = SimpleNamespace(
+        uploaded_by_user_id="owner", object_key="agent-avatars/ws/app/image.webp"
+    )
+    now = datetime(2026, 12, 29, 12, tzinfo=UTC)
+
+    def save():
+        asyncio.run(appearance.change_avatar(None, agent, "owner", config))
+
+    with (
+        patch.object(appearance, "utc_now", return_value=now),
+        patch.object(appearance.uploads, "lock_upload_cleanup", return_value=pending),
+        patch.object(appearance.uploads, "delete_upload_cleanup") as consume,
+    ):
+        for offset in (8, -5, None):
+            local = (
+                now.astimezone(timezone(timedelta(hours=offset)))
+                if offset is not None
+                else now.replace(tzinfo=None)
+            )
+            pending.next_attempt_at = local
+            expect_http_error(save, 422)
+            consume.assert_not_awaited()
+            pending.next_attempt_at = local + timedelta(seconds=1)
+            save()
+            consume.assert_awaited_once_with(None, "image")
+            consume.reset_mock()
 
 
 def test_browser_speech_input_config_is_optional_and_round_trips() -> None:
@@ -2266,14 +2299,16 @@ def test_run_to_response_maps_run_fields() -> None:
     assert response.model_usage["total_tokens"] == 12
     assert response.attachments[0].filename == "report.pdf"
     assert response.approval_mode == "full_access"
-    assert response.sources[0].document == "社保制度.pdf"
-    assert len(response.sources) == 2
-    assert response.sources[0].source_ref == knowledge_source_ref("chunk-1")
-    assert response.sources[1].source_ref == knowledge_source_ref("chunk-2")
-    assert response.sources[1].parent_title == "补缴规则"
-    assert response.sources[1].chunk_index == 4
-    assert response.sources[1].content == "不足十五年时可以补缴。"
+    assert not response.sources
     assert response.trace_id == "trace-1"
+    run.result = "补缴。[source](#nexaflow-source-chunk-2)[source](#nexaflow-source-unknown)"
+    response = run_to_response(run)
+    assert len(response.sources) == 1
+    assert response.sources[0].document == "社保制度.pdf"
+    assert response.sources[0].source_ref == knowledge_source_ref("chunk-2")
+    assert response.sources[0].parent_title == "补缴规则"
+    assert response.sources[0].chunk_index == 4
+    assert response.sources[0].content == "不足十五年时可以补缴。"
 
 
 def test_run_response_normalizes_legacy_source_links() -> None:
@@ -2603,6 +2638,27 @@ def test_agent_usage_normalizes_provider_metadata() -> None:
     compacted = add_compaction_usage(None, standard)
     assert compacted["model_calls"] == 1
     assert compacted["compaction"]["total_tokens"] == 13
+
+
+def test_product_lookup_ignores_generic_hits_without_changing_ordinary_queries() -> None:
+    from app.application.agents.tools.builder import (
+        _matches_named_subject,
+        _named_subjects,
+    )
+    from app.entities.knowledge import KnowledgeBase
+    from app.schemas.knowledge import KnowledgeQueryHitResponse
+
+    kb = KnowledgeBase(name="Regulations")
+    hit = KnowledgeQueryHitResponse(
+        chunk_id="c", document_id="d", document_filename="policies.md",
+        content="电子商务平台经营者", chunk_index=0,
+    )
+    for query in ("NexaFlow 平台", "nexaflow 平台", "MAXKB platform", "NexaFlow vs MaxKB"):
+        assert not _matches_named_subject(_named_subjects(query), kb, hit)
+    for query in ("电子商务平台", "IT 管理制度", "release policy"):
+        assert _matches_named_subject(_named_subjects(query), kb, hit)
+    hit.section_path = ["Nexa Flow", "权限设置"]
+    assert _matches_named_subject(_named_subjects("NexaFlow vs MaxKB"), kb, hit)
 
 
 def test_knowledge_tool_message_keeps_every_selected_hit() -> None:
@@ -5363,6 +5419,7 @@ def main() -> None:
     test_effective_agent_permission_matrix()
     test_tool_ref_requires_stable_ids()
     test_agent_publication_snapshot_is_canonical_and_tool_versioned()
+    test_avatar_expiry_compares_instants()
     test_browser_speech_input_config_is_optional_and_round_trips()
     test_recording_models_and_token_plan()
     test_agent_runtime_snapshots_are_versioned_and_fail_closed()
@@ -5404,6 +5461,7 @@ def main() -> None:
     test_edit_regeneration_rejects_a_non_latest_run()
     test_repeated_run_feedback_write_is_idempotent()
     test_agent_usage_normalizes_provider_metadata()
+    test_product_lookup_ignores_generic_hits_without_changing_ordinary_queries()
     test_knowledge_tool_message_keeps_every_selected_hit()
     test_agent_image_model_selection_is_frozen_and_validated()
     test_agent_memory_compacts_old_turns()

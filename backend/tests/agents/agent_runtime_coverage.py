@@ -1419,9 +1419,12 @@ def assert_memory_pure_functions() -> None:
         _trim_pair_to_budget,
     )
 
-    # _run_messages: non-succeeded runs produce no messages (line 41)
-    failed = AgentRun(status="failed", goal="q", result="a")
-    assert _run_messages(failed) == []
+    # Keep the user's original question even when the stream never started.
+    failed = AgentRun(status="failed", goal="q", attachment_context="private file")
+    user, incomplete = _run_messages(failed)
+    assert user["content"].endswith("\nq") and "private file" not in user["content"]
+    assert "incomplete" in incomplete["content"]
+    assert _run_messages(AgentRun(status="cancelled", goal="q", result="draft")) == []
     # missing goal or answer (line 45)
     empty = AgentRun(status="succeeded", goal="q", result="")
     assert _run_messages(empty) == []

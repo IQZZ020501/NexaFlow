@@ -624,13 +624,13 @@ describe("system-utils", () => {
         ...baseUser,
         workspaces: [{ id: "w-1", name: "W1", is_default: false, role: "admin" }],
       })
-    ).toContain("text-amber-700")
+    ).toContain("text-sky-700")
     expect(
       getUserRoleClass({
         ...baseUser,
         teams: [{ id: "t-1", workspace_id: "w-1", name: "T1", is_default: false, role: "admin" }],
       })
-    ).toContain("text-red-600")
+    ).toContain("text-rose-700")
     expect(getUserRoleClass(baseUser)).toContain("text-muted-foreground")
   })
 

@@ -1,6 +1,7 @@
 "use client"
 
 import { useLayoutEffect, useRef, useState } from "react"
+import Image from "next/image"
 import { FolderOpenIcon, PaperclipIcon, PlusIcon } from "lucide-react"
 import { BuiltinToolIcon } from "@/components/tools/builtin-tool-icon"
 import { Button } from "@/components/ui/button"
@@ -9,6 +10,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import type { TFunction } from "@/i18n"
@@ -29,6 +31,7 @@ export function AgentFilePicker({
   integrationWorkspaceId,
   selectedIntegration,
   onIntegrationChange,
+  onConnectWeixin,
 }: {
   disabled: boolean
   onFiles: (files: File[]) => void
@@ -38,6 +41,7 @@ export function AgentFilePicker({
   integrationWorkspaceId?: string
   selectedIntegration?: AgentIntegrationSelection
   onIntegrationChange?: (value?: AgentIntegrationSelection) => void
+  onConnectWeixin?: (trigger: HTMLButtonElement) => void
 }) {
   const fileInput = useRef<HTMLInputElement>(null)
   const folderInput = useRef<HTMLInputElement>(null)
@@ -46,6 +50,7 @@ export function AgentFilePicker({
   const [provider, setProvider] = useState<AgentIntegration["provider"]>()
   const [bounds, setBounds] = useState({ width: 0, left: 0, top: 0 })
   const trigger = useRef<HTMLButtonElement>(null)
+  const openingWeixin = useRef(false)
   const available =
     integrationWorkspaceId && onIntegrationChange
       ? integrations?.filter(
@@ -56,7 +61,8 @@ export function AgentFilePicker({
       : undefined
   const grouped = !!available?.length
   const active = available?.find((item) => item.provider === provider)
-  const buttonLabel = label ?? t(grouped ? "添加" : "添加附件")
+  const buttonLabel =
+    label ?? t(grouped || onConnectWeixin ? "添加" : "添加附件")
   const itemClass = grouped
     ? "min-h-8 cursor-pointer gap-2 rounded-lg px-2 py-1 text-sm focus:bg-muted data-current:bg-muted"
     : "gap-2.5 rounded-lg px-2.5 py-2 text-xs font-normal"
@@ -151,7 +157,8 @@ export function AgentFilePicker({
               : "w-44 min-w-44 rounded-xl p-1.5"
           }
           onCloseAutoFocus={(event) => {
-            if (active) event.preventDefault()
+            if (active || openingWeixin.current) event.preventDefault()
+            openingWeixin.current = false
           }}
         >
           {grouped && (
@@ -224,6 +231,28 @@ export function AgentFilePicker({
               </DropdownMenuItem>
             )
           })}
+          {onConnectWeixin && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                className={itemClass}
+                aria-haspopup="dialog"
+                onSelect={() => {
+                  if (!trigger.current) return
+                  openingWeixin.current = true
+                  onConnectWeixin(trigger.current)
+                }}
+              >
+                <Image
+                  src="/integration-icons/weixin.svg"
+                  alt=""
+                  width={16}
+                  height={16}
+                />
+                {t("接入微信")}
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       {!disabled && active && integrationWorkspaceId && onIntegrationChange && (

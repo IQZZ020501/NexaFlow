@@ -10,6 +10,7 @@ from app.entities.runs import AgentRun
 from app.entities.tools import ToolInvocation, ToolSnapshot
 from app.infra.db.repositories.agents import repository as runs
 from app.infra.db.repositories.automations import repository as automations
+from app.infra.db.repositories.tools import weixin
 from app.ports.tools import ToolInvocationContext
 
 
@@ -71,6 +72,11 @@ async def integration_run(
     if run.configuration_source != "published" or not run.agent_publication_version_id:
         return None
     resources = run.application_snapshot.get("resources", {})
+    channel_id = run.application_snapshot.get("weixin_channel_id")
+    if channel_id and (
+        run.access_source != "public" or not await weixin.can_run(db, channel_id, run)
+    ):
+        return None
     if run.access_source == "automation":
         execution = (
             await automations.get_execution(db, run.request_id)
@@ -87,20 +93,22 @@ async def integration_run(
             return None
         if resources.get("personal_mailbox") is True:
             return run if run.consumer_id == run.execution_user_id else None
-    if resources.get("publication_scope") == "private":
+    private = resources.get("publication_scope") == "private"
+    if not private or channel_id:
+        # Weixin and schedules reuse consent to published operations without
+        # exposing an interactive connection tool. Never use publisher bindings.
+        scope = (
+            resources
+            if channel_id or run.access_source == "automation"
+            else run.application_snapshot.get("interactive_tools", {})
+        )
+        spec = snapshot.execution_spec
+        contract = scope.get("integrations", {}).get(spec["provider"])
+        if not contract or spec["operation"] not in contract.get("operations", ()):
+            return None
+    if private:
         return run if await private_run_allowed(db, run) else None
 
-    # A legacy workspace publication may contain publisher-bound snapshots.
-    # Only explicit, caller-scoped operations are valid on a shared Run.
-    scope = (
-        resources
-        if run.access_source == "automation"
-        else run.application_snapshot.get("interactive_tools", {})
-    )
-    spec = snapshot.execution_spec
-    contract = scope.get("integrations", {}).get(spec["provider"])
-    if not contract or spec["operation"] not in contract.get("operations", ()):
-        return None
     agent = await runs.get_agent_by_id(db, run.agent_id)
     if (
         not agent

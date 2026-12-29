@@ -78,13 +78,13 @@ export function WorkflowEdgeCard({
               type="button"
               aria-label={data.deleteLabel}
               title={data.deleteLabel}
-              className="nodrag nopan pointer-events-auto flex size-6 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-sm hover:border-destructive hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-sm:size-10"
+              className="nodrag nopan pointer-events-auto flex size-6 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-sm hover:border-destructive hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(hover:none)]:size-10"
               onClick={(event) => {
                 event.stopPropagation()
                 data.onDelete(id)
               }}
             >
-              <XIcon className="size-3.5 max-sm:size-4" />
+              <XIcon className="size-3.5 [@media(hover:none)]:size-4" />
             </button>
           </div>
         </foreignObject>

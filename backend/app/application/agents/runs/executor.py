@@ -6,6 +6,7 @@ import traceback
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from io import StringIO
 from typing import Any
 
 from langchain_core.tools import StructuredTool
@@ -65,6 +66,7 @@ from app.domain.agents.approval import (
     can_manage_automations,
     model_decides_mcp_approval,
 )
+from app.domain.agents.history import is_interactive_chat
 from app.domain.agents.model_settings import configured_agent_model
 from app.domain.agents.models import (
     AGENT_RUN_FAILED_STATUS,
@@ -537,6 +539,8 @@ async def _finalize_failed_agent_run(
     worker_task_id: str,
     process_events: list[dict[str, Any]],
     error: str,
+    *,
+    partial_answer: str = "",
 ) -> bool:
     finished_at = utc_now()
     finalized = await agent_repository.finalize_agent_run(
@@ -544,7 +548,7 @@ async def _finalize_failed_agent_run(
         run_id,
         worker_task_id,
         status=AGENT_RUN_FAILED_STATUS,
-        result="",
+        result=partial_answer,
         events=_completed_process_events(process_events),
         last_error=error,
         finished_at=finished_at,
@@ -694,7 +698,11 @@ async def _execute_claimed_agent_run(
         ]
     )
 
-    guides = integration_guides(run, scope.tool_snapshots) if can_connect(run) else []
+    guides = (
+        integration_guides(run, scope.tool_snapshots)
+        if can_connect(run) or run.application_snapshot.get("weixin_channel_id")
+        else []
+    )
     skills = [*scope.skill_snapshots, *guides]
 
     async def authorize_skill(snapshot):
@@ -935,6 +943,9 @@ async def _execute_claimed_agent_run(
         )
     )
     answer_offset = 0
+    # Keep only user-visible text for this claim. A tool selection or a
+    # follow-up retracts the draft, just as it does in the live chat.
+    draft = StringIO() if is_interactive_chat(run) else None
 
     async def record_event(event: dict[str, Any]) -> None:
         nonlocal answer_offset
@@ -946,11 +957,17 @@ async def _execute_claimed_agent_run(
             "tool_input_delta",
             "command_log",
         }:
-            if stream_answer and event_type == "answer_delta":
-                event = {**event, "answer_offset": answer_offset}
-                answer_offset += len(event["delta"])
+            if event_type == "answer_delta":
+                if draft is not None:
+                    draft.write(event["delta"])
+                if stream_answer:
+                    event = {**event, "answer_offset": answer_offset}
+                    answer_offset += len(event["delta"])
             elif event_type == "answer_reset":
                 answer_offset = 0
+                if draft is not None:
+                    draft.seek(0)
+                    draft.truncate()
             await live_stream.publish({**event, "stream_epoch": worker_task_id})
             return
         if event_type != "process":
@@ -1028,8 +1045,7 @@ async def _execute_claimed_agent_run(
         delivery_error = result.harness.get("delivery_error")
         if (
             not delivery_error
-            and run.depth == 0
-            and run.access_source in {"console", "public"}
+            and is_interactive_chat(run)
             and not lease_lost.is_set()
         ):
             inputs = result.harness.get("inputs", [])
@@ -1158,7 +1174,8 @@ async def _execute_claimed_agent_run(
         )
         async with get_session_factory()() as db:
             finalized = await _finalize_failed_agent_run(
-                db, run.id, worker_task_id, process_events, error
+                db, run.id, worker_task_id, process_events, error,
+                partial_answer=draft.getvalue() if draft is not None else "",
             )
             await db.commit()
             await close_cancelled_execution_sessions(db)

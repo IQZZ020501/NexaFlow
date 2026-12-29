@@ -23,12 +23,12 @@ export function ToolsCatalogTabs({
     <div
       role="group"
       aria-label={t("工具")}
-      className="grid w-fit shrink-0 grid-cols-3 gap-0.5 rounded-lg bg-muted/70 p-0.5 max-sm:w-full sm:h-[var(--theme-control-large-height)]"
+      className="grid w-full shrink-0 grid-cols-[repeat(3,minmax(max-content,1fr))] gap-0.5 rounded-lg bg-muted/70 p-0.5 sm:h-[var(--theme-control-large-height)] sm:w-fit"
     >
       {tabs.map((tab) => {
         const active = activeKind === tab.kind
         const className = cn(
-          "inline-flex min-w-18 items-center justify-center rounded-md px-3 text-sm font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background motion-reduce:transition-none max-sm:h-11",
+          "inline-flex items-center justify-center rounded-md px-1 text-sm font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background motion-reduce:transition-none max-sm:h-11 sm:min-w-18 sm:px-3",
           active
             ? "bg-background text-foreground shadow-xs"
             : "text-muted-foreground hover:bg-background/60 hover:text-foreground"

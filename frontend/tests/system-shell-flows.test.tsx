@@ -1061,7 +1061,6 @@ describe("teams tab", () => {
     renderPage(<SystemShell activeTab="teams" />)
     expect(await screen.findByText("Team One")).toBeTruthy()
     expect(screen.getByText("Old Team")).toBeTruthy()
-    expect(screen.getByText("Test Workspace")).toBeTruthy()
   })
 
   test("creates a team with an admin from the selected workspace", async () => {

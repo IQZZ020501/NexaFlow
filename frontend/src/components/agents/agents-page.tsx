@@ -34,6 +34,7 @@ import {
   StatusBadge,
 } from "@/components/knowledge/status-badges"
 import { TopLoadingBar } from "@/components/app/top-progress"
+import { NoWorkspace } from "@/components/app/no-workspace"
 import { DetailLoading } from "@/components/app/detail-loading"
 import { PageLoading } from "@/components/app/page-loading"
 import { feedbackConfirmationLabel } from "@/components/app/run-action-bar"
@@ -65,6 +66,7 @@ import {
   ResourceSortDropdown,
 } from "@/components/resource-folders/resource-list-filters"
 import { sortResources, type ResourceSortKey } from "@/lib/resource-sort"
+import { canKeepSnapshot, refreshCards, useResourcePage } from "@/components/resource-folders/resource-page-cache"
 import { useResourceFolders } from "@/components/resource-folders/use-resource-folders"
 import { Badge } from "@/components/ui/badge"
 import { IconButton } from "@/components/ui/icon-button"
@@ -135,6 +137,7 @@ import {
   type AppType,
   type AgentRun,
   type AgentRunStreamEvent,
+  type AgentAvatar,
   type AgentToolCall,
 } from "@/lib/api/agents"
 import type { AgentSkillRef } from "@/lib/api/agent-skills"
@@ -184,6 +187,8 @@ const WorkflowDetailWorkspace = dynamic(
 
 export type AgentFormState = {
   id: string | null
+  avatarPreview?: AgentAvatar
+  avatarUploading?: boolean
   appType: AppType
   name: string
   description: string
@@ -236,13 +241,18 @@ const EMPTY_TOOL_CATALOG: ToolCatalogState = {
   error: null,
 }
 
-function formFromAgent(agent: Agent): AgentFormState {
+function formFromAgent(agent: Agent, previous?: AgentFormState): AgentFormState {
+  const avatar = previous?.id === agent.id ? previous.avatarPreview : undefined
   return {
     id: agent.id,
     appType: agent.app_type,
     name: agent.name,
     description: agent.description,
     interactionConfig: structuredClone(agent.interaction_config),
+    avatarPreview:
+      avatar?.avatar_key === agent.interaction_config.appearance?.avatar_key
+        ? avatar
+        : undefined,
     modelId: agent.model_id,
     imageModelId: agent.image_model_id ?? "",
     instructions: agent.instructions,
@@ -350,16 +360,18 @@ export function AgentsPage({
   const decideToolCall = useEventCallback(handleToolCallDecision)
 
   const token = isAuthenticated ? getToken : null
-  const resourceFolders = useResourceFolders("application")
+  const pageCache = useResourcePage("application", !selectedAgentId)
+  const cached = pageCache.initial
+  const resourceFolders = useResourceFolders("application", cached)
   const { isInSelectedFolder } = resourceFolders
   const [confirmAction, confirmDialog] = useConfirmDialog()
-  const [agents, setAgents] = React.useState<Agent[]>([])
+  const [agents, setAgents] = React.useState<Agent[]>(cached?.items ?? [])
   const [transferring, setTransferring] = React.useState(false)
-  const [models, setModels] = React.useState<RegisteredModel[]>([])
+  const [models, setModels] = React.useState<RegisteredModel[]>(cached?.models ?? [])
   const [knowledgeBases, setKnowledgeBases] = React.useState<KnowledgeBase[]>(
-    []
+    cached?.bases ?? []
   )
-  const [agentSkills, setAgentSkills] = React.useState<AgentSkill[]>([])
+  const [agentSkills, setAgentSkills] = React.useState<AgentSkill[]>(cached?.skills ?? [])
   const [mcpServers, setMcpServers] = React.useState<McpServer[]>([])
   const [workflowAgents, setWorkflowAgents] = React.useState<Agent[]>([])
   const [toolCatalog, setToolCatalog] =
@@ -432,11 +444,11 @@ export function AgentsPage({
   const [feedbackPendingRunId, setFeedbackPendingRunId] = React.useState<
     string | null
   >(null)
-  const [agentSearch, setAgentSearch] = React.useState("")
+  const [agentSearch, setAgentSearch] = React.useState(cached?.search ?? "")
   const [agentSortKey, setAgentSortKey] =
-    React.useState<ResourceSortKey>("updated_at")
-  const [agentsHasMore, setAgentsHasMore] = React.useState(true)
-  const [listedAgentsCount, setListedAgentsCount] = React.useState(0)
+    React.useState<ResourceSortKey>(cached?.sort ?? "updated_at")
+  const [agentsHasMore, setAgentsHasMore] = React.useState(cached?.hasMore ?? true)
+  const [listedAgentsCount, setListedAgentsCount] = React.useState(cached?.offset ?? 0)
   const [isAgentsLoadingMore, setIsAgentsLoadingMore] = React.useState(false)
   const [permissionAgent, setPermissionAgent] = React.useState<Agent | null>(
     null
@@ -461,6 +473,16 @@ export function AgentsPage({
   const [listFailed, setListFailed] = React.useState(false)
   const [activeView, setActiveView] =
     React.useState<AgentDetailView>(initialView)
+
+  React.useLayoutEffect(() => {
+    if (!selectedWorkspaceId || listFailed || (isLoading && !cached)) return
+    pageCache.save({
+      items: agents, models, bases: knowledgeBases, skills: agentSkills,
+      offset: listedAgentsCount, hasMore: agentsHasMore,
+      search: agentSearch, sort: agentSortKey,
+      folders: resourceFolders.folders, selectedFolderId: resourceFolders.selectedFolderId,
+    })
+  })
 
   const selectedAgent =
     agents.find(
@@ -746,19 +768,21 @@ export function AgentsPage({
       return
     }
     setIsLoading(true)
+    const previous = selectedAgentId ? undefined : pageCache.read()
     let fetchingDetail = false
     try {
       const [
-        listedAgents,
+        { items: listedAgents, hasMore },
         nextModels,
         nextKnowledgeBases,
         nextMcpServers,
         nextAgentSkills,
       ] = await Promise.all([
-        listAgents(currentToken, selectedWorkspaceId, {
-          limit: CARD_BATCH_SIZE,
-          offset: 0,
-        }),
+        refreshCards(
+          previous?.offset ?? 0,
+          (options) => listAgents(currentToken, selectedWorkspaceId, options),
+          () => requestId === workspaceDataRequestRef.current
+        ),
         listRegisteredModels(currentToken, selectedWorkspaceId),
         listKnowledgeBases(currentToken, selectedWorkspaceId),
         listMcpServers(currentToken, selectedWorkspaceId),
@@ -767,6 +791,8 @@ export function AgentsPage({
       if (requestId !== workspaceDataRequestRef.current) return
       // A direct link can point outside the first page. Resolve it before
       // rendering the detail, keeping pagination based on the list alone.
+      // A local write that finished during revalidation wins over the older read.
+      if (previous && previous.items !== pageCache.read()?.items) return
       let linkedAgent: Agent | null = null
       if (
         selectedAgentId &&
@@ -782,13 +808,18 @@ export function AgentsPage({
       }
       setAgents(linkedAgent ? [linkedAgent, ...listedAgents] : listedAgents)
       setListedAgentsCount(listedAgents.length)
-      setAgentsHasMore(listedAgents.length === CARD_BATCH_SIZE)
+      setAgentsHasMore(hasMore)
       setModels(nextModels)
       setKnowledgeBases(nextKnowledgeBases)
       setAgentSkills(nextAgentSkills)
       setMcpServers(nextMcpServers)
     } catch (error) {
       if (requestId !== workspaceDataRequestRef.current) return
+      if (previous && canKeepSnapshot(error)) {
+        reportError(error)
+        return
+      }
+      pageCache.clear()
       setAgents([])
       setModels([])
       setKnowledgeBases([])
@@ -813,6 +844,7 @@ export function AgentsPage({
     }
   }, [
     hasToken,
+    pageCache,
     reportError,
     router,
     selectedAgentId,
@@ -824,7 +856,7 @@ export function AgentsPage({
     if (!token || !selectedWorkspaceId) {
       return
     }
-    if (agentsLoadingMoreRef.current || !agentsHasMore) {
+    if (isLoading || agentsLoadingMoreRef.current || !agentsHasMore) {
       return
     }
     agentsLoadingMoreRef.current = true
@@ -854,6 +886,7 @@ export function AgentsPage({
     }
   }, [
     agentsHasMore,
+    isLoading,
     listedAgentsCount,
     reportError,
     selectedWorkspaceId,
@@ -869,7 +902,7 @@ export function AgentsPage({
   )
   const isAgentListBusy = isAgentListLoading(
     selectedWorkspaceId,
-    isLoading,
+    isLoading && !cached,
     Boolean(
       selectedAgentId && !selectedAgent && failedAgentId !== selectedAgentId
     )
@@ -1234,9 +1267,17 @@ export function AgentsPage({
   )
   const saveDisabled =
     isSaving ||
+    form.avatarUploading ||
     !form.name.trim() ||
     !form.modelId ||
     (creatingKnowledgeWorkflow && !templateBase)
+
+  function replaceAgent(updated: Agent) {
+    const replace = (items: Agent[]) =>
+      items.map((item) => item.id === updated.id ? updated : item)
+    pageCache.update((page) => ({ ...page, items: replace(page.items) }))
+    setAgents(replace)
+  }
 
   async function handleSaveAgent(event?: React.FormEvent<HTMLFormElement>) {
     event?.preventDefault()
@@ -1289,10 +1330,8 @@ export function AgentsPage({
           tools: form.appType === "workflow" ? [] : form.tools,
           skills: form.appType === "workflow" ? [] : (form.skills ?? []),
         })
-        setAgents((current) =>
-          current.map((agent) => (agent.id === updated.id ? updated : agent))
-        )
-        setForm(formFromAgent(updated))
+        replaceAgent(updated)
+        setForm((current) => formFromAgent(updated, current))
         notify(
           "success",
           t(updated.app_type === "workflow" ? "工作流已更新" : "Agent 已更新")
@@ -1363,6 +1402,7 @@ export function AgentsPage({
       !token ||
       !selectedWorkspaceId ||
       !selectedAgent?.can_edit ||
+      form.avatarUploading ||
       (scope === "workspace" && !canManagePublishing) ||
       (scope === null &&
         selectedAgent.publication_scope !== "private" &&
@@ -1382,10 +1422,8 @@ export function AgentsPage({
           ? { published: true, publication_scope: scope }
           : { published: false }
       )
-      setAgents((current) =>
-        current.map((agent) => (agent.id === updated.id ? updated : agent))
-      )
-      setForm(formFromAgent(updated))
+      replaceAgent(updated)
+      setForm((current) => formFromAgent(updated, current))
       notify(
         "success",
         t(
@@ -1460,6 +1498,9 @@ export function AgentsPage({
     setIsDeletingAgent(true)
     try {
       await deleteAgent(token, selectedWorkspaceId, agent.id)
+      pageCache.update((page) => ({
+        ...page, items: page.items.filter((item) => item.id !== agent.id),
+      }))
       setAgents((current) => current.filter((item) => item.id !== agent.id))
       setDeleteAgentTarget(null)
       if (selectedAgentId === agent.id) router.push("/app/apps")
@@ -1468,13 +1509,16 @@ export function AgentsPage({
         t(agent.app_type === "workflow" ? "工作流已删除" : "Agent 已删除")
       )
       try {
-        const listedAgents = await listAgents(token, selectedWorkspaceId, {
-          limit: CARD_BATCH_SIZE,
-          offset: 0,
-        })
-        setAgents(listedAgents)
-        setListedAgentsCount(listedAgents.length)
-        setAgentsHasMore(listedAgents.length === CARD_BATCH_SIZE)
+        const request = workspaceDataRequestRef.current
+        const { items, hasMore } = await refreshCards(
+          listedAgentsCount,
+          (options) => listAgents(token, selectedWorkspaceId, options),
+          () => request === workspaceDataRequestRef.current
+        )
+        if (request !== workspaceDataRequestRef.current) return
+        setAgents(items)
+        setListedAgentsCount(items.length)
+        setAgentsHasMore(hasMore)
       } catch (error) {
         setListedAgentsCount(0)
         setAgentsHasMore(true)
@@ -2103,14 +2147,9 @@ export function AgentsPage({
     }
   }
 
+  if (!selectedWorkspaceId) return <NoWorkspace />
+
   if (selectedAgentId && !selectedAgent) {
-    if (!selectedWorkspaceId) {
-      return (
-        <p role="status" className="p-6 text-center text-sm text-muted-foreground">
-          {t("当前没有可用工作空间")}
-        </p>
-      )
-    }
     if (isAgentListBusy) return <DetailLoading />
 
     return (
@@ -2128,7 +2167,7 @@ export function AgentsPage({
 
   if (redirectToAgent || redirectToCanvas) return <DetailLoading />
 
-  if (selectedAgent && selectedWorkspaceId) {
+  if (selectedAgent) {
     return (
       <>
         {selectedAgent.app_type === "workflow" ? (
@@ -2243,14 +2282,12 @@ export function AgentsPage({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {selectedWorkspaceId && (
-            <ApplicationImport
-              key={selectedWorkspaceId}
-              workspaceId={selectedWorkspaceId}
-              models={models}
-              onCreated={openTransferredApp}
-            />
-          )}
+          <ApplicationImport
+            key={selectedWorkspaceId}
+            workspaceId={selectedWorkspaceId}
+            models={models}
+            onCreated={openTransferredApp}
+          />
           <Button
             type="button"
             onClick={openCreateDialog}
@@ -2264,6 +2301,7 @@ export function AgentsPage({
       {isAgentListBusy && agents.length > 0 ? <TopLoadingBar /> : null}
 
       <ResourceFolderLayout
+        panelRef={pageCache.panelRef}
         sidebar={
           <ResourceFolderSidebar
             state={resourceFolders}
@@ -2317,12 +2355,6 @@ export function AgentsPage({
                     : t("创建应用后，可以编排对话、检索和工具调用流程。")}
                 </p>
               </div>
-              {activeModels.length > 0 ? (
-                <Button type="button" onClick={openCreateDialog}>
-                  <PlusIcon data-icon="inline-start" />
-                  {t("新建应用")}
-                </Button>
-              ) : null}
             </div>
           ) : filteredAgents.length === 0 && !agentsHasMore ? (
             <div className="rounded-lg border bg-background p-8 text-center text-sm text-muted-foreground shadow-sm">

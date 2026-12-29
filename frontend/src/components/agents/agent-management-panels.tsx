@@ -4,6 +4,7 @@ import type { AccessToken } from "@/lib/api-client"
 import type { AgentDetailView } from "@/lib/agent-views"
 import * as React from "react"
 import dynamic from "next/dynamic"
+import { PageLoading } from "@/components/app/page-loading"
 import {
   ChartNoAxesColumnIcon,
   ClipboardIcon,
@@ -58,7 +59,7 @@ import { formatDateTime } from "@/lib/display"
 import { getErrorMessage } from "@/lib/errors"
 import { withArtifactDownloadLinksInContent } from "@/lib/tool-display"
 import type { TFunction } from "@/i18n"
-import { PHONE_LIST_QUERY, useMediaQuery } from "@/lib/use-media-query"
+import { useListLayout } from "@/lib/use-media-query"
 
 type PanelProps = {
   agent: Agent
@@ -78,7 +79,7 @@ const AgentMonitoringPanel = dynamic(
     import("@/components/agents/agent-monitoring-panel").then(
       (mod) => mod.AgentMonitoringPanel
     ),
-  { ssr: false }
+  { ssr: false, loading: () => <PageLoading /> }
 )
 
 export function agentWorkspaceNavigation(
@@ -166,65 +167,48 @@ export function AgentManagementPanel({
 const EMPTY_PAGINATION = { limit: 20, offset: 0 }
 
 function usePaginatedList<TItem>(
-  fetcher: (pagination: {
-    limit: number
-    offset: number
-  }) => Promise<PaginatedResponse<TItem>>,
-  onError: (error: unknown) => void,
-  deps: React.DependencyList
+  fetcher: (
+    token: AccessToken,
+    workspaceId: string,
+    agentId: string,
+    pagination: typeof EMPTY_PAGINATION
+  ) => Promise<PaginatedResponse<TItem>>,
+  token: AccessToken,
+  workspaceId: string,
+  agentId: string,
+  onError: (error: unknown) => string
 ) {
   const [items, setItems] = React.useState<TItem[]>([])
   const [pagination, setPagination] = React.useState(EMPTY_PAGINATION)
   const [total, setTotal] = React.useState(0)
   const [loading, setLoading] = React.useState(true)
-  const fetcherRef = React.useRef(fetcher)
-  const onErrorRef = React.useRef(onError)
-  const paginationRef = React.useRef(pagination)
-  React.useEffect(() => {
-    fetcherRef.current = fetcher
-    onErrorRef.current = onError
-    paginationRef.current = pagination
-  })
+  const [error, setError] = React.useState<string | null>(null)
+  const request = React.useRef(0)
 
   const load = React.useCallback(async (offset: number) => {
+    const id = ++request.current
     setLoading(true)
+    setError(null)
     try {
-      const response = await fetcherRef.current({
-        limit: paginationRef.current.limit,
-        offset,
-      })
+      const response = await fetcher(token, workspaceId, agentId, { ...EMPTY_PAGINATION, offset })
+      if (id !== request.current) return
       setItems(response.items)
       setTotal(response.total)
       setPagination({ limit: response.limit, offset: response.offset })
-    } catch (error) {
-      onErrorRef.current(error)
+    } catch (cause) {
+      if (id === request.current) setError(onError(cause))
     } finally {
-      setLoading(false)
+      if (id === request.current) setLoading(false)
     }
-  }, [])
+  }, [agentId, fetcher, onError, token, workspaceId])
 
   React.useEffect(() => {
-    let current = true
-    fetcher(EMPTY_PAGINATION)
-      .then((response) => {
-        if (!current) return
-        setItems(response.items)
-        setTotal(response.total)
-        setPagination({ limit: response.limit, offset: response.offset })
-      })
-      .catch((error: unknown) => {
-        if (current) onError(error)
-      })
-      .finally(() => {
-        if (current) setLoading(false)
-      })
-    return () => {
-      current = false
-    }
-    // oxlint-disable-next-line react/exhaustive-deps
-  }, deps)
+    // oxlint-disable-next-line react/set-state-in-effect
+    void load(0)
+    return () => { request.current += 1 }
+  }, [load])
 
-  return { items, pagination, total, loading, load }
+  return { items, pagination, total, loading, error, load }
 }
 
 function localeFor(language: string) {
@@ -772,6 +756,7 @@ function Pagination({
   offset,
   limit,
   total,
+  loading,
   onPrevious,
   onNext,
   t,
@@ -779,12 +764,14 @@ function Pagination({
   offset: number
   limit: number
   total: number
+  loading: boolean
   onPrevious: () => void
   onNext: () => void
   t: TFunction
 }) {
+  if (!total) return null
   return (
-    <div className="flex items-center justify-between gap-3 border-t pt-3 text-xs text-muted-foreground">
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3 text-xs text-muted-foreground tabular-nums">
       <span>
         {t("显示 {from}-{to}，共 {total} 条", {
           from: total ? offset + 1 : 0,
@@ -797,7 +784,7 @@ function Pagination({
           type="button"
           variant="outline"
           size="sm"
-          disabled={offset === 0}
+          disabled={loading || offset === 0}
           onClick={onPrevious}
         >
           {t("上一页")}
@@ -806,7 +793,7 @@ function Pagination({
           type="button"
           variant="outline"
           size="sm"
-          disabled={offset + limit >= total}
+          disabled={loading || offset + limit >= total}
           onClick={onNext}
         >
           {t("下一页")}
@@ -834,19 +821,21 @@ export function AgentLogsPanel({
 }: PanelProps) {
   const { language } = useLanguage()
   const [selectedLog, setSelectedLog] = React.useState<AgentLog | null>(null)
-  const isPhoneListLayout = useMediaQuery(PHONE_LIST_QUERY)
+  const { containerRef, showCards } = useListLayout(762)
   const handleError = React.useCallback(
-    (error: unknown) => notify("error", getErrorMessage(error, t)),
+    (error: unknown) => {
+      const message = getErrorMessage(error, t)
+      notify("error", message)
+      return message
+    },
     [notify, t]
   )
-  const { items, pagination, total, loading, load } =
+  const { items, pagination, total, loading, error, load } =
     usePaginatedList<AgentLog>(
-      (params) => listAgentLogs(token, workspaceId, agent.id, params),
-      handleError,
-      [agent.id, handleError, token, workspaceId]
+      listAgentLogs, token, workspaceId, agent.id, handleError
     )
   return (
-    <div className="space-y-4 p-4 sm:p-6">
+    <div ref={containerRef} className="space-y-4 p-(--theme-page-padding)">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold">{t("对话日志")}</h2>
@@ -858,25 +847,27 @@ export function AgentLogsPanel({
           type="button"
           variant="outline"
           size="sm"
+          disabled={loading}
           onClick={() => void load(pagination.offset)}
         >
-          <RefreshCwIcon data-icon="inline-start" />
+          <RefreshCwIcon data-icon="inline-start" className={loading ? "motion-safe:animate-spin" : undefined} />
           {t("刷新")}
         </Button>
       </div>
-      <div>
-        {loading ? (
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      <div aria-busy={loading}>
+        {loading && !items.length ? (
           <div className="flex min-h-40 items-center justify-center rounded-xl border bg-background text-sm text-muted-foreground">
             <LoaderCircleIcon className="mr-2 size-4 animate-spin" />
             {t("正在加载")}
           </div>
-        ) : items.length === 0 ? (
+        ) : !items.length && error ? null : items.length === 0 ? (
           <p className="rounded-xl border bg-background p-8 text-center text-sm text-muted-foreground">
             {t("暂无对话日志")}
           </p>
         ) : (
           <>
-            {isPhoneListLayout ? (
+            {showCards ? (
               <ul className="flex flex-col gap-2">
                 {items.map((item) => (
                   <li key={item.id}>
@@ -911,8 +902,8 @@ export function AgentLogsPanel({
                   </li>
                 ))}
               </ul>
-            ) : null}
-            <div className="hidden overflow-x-auto rounded-xl border bg-background md:block">
+            ) : (
+            <div className="overflow-x-auto rounded-xl border bg-background">
               <table className="w-full min-w-[760px] text-left text-sm">
                 <thead className="border-b bg-muted/30 text-xs text-muted-foreground">
                   <tr>
@@ -978,6 +969,7 @@ export function AgentLogsPanel({
                 </tbody>
               </table>
             </div>
+            )}
           </>
         )}
       </div>
@@ -985,6 +977,7 @@ export function AgentLogsPanel({
         offset={pagination.offset}
         limit={pagination.limit}
         total={total}
+        loading={loading}
         onPrevious={() =>
           void load(Math.max(0, pagination.offset - pagination.limit))
         }
@@ -1087,20 +1080,21 @@ export function AgentConversationUsersPanel({
   notify,
 }: PanelProps) {
   const { language } = useLanguage()
-  const isPhoneListLayout = useMediaQuery(PHONE_LIST_QUERY)
+  const { containerRef, showCards } = useListLayout(762)
   const handleError = React.useCallback(
-    (error: unknown) => notify("error", getErrorMessage(error, t)),
+    (error: unknown) => {
+      const message = getErrorMessage(error, t)
+      notify("error", message)
+      return message
+    },
     [notify, t]
   )
-  const { items, pagination, total, loading, load } =
+  const { items, pagination, total, loading, error, load } =
     usePaginatedList<AgentConversationUser>(
-      (params) =>
-        listAgentConversationUsers(token, workspaceId, agent.id, params),
-      handleError,
-      [agent.id, handleError, token, workspaceId]
+      listAgentConversationUsers, token, workspaceId, agent.id, handleError
     )
   return (
-    <div className="space-y-4 p-4 sm:p-6">
+    <div ref={containerRef} className="space-y-4 p-(--theme-page-padding)">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold">{t("对话用户")}</h2>
@@ -1112,25 +1106,27 @@ export function AgentConversationUsersPanel({
           type="button"
           variant="outline"
           size="sm"
+          disabled={loading}
           onClick={() => void load(pagination.offset)}
         >
-          <RefreshCwIcon data-icon="inline-start" />
+          <RefreshCwIcon data-icon="inline-start" className={loading ? "motion-safe:animate-spin" : undefined} />
           {t("刷新")}
         </Button>
       </div>
-      <div>
-        {loading ? (
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      <div aria-busy={loading}>
+        {loading && !items.length ? (
           <div className="flex min-h-40 items-center justify-center rounded-xl border bg-background text-sm text-muted-foreground">
             <LoaderCircleIcon className="mr-2 size-4 animate-spin" />
             {t("正在加载")}
           </div>
-        ) : items.length === 0 ? (
+        ) : !items.length && error ? null : items.length === 0 ? (
           <p className="rounded-xl border bg-background p-8 text-center text-sm text-muted-foreground">
             {t("暂无对话用户")}
           </p>
         ) : (
           <>
-            {isPhoneListLayout ? (
+            {showCards ? (
               <ul className="flex flex-col gap-2">
                 {items.map((item) => (
                   <li
@@ -1177,8 +1173,8 @@ export function AgentConversationUsersPanel({
                   </li>
                 ))}
               </ul>
-            ) : null}
-            <div className="hidden overflow-x-auto rounded-xl border bg-background md:block">
+            ) : (
+            <div className="overflow-x-auto rounded-xl border bg-background">
               <table className="w-full min-w-[720px] text-left text-sm">
                 <thead className="border-b bg-muted/30 text-xs text-muted-foreground">
                   <tr>
@@ -1224,6 +1220,7 @@ export function AgentConversationUsersPanel({
                 </tbody>
               </table>
             </div>
+            )}
           </>
         )}
       </div>
@@ -1231,6 +1228,7 @@ export function AgentConversationUsersPanel({
         offset={pagination.offset}
         limit={pagination.limit}
         total={total}
+        loading={loading}
         onPrevious={() =>
           void load(Math.max(0, pagination.offset - pagination.limit))
         }

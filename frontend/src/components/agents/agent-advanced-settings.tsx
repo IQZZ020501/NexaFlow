@@ -69,7 +69,7 @@ function Choice({
         </DropdownMenuTrigger>
         <DropdownMenuContent
           align="start"
-          className="max-h-60 w-(--radix-dropdown-menu-trigger-width) overflow-auto"
+          className="max-h-60 w-(--radix-dropdown-menu-trigger-width) min-w-0 overflow-auto"
         >
           {options.map(([id, name]) => (
             <DropdownMenuItem key={id} onSelect={() => onChange(id)}>
@@ -267,7 +267,7 @@ export function AgentAdvancedSettings({
       <div className="@container grid min-w-0 gap-5 py-1">
         <div className="grid min-w-0 gap-1.5">
           <Choice
-            className="grid min-w-0 items-center gap-x-3 gap-y-2 text-sm font-medium @xs:grid-cols-[1fr_min(58%,16rem)]"
+            className="grid min-w-0 items-center gap-x-3 gap-y-2 text-sm font-medium @xs:grid-cols-[1fr_min(58%,12rem)]"
             label={t("子代理模型")}
             describedBy={modelHintId}
             disabled={readOnly}

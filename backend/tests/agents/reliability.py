@@ -243,6 +243,21 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 run, source.id, "result", 15000, 20
             )
             self.assertEqual(result.output["content"], "EXACT_TAIL")
+            get.return_value = replace(source, status="failed", goal="Compare A and B", result="Draft")
+            for field, expected in (("goal", "Compare A and B"), ("result", "Draft")):
+                partial = await history.read_conversation_history(run, source.id, field, 0, 20)
+                self.assertEqual(partial.output["content"], expected)
+                self.assertEqual(partial.output["status"], "failed")
+            for field in ("attachment_context", "references", "inputs", "tool_result"):
+                denied = await history.read_conversation_history(
+                    run, source.id, field, 0, 20, "private"
+                )
+                self.assertTrue(denied.is_error)
+            get.return_value = replace(source, status="cancelled")
+            self.assertTrue(
+                (await history.read_conversation_history(run, source.id, "goal", 0, 20)).is_error
+            )
+            get.return_value = source
             with patch(
                 "app.application.agents.tools.results.read_run_tool_result",
                 AsyncMock(return_value=result),

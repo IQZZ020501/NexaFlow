@@ -1075,7 +1075,7 @@ export function WorkflowDetailWorkspace({
       className={
         standalone
           ? "flex h-dvh max-h-full flex-col overflow-hidden bg-background sm:h-svh"
-          : "-mx-4 -my-6 flex min-h-[calc(100dvh-3.5rem)] flex-col overflow-hidden bg-background sm:-mx-6 sm:min-h-[calc(100svh-3.5rem)] lg:-mx-8 lg:h-[calc(100svh-3.5rem)] lg:min-h-0"
+          : "-mx-(--theme-page-padding) -mt-(--theme-page-padding) flex min-h-[calc(100dvh-3.5rem-1px-6rem)] flex-col overflow-hidden bg-background sm:-mb-6 sm:min-h-[calc(100svh-3.5rem-1px)] lg:h-[calc(100svh-3.5rem-1px)] lg:min-h-0"
       }
     >
       <header className="z-10 flex min-h-16 shrink-0 flex-wrap items-center gap-3 border-b bg-background/95 px-4 py-3 backdrop-blur sm:px-6">
@@ -1715,6 +1715,7 @@ export function WorkflowDetailWorkspace({
                       <div className="relative rounded-2xl border bg-muted/20 p-1.5 shadow-sm transition-[background-color,border-color,box-shadow] focus-within:border-ring focus-within:bg-background focus-within:shadow-md">
                         {form.interactionConfig.file_upload ? (
                           <input
+                            aria-label={t("选择文件")}
                             ref={runFileInputRef}
                             type="file"
                             className="sr-only"

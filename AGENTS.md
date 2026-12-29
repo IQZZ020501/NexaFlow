@@ -272,7 +272,10 @@ not trigger unrelated cleanup.
   `make sandbox-image` only builds the standalone execution image. `cd backend && make dev`
   remains the API-only entrypoint.
 - `cd backend && make worker` starts Celery without a local execution broker,
-  root requirement, or local execution runtime. Production settings require
+  root requirement, or local execution runtime. Both this target and root
+  `make dev` use `backend/scripts/dev_worker.py` for local reloads. Let Celery
+  drain tasks and exit before replacing its embedded Beat. Keep Compose on
+  the direct `scripts/worker.py` entrypoint. Production settings require
   authenticated OpenSandbox configuration. Development and test workers may
   run without execution. Unavailable execution fails closed.
 - `scripts/worker.py --role` selects a worker's queues: `all` (default, local
@@ -371,6 +374,16 @@ not trigger unrelated cleanup.
   their content from other users in management logs, including later turns.
   Migration `202612270001` adds Agent operation selections, consent records
   and pinned automation grants.
+- Weixin iLink is an owner-only chat channel under Integrations. Bind one
+  published Agent version per connection. Keep its encrypted credentials,
+  cursor and pending replies in `weixin_channels` under a database lease.
+  The API listener accepts only the owner's direct messages. Reserve `wx:`
+  conversations for this channel, with approvals and questions answered on
+  the web. Reuse only the channel owner's existing consent to the published
+  Agent's declared integration operations, including writes. Recheck the
+  binding at dispatch and preserve mandatory approvals. Keep new account
+  authorization, automations, long-term memory and subagents disabled for
+  these Runs. See `docs/INTEGRATIONS.md`.
 - The personal mailbox integration uses native IMAP/SMTP over verified TLS on
   public destinations only. Keep mailbox credentials out of system SMTP, model
   inputs, CLI jobs and logs. Require the owner's
@@ -388,6 +401,13 @@ not trigger unrelated cleanup.
   after the final network and connection checks. Use the existing invocation
   ledger. Instruction-only integration Skills grant no access. See
   `docs/INTEGRATIONS.md` for upgrade requirements.
+- Feishu chat is separately authorized for the connected owner. The API
+  lifespan runs one leased bot WebSocket per binding. Keep application
+  credentials separate from personal CLI calls. Only owner text and opted-in
+  owner group mentions may trigger a published Agent, restricted to model and
+  knowledge. Persist the Run and pending reply atomically. Recheck access,
+  binding and publication version before delivery. Revalidate protocol helpers
+  and concurrent connections when upgrading the pinned `lark-channel-sdk`.
 - MCP tools use workspace-scoped Streamable HTTP or legacy SSE Server
   registrations owned and managed by their creator (local stdio MCP is retired;
   historical stdio rows stay disabled with their stored credentials cleared
@@ -738,9 +758,9 @@ examples.
   knowledge.organization, knowledge.move, knowledge.pagination, knowledge.batch_indexing,
   knowledge.knowledge_domain_coverage,
   knowledge.knowledge_api_coverage, tools.tools, tools.unit, tools.shell_unit,
-  tools.integrations, tools.integration_providers, tools.cli, tools.feishu,
+  tools.integrations, tools.integration_providers, tools.cli, tools.feishu, tools.feishu_chat,
   tools.dida, tools.github, tools.notion, tools.tencent_meeting, tools.mailbox,
-  tools.mailbox_transport, artifacts.conversations, identity.identity,
+  tools.mailbox_transport, tools.weixin, artifacts.conversations, identity.identity,
   identity.enterprise_identity, identity.email, identity.smtp,
   platform.workspaces, platform.unit, platform.workspace_admin_coverage,
   platform.teams, platform.system_governance, platform.resource_folders,
@@ -772,7 +792,9 @@ examples.
   `uv run --project backend python -m unittest scripts.dev_test scripts.compose_test scripts.release_test`
   from root. The deployment tests validate the split-container Compose
   topology, credential isolation, worker roles, timezone, and OpenSandbox
-  config consistency. For backend development reload changes, also run
+  config consistency. `scripts.dev_test.WorkerReloadTests` exercises local
+  reloads with a temporary worker and no external services.
+  For backend development reload changes, also run
   `uv run python -m tests.smoke.test_main` from `backend/` with test Redis
   available to check that idle message streams finish during shutdown.
   Build an image only when its build inputs or wiring changed. When the unified

@@ -29,6 +29,9 @@ from app.schemas.agents.contracts import (
 async def append_session_input(
     db: AsyncSession, run: AgentRun, payload: AgentSessionInputRequest
 ) -> AgentSessionInputResponse:
+    # Only an explicit question response or tool approval can resume a Weixin turn.
+    if run.application_snapshot.get("weixin_channel_id"):
+        raise HTTPException(403, "Agent access denied.")
     await require_writable_conversation(db, run)
     await require_open_chat_wait(db, run)
     try:

@@ -1217,8 +1217,14 @@ async def assert_knowledge_tool_uses_shared_retrieval_trace() -> None:
         rerank_status = (
             "applied" if knowledge_base.id == "base-applied" else "fallback"
         )
+        candidate = hit(knowledge_base)
+        if payload.query.startswith("NexaFlow"):
+            candidate.content = "电子商务平台经营者"
+            if knowledge_base.id == "base-fallback":
+                candidate.question = "如何使用 NexaFlow？"
+                candidate.kind = "qa"
         return KnowledgeQueryInspectResponse(
-            hits=[hit(knowledge_base)],
+            hits=[candidate],
             trace=KnowledgeRetrievalTraceResponse(
                 trace_id=f"trace-{knowledge_base.id}",
                 search_mode=payload.search_mode,
@@ -1249,18 +1255,23 @@ async def assert_knowledge_tool_uses_shared_retrieval_trace() -> None:
     agent_tools.accessible_agent_knowledge_bases = fake_accessible
     agent_tools.retrieve_knowledge_base = fake_retrieve
     try:
-        result = await agent_tools.build_knowledge_search_tool(
+        tool = agent_tools.build_knowledge_search_tool(
             knowledge_bases,
             "workspace-1",
             SimpleNamespace(id="user-1"),  # type: ignore[arg-type]
             None,
             test_settings(),
-        ).ainvoke(
-            {
-                "query": "release",
-                "limit": 2,
-            }
         )
+        result = await tool.ainvoke({"query": "release", "limit": 2})
+        named = await tool.ainvoke({"query": "NexaFlow 平台", "limit": 1})
+        assert [item["chunk_id"] for item in named.output["hits"]] == ["chunk-base-fallback"]
+        assert "如何使用 NexaFlow？" in named.content
+        unrelated = await tool.ainvoke(
+            {"query": "NexaFlow 平台", "knowledge_base": "base-applied"}
+        )
+        assert unrelated.output["evidence_status"] == "not_found"
+        assert not unrelated.output["hits"] and not unrelated.evidence_ids
+        assert unrelated.output["retrieval_stats"][0]["submitted"] == 0
     finally:
         agent_tools.get_session_factory = original_factory
         agent_tools.accessible_agent_knowledge_bases = original_accessible
@@ -1269,6 +1280,9 @@ async def assert_knowledge_tool_uses_shared_retrieval_trace() -> None:
     assert retrieve_calls == [
         ("base-applied", "release", 2),
         ("base-fallback", "release", 2),
+        ("base-applied", "NexaFlow 平台", 1),
+        ("base-fallback", "NexaFlow 平台", 1),
+        ("base-applied", "NexaFlow 平台", 3),
     ]
     assert [item["chunk_id"] for item in result.output["hits"]] == [
         "chunk-base-applied",
@@ -3227,6 +3241,7 @@ def assert_external_agent_access() -> None:
                 "id",
                 "name",
                 "description",
+                "workspace_id",
                 "model_name",
                 "interaction_config",
             }
@@ -3407,6 +3422,8 @@ def assert_external_agent_access() -> None:
                 headers=auth_headers(member_token),
             )
             assert member_profile.status_code == 200, member_profile.text
+            assert member_profile.json()["workspace_id"] == workspace_id
+            assert "integrations" not in member_profile.json()
             new_chat_one = client.post(
                 f"{public_base}/runs",
                 headers=auth_headers(admin_token),
@@ -4273,7 +4290,12 @@ def main() -> None:
             )
             assert workflow_updated.status_code == 409, workflow_updated.text
 
-            async def fail_agent_run(*_args, **_kwargs):
+            async def fail_agent_run(*_args, on_event, **_kwargs):
+                await on_event({"type": "answer_delta", "delta": "Retracted preamble"})
+                await on_event({"type": "answer_reset"})
+                await on_event({"type": "reasoning_delta", "delta": "Private reasoning"})
+                await on_event({"type": "answer_delta", "delta": "NexaFlow "})
+                await on_event({"type": "answer_delta", "delta": "与 MaxKB"})
                 raise RuntimeError("synthetic runtime failure")
 
             agent_executor.run_agent = fail_agent_run
@@ -4281,7 +4303,7 @@ def main() -> None:
                 failed_run_response = client.post(
                     agents_url(workspace_id, f"/{agent_id}/runs"),
                     headers=auth_headers(admin_token),
-                    json={"goal": "Verify failure observability"},
+                    json={"goal": "调研 NexaFlow 和 MaxKB 这两个平台"},
                 )
             finally:
                 agent_executor.run_agent = original_run_agent
@@ -4289,6 +4311,34 @@ def main() -> None:
             failed_run = failed_run_response.json()
             assert failed_run["status"] == "failed"
             assert failed_run["last_error"] == "Agent execution failed."
+            assert failed_run["result"] == "NexaFlow 与 MaxKB"
+
+            async def check_interrupted_history():
+                from dataclasses import replace
+
+                async with get_session_factory()() as db:
+                    previous = await agent_repository.get_agent_run_by_id(db, failed_run["id"])
+                    current = replace(previous, id="next", created_at=utc_now(), status="running")
+                    _, history = await agent_repository.list_conversation_memory_runs(
+                        db, current, limit=10
+                    )
+                    assert [item.id for item in history] == [previous.id]
+                    question, draft = agent_memory._run_messages(history[0])
+                    assert previous.goal in question["content"]
+                    assert "incomplete" in draft["content"] and previous.result in draft["content"]
+                    assert previous.goal in agent_memory._run_messages(
+                        replace(previous, result="")
+                    )[0]["content"]
+                    listed = await agent_repository.list_conversation_source_runs(
+                        db, current, offset=0, limit=10
+                    )
+                    assert listed[0]["status"] == "failed" and listed[0]["id"] == previous.id
+                    _, other = await agent_repository.list_conversation_memory_runs(
+                        db, replace(current, execution_user_id="other"), limit=10
+                    )
+                    assert not other
+
+            asyncio.run(check_interrupted_history())
             failed_feedback = client.post(
                 agents_url(
                     workspace_id,

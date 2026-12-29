@@ -17,6 +17,7 @@ from app.infra.security.secrets import decrypt_secret, encrypt_secret
 from app.ports.enterprise_identity import (
     EnterpriseProviderError,
     ExternalPrincipal,
+    OidcCallback,
 )
 
 _FEISHU_AUTHORIZE_URL = "https://accounts.feishu.cn/open-apis/authen/v1/authorize"
@@ -228,7 +229,12 @@ async def resolve_external_principal(
     redirect_uri: str,
     *,
     settings: Settings,
+    oidc: OidcCallback | None = None,
 ) -> ExternalPrincipal:
+    if connection.provider == "oidc" and oidc is not None:
+        from app.adapters.identity.oidc import resolve
+
+        return await resolve(connection, client_secret, code, redirect_uri, oidc, settings)
     if connection.provider == "feishu":
         token = await _request_json(
             "POST",

@@ -36,6 +36,7 @@ from app.application.agents.access.service import (
     set_external_agent_run_feedback,
     stream_external_agent_run,
 )
+from app.application.agents.appearance import get_agent_avatar, upload_agent_avatar
 from app.application.agents.prompts import generate_agent_instructions
 from app.application.agents.runs.response_approvals import (
     ResponseApproval,
@@ -152,6 +153,7 @@ __all__ = [
     "generate_agent_instructions",
     "generate_conversation_skill",
     "get_agent",
+    "get_agent_avatar",
     "get_agent_embed_settings",
     "get_agent_model",
     "get_agent_monitoring",
@@ -196,6 +198,7 @@ __all__ = [
     "update_agent",
     "update_agent_embed_settings",
     "upload_public_agent_files",
+    "upload_agent_avatar",
     "upload_workspace_agent_files",
     "upsert_agent_permission",
 ]

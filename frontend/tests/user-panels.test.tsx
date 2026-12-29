@@ -46,7 +46,7 @@ function user(overrides: Partial<User> = {}): User {
     is_global_admin: false,
     must_change_password: false,
     is_active: true,
-    created_at: "2026-08-01T00:00:00Z",
+    created_at: "2026-08-01T00:34:56Z",
     workspaces: [],
     teams: [],
     ...overrides,
@@ -238,7 +238,6 @@ describe("GlobalUsersPanel", () => {
     // Header actions stay visible while loading.
     expect(screen.getByRole("button", { name: "新建用户" })).toBeTruthy()
     expect(screen.getByText("用户管理")).toBeTruthy()
-    expect(screen.getByText("全局账号")).toBeTruthy()
   })
 
   test("renders an empty state when there are no users", () => {
@@ -274,8 +273,8 @@ describe("GlobalUsersPanel", () => {
     expect(screen.getAllByText("已启用").length).toBe(4)
     expect(screen.getByText("已停用")).toBeTruthy()
 
-    // Formatted creation dates.
-    expect(screen.getAllByText(/2026/).length).toBe(5)
+    // The user table shows Shanghai time to the minute.
+    expect(screen.getAllByText("2026/08/01 08:34")).toHaveLength(5)
 
     // Per-row actions.
     expect(screen.getAllByRole("button", { name: "编辑用户" }).length).toBe(5)
@@ -460,7 +459,7 @@ function renderWorkspacePanel(overrides: Partial<{
 }
 
 describe("WorkspaceUsersPanel", () => {
-  test("shows the workspace name and enables member actions", () => {
+  test("shows the heading and enables member actions", () => {
     const onOpenCreateUser = mock<() => void>()
     const onOpenWorkspaceMembers = mock<() => void>()
     renderWorkspacePanel({
@@ -469,7 +468,6 @@ describe("WorkspaceUsersPanel", () => {
     })
 
     expect(screen.getByText("用户管理")).toBeTruthy()
-    expect(screen.getByText("Test Workspace")).toBeTruthy()
 
     const membersButton = screen.getByRole("button", {
       name: "管理成员",
@@ -486,12 +484,12 @@ describe("WorkspaceUsersPanel", () => {
     expect(onOpenCreateUser).toHaveBeenCalled()
   })
 
-  test("without a selected workspace shows 未选择工作空间 and disables actions", () => {
+  test("without a selected workspace disables actions", () => {
     renderWorkspacePanel({
       selectedWorkspace: null,
       selectedWorkspaceId: null,
     })
-    expect(screen.getByText("未选择工作空间")).toBeTruthy()
+    expect(screen.getByText("用户管理")).toBeTruthy()
     expect(
       (screen.getByRole("button", { name: "管理成员" }) as HTMLButtonElement)
         .disabled
@@ -504,7 +502,7 @@ describe("WorkspaceUsersPanel", () => {
 
   test("keeps actions disabled when only the workspace id is missing", () => {
     renderWorkspacePanel({ selectedWorkspaceId: null })
-    expect(screen.getByText("Test Workspace")).toBeTruthy()
+    expect(screen.getByText("用户管理")).toBeTruthy()
     expect(
       (screen.getByRole("button", { name: "管理成员" }) as HTMLButtonElement)
         .disabled
@@ -555,7 +553,7 @@ describe("WorkspaceUsersPanel", () => {
     expect(screen.getByText("成员")).toBeTruthy()
     expect(screen.getByText("已启用")).toBeTruthy()
     expect(screen.getByText("已停用")).toBeTruthy()
-    expect(screen.getAllByText(/2026/).length).toBe(2)
+    expect(screen.getAllByText("2026/08/01 08:34")).toHaveLength(2)
   })
 
   test("shows an empty state when the workspace has no members", () => {
@@ -604,8 +602,19 @@ describe("WorkspaceUsersPanel", () => {
     expect(screen.getByText("没有匹配的用户")).toBeTruthy()
   })
 
-  test("scrolls desktop user tables vertically inside constrained system height", () => {
+  test("keeps desktop filter focus rings visible while user tables scroll independently", () => {
+    function checkFocusRings() {
+      // Only the padded card has room to clip without cutting off the ring.
+      for (const control of screen.getAllByLabelText(/^(搜索姓名|筛选)/)) {
+        const clip = control.closest(
+          '.overflow-hidden, [class~="lg:overflow-hidden"]'
+        )
+        expect(clip?.getAttribute("data-slot")).toBe("card")
+      }
+    }
+
     renderPage(<GlobalHarness />)
+    checkFocusRings()
     const globalTable = screen.getByRole("table", { name: "用户列表" })
     const globalScrollContainer = globalTable.parentElement as HTMLElement
     expect(globalScrollContainer.className).toContain("overflow-auto")
@@ -620,6 +629,7 @@ describe("WorkspaceUsersPanel", () => {
     renderWorkspacePanel({
       workspaceMembers: [{ user: globalUser, role: "admin" }],
     })
+    checkFocusRings()
     const workspaceTable = screen.getByRole("table", {
       name: "工作空间用户列表",
     })

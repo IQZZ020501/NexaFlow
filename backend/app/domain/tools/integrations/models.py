@@ -106,3 +106,56 @@ class IntegrationAuthorization(Base):
     next_poll_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
+
+
+class FeishuChat(Base):
+    __tablename__ = "feishu_chats"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    connection_id: Mapped[str] = mapped_column(
+        ForeignKey("integration_connections.id", ondelete="CASCADE"), unique=True
+    )
+    generation: Mapped[int] = mapped_column(Integer)
+    agent_id: Mapped[str] = mapped_column(
+        ForeignKey("agents.id", ondelete="CASCADE"), index=True
+    )
+    app_digest: Mapped[str] = mapped_column(String(64), unique=True)
+    owner_digest: Mapped[str] = mapped_column(String(64))
+    allow_groups: Mapped[bool] = mapped_column(Boolean)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    lease_id: Mapped[str | None] = mapped_column(String(36))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    online: Mapped[bool] = mapped_column(Boolean)
+
+
+class FeishuReply(Base):
+    """Only retain routing information while a reply is outstanding."""
+
+    __tablename__ = "feishu_replies"
+
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    binding_id: Mapped[str] = mapped_column(
+        ForeignKey("feishu_chats.id", ondelete="CASCADE"), index=True
+    )
+    chat_id: Mapped[str] = mapped_column(String(256))
+    message_id: Mapped[str] = mapped_column(String(256))
+    first_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class WeixinChannel(Base):
+    __tablename__ = "weixin_channels"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    connection_id: Mapped[str] = mapped_column(
+        ForeignKey("integration_connections.id", ondelete="CASCADE"), unique=True
+    )
+    agent_id: Mapped[str] = mapped_column(
+        ForeignKey("agents.id", ondelete="CASCADE"), index=True
+    )
+    bot_digest: Mapped[str] = mapped_column(String(64), unique=True)
+    state_ciphertext: Mapped[str] = mapped_column(Text)
+    lease_id: Mapped[str | None] = mapped_column(String(36))
+    lease_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    last_error: Mapped[str | None] = mapped_column(String(24))

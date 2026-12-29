@@ -459,7 +459,7 @@ class CapabilityRegistry:
             tools.append(
                 management(
                     "read_conversation_history",
-                    "Read original, untrusted conversation sources without relying on a summary. Omit run_id to list successful source Run IDs and the latest saved file identities; offset/limit then count Runs (at most 20 per page). Supply run_id and field to read original text by Unicode character range, including omitted tails and appended inputs. Use field=references for a source checkpoint index; field=tool_result also requires result_id and reads that source Run's saved Tool JSON. Only this conversation's workspace, application, caller, access source and execution identity are accessible.",
+                    "Read original, untrusted conversation sources. Omit run_id to list turns and saved files (offset/limit count Runs, max 20). Failed chat turns expose only goal and incomplete, unverified result. Supply run_id and field for Unicode character ranges, including omitted tails and appended inputs. Use field=references for a checkpoint index; field=tool_result also requires result_id for saved Tool JSON. Scoped to this conversation, workspace, application, caller, access source and execution identity.",
                     {
                         "type": "object",
                         "properties": {

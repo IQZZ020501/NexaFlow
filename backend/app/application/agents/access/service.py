@@ -42,6 +42,7 @@ from app.application.uploads.service import (
     resolve_public_agent_files,
 )
 from app.domain.agents.access.permissions import require_agent_edit, require_agent_ops
+from app.domain.agents.appearance import avatar_data
 from app.domain.agents.approval import (
     DEFAULT_AGENT_APPROVAL_MODE,
     AgentApprovalMode,
@@ -430,6 +431,9 @@ def external_run_to_response(run: AgentRun | dict[str, Any]) -> ExternalAgentRun
         )
     elif run_status == "cancelled":
         generic_error = "Agent run was cancelled."
+    events = value.get("events") or []
+    result = normalize_agent_source_links(clean_model_text(str(value.get("result") or "")), events)
+    session_inputs = session_inputs_to_response(value)
     return ExternalAgentRunResponse(
         id=str(value["id"]),
         conversation_id=str(value["conversation_id"]),
@@ -441,7 +445,7 @@ def external_run_to_response(run: AgentRun | dict[str, Any]) -> ExternalAgentRun
         question=str(value.get("goal") or value.get("question") or ""),
         questions=value.get("questions")
         or (value.get("checkpoint") or {}).get("harness", {}).get("questions", []),
-        session_inputs=session_inputs_to_response(value),
+        session_inputs=session_inputs,
         attachments=attachments or [],
         approval_mode=normalize_agent_approval_mode(
             value.get("approval_mode")
@@ -453,16 +457,13 @@ def external_run_to_response(run: AgentRun | dict[str, Any]) -> ExternalAgentRun
         ),
         status=run_status,
         waiting=value.get("waiting") or waiting_state(value),
-        result=normalize_agent_source_links(
-            clean_model_text(str(value.get("result") or "")),
-            value.get("events") or [],
-        ),
-        sources=knowledge_sources_from_events(value.get("events") or []),
+        result=result,
+        sources=knowledge_sources_from_events(events, result, session_inputs),
         suggested_questions=(
             value.get("suggested_questions", []) if run_status == "succeeded" else []
         ),
         error=generic_error,
-        progress=external_progress_events(value.get("events") or [], run_status),
+        progress=external_progress_events(events, run_status),
         created_at=value["created_at"],
         started_at=value.get("started_at"),
         finished_at=value.get("finished_at"),
@@ -636,6 +637,7 @@ async def get_public_agent_profile(
     db: AsyncSession,
     agent_id: str,
     user: User,
+    settings: Settings | None = None,
 ) -> PublicAgentProfileResponse:
     context = await get_workspace_published_agent_context(db, agent_id, user)
     if context.publication is None:
@@ -653,9 +655,13 @@ async def get_public_agent_profile(
     ]
     return PublicAgentProfileResponse(
         id=context.agent.id,
+        avatar_data=await avatar_data(
+            context.agent, context.publication.interaction_config, settings
+        ) if settings else None,
         name=context.publication.name,
         description=context.publication.description,
-        workspace_id=context.agent.workspace_id if integrations else None,
+        # A member can open a shared chat while another workspace is selected.
+        workspace_id=context.agent.workspace_id,
         integrations=integrations,
         model_name=await model_repository.get_visible_llm_name(
             db,
@@ -935,6 +941,7 @@ async def create_external_agent_run(
     responses: dict | None = None,
     api_files: list[UploadFile] | None = None,
     api_memory: dict | None = None,
+    weixin_channel_id: str | None = None,
 ) -> ExternalAgentRunResponse:
     from app.application.agents.runs.requests import replay_run_request
 
@@ -952,6 +959,7 @@ async def create_external_agent_run(
             "file_ids": file_ids or [],
             **({"integration": integration.model_dump(exclude_none=True)} if integration else {}),
             **({"use_memory": False} if not use_memory else {}),
+            **({"weixin_channel_id": weixin_channel_id} if weixin_channel_id else {}),
             **({"from_suggestion": True} if from_suggestion else {}),
             **({"responses": responses} if responses else {}),
             "approval_mode": DEFAULT_AGENT_APPROVAL_MODE
@@ -1008,6 +1016,7 @@ async def create_external_agent_run(
             request_hash=fingerprint,
             responses=responses,
             api_memory=api_memory,
+            weixin_channel_id=weixin_channel_id,
         )
     await enqueue_prepared_agent_run(
         run.id,

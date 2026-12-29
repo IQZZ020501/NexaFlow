@@ -16,7 +16,6 @@ import { Button } from "@/components/ui/button"
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
@@ -29,12 +28,12 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import type { MeResponse, User, Workspace } from "@/lib/api/system"
-import { formatDateTime } from "@/lib/display"
 import { FilterDropdown } from "@/components/app/filter-dropdown"
 import type { UserRoleFilter, UserStatusFilter } from "@/lib/api/system"
 import { cn } from "@/lib/utils"
 import { displayWorkspaceName } from "@/lib/display"
 import {
+  formatUserCreatedAt,
   formatUserTeams,
   formatUserWorkspaces,
   getUserRoleClass,
@@ -111,6 +110,10 @@ export function GlobalUsersPanel({
 }: GlobalUsersPanelProps) {
   const { t } = useLanguage()
   const isPhoneListLayout = useMediaQuery(PHONE_LIST_QUERY)
+  const desktopGridClass =
+    "grid-cols-[150px_176px_minmax(250px,1.4fr)_216px_192px_136px_112px_164px_144px] gap-x-5"
+  const stickyActionRailShadow =
+    "shadow-[-10px_0_18px_-12px_rgba(0,0,0,0.32)] dark:shadow-[-12px_0_20px_-10px_rgba(0,0,0,0.75)]"
 
   return (
     <div
@@ -120,34 +123,32 @@ export function GlobalUsersPanel({
       className="grid min-w-0 gap-4 lg:h-full lg:min-h-0 lg:overflow-hidden lg:pr-1"
     >
       <Card className="min-w-0 gap-3 overflow-hidden border-border/70 py-4 shadow-sm lg:h-full lg:min-h-0">
-        <CardHeader className="flex-row items-start justify-between gap-4 px-4 max-sm:flex-wrap">
-          <div className="flex min-w-0 items-start gap-3">
+        <CardHeader className="flex-row items-center justify-between gap-4 px-4 max-sm:flex-wrap">
+          <div className="flex min-w-0 items-center gap-3">
             <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background">
               <UserCogIcon className="size-4" />
             </span>
-            <div className="min-w-0">
-              <CardTitle>{t("用户管理")}</CardTitle>
-              <CardDescription>{t("全局账号")}</CardDescription>
-            </div>
+            <CardTitle className="min-w-0 truncate">{t("用户管理")}</CardTitle>
           </div>
           <Button type="button" size="sm" onClick={handleOpenCreateUser}>
             <PlusIcon data-icon="inline-start" />
             {t("新建用户")}
           </Button>
         </CardHeader>
-        <CardContent className="min-w-0 px-4 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col lg:overflow-hidden">
+        <CardContent className="min-w-0 px-4 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
           {isUsersLoading ? (
             <div className="flex min-h-28 items-center justify-center">
               <LoaderCircleIcon className="animate-spin text-muted-foreground" />
             </div>
           ) : users.length ? (
-            <div className="flex min-w-0 flex-col gap-3 lg:min-h-0 lg:flex-1 lg:overflow-hidden">
+            <div className="flex min-w-0 flex-col gap-3 lg:min-h-0 lg:flex-1">
               <div className="grid shrink-0 gap-2 lg:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_150px_170px_190px]">
                 <div className="relative">
                   <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={userSearch}
                     onChange={(event) => setUserSearch(event.target.value)}
+                    aria-label={t("搜索姓名、账号、邮箱")}
                     placeholder={t("搜索姓名、账号、邮箱")}
                     className="pl-9"
                   />
@@ -195,18 +196,17 @@ export function GlobalUsersPanel({
                 />
               </div>
 
-              {/* phones: card list instead of the 1700px grid */}
               {isPhoneListLayout ? (
-                <ul className="flex flex-col gap-2">
+                <ul className="flex min-w-0 flex-col gap-2">
                 {filteredUsers.length ? (
                   filteredUsers.map((user) => (
                     <li
                       key={user.id}
-                      className="rounded-xl border bg-background p-3 shadow-xs"
+                      className="min-w-0 rounded-xl border bg-background p-3 shadow-xs"
                     >
-                      <div className="flex items-start justify-between gap-2">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
                         <span
-                          className="min-w-0 flex-1 truncate font-medium"
+                          className="min-w-0 flex-auto truncate font-medium"
                           title={user.name}
                         >
                           {user.name}
@@ -240,7 +240,7 @@ export function GlobalUsersPanel({
                         />
                         <MobileCardField
                           label={t("创建时间")}
-                          value={formatDateTime(user.created_at, locale)}
+                          value={formatUserCreatedAt(user.created_at, locale)}
                         />
                       </dl>
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-2">
@@ -274,27 +274,33 @@ export function GlobalUsersPanel({
                 )}
                 </ul>
               ) : (
-              <div className="min-w-0 overflow-auto rounded-lg border bg-background lg:min-h-0 lg:flex-1">
+              <div className="min-w-0 overflow-auto rounded-xl border border-border/80 bg-background [scrollbar-width:thin] lg:min-h-0 lg:flex-1">
                 <div
                   role="table"
                   aria-label={t("用户列表")}
-                  className="min-w-[1700px] text-sm"
+                  className="min-w-[1680px] text-sm"
                 >
                   <div
                     role="row"
-                    className="sticky top-0 z-10 grid grid-cols-[150px_140px_minmax(260px,1fr)_240px_220px_130px_120px_180px_160px] border-b bg-[color-mix(in_oklch,var(--muted)_40%,var(--background))] px-4 py-3 text-sm font-semibold text-muted-foreground"
+                    className={cn(
+                      "sticky top-0 z-10 grid items-center border-b border-border/80 bg-[color-mix(in_oklch,var(--muted)_55%,var(--background))] pl-4 pr-0 text-xs font-medium tracking-wide text-muted-foreground/90",
+                      desktopGridClass
+                    )}
                   >
-                    <span role="columnheader">{t("用户名")}</span>
-                    <span role="columnheader">{t("账号")}</span>
-                    <span role="columnheader">{t("邮箱")}</span>
-                    <span role="columnheader">{t("所属工作空间")}</span>
-                    <span role="columnheader">{t("所属团队")}</span>
-                    <span role="columnheader">{t("用户角色")}</span>
-                    <span role="columnheader">{t("状态")}</span>
-                    <span role="columnheader">{t("创建时间")}</span>
+                    <span role="columnheader" className="py-3">{t("用户名")}</span>
+                    <span role="columnheader" className="py-3">{t("账号")}</span>
+                    <span role="columnheader" className="py-3">{t("邮箱")}</span>
+                    <span role="columnheader" className="py-3">{t("所属工作空间")}</span>
+                    <span role="columnheader" className="py-3">{t("所属团队")}</span>
+                    <span role="columnheader" className="py-3">{t("用户角色")}</span>
+                    <span role="columnheader" className="py-3">{t("状态")}</span>
+                    <span role="columnheader" className="py-3">{t("创建时间")}</span>
                     <span
                       role="columnheader"
-                      className="sticky right-0 z-20 flex h-full items-center border-l bg-[color-mix(in_oklch,var(--muted)_40%,var(--background))] px-4"
+                      className={cn(
+                        "sticky right-0 z-20 flex h-full items-center justify-center border-l border-border/70 bg-[color-mix(in_oklch,var(--muted)_55%,var(--background))] px-4 py-3",
+                        stickyActionRailShadow
+                      )}
                     >
                       {t("操作")}
                     </span>
@@ -309,50 +315,51 @@ export function GlobalUsersPanel({
                         key={user.id}
                         role="row"
                         className={cn(
-                          "group grid grid-cols-[150px_140px_minmax(260px,1fr)_240px_220px_130px_120px_180px_160px] items-center border-b bg-background px-4 py-4 last:border-b-0 hover:bg-[color-mix(in_oklch,var(--muted)_40%,var(--background))]",
+                          desktopGridClass,
+                          "group grid items-center border-b border-border/60 bg-background pl-4 pr-0 transition-colors last:border-b-0 hover:bg-[color-mix(in_oklch,var(--muted)_46%,var(--background))]",
                           index % 2 === 1 &&
-                            "bg-[color-mix(in_oklch,var(--muted)_20%,var(--background))]"
+                            "bg-[color-mix(in_oklch,var(--muted)_18%,var(--background))]"
                         )}
                       >
                         <span
                           role="cell"
-                          className="truncate font-medium"
+                          className="truncate py-3.5 font-medium text-foreground"
                           title={user.name}
                         >
                           {user.name}
                         </span>
                         <span
                           role="cell"
-                          className="truncate text-muted-foreground"
+                          className="truncate py-3.5 font-mono text-[13px] text-muted-foreground"
                           title={user.username}
                         >
                           {user.username}
                         </span>
                         <span
                           role="cell"
-                          className="truncate text-muted-foreground"
+                          className="truncate py-3.5 text-muted-foreground"
                           title={user.email}
                         >
                           {user.email}
                         </span>
                         <span
                           role="cell"
-                          className="truncate"
+                          className="truncate py-3.5 text-foreground/90"
                           title={workspaceNames}
                         >
                           {workspaceNames}
                         </span>
                         <span
                           role="cell"
-                          className="truncate"
+                          className="truncate py-3.5 text-foreground/90"
                           title={teamNames}
                         >
                           {teamNames}
                         </span>
-                        <span role="cell">
+                        <span role="cell" className="py-3.5">
                           <span
                             className={cn(
-                              "inline-flex rounded-md border px-2 py-0.5 text-xs font-medium whitespace-nowrap",
+                              "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap",
                               getUserRoleClass(user)
                             )}
                           >
@@ -361,29 +368,36 @@ export function GlobalUsersPanel({
                         </span>
                         <span
                           role="cell"
-                          className="flex items-center gap-2 whitespace-nowrap"
+                          className="flex items-center gap-2 py-3.5 whitespace-nowrap"
                         >
                           {user.is_active ? (
-                            <CircleCheckIcon className="size-4 text-green-600" />
+                            <CircleCheckIcon className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                           ) : (
-                            <CircleOffIcon className="size-4 text-muted-foreground" />
+                            <CircleOffIcon className="size-4 shrink-0 text-muted-foreground/70" />
                           )}
-                          <span>
+                          <span
+                            className={cn(
+                              user.is_active
+                                ? "text-foreground/90"
+                                : "text-muted-foreground"
+                            )}
+                          >
                             {user.is_active ? t("已启用") : t("已停用")}
                           </span>
                         </span>
                         <span
                           role="cell"
-                          className="whitespace-nowrap text-muted-foreground"
+                          className="py-3.5 text-[13px] whitespace-nowrap text-muted-foreground/90 tabular-nums"
                         >
-                          {formatDateTime(user.created_at, locale)}
+                          {formatUserCreatedAt(user.created_at, locale)}
                         </span>
                         <span
                           role="cell"
                           className={cn(
-                            "sticky right-0 z-[1] flex h-full items-center gap-2 border-l bg-background px-4 whitespace-nowrap group-hover:bg-[color-mix(in_oklch,var(--muted)_40%,var(--background))]",
+                            "sticky right-0 z-[1] flex h-full items-center justify-center gap-1.5 border-l border-border/70 bg-background px-4 py-2.5 whitespace-nowrap transition-colors group-hover:bg-[color-mix(in_oklch,var(--muted)_46%,var(--background))]",
+                            stickyActionRailShadow,
                             index % 2 === 1 &&
-                              "bg-[color-mix(in_oklch,var(--muted)_20%,var(--background))]"
+                              "bg-[color-mix(in_oklch,var(--muted)_18%,var(--background))]"
                           )}
                         >
                           <UserRowActions

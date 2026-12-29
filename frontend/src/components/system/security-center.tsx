@@ -142,8 +142,8 @@ export function SecurityCenter({
         </p>
       </header>
 
-      <div className="grid grid-cols-1 items-start gap-4 @4xl:grid-cols-[minmax(0,1fr)_18rem]">
-        <div className="grid min-w-0 grid-cols-1 gap-4">
+      <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-[minmax(0,1fr)_18rem]">
+        <div className="grid min-w-0 grid-cols-1 gap-4 @4xl:row-span-2 @4xl:grid-rows-subgrid">
           <Card className="min-w-0 gap-4 py-5" aria-busy={busy}>
             <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
               <h2 className="text-base font-semibold">{t("沙箱网络策略")}</h2>
@@ -151,7 +151,7 @@ export function SecurityCenter({
                 <Badge variant="secondary">{t("未保存")}</Badge>
               )}
             </CardHeader>
-            <CardContent className="grid min-w-0 grid-cols-1 gap-4 text-sm">
+            <CardContent className="flex min-w-0 flex-1 flex-col gap-4 text-sm">
               {policy ? (
                 <>
                   <div className="flex min-w-0 items-start gap-2.5 rounded-lg bg-muted/60 px-3 py-2.5">
@@ -247,7 +247,7 @@ function DomainRules({
 
   return (
     <section
-      className="grid min-w-0 grid-cols-1 gap-3"
+      className="flex min-w-0 flex-1 flex-col gap-3"
       aria-label={t("域名规则")}
     >
       <div className="flex items-center justify-between gap-2">
@@ -257,7 +257,7 @@ function DomainRules({
         </span>
       </div>
       {rules.length === 0 ? (
-        <p className="rounded-lg border border-dashed px-3 py-5 text-center text-muted-foreground">
+        <p className="grid flex-1 place-items-center rounded-lg border border-dashed px-3 py-5 text-center text-muted-foreground">
           {t("尚未添加域名规则")}
         </p>
       ) : (
@@ -306,7 +306,7 @@ function DomainRules({
           ))}
         </div>
       )}
-      <div className="space-y-1 text-xs leading-5 text-muted-foreground">
+      <div className="mt-auto space-y-1 text-xs leading-5 text-muted-foreground">
         <p>
           {t(
             "默认每次询问。仅在完全访问对话中，且所有请求域名均设为始终允许时，联网命令才免于询问。规则不能突破部署限制。"
@@ -354,7 +354,7 @@ function SecurityReference() {
     { href: "/system/audit", label: t("审计日志") },
   ]
   return (
-    <aside className="grid min-w-0 gap-4">
+    <aside className="grid min-w-0 grid-cols-1 gap-4 @4xl:row-span-2 @4xl:grid-rows-subgrid">
       <Card className="gap-4 py-5">
         <CardHeader>
           <h2 className="text-base font-semibold">{t("运行限制")}</h2>
@@ -386,7 +386,7 @@ function SecurityReference() {
                 key={href}
                 asChild
                 variant="ghost"
-                className="-mx-2 justify-between px-2"
+                className="h-auto min-h-10 justify-between px-2 text-left whitespace-normal"
               >
                 <Link href={href}>
                   {label}
@@ -404,6 +404,8 @@ function SecurityReference() {
 function DedicatedDomains({ policy }: { policy: NetworkPolicy }) {
   const { t } = useLanguage()
   const { package_domains, deployment_egress, integration_domains } = policy
+  const listClassName =
+    "grid grid-cols-1 gap-3 rounded-lg bg-muted/50 p-3 @xl:grid-cols-[repeat(2,minmax(0,1fr))_minmax(0,2fr)]"
   const denied = new Set(
     policy.rules
       .filter((rule) => rule.action === "deny")
@@ -414,11 +416,19 @@ function DedicatedDomains({ policy }: { policy: NetworkPolicy }) {
     const missing =
       registry && domains.some((host) => !deployment_egress.includes(host))
     return (
-      <div className="grid min-w-0 grid-cols-1 items-baseline gap-1 sm:grid-cols-[minmax(9rem,2fr)_3fr] sm:gap-3">
-        <dt className="flex flex-wrap items-center gap-2 font-medium">
+      <div className="col-span-full grid min-w-0 grid-cols-1 items-baseline gap-y-1 @xl:grid-cols-subgrid">
+        <dt className="flex flex-wrap items-center gap-2 font-medium @xl:col-span-2 @xl:grid @xl:grid-cols-subgrid">
           {label}
-          {blocked && <Badge variant="destructive">{t("拒绝")}</Badge>}
-          {missing && <Badge variant="secondary">{t("部署未放行")}</Badge>}
+          {(blocked || missing) && (
+            <span className="flex min-w-0 flex-wrap gap-2">
+              {blocked && <Badge variant="destructive">{t("拒绝")}</Badge>}
+              {missing && (
+                <Badge variant="secondary" className="max-w-full whitespace-normal">
+                  {t("部署未放行")}
+                </Badge>
+              )}
+            </span>
+          )}
         </dt>
         <dd className="min-w-0 font-mono text-xs leading-5 [overflow-wrap:anywhere] text-muted-foreground">
           {domains.join(", ")}
@@ -436,8 +446,8 @@ function DedicatedDomains({ policy }: { policy: NetworkPolicy }) {
           )}
         </CardDescription>
       </CardHeader>
-      <CardContent className="grid min-w-0 grid-cols-1 gap-4 text-sm">
-        <dl className="grid gap-3 rounded-lg bg-muted/50 p-3">
+      <CardContent className="@container grid min-w-0 grid-cols-1 gap-4 text-sm">
+        <dl className={listClassName}>
           {row(t("Python 依赖安装"), package_domains.python, true)}
           {row(t("npm 依赖安装"), package_domains.node, true)}
         </dl>
@@ -468,7 +478,7 @@ function DedicatedDomains({ policy }: { policy: NetworkPolicy }) {
                   </span>
                   <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground group-open:rotate-180" />
                 </summary>
-                <dl className="grid gap-3 rounded-lg bg-muted/50 p-3">
+                <dl className={listClassName}>
                   {row(t("安装 {name}", { name }), group.install)}
                   {group.login && row(t("登录 {name}", { name }), group.login)}
                   {row(t("调用 {name}", { name }), group.invoke)}

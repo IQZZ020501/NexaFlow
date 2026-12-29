@@ -77,6 +77,13 @@ beforeEach(() => {
       method,
       body: init?.body ? JSON.parse(String(init.body)) : null,
     })
+    if (url.endsWith("/integrations/weixin"))
+      return jsonResponse({
+        agents: [],
+        agent_id: null,
+        status: "disconnected",
+        last_error: null,
+      })
     if (url.endsWith("/mailbox/connect")) {
       const mailbox = installations.find(
         (entry) => entry.provider === "mailbox"
@@ -188,7 +195,7 @@ test("missing OpenSandbox blocks CLI installation and updates but allows uninsta
   const feishu = within(await card("飞书"))
   const meeting = within(await card("腾讯会议"))
   expect(
-    screen.getByText("除邮箱外，其他集成需要 OpenSandbox，请联系管理员启用。")
+    screen.getByText("微信和邮箱可直接连接。其他集成需要管理员启用 OpenSandbox。")
   ).toBeTruthy()
   expect(
     within(await card("邮箱"))
@@ -254,7 +261,7 @@ test.each(["qq.com", "foxmail.com", "163.com", "126.com"])(
     fillMailboxField("邮箱授权码", "test-code")
     fireEvent.click(screen.getByRole("button", { name: "验证并绑定" }))
     await mailbox.findByText(email)
-    expect(requests.slice(1)).toEqual([
+    expect(requests.slice(2)).toEqual([
       {
         url: `/api/v1/workspaces/${workspace}/integrations/mailbox/connect`,
         method: "POST",
@@ -281,7 +288,7 @@ test.each(["qq.com", "foxmail.com", "163.com", "126.com"])(
     ).toBe("")
     expect(screen.getByText(/需再次授权 Agent 使用此邮箱/)).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "取消" }))
-    expect(requests).toHaveLength(2)
+    expect(requests).toHaveLength(3)
   }
 )
 
@@ -299,7 +306,7 @@ test("updates the authorization link only for recognized mailbox domains", async
     expect(link()).toBeNull()
     expect(screen.getByText(/生成客户端授权码或应用专用密码/)).toBeTruthy()
   }
-  expect(requests).toHaveLength(1)
+  expect(requests).toHaveLength(2)
 })
 
 test("custom servers support STARTTLS and changing a server clears the code", async () => {
@@ -320,7 +327,7 @@ test("custom servers support STARTTLS and changing a server clears the code", as
   fillMailboxField("邮箱授权码", "new-code")
   fireEvent.click(screen.getByRole("button", { name: "验证并绑定" }))
   await mailbox.findByText("已安装")
-  expect(requests[1]?.body).toEqual({
+  expect(requests.at(-1)?.body).toEqual({
     email: "user@163.com.example",
     password: "new-code",
     imap_host: "imap.example.org",
@@ -1474,4 +1481,206 @@ test("approval cards localize integration names and authorization errors while p
     expect(decision).toHaveBeenCalledWith("approval-call", "approve")
     view.unmount()
   }
+})
+
+test("Feishu chat requires a separate confirmation and can be disabled without uninstalling", async () => {
+  installations[1]!.status = "connected"
+  const api = globalThis.fetch
+  let bound = false
+  let disabled = false
+  let selection: unknown
+  withFetch((url, init) => {
+    if (url.endsWith("/feishu/chat/authorize")) {
+      selection = JSON.parse(String(init?.body))
+      return jsonResponse({
+        authorization_url: "https://open.feishu.cn/page/cli?user_code=bot",
+        state: feishuState,
+        mode: "device",
+        poll_seconds: 5,
+        phase: "chat",
+      })
+    }
+    if (url.endsWith("/feishu/chat")) {
+      if (init?.method === "DELETE") {
+        disabled = true
+        return new Response(null, { status: 204 })
+      }
+      return jsonResponse({
+        agents: [{ id: "published", name: "Team assistant" }],
+        allow_groups: bound,
+        agent_id: bound ? "published" : null,
+        online: bound,
+      })
+    }
+    if (url.endsWith("/feishu/callback")) bound = true
+    return api(url, init)
+  })
+  const original = globalThis.setTimeout
+  globalThis.setTimeout = ((
+    call: TimerHandler,
+    delay?: number,
+    ...args: unknown[]
+  ) =>
+    original(
+      call,
+      delay === 5000 && String(call).includes("poll") ? 50 : delay,
+      ...args
+    )) as typeof setTimeout
+  try {
+    catalog()
+    const feishu = within(await card("飞书"))
+    fireEvent.click(feishu.getByRole("button", { name: "飞书对话" }))
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "飞书对话" })
+    )
+    const group = await dialog.findByRole("checkbox")
+    expect((group as HTMLInputElement).checked).toBe(false)
+    expect(
+      dialog.getByText(/默认开启「完全访问」，仅使用发布版模型和知识库/)
+    ).toBeTruthy()
+    expect(dialog.getByText("Team assistant")).toBeTruthy()
+    fireEvent.click(group)
+    fireEvent.click(dialog.getByRole("button", { name: "确认并授权" }))
+    expect(
+      (await dialog.findByRole("link", { name: "前往授权" })).getAttribute(
+        "href"
+      )
+    ).toContain("user_code=bot")
+    expect(selection).toEqual({ agent_id: "published", allow_groups: true })
+    await dialog.findByText("已连接")
+    fireEvent.click(dialog.getByRole("button", { name: "关闭飞书对话" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(disabled).toBe(true)
+    expect(feishu.getByText("已安装")).toBeTruthy()
+    expect(notifications).toEqual([
+      ["success", "飞书对话设置已保存"],
+      ["success", "飞书对话已关闭"],
+    ])
+  } finally {
+    globalThis.setTimeout = original
+  }
+})
+
+test("Feishu chat handles an empty list and lets the owner cancel a pending change", async () => {
+  installations[1]!.status = "connected"
+  let agents: { id: string; name: string }[] = []
+  const api = globalThis.fetch
+  withFetch((url, init) => {
+    if (url.endsWith("/feishu/chat"))
+      return jsonResponse({
+        agents,
+        allow_groups: false,
+        agent_id: null,
+        online: false,
+      })
+    if (url.endsWith("/feishu/chat/authorize"))
+      return jsonResponse({
+        authorization_url: "https://open.feishu.cn/page/cli?user_code=bot",
+        state: feishuState,
+        mode: "device",
+        poll_seconds: 5,
+        phase: "chat",
+      })
+    return api(url, init)
+  })
+  catalog()
+  const open = within(await card("飞书")).getByRole("button", {
+    name: "飞书对话",
+  })
+  fireEvent.click(open)
+  await screen.findByText("暂无可绑定的 Agent，请先发布一个 Agent。")
+  expect(screen.queryByRole("button", { name: "确认并授权" })).toBeNull()
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getAllByRole("button", {
+      name: "关闭",
+    })[0]!
+  )
+  agents = [{ id: "agent", name: "Assistant" }]
+  fireEvent.click(open)
+  fireEvent.click(await screen.findByRole("button", { name: "确认并授权" }))
+  await screen.findByText("等待平台授权")
+  fireEvent.click(screen.getByRole("button", { name: "取消" }))
+  await waitFor(() =>
+    expect(requests.at(-1)).toEqual({
+      url: feishuPath + "/cancel",
+      method: "POST",
+      body: { state: feishuState },
+    })
+  )
+})
+
+test("Feishu chat can retry a load and close a binding with an unavailable Agent", async () => {
+  installations[1]!.status = "connected"
+  const api = globalThis.fetch
+  let loads = 0
+  let deletes = 0
+  withFetch((url, init) => {
+    if (!url.endsWith("/feishu/chat")) return api(url, init)
+    if (init?.method === "DELETE") {
+      return ++deletes === 1
+        ? jsonResponse({ detail: "Forbidden" }, 403)
+        : new Response(null, { status: 204 })
+    }
+    return ++loads === 1
+      ? jsonResponse({ detail: "Forbidden" }, 403)
+      : jsonResponse({
+          agents: [],
+          agent_id: "unpublished",
+          online: false,
+          allow_groups: false,
+        })
+  })
+  catalog()
+  const feishu = within(await card("飞书"))
+  fireEvent.click(feishu.getByRole("button", { name: "飞书对话" }))
+  const dialog = within(await screen.findByRole("dialog", { name: "飞书对话" }))
+  fireEvent.click(await dialog.findByText("刷新"))
+  await dialog.findByText("此 Agent 未发布或不可访问。")
+  expect(dialog.queryByRole("alert")).toBeNull()
+  fireEvent.click(dialog.getByText("关闭飞书对话"))
+  await dialog.findByRole("alert")
+  expect(notifications).toEqual([])
+  fireEvent.click(dialog.getByText("关闭飞书对话"))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(notifications).toEqual([["success", "飞书对话已关闭"]])
+})
+
+test("Feishu status refresh preserves unsaved group preferences", async () => {
+  installations[1]!.status = "connected"
+  const api = globalThis.fetch
+  const online = Promise.withResolvers<Response>()
+  const settings = {
+    agents: [{ id: "published", name: "Team assistant" }],
+    agent_id: "published",
+    allow_groups: false,
+    online: false,
+  }
+  let loads = 0
+  withFetch((url, init) => {
+    if (!url.endsWith("/feishu/chat")) return api(url, init)
+    return ++loads === 1 ? jsonResponse(settings) : online.promise
+  })
+  catalog()
+  const feishu = within(await card("飞书"))
+  const original = globalThis.setTimeout
+  globalThis.setTimeout = ((
+    callback: TimerHandler,
+    delay?: number,
+    ...args: unknown[]
+  ) =>
+    original(callback, delay === 5000 ? 10 : delay, ...args)) as typeof setTimeout
+  try {
+    await React.act(async () => {
+      fireEvent.click(feishu.getByRole("button", { name: "飞书对话" }))
+    })
+  } finally {
+    globalThis.setTimeout = original
+  }
+  const dialog = within(screen.getByRole("dialog", { name: "飞书对话" }))
+  await dialog.findByText(/机器人尚未连接/)
+  fireEvent.click(dialog.getByRole("checkbox"))
+  online.resolve(jsonResponse({ ...settings, online: true }))
+  await dialog.findByText("已连接")
+  expect((dialog.getByRole("checkbox") as HTMLInputElement).checked).toBe(true)
+  expect(loads).toBe(2)
 })

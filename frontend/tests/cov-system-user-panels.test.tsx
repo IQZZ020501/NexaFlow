@@ -202,6 +202,7 @@ describe("GlobalUsersPanel phone layout", () => {
     expect(screen.getByText("已停用")).toBeTruthy()
 
     const bobCard = screen.getByText("Bob Member").closest("li")!
+    expect(within(bobCard).getByText("2026/08/01 08:00")).toBeTruthy()
     fireEvent.click(within(bobCard).getByRole("button", { name: "编辑用户" }))
     expect(onEdit).toHaveBeenCalledWith(activeMember)
 
@@ -311,6 +312,7 @@ describe("WorkspaceUsersPanel phone layout & desktop edit action", () => {
     expect(screen.getByText("Carol Off")).toBeTruthy()
 
     const aliceCard = screen.getByText("Alice Admin").closest("li")!
+    expect(within(aliceCard).getByText("2026/08/01 08:00")).toBeTruthy()
     fireEvent.click(within(aliceCard).getByRole("button", { name: "编辑用户" }))
     expect(onEdit).toHaveBeenCalledWith(members[0])
 

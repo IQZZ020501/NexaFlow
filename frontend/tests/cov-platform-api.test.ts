@@ -15,10 +15,7 @@ import {
   rotateAutomationWebhookSecret,
   submitAutomationWorkflowForm,
 } from "@/lib/api/automations"
-import {
-  bindEnterpriseIdentity,
-  listPublicEnterpriseConnections,
-} from "@/lib/api/enterprise-identity"
+import { listPublicEnterpriseConnections } from "@/lib/api/enterprise-identity"
 import {
   authorizeMcpOAuth,
   completeMcpOAuth,
@@ -197,7 +194,7 @@ describe("api/automations coverage", () => {
 })
 
 describe("api/enterprise-identity, mcp, system, tools, api-client, auth coverage", () => {
-  test("enterprise-identity workspace query and bindEnterpriseIdentity", async () => {
+  test("enterprise-identity workspace query", async () => {
     const urls: string[] = []
     withFetch(async (url) => {
       urls.push(url)
@@ -205,10 +202,8 @@ describe("api/enterprise-identity, mcp, system, tools, api-client, auth coverage
     })
     await listPublicEnterpriseConnections("ws 1")
     await listPublicEnterpriseConnections()
-    await bindEnterpriseIdentity("tok", "ws-1", "id-1", "u-1")
-    await bindEnterpriseIdentity("tok", "ws-1", "id-1", null)
     expect(urls[0]).toContain("workspace_id=ws%201")
-    expect(urls[2]).toContain("/identities/id-1/binding")
+    expect(urls[1]).toBe("/api/v1/auth/enterprise/connections")
   })
 
   test("mcp oauth endpoints", async () => {

@@ -49,6 +49,8 @@ dependencies = [
     "prometheus-client>=0.22,<1",
     "pypdfium2>=5.15.2,<6",
     "pillow>=13.0.0,<14",
+    "lark-channel-sdk==1.4.0",
+    "websockets>=15,<16",
 ]
 
 [tool.uv.sources]

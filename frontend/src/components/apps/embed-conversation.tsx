@@ -21,7 +21,9 @@ import { AgentAnswer } from "@/components/agents/agent-source-references"
 import { RunWaitingNotice } from "@/components/agents/run-waiting-notice"
 import { MarkdownContent } from "@/components/knowledge/markdown-content"
 import { Button } from "@/components/ui/button"
+import { AgentAvatarImage } from "@/components/agents/agent-chat-icon"
 import { IconButton } from "@/components/ui/icon-button"
+import { chatAccentStyle } from "@/lib/embed-color"
 import { WorkflowRuntimeForm } from "@/components/workflows/workflow-runtime-form"
 import { useLanguage } from "@/contexts/language-provider"
 import {
@@ -94,16 +96,19 @@ export function EmbedConversation({
   applicationId,
   policy,
   session,
+  color,
   onExpired,
 }: {
   applicationId: string
   policy: EmbedPolicy
   session: EmbedSession
+  color?: string
   onExpired: () => void
 }) {
   const { t } = useLanguage()
   const { token, profile, app_type } = session
   const config = profile.interaction_config
+  const appearance = app_type === "agent" ? config.appearance : undefined
   const uploads =
     policy.allow_uploads && (app_type === "agent" || config.file_upload)
   const client = React.useMemo(
@@ -245,10 +250,17 @@ export function EmbedConversation({
   }
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col" style={viewportStyle}>
+    <section
+      className="flex min-h-0 flex-1 flex-col"
+      style={{ ...viewportStyle, ...chatAccentStyle(color ?? appearance?.primary_color) }}
+    >
       <header className="flex shrink-0 items-center gap-2 border-b px-3 py-2">
         <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground">
-          <MessageCircleIcon className="size-4" />
+          {profile.avatar_data ? (
+            <AgentAvatarImage src={profile.avatar_data} />
+          ) : (
+            <MessageCircleIcon className="size-4" />
+          )}
         </span>
         <h1 className="min-w-0 flex-1 truncate font-semibold">
           {history ? t("历史记录") : profile.name}
@@ -306,7 +318,8 @@ export function EmbedConversation({
           <div className="mx-auto grid max-w-3xl grid-cols-1 gap-6">
             {!runs.length && (
               <p className="w-fit max-w-full rounded-2xl rounded-tl-md bg-muted px-3 py-2 [overflow-wrap:anywhere] whitespace-pre-wrap">
-                {(app_type === "workflow" && config.prologue) ||
+                {appearance?.welcome_message ||
+                  (app_type === "workflow" && config.prologue) ||
                   profile.description ||
                   t("你好！有什么可以帮你？")}
               </p>

@@ -25,7 +25,7 @@ import { useLanguage } from "@/contexts/language-provider"
 import type { TFunction, TranslationKey } from "@/i18n"
 import type { WorkspaceAnalytics } from "@/lib/api/analytics"
 import { formatTokenCount } from "@/lib/display"
-import { PHONE_LIST_QUERY, useMediaQuery } from "@/lib/use-media-query"
+import { useListLayout } from "@/lib/use-media-query"
 import {
   distributionTotal,
   formatAnalyticsNumber as formatNumber,
@@ -471,7 +471,7 @@ export function AnalyticsRankingPanel({
   locale: string
 }) {
   const { t } = useLanguage()
-  const compact = useMediaQuery(PHONE_LIST_QUERY)
+  const { containerRef, showCards: compact } = useListLayout(560)
   const [view, setView] = React.useState<RankingView>("applications")
   const options: Array<{ value: RankingView; label: string }> = [
     { value: "applications", label: t("应用 / 工作流") },
@@ -506,7 +506,7 @@ export function AnalyticsRankingPanel({
           ))}
         </div>
       </CardHeader>
-      <CardContent className="min-w-0 px-0 sm:px-0">
+      <CardContent ref={containerRef} className="min-w-0 px-0 sm:px-0">
         {rows.length ? (
           <table className={INSIGHT_TABLE_CLASS} aria-label={t("使用排行")}>
             <thead className={INSIGHT_HEAD_CLASS}>

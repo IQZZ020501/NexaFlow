@@ -28,6 +28,7 @@ from app.application.agents import (
     generate_agent_instructions,
     generate_conversation_skill,
     get_agent,
+    get_agent_avatar,
     get_agent_embed_settings,
     get_agent_monitoring,
     get_agent_response,
@@ -53,6 +54,7 @@ from app.application.agents import (
     stream_agent_run,
     update_agent,
     update_agent_embed_settings,
+    upload_agent_avatar,
     upload_workspace_agent_files,
     upsert_agent_permission,
 )
@@ -73,6 +75,7 @@ from app.schemas.agents.contracts import (
     AgentApiCredentialCreateRequest,
     AgentApiCredentialCreateResponse,
     AgentApiCredentialListResponse,
+    AgentAvatarResponse,
     AgentConversationUserListResponse,
     AgentCreateRequest,
     AgentInstructionsGenerateRequest,
@@ -467,6 +470,29 @@ async def get_workspace_agent(
         db,
         agent,
         context.user,
+    )
+
+
+@router.get("/{agent_id}/avatar")
+async def get_workspace_agent_avatar(
+    agent_id: str,
+    context: Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AgentAvatarResponse:
+    return await get_agent_avatar(db, context.workspace.id, agent_id, context.user, settings)
+
+
+@router.post("/{agent_id}/avatar", status_code=status.HTTP_201_CREATED)
+async def upload_workspace_agent_avatar(
+    agent_id: str,
+    file: Annotated[UploadFile, File()],
+    context: Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AgentAvatarResponse:
+    return await upload_agent_avatar(
+        db, context.workspace.id, agent_id, context.user, settings, file
     )
 
 

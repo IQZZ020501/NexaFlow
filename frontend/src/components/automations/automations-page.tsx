@@ -19,12 +19,14 @@ import {
   SystemPagination,
   type SystemPageSize,
 } from "@/components/system/pagination-footer"
+import { canKeepSnapshot, useResourcePage } from "@/components/resource-folders/resource-page-cache"
 import { PageLoading } from "@/components/app/page-loading"
 import { TopLoadingBar } from "@/components/app/top-progress"
 import { Button } from "@/components/ui/button"
 import { resourceCardGridClass } from "@/components/ui/resource-card"
 import { useLanguage } from "@/contexts/language-provider"
 import { useOptionalMessageCenter } from "@/contexts/message-center-context"
+import { NoWorkspace } from "@/components/app/no-workspace"
 import { useSession } from "@/contexts/session-context"
 import {
   executeAutomationNow,
@@ -50,12 +52,14 @@ function AutomationsWorkspace() {
   const { t } = useLanguage()
   const messageCenter = useOptionalMessageCenter()
 
-  const [page, setPage] = React.useState(1)
-  const [pageSize, setPageSize] = React.useState<SystemPageSize>(50)
-  const [total, setTotal] = React.useState(0)
+  const pageCache = useResourcePage("automation")
+  const cached = pageCache.initial
+  const [page, setPage] = React.useState(cached?.page ?? 1)
+  const [pageSize, setPageSize] = React.useState<SystemPageSize>(cached?.pageSize ?? 50)
+  const [total, setTotal] = React.useState(cached?.total ?? 0)
   const executeKeys = React.useRef<Record<string, string>>({})
-  const [items, setItems] = React.useState<Automation[]>([])
-  const [isLoading, setIsLoading] = React.useState(true)
+  const [items, setItems] = React.useState<Automation[]>(cached?.items ?? [])
+  const [isLoading, setIsLoading] = React.useState(!cached)
   const [error, setError] = React.useState<string | null>(null)
   const [busyId, setBusyId] = React.useState<string | null>(null)
   const listRequest = React.useRef(0)
@@ -86,14 +90,22 @@ function AutomationsWorkspace() {
   const dialogOpen = manualDialogOpen || urlDialogActive
   const effectiveInitialAppId = manualDialogOpen ? null : appIdParam
 
-  const loadAutomations = React.useCallback(async () => {
+  const [loadedPage, setLoadedPage] = React.useState(cached ? { page, pageSize } : null)
+  React.useLayoutEffect(() => {
+    if (loadedPage?.page === page && loadedPage.pageSize === pageSize && !error) {
+      pageCache.save({ items, total, page, pageSize })
+    }
+  })
+
+  const loadAutomations = React.useCallback(async (background = false) => {
     if (!token || !selectedWorkspaceId) {
       setItems([])
       setIsLoading(false)
       return
     }
     const request = ++listRequest.current
-    setIsLoading(true)
+    const previous = pageCache.read()
+    setIsLoading(!background || previous?.page !== page || previous.pageSize !== pageSize)
     setError(null)
     try {
       const response = await listAutomations(token, selectedWorkspaceId, {
@@ -101,29 +113,40 @@ function AutomationsWorkspace() {
         offset: (page - 1) * pageSize,
       })
       if (request !== listRequest.current) return
+      if (previous && previous.items !== pageCache.read()?.items) return
+      setLoadedPage({ page, pageSize })
       setItems(response.items)
       setTotal(response.total)
       if (page > 1 && response.total <= (page - 1) * pageSize) {
         setPage(Math.max(1, Math.ceil(response.total / pageSize)))
       }
     } catch (nextError) {
-      if (request === listRequest.current)
-        setError(getErrorMessage(nextError, t))
+      if (request !== listRequest.current) return
+      if (!canKeepSnapshot(nextError)) {
+        pageCache.clear()
+        setItems([])
+        setTotal(0)
+        setLoadedPage(null)
+      }
+      setError(getErrorMessage(nextError, t))
     } finally {
       if (request === listRequest.current) setIsLoading(false)
     }
-  }, [selectedWorkspaceId, t, token, page, pageSize])
+  }, [pageCache, selectedWorkspaceId, t, token, page, pageSize])
 
   React.useEffect(() => {
     const timer = window.setTimeout(() => {
-      void loadAutomations()
+      void loadAutomations(true)
     }, 0)
-    return () => window.clearTimeout(timer)
+    return () => {
+      window.clearTimeout(timer)
+      listRequest.current += 1
+    }
   }, [loadAutomations, messageCenter?.refreshVersion, listVersion])
 
   async function handleDelete(item: Automation) {
     if (busyId || !(await confirmDelete(item))) return
-    listRequest.current++
+    listRequest.current += 1
     setItems((current) => current.filter((entry) => entry.id !== item.id))
     setTotal((current) => Math.max(0, current - 1))
     refreshList()
@@ -153,7 +176,10 @@ function AutomationsWorkspace() {
         secret: saved.webhook_secret,
       })
     }
-    void loadAutomations()
+    if (!("webhook_secret" in saved)) {
+      setItems((current) => current.map((item) => item.id === saved.id ? saved : item))
+    }
+    refreshList()
   }
 
   async function handleToggleStatus(item: Automation) {
@@ -203,6 +229,8 @@ function AutomationsWorkspace() {
       setBusyId(null)
     }
   }
+
+  if (!selectedWorkspaceId) return <NoWorkspace />
 
   const createButton = (
     <Button
@@ -283,7 +311,6 @@ function AutomationsWorkspace() {
                 )}
               </p>
             </div>
-            {createButton}
           </div>
         ) : null}
         <SystemPagination

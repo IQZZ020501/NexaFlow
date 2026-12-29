@@ -2914,7 +2914,6 @@ async def test_projects_chat_gaps() -> None:
 async def test_identity_enterprise_gaps() -> None:
     db = _FakeDB()
     cfg = build_settings()
-    actor = _make_user("admin-1")
     target = _make_user("u-2")
     conn = EnterpriseIdentityConnection(
         id="conn-1",
@@ -2926,48 +2925,6 @@ async def test_identity_enterprise_gaps() -> None:
         tenant_id="tenant-1",
         enabled=True,
     )
-    ident = EnterpriseIdentity(
-        id="eid-1",
-        connection_id="conn-1",
-        subject_id="sub-1",
-        user_id=None,
-        status="active",
-    )
-
-    # bind_identity IntegrityError -> L321-323
-    with (
-        patch.object(
-            enterprise_service.identity_repository,
-            "get_identity_by_id",
-            new=AsyncMock(return_value=ident),
-        ),
-        patch.object(
-            enterprise_service.identity_repository,
-            "get_connection_by_id",
-            new=AsyncMock(return_value=conn),
-        ),
-        patch.object(
-            enterprise_service.workspace_repository,
-            "get_workspace_member_row",
-            new=AsyncMock(return_value=(SimpleNamespace(), target)),
-        ),
-        patch.object(
-            enterprise_service.user_repository,
-            "delete_refresh_sessions_for_enterprise_identity",
-            new=AsyncMock(),
-        ),
-        patch.object(
-            enterprise_service.identity_repository,
-            "save_identity",
-            new=AsyncMock(side_effect=_integrity_error()),
-        ),
-    ):
-        exc = await _assert_raises_async(
-            HTTPException,
-            enterprise_service.bind_identity(db, "ws-1", "eid-1", "u-2", actor),
-        )
-        assert exc.status_code == 409
-
     # complete_login helper
     raw_state = "state-token"
     nonce = "browser-nonce"

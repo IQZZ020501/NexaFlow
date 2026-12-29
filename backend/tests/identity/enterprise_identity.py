@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urljoin, urlsplit
 
+from tests.identity.oidc import check_oidc, read_identity
 from tests.support import activate_admin, auth_headers, settings, test_client
 
 from app.adapters.identity.enterprise import (
@@ -409,6 +410,7 @@ def _test_login_origin(client) -> None:
 
 
 def main() -> None:
+    check_oidc()
     asyncio.run(_test_wecom_token_cache())
     asyncio.run(_test_wecom_error_diagnostics())
     assert safe_next_path("/app/agents") == "/app/agents"
@@ -922,12 +924,11 @@ def main() -> None:
             {"workspace_id": workspace_id, "role": "member"}
         ]
 
-        identities = client.get(f"{base}/identities", headers=headers)
-        assert identities.status_code == 200, identities.text
-        identity = identities.json()[0]
-        assert identity["status"] == "active"
-        assert identity["user_id"] == jit_user["id"]
-        assert identity["email"] == principal.email
+        assert client.get(f"{base}/identities", headers=headers).status_code == 404
+        identity = read_identity(connection["id"], principal.subject_id)
+        assert identity.status == "active"
+        assert identity.user_id == jit_user["id"]
+        assert identity.email == principal.email
 
         repeat_state, _ = _start(client, connection["id"])
         with patch(
@@ -947,36 +948,18 @@ def main() -> None:
         )
         assert repeat_me.json()["user"]["id"] == jit_user["id"]
 
-        assert client.put(
-            f"{base}/identities/missing/binding",
-            headers=headers,
-            json={"user_id": None},
-        ).status_code == 404
-        assert client.put(
-            f"/api/v1/admin/enterprise-identity/workspaces/other/identities/{identity['id']}/binding",
-            headers=headers,
-            json={"user_id": None},
-        ).status_code == 404
-        assert client.put(
-            f"{base}/identities/{identity['id']}/binding",
-            headers=headers,
-            json={"user_id": "missing"},
-        ).status_code == 422
-
         me = client.get("/api/v1/auth/me", headers=headers).json()
         assert jit_user["id"] != me["user"]["id"]
-        bound = client.put(
-            f"{base}/identities/{identity['id']}/binding",
-            headers=headers,
-            json={"user_id": me["user"]["id"]},
-        )
-        assert bound.status_code == 200, bound.text
-        assert bound.json()["status"] == "active"
-        assert bound.json()["user_id"] == me["user"]["id"]
+        for target in (me["user"]["id"], None):
+            assert client.put(
+                f"{base}/identities/{identity.id}/binding",
+                headers=headers,
+                json={"user_id": target},
+            ).status_code == 404
         assert client.get(
             "/api/v1/auth/me",
             headers=auth_headers(jit_access_token),
-        ).status_code == 401
+        ).status_code == 200
 
         missing_code = client.get(
             "/api/v1/auth/enterprise/callback/feishu?state=12345678901234567890",
@@ -1059,7 +1042,8 @@ def main() -> None:
             headers=auth_headers(enterprise_access_token),
         )
         assert enterprise_me.status_code == 200, enterprise_me.text
-        assert enterprise_me.json()["user"]["id"] == me["user"]["id"]
+        assert enterprise_me.json()["user"]["id"] == jit_user["id"]
+        pending_state, _ = _start(client, connection["id"])
 
         reconfigured = client.put(
             f"{base}/connections/feishu",
@@ -1120,19 +1104,6 @@ def main() -> None:
             )
         assert unavailable.status_code == 503
 
-        unbound = client.put(
-            f"{base}/identities/{identity['id']}/binding",
-            headers=headers,
-            json={"user_id": None},
-        )
-        assert unbound.status_code == 200, unbound.text
-        assert unbound.json()["status"] == "disabled"
-        assert (
-            client.get(
-                "/api/v1/auth/me", headers=auth_headers(enterprise_access_token)
-            ).status_code
-            == 401
-        )
         assert client.get("/api/v1/auth/me", headers=headers).status_code == 200
 
         reenabled = client.put(
@@ -1145,16 +1116,26 @@ def main() -> None:
             },
         )
         assert reenabled.status_code == 200, reenabled.text
-        disabled_identity_state, _ = _start(client, connection["id"])
+        # A new app can return the same subject for a different person.
+        stale = client.get(
+            f"/api/v1/auth/enterprise/callback/feishu?state={pending_state}&code=stale",
+            follow_redirects=False,
+        )
+        assert "error=invalid_state" in stale.headers["location"]
+        new_state, _ = _start(client, connection["id"])
         with patch(
             "app.application.identity.enterprise.resolve_external_principal",
             new=AsyncMock(return_value=principal),
         ):
-            disabled_identity = client.get(
-                f"/api/v1/auth/enterprise/callback/feishu?state={disabled_identity_state}&code=code-3",
+            new_login = client.get(
+                f"/api/v1/auth/enterprise/callback/feishu?state={new_state}&code=code-3",
                 follow_redirects=False,
             )
-        assert "error=identity_disabled" in disabled_identity.headers["location"]
+        assert "/auth/complete?" in new_login.headers["location"]
+        new_token = client.post("/api/v1/auth/refresh").json()["access_token"]
+        new_me = client.get("/api/v1/auth/me", headers=auth_headers(new_token)).json()
+        assert new_me["user"]["id"] not in (jit_user["id"], me["user"]["id"])
+        assert new_me["memberships"] == [{"workspace_id": workspace_id, "role": "member"}]
 
         wecom_config = client.put(
             f"{base}/connections/wecom",

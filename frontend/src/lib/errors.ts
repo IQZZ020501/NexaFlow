@@ -2,6 +2,11 @@ import { ApiError } from "@/lib/api-client"
 import { zhHans, type TFunction, type TranslationKey } from "@/i18n"
 
 const INTEGRATION_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
+  "Weixin service unavailable.": "微信服务暂时不可用，请检查网络后重试。",
+  "Weixin authorization expired.": "二维码已失效，请重新获取。",
+  "Weixin already connected.": "微信已绑定，请先断开原有连接。",
+  "Weixin connection blocked.": "网络策略禁止连接微信，请联系管理员。",
+  "Invalid Weixin PIN.": "请输入微信显示的数字验证码。",
   "Mailbox authentication failed.": "邮箱认证失败，请检查授权码并重新绑定。",
   "Mailbox request rejected.": "邮箱服务器拒绝了请求。",
   "Mailbox operation failed.": "邮箱操作失败，请检查服务器连接和授权。",
@@ -119,6 +124,8 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Web search is unavailable.": "联网搜索暂时不可用。",
   "No external task was created. For scheduled work use create_automation. If unavailable or declined, explain that scheduling did not succeed. Ask before creating a separate reminder.":
     "未写入第三方应用。定时执行请使用平台自动化，创建待办或日程需要明确指定。",
+  "This Feishu bot is already bound.": "此飞书机器人已绑定，请先解除原绑定。",
+  "Published agent not found.": "此 Agent 未发布或不可访问。",
   "Use the originally connected Feishu account. The existing connection was kept.":
     "请使用原先连接的飞书账号。已保留原连接。",
   "Feishu did not grant the requested permissions. The existing connection was kept.":
@@ -417,6 +424,11 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
     "请在原部署环境中导入此旧版加密文件，再重新导出。",
   "Application file exceeds 8 MiB.": "应用文件不能超过 8 MiB。",
   "Agent name already exists.": "应用名称已存在",
+  "Invalid Agent avatar.": "请选择有效的 PNG、JPG 或 WebP 静态图片，最多 1600 万像素。",
+  "Agent avatar is too large.": "头像大小不能超过 2 MiB。",
+  "Agent avatar upload expired.": "头像上传已失效，请重新上传。",
+  "Agent avatar storage unavailable.": "暂时无法保存头像，请稍后重试。",
+  "Agent avatar not found.": "无法加载头像，请重新上传。",
   "Agent file delivery incomplete.": "部分文件未交付，已生成的文件仍可下载。",
   "Agent file delivery failed.": "文件未生成，请重试。",
   "Agent response was truncated.": "模型回答被截断，请重试。",
@@ -436,6 +448,12 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Model connection test timed out.": "模型连接测试超时，请检查供应商后重试",
   "Current password is invalid.": "当前密码错误",
   "Too many login attempts.": "登录尝试过于频繁，请稍后重试",
+  "OIDC issuer and client ID are required.": "请填写 OIDC 签发方地址和客户端 ID。",
+  "Issuer URL requires OIDC.": "仅 OIDC 连接可以设置签发方地址。",
+  "Invalid OIDC issuer URL.": "请输入有效的 HTTP 或 HTTPS 签发方地址。",
+  "OIDC discovery failed.": "无法获取 OIDC 配置。请核对 Issuer URL，并确认服务器可以访问身份源的各个端点。",
+  "Re-enter the client secret for the new OIDC issuer or client ID.": "更改 Issuer 或 Client ID 会撤销此连接的会话，下次登录将创建新账号。请重新输入密钥。",
+  "Client secret is required.": "请输入应用密钥",
   "Too many enterprise login attempts.": "登录尝试过于频繁，请稍后重试",
   "Login rate limiter is unavailable.": "登录服务暂时不可用，请稍后重试",
   "Enterprise login rate limiter is unavailable.":
@@ -953,7 +971,8 @@ export function getErrorMessage(error: unknown, t: TFunction) {
     if (error.status === 401) return t("请重新登录")
     if (
       error.status === 403 &&
-      (error.message === "Mailbox server is not allowed." ||
+      (error.message === "Weixin connection blocked." ||
+        error.message === "Mailbox server is not allowed." ||
         error.message === "Mailbox access requires the account owner." ||
         error.message === "Only the task owner can authorize this integration." ||
         error.message === "Integration authorization request is no longer valid. Start a new task." ||

@@ -1,5 +1,8 @@
 "use client"
-import { AgentChatIcon } from "./agent-chat-icon"
+import { AgentAppearanceContext, AgentAvatarImage, AgentChatIcon } from "./agent-chat-icon"
+import { getAgentAvatar } from "@/lib/api/agents"
+import { chatAccentStyle } from "@/lib/embed-color"
+import { getErrorMessage } from "@/lib/errors"
 import { AgentChatTurn } from "./agent-chat-turn"
 import {
   AgentConversationStarters,
@@ -353,6 +356,31 @@ export function AgentDetailWorkspace({
     "config"
   )
   const [isConfigVisible, setIsConfigVisible] = React.useState(true)
+  const appearance = form.interactionConfig.appearance
+  const avatarKey = appearance?.avatar_key
+  const avatar =
+    form.avatarPreview?.avatar_key === avatarKey
+      ? form.avatarPreview?.avatar_data
+      : undefined
+  React.useEffect(() => {
+    if (!avatarKey || avatar || activeView !== "settings") return
+    const controller = new AbortController()
+    void getAgentAvatar(token, workspaceId, agent.id, controller.signal).then(
+      (result) => {
+        if (controller.signal.aborted || result.avatar_key !== avatarKey) return
+        setForm((current) =>
+          current.id === agent.id &&
+          current.interactionConfig.appearance?.avatar_key === avatarKey
+            ? { ...current, avatarPreview: result }
+            : current
+        )
+      },
+      (error) => {
+        if (!controller.signal.aborted) notify("error", getErrorMessage(error, t))
+      }
+    )
+    return () => controller.abort()
+  }, [activeView, agent.id, avatar, avatarKey, notify, setForm, t, token, workspaceId])
   const artifactPreview = useAgentArtifactPreview(
     `${workspaceId}:${agent.id}:${activeView}:${runs[0]?.conversation_id ?? ""}`
   )
@@ -421,7 +449,7 @@ export function AgentDetailWorkspace({
     }
   }, [visibleActiveView])
 
-  return (
+  const workspace = (
     <AgentArtifactPreviewContext
       value={{
         ...artifactPreview,
@@ -431,8 +459,8 @@ export function AgentDetailWorkspace({
         },
       }}
     >
-      <div className="-mx-4 -mt-6 flex min-h-[calc(100dvh-3.5rem-6rem)] flex-col overflow-hidden bg-background sm:-mx-6 sm:-mb-6 sm:min-h-[calc(100svh-3.5rem)] lg:-mx-8 lg:h-[calc(100svh-3.5rem)] lg:min-h-0">
-        <header className="z-10 flex min-h-16 shrink-0 flex-wrap items-center gap-3 border-b bg-background/95 px-4 py-3 backdrop-blur sm:px-6">
+      <div className="-mx-(--theme-page-padding) -mt-(--theme-page-padding) flex min-h-[calc(100dvh-3.5rem-1px-6rem)] flex-col overflow-hidden bg-background sm:-mb-6 sm:min-h-[calc(100svh-3.5rem-1px)] lg:h-[calc(100svh-3.5rem-1px)] lg:min-h-0">
+        <header className="z-10 flex min-h-16 shrink-0 flex-wrap items-center gap-1 border-b bg-background/95 px-2 py-2 backdrop-blur max-[360px]:gap-0.5 max-[360px]:px-1 sm:gap-3 sm:px-6 sm:py-3">
           <Button
             type="button"
             variant="ghost"
@@ -443,12 +471,12 @@ export function AgentDetailWorkspace({
           >
             <ArrowLeftIcon />
           </Button>
-          <ResourceCardIcon tone="violet" className="size-10">
+          <ResourceCardIcon tone="violet" className="hidden size-10 sm:flex">
             <AgentChatIcon className="size-5" />
           </ResourceCardIcon>
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="max-w-52 truncate text-base font-semibold sm:max-w-none">
+            <div className="flex flex-wrap items-center gap-1 sm:gap-2">
+              <h1 className="min-w-0 max-w-full truncate text-base font-semibold">
                 {form.name || agent.name}
               </h1>
               <Badge
@@ -555,7 +583,7 @@ export function AgentDetailWorkspace({
                   aria-label={publicationLabel}
                   aria-haspopup="dialog"
                   aria-busy={isPublishing}
-                  disabled={isSaving || isPublishing || isDirty}
+                  disabled={isSaving || isPublishing || isDirty || form.avatarUploading}
                   onClick={() => setPublicationOpen(true)}
                 >
                   {isPublishing ? (
@@ -595,7 +623,7 @@ export function AgentDetailWorkspace({
                     aria-label={t(isSaving ? "保存中" : "保存")}
                     aria-busy={isSaving}
                     disabled={
-                      isSaving || !isDirty || !form.name.trim() || !form.modelId
+                      isSaving || form.avatarUploading || !isDirty || !form.name.trim() || !form.modelId
                     }
                   >
                     {isSaving ? (
@@ -739,16 +767,24 @@ export function AgentDetailWorkspace({
                   </section>
 
                   <section
+                    style={chatAccentStyle(appearance?.primary_color)}
                     className={`${hasArtifactPreview ? artifactPreview.companionClassName : `${activePanel === "preview" ? "flex" : "hidden"} lg:flex`} min-h-[680px] min-w-0 flex-1 flex-col bg-background lg:min-h-0`}
                   >
                     <div className="flex items-center justify-between border-b px-5 py-3">
-                      <div>
-                        <h2 className="text-sm font-semibold">
-                          {t("调试预览")}
-                        </h2>
-                        <p className="text-xs text-muted-foreground">
-                          {t("保存配置后，在这里直接提问。")}
-                        </p>
+                      <div className="flex min-w-0 items-center gap-2">
+                        {avatar && (
+                          <span className="size-9 shrink-0 rounded-lg">
+                            <AgentAvatarImage />
+                          </span>
+                        )}
+                        <div>
+                          <h2 className="text-sm font-semibold">
+                            {t("调试预览")}
+                          </h2>
+                          <p className="text-xs text-muted-foreground">
+                            {t("保存配置后，在这里直接提问。")}
+                          </p>
+                        </div>
                       </div>
                       <Badge
                         variant="outline"
@@ -910,5 +946,10 @@ export function AgentDetailWorkspace({
         </div>
       </div>
     </AgentArtifactPreviewContext>
+  )
+  return (
+    <AgentAppearanceContext value={{ appearance, avatar }}>
+      {workspace}
+    </AgentAppearanceContext>
   )
 }

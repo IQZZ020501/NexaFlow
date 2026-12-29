@@ -14,12 +14,13 @@ export function ForgotPasswordPage() {
   const { t } = useLanguage()
   const [email, setEmail] = React.useState("")
   const [error, setError] = React.useState<string | null>(null)
+  const [invalid, setInvalid] = React.useState(false)
   const [isSubmitting, setIsSubmitting] = React.useState(false)
   const [isSubmitted, setIsSubmitted] = React.useState(false)
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!event.currentTarget.reportValidity()) return
+    if (isSubmitting || !event.currentTarget.reportValidity()) return
 
     setIsSubmitting(true)
     setError(null)
@@ -38,7 +39,7 @@ export function ForgotPasswordPage() {
       step="request"
       isComplete={isSubmitted}
       isSubmitting={isSubmitting}
-      error={error}
+      error={invalid ? t("邮箱格式无效") : error}
       onSubmit={submit}
     >
       <Field>
@@ -48,8 +49,12 @@ export function ForgotPasswordPage() {
           type="email"
           autoComplete="email"
           value={email}
+          aria-invalid={invalid}
+          aria-describedby={invalid ? "reset-error" : undefined}
+          onBlur={(event) => setInvalid(event.currentTarget.validity.typeMismatch)}
           onChange={(event) => {
             setEmail(event.target.value)
+            if (invalid) setInvalid(event.target.validity.typeMismatch)
             setError(null)
           }}
           maxLength={255}
