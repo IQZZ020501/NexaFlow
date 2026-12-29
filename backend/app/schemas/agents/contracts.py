@@ -156,7 +156,7 @@ def validate_agent_interaction_config(
         if value.stt_type == "BROWSER":
             value.stt_type = "NONE"
     if app_type != "agent" and (
-        value.appearance
+        (value.appearance is not None and value.appearance.model_dump())
         or value.quick_tasks
         or value.model_dump(exclude=set(AgentChatConfig.model_fields))
     ):

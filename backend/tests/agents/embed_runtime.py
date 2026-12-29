@@ -217,6 +217,19 @@ def guest_runs(client, base, kind, admin):
 
 
 def check_limits(client, base, guest):
+    with (
+        patch(
+            "app.application.embeds.sessions.enforce_auth_ip_rate_limit",
+            side_effect=AuthRateLimitExceeded(17),
+        ) as limit,
+        patch("app.application.embeds.sessions.embed_context") as context,
+    ):
+        response = client.get(f"{base}/launcher", headers={"Origin": SITE})
+        assert response.status_code == 429 and response.headers["retry-after"] == "17"
+        assert limit.await_args.args[1:] == (
+            f"embed:{base.rsplit('/', 1)[1]}:launcher", "testclient", 60
+        )
+        context.assert_not_awaited()
     with patch(
         "app.application.embeds.sessions.enforce_auth_ip_rate_limit",
         side_effect=AuthRateLimitExceeded(17),
@@ -233,6 +246,7 @@ def check_limits(client, base, guest):
         side_effect=AuthRateLimitUnavailable(),
     ):
         assert client.post(f"{base}/session", json={"origin": SITE}).status_code == 503
+        assert client.get(f"{base}/launcher", headers={"Origin": SITE}).status_code == 503
     with patch(
         "app.application.embeds.sessions.utc_now",
         return_value=utc_now() - timedelta(days=2),
@@ -309,6 +323,11 @@ def check_appearance(client, base, management, admin, workflow):
         ).status_code
         == 422
     )
+    empty = client.patch(
+        workflow, headers=admin, json={"interaction_config": {"appearance": {}}}
+    )
+    assert empty.status_code == 200, empty.text
+    assert "appearance" not in empty.json()["interaction_config"]
     assert save(style).json()["has_unpublished_changes"]
     assert client.get(avatar, headers=admin).json() == a
     assert (

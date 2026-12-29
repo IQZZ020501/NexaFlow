@@ -241,13 +241,18 @@ const EMPTY_TOOL_CATALOG: ToolCatalogState = {
   error: null,
 }
 
-function formFromAgent(agent: Agent): AgentFormState {
+function formFromAgent(agent: Agent, previous?: AgentFormState): AgentFormState {
+  const avatar = previous?.id === agent.id ? previous.avatarPreview : undefined
   return {
     id: agent.id,
     appType: agent.app_type,
     name: agent.name,
     description: agent.description,
     interactionConfig: structuredClone(agent.interaction_config),
+    avatarPreview:
+      avatar?.avatar_key === agent.interaction_config.appearance?.avatar_key
+        ? avatar
+        : undefined,
     modelId: agent.model_id,
     imageModelId: agent.image_model_id ?? "",
     instructions: agent.instructions,
@@ -1326,7 +1331,7 @@ export function AgentsPage({
           skills: form.appType === "workflow" ? [] : (form.skills ?? []),
         })
         replaceAgent(updated)
-        setForm(formFromAgent(updated))
+        setForm((current) => formFromAgent(updated, current))
         notify(
           "success",
           t(updated.app_type === "workflow" ? "工作流已更新" : "Agent 已更新")
@@ -1418,7 +1423,7 @@ export function AgentsPage({
           : { published: false }
       )
       replaceAgent(updated)
-      setForm(formFromAgent(updated))
+      setForm((current) => formFromAgent(updated, current))
       notify(
         "success",
         t(

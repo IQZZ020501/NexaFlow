@@ -2422,6 +2422,107 @@ describe("AgentsPage detail view", () => {
     expect(navState.replaceCalls).toEqual([])
   })
 
+  test("loads a saved avatar in settings and drops its preview when removed", async () => {
+    const agent = makeAgent()
+    const avatar = {
+      avatar_key: "saved-avatar",
+      avatar_data: "data:image/webp;base64,AAAA",
+    }
+    agent.interaction_config.appearance = { avatar_key: avatar.avatar_key }
+    await renderDetail({
+      agent,
+      initialView: "settings",
+      extraRoutes: [
+        {
+          method: "GET",
+          pathname: `/api/v1/workspaces/${WS}/agents/${agent.id}/avatar`,
+          respond: () => jsonResponse(avatar),
+        },
+      ],
+    })
+    fireEvent.click(await screen.findByRole("button", { name: /外观设置/ }))
+    const selector = `img[src="${avatar.avatar_data}"]`
+    await waitFor(() => expect(document.querySelector(selector)).toBeTruthy())
+    fireEvent.click(screen.getByRole("button", { name: "移除" }))
+    expect(document.querySelector(selector)).toBeNull()
+    expect(screen.getByText("上传头像")).toBeTruthy()
+  })
+
+  test("a missing saved avatar leaves the appearance editable", async () => {
+    const agent = makeAgent()
+    agent.interaction_config.appearance = { avatar_key: "missing-avatar" }
+    await renderDetail({
+      agent,
+      initialView: "settings",
+      extraRoutes: [
+        {
+          method: "GET",
+          pathname: `/api/v1/workspaces/${WS}/agents/${agent.id}/avatar`,
+          respond: () => jsonResponse({ detail: "Not found" }, 404),
+        },
+      ],
+    })
+    await waitFor(() => expect(notifyCalls.at(-1)?.kind).toBe("error"))
+    fireEvent.click(screen.getByRole("button", { name: /外观设置/ }))
+    expect(screen.getByText("更换头像").hasAttribute("disabled")).toBe(false)
+  })
+
+  test("keeps the uploaded avatar preview after saving the same key", async () => {
+    const agent = makeAgent()
+    const path = `/api/v1/workspaces/${WS}/agents/${agent.id}`
+    const avatar = {
+      avatar_key: "image-id",
+      avatar_data: "data:image/webp;base64,AAAA",
+    }
+    let reads = 0
+    await renderDetail({
+      agent,
+      initialView: "settings",
+      extraRoutes: [
+        {
+          method: "POST",
+          pathname: `${path}/avatar`,
+          respond: () => jsonResponse(avatar),
+        },
+        {
+          method: "GET",
+          pathname: `${path}/avatar`,
+          respond: () => {
+            reads++
+            return jsonResponse(avatar)
+          },
+        },
+        {
+          method: "PATCH",
+          pathname: path,
+          respond: (init) =>
+            jsonResponse({ ...agent, ...JSON.parse(String(init?.body)) }),
+        },
+      ],
+    })
+    fireEvent.click(await screen.findByRole("button", { name: /外观设置/ }))
+    fireEvent.change(screen.getByLabelText("应用头像"), {
+      target: {
+        files: [new File(["avatar"], "image.png", { type: "image/png" })],
+      },
+    })
+    await screen.findByText("更换头像")
+    fireEvent.click(
+      document.querySelector<HTMLButtonElement>(
+        'button[form="agent-settings-form"]'
+      )!
+    )
+    await waitFor(() =>
+      expect(notifyCalls.some((call) => call.message === "Agent 已更新")).toBe(
+        true
+      )
+    )
+    expect(reads).toBe(0)
+    expect(
+      document.querySelector(`img[src="${avatar.avatar_data}"]`)
+    ).toBeTruthy()
+  })
+
   test("edits and saves the agent via PATCH", async () => {
     const agent = makeAgent()
     let patchBody = ""

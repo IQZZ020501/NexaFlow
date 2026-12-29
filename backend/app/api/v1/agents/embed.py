@@ -79,7 +79,9 @@ async def launcher(
     origin = request.headers.get("origin") or request.headers.get(
         "referer", ""
     ).removesuffix("/")
-    result = await embed_launcher(db, settings, application_id, origin)
+    result = await embed_launcher(
+        db, settings, application_id, origin, request.client.host if request.client else None
+    )
     response.headers["Access-Control-Allow-Origin"] = origin
     response.headers["Vary"] = "Origin"
     return result

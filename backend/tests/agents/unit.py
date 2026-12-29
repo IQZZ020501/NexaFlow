@@ -20,7 +20,7 @@ are mocked or monkeypatched so each unit is tested in isolation. Run from
 import asyncio
 import json
 from dataclasses import FrozenInstanceError, replace
-from datetime import UTC
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import AsyncMock, patch
@@ -227,6 +227,39 @@ def test_agent_publication_snapshot_is_canonical_and_tool_versioned() -> None:
         pass
     else:
         raise AssertionError("A drifted Agent publication version was accepted.")
+
+
+def test_avatar_expiry_compares_instants() -> None:
+    from app.domain.agents import appearance
+
+    agent = Agent(id="app", workspace_id="ws", interaction_config={})
+    config = {"appearance": {"avatar_key": "image"}}
+    pending = SimpleNamespace(
+        uploaded_by_user_id="owner", object_key="agent-avatars/ws/app/image.webp"
+    )
+    now = datetime(2026, 12, 29, 12, tzinfo=UTC)
+
+    def save():
+        asyncio.run(appearance.change_avatar(None, agent, "owner", config))
+
+    with (
+        patch.object(appearance, "utc_now", return_value=now),
+        patch.object(appearance.uploads, "lock_upload_cleanup", return_value=pending),
+        patch.object(appearance.uploads, "delete_upload_cleanup") as consume,
+    ):
+        for offset in (8, -5, None):
+            local = (
+                now.astimezone(timezone(timedelta(hours=offset)))
+                if offset is not None
+                else now.replace(tzinfo=None)
+            )
+            pending.next_attempt_at = local
+            expect_http_error(save, 422)
+            consume.assert_not_awaited()
+            pending.next_attempt_at = local + timedelta(seconds=1)
+            save()
+            consume.assert_awaited_once_with(None, "image")
+            consume.reset_mock()
 
 
 def test_browser_speech_input_config_is_optional_and_round_trips() -> None:
@@ -5386,6 +5419,7 @@ def main() -> None:
     test_effective_agent_permission_matrix()
     test_tool_ref_requires_stable_ids()
     test_agent_publication_snapshot_is_canonical_and_tool_versioned()
+    test_avatar_expiry_compares_instants()
     test_browser_speech_input_config_is_optional_and_round_trips()
     test_recording_models_and_token_plan()
     test_agent_runtime_snapshots_are_versioned_and_fail_closed()

@@ -2,7 +2,7 @@
 
 import asyncio
 from base64 import b64encode
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from typing import Any
 
@@ -111,6 +111,13 @@ async def avatar_data(
     return _data_url(data)
 
 
+def _expired(deadline: datetime) -> bool:
+    # SQLite returns naive UTC timestamps. An aware timestamp already represents an instant.
+    if deadline.tzinfo is None:
+        deadline = deadline.replace(tzinfo=UTC)
+    return deadline <= utc_now()
+
+
 async def change_avatar(
     db: AsyncSession, agent: Agent, user_id: str, config: dict[str, Any]
 ) -> None:
@@ -125,7 +132,7 @@ async def change_avatar(
             pending is None
             or pending.uploaded_by_user_id != user_id
             or pending.object_key != _path(agent.workspace_id, agent.id, new)
-            or pending.next_attempt_at.replace(tzinfo=UTC) <= utc_now()
+            or _expired(pending.next_attempt_at)
         ):
             raise HTTPException(422, "Agent avatar upload expired.")
         await uploads.delete_upload_cleanup(db, new)

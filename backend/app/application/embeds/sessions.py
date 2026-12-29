@@ -117,8 +117,9 @@ async def limit_embed_requests(
 
 
 async def embed_launcher(
-    db: AsyncSession, settings: Settings, application_id: str, origin: str
+    db: AsyncSession, settings: Settings, application_id: str, origin: str, ip: str | None
 ) -> EmbedLauncher:
+    await limit_embed_requests(settings, application_id, ip, "launcher", 60)
     context = await embed_context(db, application_id, origin)
     publication = context.publication
     if context.app_type != "agent" or publication.publication is None:
