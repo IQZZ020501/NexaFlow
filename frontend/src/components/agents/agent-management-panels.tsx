@@ -1136,9 +1136,6 @@ export function AgentConversationUsersPanel({
                     <p className="truncate text-sm font-medium">
                       {item.display_name || t("匿名用户")}
                     </p>
-                    <p className="mt-1 truncate font-mono text-xs text-muted-foreground">
-                      {item.consumer_id}
-                    </p>
                     <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                       <Badge variant="outline">
                         {sourceLabel(item.access_source, t)}
@@ -1190,13 +1187,8 @@ export function AgentConversationUsersPanel({
                 <tbody className="divide-y">
                   {items.map((item) => (
                     <tr key={`${item.access_source}:${item.consumer_id}`}>
-                      <td className="px-4 py-3">
-                        <p className="font-medium">
-                          {item.display_name || t("匿名用户")}
-                        </p>
-                        <p className="mt-1 truncate text-xs text-muted-foreground">
-                          {item.consumer_id}
-                        </p>
+                      <td className="px-4 py-3 font-medium">
+                        {item.display_name || t("匿名用户")}
                       </td>
                       <td className="px-4 py-3">
                         <Badge variant="outline">

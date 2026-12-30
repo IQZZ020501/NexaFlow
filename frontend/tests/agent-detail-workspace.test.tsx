@@ -3474,7 +3474,7 @@ describe("AgentConversationUsersPanel", () => {
     ]
     renderPage(<Harness activeView="users" />)
     await waitFor(() => expect(screen.getByText("Visitor")).toBeTruthy())
-    expect(screen.getByText("anonymous-1")).toBeTruthy()
+    expect(screen.queryByText(userItem.consumer_id)).toBeNull()
     expect(screen.getByText("对话页")).toBeTruthy()
     expect(screen.getByText("4 / 7")).toBeTruthy()
 
