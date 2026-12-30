@@ -1,4 +1,11 @@
-import { request, type AccessToken } from "@/lib/api-client"
+import {
+  ApiError,
+  fetchApi,
+  request,
+  responseError,
+  type AccessToken,
+} from "@/lib/api-client"
+import { consumeSseStream } from "./run-stream"
 
 export type CliIntegrationProvider =
   | "dida"
@@ -36,8 +43,12 @@ function path(workspaceId: string, suffix = "") {
   return `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/integrations${suffix}`
 }
 
-export function listIntegrations(token: AccessToken, workspaceId: string) {
-  return request<Integration[]>(path(workspaceId), { token })
+export function listIntegrations(
+  token: AccessToken,
+  workspaceId: string,
+  signal?: AbortSignal
+) {
+  return request<Integration[]>(path(workspaceId), { token, signal })
 }
 
 export function listIntegrationCatalog(token: AccessToken, workspaceId: string) {
@@ -64,15 +75,61 @@ export function connectMailbox(
   })
 }
 
-export function authorizeIntegration(
+export type InstallStage =
+  | "waiting"
+  | "sandbox"
+  | "cache"
+  | "download"
+  | "verify"
+  | "save"
+  | "authorization"
+
+type InstallEvent =
+  | { type: "progress"; stage: InstallStage }
+  | { type: "keep-alive" }
+  | { type: "complete"; authorization: IntegrationAuthorization }
+  | { type: "error"; status: number; detail: string }
+
+export async function authorizeIntegration(
   token: AccessToken,
   workspaceId: string,
-  provider: CliIntegrationProvider
+  provider: CliIntegrationProvider,
+  signal?: AbortSignal,
+  onStage?: (stage: InstallStage) => void
 ) {
-  return request<IntegrationAuthorization>(
-    path(workspaceId, `/${provider}/authorize`),
-    { token, method: "POST" }
+  const url = path(workspaceId, `/${provider}/authorize`)
+  const options = { token, method: "POST", signal }
+  if (!onStage) return request<IntegrationAuthorization>(url, options)
+  const response = await fetchApi(url, {
+    ...options,
+    headers: { Accept: "text/event-stream" },
+  })
+  if (!response.ok)
+    throw responseError(
+      response.status,
+      await response.json().catch(() => null),
+      ""
+    )
+  const contentType = response.headers.get("content-type")
+  if (contentType?.includes("application/json"))
+    return (await response.json()) as IntegrationAuthorization
+  if (!contentType?.includes("text/event-stream") || !response.body)
+    throw new ApiError(502, "Integration response was unavailable.")
+
+  // This POST creates a new login. Never reconnect by replaying it.
+  let challenge: IntegrationAuthorization | undefined
+  await consumeSseStream<InstallEvent>(
+    response,
+    (event) => {
+      if (event.type === "progress") onStage(event.stage)
+      if (event.type === "error") throw responseError(event.status, event, "")
+      if (event.type === "complete") challenge = event.authorization
+    },
+    (event) => event.type === "complete"
   )
+  if (!challenge)
+    throw new ApiError(502, "Integration response was unavailable.")
+  return challenge
 }
 
 export type FeishuChatOptions = { agent_id: string; allow_groups: boolean }
@@ -112,10 +169,14 @@ export function disableFeishuChat(token: AccessToken, workspaceId: string) {
   })
 }
 
-export function reauthorizeFeishu(token: AccessToken, workspaceId: string) {
+export function reauthorizeFeishu(
+  token: AccessToken,
+  workspaceId: string,
+  signal?: AbortSignal
+) {
   return request<IntegrationAuthorization>(
     path(workspaceId, "/feishu/reauthorize"),
-    { token, method: "POST" }
+    { token, method: "POST", signal }
   )
 }
 
@@ -123,12 +184,14 @@ export function completeIntegrationAuthorization(
   token: AccessToken,
   workspaceId: string,
   provider: CliIntegrationProvider,
-  payload: { state: string; code?: string }
+  payload: { state: string; code?: string },
+  signal?: AbortSignal
 ) {
   return request<Integration>(path(workspaceId, `/${provider}/callback`), {
     token,
     method: "POST",
     body: JSON.stringify(payload),
+    signal,
   })
 }
 

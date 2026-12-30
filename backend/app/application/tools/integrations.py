@@ -1,5 +1,7 @@
 """Public use cases for personal integration installations."""
 
+import asyncio
+
 from fastapi import HTTPException
 
 from app.domain.tools.integrations import mailbox, service
@@ -7,6 +9,7 @@ from app.domain.tools.integrations.catalog import OPERATIONS, PROVIDERS
 from app.infra.db.repositories.tools import feishu_chat
 from app.infra.db.repositories.tools import integrations as repository
 from app.ports import integrations as provider_api
+from app.schemas.tools.integrations import IntegrationAuthorizeResponse
 
 
 def integration_catalog():
@@ -37,6 +40,56 @@ async def authorize(
     return await service.begin(
         db, workspace_id, actor, provider, settings, browser_origin=browser_origin
     )
+
+
+async def authorization_events(
+    db, workspace_id, actor, provider, settings, *, browser_origin=None
+):
+    """Run one authorization request, relaying only stage changes until its challenge."""
+    stages: asyncio.Queue[provider_api.InstallStage | None] = asyncio.Queue()
+
+    async def prepare():
+        token = provider_api.install_progress.set(stages.put_nowait)
+        try:
+            result = await authorize(
+                db,
+                workspace_id,
+                actor,
+                provider,
+                settings,
+                browser_origin=browser_origin,
+            )
+            # Apply the same filtering as the non-streaming response model.
+            return IntegrationAuthorizeResponse.model_validate(result).model_dump(
+                mode="json"
+            )
+        finally:
+            provider_api.install_progress.reset(token)
+            stages.put_nowait(None)
+
+    task = asyncio.create_task(prepare())
+    try:
+        previous = None
+        while True:
+            try:
+                stage = await asyncio.wait_for(stages.get(), timeout=10)
+            except TimeoutError:
+                yield {"type": "keep-alive"}
+                continue
+            if stage is None:
+                break
+            if stage != previous:
+                yield {"type": "progress", "stage": stage}
+                previous = stage
+        try:
+            challenge = await task
+        except HTTPException as exc:
+            yield {"type": "error", "status": exc.status_code, "detail": exc.detail}
+        else:
+            yield {"type": "complete", "authorization": challenge}
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 async def feishu_chat_settings(db, workspace_id, actor):
@@ -126,6 +179,7 @@ async def sync_tools(db, workspace_id, actor, provider, settings):
 
 __all__ = [
     "authorize",
+    "authorization_events",
     "authorize_feishu_chat",
     "disable_feishu_chat",
     "feishu_chat_settings",

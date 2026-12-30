@@ -32,6 +32,7 @@ import {
   withFetch,
   within,
 } from "./helpers/dom"
+import { sseFrame, sseResponse, sseStreamResponse } from "./helpers/run-stream"
 
 const workspace = "11111111-1111-4111-8111-111111111111"
 const state = `${workspace}.dida.${"s".repeat(43)}`
@@ -50,6 +51,7 @@ mockNextImage()
 mockNextLink()
 const originalAssign = window.location.assign
 const originalOpen = window.open
+const originalTimeout = globalThis.setTimeout
 const requests: Array<{ url: string; method: string; body: unknown }> = []
 let installations: Integration[]
 
@@ -146,6 +148,7 @@ afterEach(() => {
   cleanup()
   window.location.assign = originalAssign
   window.open = originalOpen
+  globalThis.setTimeout = originalTimeout
 })
 
 function catalog() {
@@ -407,6 +410,141 @@ test("switching workspaces aborts verification and ignores late account data", a
   expect(notifications).toEqual([])
 })
 
+test("preparing one integration leaves another install available, even across a search", async () => {
+  const fetch = globalThis.fetch
+  const started = new Map<string, AbortSignal>()
+  let finish!: (response: Response) => void
+  globalThis.fetch = ((input, init) => {
+    if (!String(input).endsWith("/authorize")) return fetch(input, init)
+    const provider = String(input).split("/").at(-2)!
+    expect(new Headers(init?.headers).get("Accept")).toBe("text/event-stream")
+    started.set(provider, init!.signal!)
+    return new Promise<Response>((resolve) => {
+      if (provider === "github") finish = resolve
+    })
+  }) as typeof fetch
+  catalog()
+  const github = within(await card("GitHub"))
+  const notion = within(await card("Notion"))
+  fireEvent.click(github.getByRole("button", { name: "安装" }))
+  expect(
+    notion.getByRole("button", { name: "安装" }).hasAttribute("disabled")
+  ).toBe(false)
+  fireEvent.click(notion.getByRole("button", { name: "安装" }))
+  expect([...started.keys()]).toEqual(["github", "notion"])
+  const search = screen.getByRole("searchbox")
+  fireEvent.change(search, { target: { value: "Notion" } })
+  expect(screen.queryByRole("article", { name: "GitHub" })).toBeNull()
+  fireEvent.click(notion.getByRole("button", { name: "取消" }))
+  expect(started.get("notion")?.aborted).toBe(true)
+  expect(started.get("github")?.aborted).toBe(false)
+  finish(
+    sseResponse([{ type: "complete", authorization: githubAuthorization }])
+  )
+  fireEvent.change(search, { target: { value: "" } })
+  const restored = within(await card("GitHub"))
+  await restored.findByText("待授权")
+  expect(screen.queryByRole("dialog")).toBeNull()
+  fireEvent.click(restored.getByRole("button", { name: "查看授权" }))
+  expect(await screen.findByText(githubAuthorization.user_code)).toBeTruthy()
+})
+
+test("streams each install stage and keeps a terminal server error on the same card", async () => {
+  const fetch = globalThis.fetch
+  let stream!: ReadableStreamDefaultController<Uint8Array>
+  const response = sseStreamResponse(
+    new ReadableStream({
+      start(controller) {
+        stream = controller
+      },
+    })
+  )
+  const send = (event: unknown) =>
+    stream.enqueue(new TextEncoder().encode(sseFrame(event)))
+  globalThis.fetch = (async (input, init) =>
+    String(input).endsWith("/authorize")
+      ? response
+      : fetch(input, init)) as typeof fetch
+  catalog()
+  const github = within(await card("GitHub"))
+  fireEvent.click(github.getByRole("button", { name: "安装" }))
+  send({ type: "progress", stage: "waiting" })
+  await github.findByText("沙箱繁忙，正在等待空位…")
+  send({ type: "keep-alive" })
+  send({ type: "progress", stage: "download" })
+  await github.findByText("正在下载并验证安装包…")
+  send({
+    type: "error",
+    status: 503,
+    detail:
+      "Integration CLI verification failed. Check the package and execution image.",
+  })
+  await github.findByText("安装失败")
+  expect(github.getByRole("alert").textContent).toContain("校验")
+  expect(github.queryByRole("status")).toBeNull()
+  expect(
+    github.getByRole("button", { name: "安装" }).hasAttribute("disabled")
+  ).toBe(false)
+})
+
+test("an interrupted installation stream does not replay the authorization POST", async () => {
+  const fetch = globalThis.fetch
+  const install = mock(() =>
+    sseResponse([{ type: "progress", stage: "cache" }])
+  )
+  globalThis.fetch = (async (input, init) =>
+    String(input).endsWith("/authorize")
+      ? install()
+      : fetch(input, init)) as typeof fetch
+  catalog()
+  const github = within(await card("GitHub"))
+  fireEvent.click(github.getByRole("button", { name: "安装" }))
+  await github.findByText("暂时无法连接集成服务，请稍后重试。")
+  expect(install).toHaveBeenCalledTimes(1)
+})
+
+test("a stalled installer times out, aborts the request and allows another attempt", async () => {
+  const fetch = globalThis.fetch
+  let signal: AbortSignal | undefined
+  globalThis.fetch = ((input, init) => {
+    if (!String(input).endsWith("/authorize")) return fetch(input, init)
+    signal = init?.signal ?? undefined
+    return new Promise<Response>(() => {})
+  }) as typeof fetch
+  globalThis.setTimeout = ((callback: () => void, delay?: number) =>
+    originalTimeout(
+      callback,
+      delay === 270_000 ? 5 : delay
+    )) as typeof setTimeout
+  catalog()
+  const github = within(await card("GitHub"))
+  fireEvent.click(github.getByRole("button", { name: "安装" }))
+  await github.findByText("安装准备超时，请重试。")
+  expect(signal?.aborted).toBe(true)
+  expect(github.queryByRole("status")).toBeNull()
+  expect(
+    github.getByRole("button", { name: "安装" }).hasAttribute("disabled")
+  ).toBe(false)
+})
+
+test("an authorization error remains visible on its card after the notification", async () => {
+  const fetch = globalThis.fetch
+  globalThis.fetch = (async (input, init) =>
+    String(input).endsWith("/authorize")
+      ? jsonResponse(
+          {
+            detail: "Integration authorization failed. Please authorize again.",
+          },
+          502
+        )
+      : fetch(input, init)) as typeof fetch
+  catalog()
+  const github = within(await card("GitHub"))
+  fireEvent.click(github.getByRole("button", { name: "安装" }))
+  await waitFor(() => expect(notifications).toHaveLength(1))
+  expect(github.queryByRole("alert")?.textContent).toContain("平台授权失败")
+})
+
 test("CLI installation progress appears before OAuth and clears on failure", async () => {
   let finish!: (response: Response) => void
   const fetch = globalThis.fetch
@@ -446,7 +584,7 @@ test("CLI installation progress appears before OAuth and clears on failure", asy
   )
   await waitFor(() =>
     expect(notifications).toEqual([
-      ["error", "集成 CLI 安装失败，请检查沙箱镜像和网络配置。"],
+      ["error", "飞书：集成 CLI 安装失败，请检查沙箱镜像和网络配置。"],
     ])
   )
   expect(popup.close).toHaveBeenCalledTimes(1)
@@ -456,11 +594,22 @@ test("CLI installation progress appears before OAuth and clears on failure", asy
   ).toBe(false)
 })
 
-test("installation starts platform authorization and stays uninstalled until a verified callback", async () => {
+test("Dida keeps the catalog open and stays pending until a verified callback", async () => {
+  const popup = {
+    location: { href: "" },
+    close: mock(() => {}),
+    opener: window,
+  }
+  window.open = mock(() => popup as unknown as Window)
   catalog()
-  fireEvent.click(within(await card()).getByRole("button", { name: "安装" }))
-  await waitFor(() => expect(window.location.assign).toHaveBeenCalledTimes(1))
-  expect(window.location.assign).toHaveBeenCalledWith(
+  const dida = within(await card())
+  fireEvent.click(dida.getByRole("button", { name: "安装" }))
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "安装 滴答清单" })
+  )
+  expect(window.location.assign).not.toHaveBeenCalled()
+  expect(popup.opener).toBeNull()
+  expect(popup.location.href).toBe(
     "https://dida365.com/oauth/authorize?client_id=application"
   )
   expect(requests.filter((request) => request.method === "POST")).toHaveLength(
@@ -469,7 +618,8 @@ test("installation starts platform authorization and stays uninstalled until a v
   expect(requests.find((request) => request.method === "POST")?.url).toBe(
     `/api/v1/workspaces/${workspace}/integrations/dida/authorize`
   )
-  expect(within(await card()).getByText("未安装")).toBeTruthy()
+  fireEvent.click(dialog.getByRole("button", { name: "收起" }))
+  expect(dida.getByText("待授权")).toBeTruthy()
   expect(screen.queryByText("已安装")).toBeNull()
 })
 
@@ -487,7 +637,9 @@ test("an authorization failure leaves installation state unchanged", async () =>
   catalog()
   fireEvent.click(within(await card()).getByRole("button", { name: "安装" }))
   await waitFor(() =>
-    expect(notifications).toEqual([["error", "平台授权失败，请重新安装。"]])
+    expect(notifications).toEqual([
+      ["error", "滴答清单：平台授权失败，请重新安装。"],
+    ])
   )
   expect(window.location.assign).not.toHaveBeenCalled()
   expect(
@@ -547,16 +699,19 @@ test("failed uninstall keeps the existing installation visible", async () => {
 
 test("Dida installs without application credentials for both members and administrators", async () => {
   for (const canConfigure of [false, true]) {
+    session.me.user.is_global_admin = canConfigure
     const view = catalog()
     const dida = within(await card())
     expect(dida.queryByRole("button", { name: "配置 滴答清单" })).toBeNull()
     fireEvent.click(dida.getByRole("button", { name: "安装" }))
-    await waitFor(() =>
-      expect(window.location.assign).toHaveBeenCalledTimes(canConfigure ? 2 : 1)
+    const link = await screen.findByRole("link", { name: "前往授权" })
+    expect(link.getAttribute("href")).toBe(
+      "https://dida365.com/oauth/authorize?client_id=application"
     )
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer")
+    expect(window.location.assign).not.toHaveBeenCalled()
     expect(screen.queryByLabelText("应用 Client ID")).toBeNull()
     expect(screen.queryByLabelText("应用 Client Secret")).toBeNull()
-    expect(screen.queryByRole("dialog")).toBeNull()
     view.unmount()
   }
   expect(notifications).toEqual([])
@@ -661,7 +816,9 @@ test.each([
       expect(notifications).toEqual([])
       expect(popup.close).not.toHaveBeenCalled()
       installations[1]!.authorization_pending = false
-      await waitFor(() => expect(notifications).toEqual([[kind, message]]))
+      await waitFor(() =>
+        expect(notifications).toEqual([[kind, kind === "error" ? `飞书：${message}` : message]])
+      )
       expect(popup.close).toHaveBeenCalledTimes(1)
       expect(screen.queryByRole("dialog")).toBeNull()
       expect(feishu.getByText("已安装")).toBeTruthy()
@@ -780,7 +937,7 @@ test("Feishu advances from personal-app setup to user login before installing", 
     expect(
       within(
         screen.getByRole("article", { name: "飞书", hidden: true })
-      ).getByText("未安装")
+      ).getByText("待授权")
     ).toBeTruthy()
     finishLogin = true
     await waitFor(() =>
@@ -790,7 +947,7 @@ test("Feishu advances from personal-app setup to user login before installing", 
         )
       ).toBeTruthy()
     )
-    expect(notifications).toContainEqual(["success", "集成已安装"])
+    expect(notifications).toContainEqual(["success", "已安装 飞书"])
     expect(popup.close).toHaveBeenCalledTimes(1)
     expect(window.location.assign).not.toHaveBeenCalled()
   } finally {
@@ -871,7 +1028,7 @@ test("Feishu keeps the second authorization link when the platform isolates its 
     expect(
       within(
         screen.getByRole("article", { name: "飞书", hidden: true })
-      ).getByText("未安装")
+      ).getByText("待授权")
     ).toBeTruthy()
     finishLogin = true
     await waitFor(() =>
@@ -881,7 +1038,7 @@ test("Feishu keeps the second authorization link when the platform isolates its 
         )
       ).toBeTruthy()
     )
-    expect(notifications).toContainEqual(["success", "集成已安装"])
+    expect(notifications).toContainEqual(["success", "已安装 飞书"])
     expect(notifications.some(([kind]) => kind === "error")).toBe(false)
     expect(window.location.assign).not.toHaveBeenCalled()
   } finally {
@@ -936,9 +1093,84 @@ const notionAuthorization = {
   poll_seconds: 5,
 }
 
+test("switches between simultaneous authorizations and cancels only the selected one", async () => {
+  const fetch = globalThis.fetch
+  globalThis.fetch = (async (input, init) => {
+    if (!String(input).endsWith("/authorize")) return fetch(input, init)
+    const authorization = String(input).endsWith("/github/authorize")
+      ? githubAuthorization
+      : notionAuthorization
+    return sseResponse([{ type: "complete", authorization }])
+  }) as typeof fetch
+  catalog()
+  const github = within(await card("GitHub"))
+  const notion = within(await card("Notion"))
+  fireEvent.click(github.getByRole("button", { name: "安装" }))
+  await screen.findByText(githubAuthorization.user_code)
+  fireEvent.click(screen.getByRole("button", { name: "收起" }))
+  fireEvent.click(notion.getByRole("button", { name: "安装" }))
+  await screen.findByText(notionAuthorization.user_code)
+  expect(screen.queryByText(githubAuthorization.user_code)).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "收起" }))
+  fireEvent.click(github.getByRole("button", { name: "查看授权" }))
+  const active = within(screen.getByRole("dialog"))
+  expect(active.getByText(githubAuthorization.user_code)).toBeTruthy()
+  fireEvent.click(active.getByRole("button", { name: "取消" }))
+  expect(requests.filter(({ method }) => method === "POST")).toEqual([
+    {
+      method: "POST",
+      url: `/api/v1/workspaces/${workspace}/integrations/github/cancel`,
+      body: { state: githubAuthorization.state },
+    },
+  ])
+  expect(notion.getByText("待授权")).toBeTruthy()
+  expect(github.getByText("未安装")).toBeTruthy()
+})
+
+test("a lost callback response retries only the same state and updates the collapsed card", async () => {
+  const fetch = globalThis.fetch
+  const polls: unknown[] = []
+  globalThis.fetch = (async (input, init) => {
+    if (!String(input).endsWith("/github/callback")) return fetch(input, init)
+    polls.push(JSON.parse(String(init?.body)))
+    if (polls.length === 1) throw new TypeError("Failed to fetch")
+    return jsonResponse({ ...installations[3], status: "connected" })
+  }) as typeof fetch
+  globalThis.setTimeout = ((callback: () => void, delay?: number) =>
+    originalTimeout(
+      callback,
+      delay === 5000 && String(callback).includes("poll") ? 60 : delay
+    )) as typeof setTimeout
+  await startDeviceLogin("GitHub", githubAuthorization)
+  fireEvent.click(await screen.findByRole("button", { name: "收起" }))
+  const github = within(await card("GitHub"))
+  await github.findByText("连接中断，正在重新查询授权结果…")
+  await github.findByText("已安装")
+  expect(polls).toEqual(Array(2).fill({ state: githubAuthorization.state }))
+  expect(notifications).toEqual([["success", "已安装 GitHub"]])
+})
+
+test.each([true, false])(
+  "a suspended tab checks saved state when authorization expires (connected %s)",
+  async (connected) => {
+    const fetch = globalThis.fetch
+    let checks = 0
+    globalThis.fetch = (async (input, init) => {
+      if (String(input).endsWith("/integrations") && ++checks > 1 && connected)
+        return jsonResponse([{ ...installations[3], status: "connected" }])
+      return fetch(input, init)
+    }) as typeof fetch
+    await startDeviceLogin("GitHub", { ...githubAuthorization, expires_in: 0 })
+    const github = within(await card("GitHub"))
+    await github.findByText(connected ? "已安装" : "授权已超时，请重新安装。")
+    expect(checks).toBe(2)
+    expect(github.queryByRole("status")).toBeNull()
+  }
+)
+
 async function startDeviceLogin(
   name: "GitHub" | "Notion",
-  authorization: typeof githubAuthorization
+  authorization: typeof githubAuthorization & { expires_in?: number }
 ) {
   const fetch = globalThis.fetch
   globalThis.fetch = (async (input, init) =>
@@ -985,7 +1217,7 @@ test.each([
   await startDeviceLogin("GitHub", { ...githubAuthorization, ...change })
   await waitFor(() =>
     expect(notifications).toEqual([
-      ["error", "平台返回的授权信息无效，请重新安装。"],
+      ["error", "GitHub：平台返回的授权信息无效，请重新安装。"],
     ])
   )
   expect(screen.queryByRole("dialog")).toBeNull()
@@ -1024,7 +1256,7 @@ test.each([
   await startDeviceLogin("Notion", { ...notionAuthorization, ...change })
   await waitFor(() =>
     expect(notifications).toEqual([
-      ["error", "平台返回的授权信息无效，请重新安装。"],
+      ["error", "Notion：平台返回的授权信息无效，请重新安装。"],
     ])
   )
   expect(screen.queryByRole("dialog")).toBeNull()
@@ -1095,6 +1327,19 @@ test("denied platform authorization never reports an installation or exchanges a
   renderPage(<IntegrationOAuthCallbackPage />)
   await screen.findByRole("alert")
   expect(screen.queryByText("授权完成，集成已安装。")).toBeNull()
+  expect(requests).toEqual([
+    {
+      method: "POST",
+      url: `/api/v1/workspaces/${workspace}/integrations/dida/cancel`,
+      body: { state },
+    },
+  ])
+})
+
+test("a malformed callback never cancels another login", async () => {
+  navigation.search = `state=${feishuState}&error=access_denied`
+  renderPage(<IntegrationOAuthCallbackPage />)
+  await screen.findByRole("alert")
   expect(requests).toHaveLength(0)
 })
 

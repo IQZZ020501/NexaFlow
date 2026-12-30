@@ -287,6 +287,7 @@ async def begin(db, workspace_id, actor, provider, settings, *, browser_origin=N
     await repository.save_authorization(db, attempt)
     await db.commit()
     try:
+        provider_api.report_install_stage("sandbox")
         await provider_api.install_cli(provider, workspace_id, settings)
     except provider_api.IntegrationProviderError as exc:
         # An install may finish after a second tab replaced this attempt.
@@ -301,6 +302,7 @@ async def begin(db, workspace_id, actor, provider, settings, *, browser_origin=N
             await repository.save_authorization(db, failed)
             await db.commit()
         raise HTTPException(503, str(exc)) from exc
+    provider_api.report_install_stage("authorization")
     if provider == "feishu":
         return await _start_feishu(db, attempt, state, settings)
     if provider in cli_login.PROVIDERS:
@@ -569,14 +571,20 @@ async def complete(db, workspace_id, actor, provider, payload, settings):
         )
     if attempt.status == "completed":
         return await status(db, workspace_id, actor.id, provider)
-    # Chat may check this exact redirect attempt while its popup exchanges
-    # the code. A different tab's successful login cannot satisfy this state.
-    if (
-        provider == "dida"
-        and payload.code is None
-        and attempt.status in {"pending", "processing"}
+    # A status poll can arrive while a popup or a previous request is
+    # exchanging credentials. Never start a second exchange.
+    if payload.code is None and (
+        (provider == "dida" and attempt.status in {"pending", "processing"})
+        or (
+            provider == "feishu" and attempt.status in {"processing", "chat_processing"}
+        )
     ):
-        return await status(db, workspace_id, actor.id, provider)
+        result = await status(db, workspace_id, actor.id, provider)
+        return {**result, "authorization_pending": True}
+    if attempt.status == "failed":
+        raise HTTPException(
+            409, "Integration authorization failed. Please authorize again."
+        )
     if provider in cli_login.PROVIDERS:
         if attempt.status == "pending":
             return await status(db, workspace_id, actor.id, provider)

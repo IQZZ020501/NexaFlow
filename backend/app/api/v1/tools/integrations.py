@@ -9,6 +9,7 @@ from app.api.deps import (
     WorkspaceContext,
     get_workspace_context_from_path,
 )
+from app.api.v1.run_stream import RUN_STREAM_RESPONSES, run_stream_response
 from app.application.tools import integrations
 from app.schemas.tools.integrations import (
     CliIntegrationProvider,
@@ -63,14 +64,32 @@ async def connect_mailbox(
     )
 
 
-@router.post("/{provider}/authorize", response_model=IntegrationAuthorizeResponse)
+@router.post(
+    "/{provider}/authorize",
+    response_model=IntegrationAuthorizeResponse,
+    responses=RUN_STREAM_RESPONSES,
+)
 async def authorize_integration(
     provider: CliIntegrationProvider,
     context: Context,
     db: DbSessionDep,
     settings: AppSettingsDep,
     origin: Annotated[str | None, Header(max_length=2048)] = None,
+    accept: Annotated[str | None, Header()] = None,
 ):
+    if accept == "text/event-stream":
+        stream = run_stream_response(
+            integrations.authorization_events(
+                db,
+                context.workspace.id,
+                context.user,
+                provider,
+                settings,
+                browser_origin=origin,
+            )
+        )
+        stream.headers["Cache-Control"] = "no-store, no-transform"
+        return stream
     return await integrations.authorize(
         db,
         context.workspace.id,

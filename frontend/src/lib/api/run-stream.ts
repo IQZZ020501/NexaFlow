@@ -58,7 +58,7 @@ function waitForReconnect(delayMs: number, signal?: AbortSignal) {
  * @returns Whether a terminal event was received
  * @throws Error If the response has no body
  */
-async function consumeSseStream<TEvent extends RunCursorEvent>(
+export async function consumeSseStream<TEvent extends RunCursorEvent>(
   response: Response,
   onEvent: (event: TEvent) => void,
   isTerminal: (event: TEvent) => boolean

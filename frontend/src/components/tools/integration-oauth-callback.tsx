@@ -7,8 +7,8 @@ import { useSearchParams } from "next/navigation"
 import { useLanguage } from "@/contexts/language-provider"
 import { useSession } from "@/contexts/session-context"
 import {
+  cancelIntegrationAuthorization,
   completeIntegrationAuthorization,
-  type CliIntegrationProvider,
 } from "@/lib/api/integrations"
 import { getErrorMessage } from "@/lib/errors"
 
@@ -35,12 +35,16 @@ export function IntegrationOAuthCallbackPage() {
         const state = values.get("state") ?? ""
         const code = values.get("code")
         const match = /^([0-9a-f-]{36})\.(dida)\.[A-Za-z0-9_-]{43}$/.exec(state)
-        if (!match || !code || values.has("error"))
+        if (!match) throw new Error(t("授权未完成，集成尚未安装。"))
+        if (!code || values.has("error")) {
+          // Stop the original tab's status checks for this exact login.
+          await cancelIntegrationAuthorization(token, match[1], "dida", state)
           throw new Error(t("授权未完成，集成尚未安装。"))
+        }
         const result = await completeIntegrationAuthorization(
           token,
           match[1],
-          match[2] as CliIntegrationProvider,
+          "dida",
           { state, code }
         )
         if (result.status !== "connected")

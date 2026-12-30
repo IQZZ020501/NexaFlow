@@ -3,7 +3,7 @@
 import * as React from "react"
 
 import type { TFunction } from "@/i18n"
-import type { AccessToken } from "@/lib/api-client"
+import { ApiError, type AccessToken } from "@/lib/api-client"
 import {
   authorizeFeishuChat,
   authorizeIntegration,
@@ -12,13 +12,17 @@ import {
   completeIntegrationAuthorization,
   listIntegrations,
   reauthorizeFeishu,
+  type InstallStage,
   type Integration,
   type IntegrationAuthorization,
   type CliIntegrationProvider,
 } from "@/lib/api/integrations"
 import { useEventCallback } from "@/lib/use-event-callback"
 
-import { showIntegrationLoading } from "./integration-loading"
+import {
+  showIntegrationLoading,
+  type InstallProgress,
+} from "./integration-loading"
 
 type Authorization = IntegrationAuthorization & {
   provider: CliIntegrationProvider
@@ -74,13 +78,17 @@ function validAuthorization(
 
 type Attempt = {
   popup: Window | null
+  controller: AbortController
   timer?: ReturnType<typeof setTimeout>
+  timeout?: ReturnType<typeof setTimeout>
   state?: string
   cancelled?: boolean
 }
 
 function close(attempt: Attempt) {
   clearTimeout(attempt.timer)
+  clearTimeout(attempt.timeout)
+  attempt.controller.abort()
   attempt.popup?.close()
   attempt.popup = null
 }
@@ -106,7 +114,7 @@ export function authorizationInstructions(
   )
 }
 
-// Both callers mount this hook under a user/workspace key. A chat also binds
+// Each card mounts its own hook under a user/workspace key. A chat also binds
 // it to one pending question and keeps the conversation open during OAuth.
 export function useIntegrationAuthorization({
   token,
@@ -125,8 +133,10 @@ export function useIntegrationAuthorization({
 }) {
   const current = React.useRef<Attempt | null>(null)
   const cancelling = React.useRef<Attempt | null>(null)
-  const [authorization, setAuthorization] =
-    React.useState<Authorization | null>(null)
+  const [authorization, setAuthorization] = React.useState<
+    (Authorization & { expiresAt: number }) | null
+  >(null)
+  const [progress, setProgress] = React.useState<InstallProgress | null>(null)
   const connected = useEventCallback(onConnected)
   const report = useEventCallback(onError)
 
@@ -142,6 +152,7 @@ export function useIntegrationAuthorization({
     if (current.current) close(current.current)
     current.current = null
     setAuthorization(null)
+    setProgress(null)
   }
 
   function cancel(provider: CliIntegrationProvider) {
@@ -172,7 +183,7 @@ export function useIntegrationAuthorization({
         : null
     const reauthorizing =
       !inChat && provider === "feishu" && action === "reauthorize"
-    const attempt: Attempt = { popup: null }
+    const attempt: Attempt = { popup: null, controller: new AbortController() }
     cancelling.current = null
     current.current = attempt
 
@@ -188,7 +199,11 @@ export function useIntegrationAuthorization({
     }
 
     async function readStatus() {
-      const entries = await listIntegrations(token, workspaceId)
+      const entries = await listIntegrations(
+        token,
+        workspaceId,
+        attempt.controller.signal
+      )
       const entry = entries.find((item) => item.provider === provider)
       if (!entry?.configured)
         throw new Error(
@@ -215,12 +230,11 @@ export function useIntegrationAuthorization({
         (advance && step.state !== attempt.state)
       )
         throw invalidAuthorization()
-      if (!inChat && step.mode === "redirect") {
-        window.location.assign(step.authorization_url)
-        return
-      }
+      clearTimeout(attempt.timeout)
       attempt.state = step.state
-      setAuthorization({ ...step, provider })
+      const deadline = Date.now() + (step.expires_in ?? 300) * 1000
+      setProgress(null)
+      setAuthorization({ ...step, provider, expiresAt: deadline })
       try {
         if (attempt.popup && !attempt.popup.closed) {
           attempt.popup.location.href = step.authorization_url
@@ -231,7 +245,37 @@ export function useIntegrationAuthorization({
         attempt.popup = null
       }
 
-      const deadline = Date.now() + (step.expires_in ?? 300) * 1000
+      const expired = () =>
+        new Error(
+          t(
+            reauthorizing || chat
+              ? "重新授权超时，请重试。"
+              : "授权已超时，请重新安装。"
+          )
+        )
+      const { signal } = attempt.controller
+      async function checkInstallation(reason: unknown) {
+        if (signal.aborted) return
+        // The tab may have slept through a completed callback. Only the
+        // catalog can use saved status. Chat and renewals need the exact grant.
+        if (inChat || action !== "install") return failed(reason)
+        clearTimeout(attempt.timer)
+        clearTimeout(attempt.timeout)
+        attempt.controller.abort()
+        attempt.controller = new AbortController()
+        setProgress("confirming")
+        attempt.timeout = setTimeout(() => failed(reason), 10_000)
+        const entry = await readStatus().catch(() => null)
+        if (current.current !== attempt) return
+        if (entry?.status === "connected") complete(entry)
+        else failed(reason)
+      }
+      // The deadline must also stop a poll whose HTTP response never arrives.
+      attempt.timeout = setTimeout(
+        () => void checkInstallation(expired()),
+        Math.max(0, deadline - Date.now())
+      )
+      let failures = 0
       function schedule() {
         attempt.timer = setTimeout(
           () => void poll(),
@@ -239,23 +283,24 @@ export function useIntegrationAuthorization({
         )
       }
       async function poll() {
+        if (signal.aborted) return
+        if (Date.now() >= deadline) return checkInstallation(expired())
+        const checking = setTimeout(() => {
+          if (!signal.aborted) setProgress("confirming")
+        }, 800)
+        const timeout = AbortSignal.timeout(45_000)
         try {
-          if (Date.now() >= deadline)
-            throw new Error(
-              t(
-                reauthorizing || chat
-                  ? "重新授权超时，请重试。"
-                  : "授权已超时，请重新安装。"
-              )
-            )
           // Only the redirect callback page receives Dida's authorization code.
           const result = await completeIntegrationAuthorization(
             token,
             workspaceId,
             provider,
-            { state: step.state }
+            { state: step.state },
+            AbortSignal.any([signal, timeout])
           )
-          if (current.current !== attempt) return
+          if (signal.aborted) return
+          failures = 0
+          setProgress(null)
           if (result.provider !== provider) throw invalidAuthorization()
           if (result.authorization) showStep(result.authorization, true)
           // A pending reauthorization leaves the previous connection active.
@@ -266,7 +311,28 @@ export function useIntegrationAuthorization({
             complete(result)
           else schedule()
         } catch (error) {
+          if (signal.aborted) return
+          // A lost response may follow a committed login. Recheck only the
+          // same state, never resubmit a code or start another installation.
+          if (
+            timeout.aborted ||
+            error instanceof TypeError ||
+            (error instanceof ApiError &&
+              ([408, 504].includes(error.status) ||
+                ([502, 503].includes(error.status) &&
+                  (!error.message || error.message.startsWith("<")))))
+          ) {
+            if (++failures > 3)
+              return checkInstallation(
+                new ApiError(502, "Integration response was unavailable.")
+              )
+            setProgress("reconnecting")
+            schedule()
+            return
+          }
           failed(error)
+        } finally {
+          clearTimeout(checking)
         }
       }
       schedule()
@@ -284,22 +350,44 @@ export function useIntegrationAuthorization({
       // Reserve the popup before a potentially cold install. Chat checks the
       // account first, and always has a manual link when activation has expired.
       // GitHub and Notion users must see the code before opening the link.
-      if (
-        provider !== "github" &&
-        provider !== "notion" &&
-        (inChat || provider !== "dida")
-      ) {
+      let showStage: ((stage: InstallStage) => void) | undefined
+      if (provider !== "github" && provider !== "notion") {
         attempt.popup = window.open("about:blank", "_blank")
         if (attempt.popup)
-          showIntegrationLoading(attempt.popup, provider, t, reauthorizing)
+          showStage = showIntegrationLoading(
+            attempt.popup,
+            provider,
+            t,
+            reauthorizing
+          )
         // Feishu navigates this window twice, across different origins.
         if (attempt.popup && provider !== "feishu") attempt.popup.opener = null
+      }
+      // Includes bounded sandbox admission, cold installation and CLI login startup.
+      attempt.timeout = setTimeout(
+        () => failed(new Error(t("安装准备超时，请重试。"))),
+        270_000
+      )
+      function onStage(stage: InstallStage) {
+        if (current.current !== attempt) return
+        showStage?.(stage)
+        setProgress(stage)
       }
       const step = chat
         ? await authorizeFeishuChat(token, workspaceId, chat)
         : reauthorizing
-          ? await reauthorizeFeishu(token, workspaceId)
-          : await authorizeIntegration(token, workspaceId, provider)
+          ? await reauthorizeFeishu(
+              token,
+              workspaceId,
+              attempt.controller.signal
+            )
+          : await authorizeIntegration(
+              token,
+              workspaceId,
+              provider,
+              inChat ? undefined : attempt.controller.signal,
+              inChat ? undefined : onStage
+            )
       if (attempt.cancelled) {
         await cancelIntegrationAuthorization(
           token,
@@ -315,5 +403,5 @@ export function useIntegrationAuthorization({
     }
   }
 
-  return { start, cancel, authorization }
+  return { start, cancel, authorization, progress }
 }
