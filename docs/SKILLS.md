@@ -152,6 +152,23 @@ Word、Excel、PDF 和 PPT 技能。可在设置中取消，后续保存不会�
 辅助代码和锁定依赖预装在执行镜像。文件通过现有 bash 出口自动持久化和
 交付，沿用 5 MiB 上限、租户隔离、连续会话恢复与不可变版本。
 
+新建文件可组合使用各自的 `design_kit.py`、`doc_kit.py`、`sheet_kit.py` 和
+`pdf_kit.py`。共享的 `office_design` 提供可选色板、图标、图表与预览，修改旧稿仍使用
+原始文件和原样式。新建或调整版式时先在工作区草稿上检查，PPT 先运行
+`inspect_deck.py --check`，再由各自的 `scripts/preview.py` 生成逐页 PNG 和
+`contact-sheet.png`。检查警告，在可用时用 `view_image` 看拼图与相关单页，
+修正后重新渲染，只将最终稿复制到 `outputs/`。PPT 文字重叠和溢出是估算，
+导出检查保留提示，允许有意的叠放。独立 HTML 从 bash 调用
+`office_design.web`，检查移动视口、外部资源及脚本语法，聊天预览仍使用隔离 iframe。
+
+新版指南需配套发布同一提交的应用镜像和执行镜像。迁移 `202612300001` 更新
+已有工作空间的四项内置文件指南和可编辑绑定，保留审批、访问范围和历史快照。
+迁移 `202612300002` 同步 PPT、Word 和 PDF 的无装饰线指引。新稿默认使用
+留白、字号和浅底色强调重点，填改模板保留原样式。已保存的演示文稿脚本仍可
+传入 `stripe`，新版 `panel` 仅生成一块底色。
+需要使用新版指南的已发布 Agent 须重新发布。各架构的镜像构建和真实 OpenSandbox
+冒烟测试会运行同一份中文样稿检查，详见[部署验证](../deploy/opensandbox/README.md#validation)。
+
 这些加载器仅供 Agent 使用，`workflow_callable=false`；Workflow 的文件
 生成可通过已授权 MCP 工具或 Agent 节点完成，独立 Python Tool 与 Python Code 节点已删除。DOCX/PDF/XLSX 旧 renderer 仍仅用于
 已有冻结契约，不作为新 Skill 的创作接口。PPT 旧实现已按要求完全删除。

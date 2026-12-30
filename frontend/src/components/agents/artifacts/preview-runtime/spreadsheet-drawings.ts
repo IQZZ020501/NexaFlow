@@ -101,20 +101,22 @@ export async function spreadsheetDrawings(archive: JSZip) {
   return bySheet
 }
 
-// Only read same-sheet column ranges, using stored values (including cached
-// formula results). Unsupported charts leave the underlying table readable.
+// Dashboard charts can reference a visible detail sheet. Resolve only exact
+// local sheet names and bounded columns of stored values, never expressions.
 function seriesCells(sheet: Worksheet, node?: Element) {
   if (!node) return []
   const formula = tags(node, "f")[0]?.textContent
   const match = formula?.match(
     /^(.+)!\$?([A-Z]{1,3})\$?(\d{1,7})(?::\$?\2\$?(\d{1,7}))?$/
   )
-  if (
-    !match ||
-    (match[1] !== sheet.name &&
-      match[1] !== "'" + sheet.name.replaceAll("'", "''") + "'")
+  if (!match || match[1].includes("[") || match[1].includes("]")) return []
+  const source = sheet.workbook.worksheets.find(
+    (candidate) =>
+      candidate.state === "visible" &&
+      (match[1] === candidate.name ||
+        match[1] === "'" + candidate.name.replaceAll("'", "''") + "'")
   )
-    return []
+  if (!source) return []
   const first = Number(match[3])
   const last = Number(match[4] ?? match[3])
   if (
@@ -126,7 +128,7 @@ function seriesCells(sheet: Worksheet, node?: Element) {
   )
     return []
   return Array.from({ length: last - first + 1 }, (_, i) =>
-    sheet.getCell(match[2] + (first + i))
+    source.getCell(match[2] + (first + i))
   )
 }
 

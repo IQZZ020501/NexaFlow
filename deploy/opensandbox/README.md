@@ -287,6 +287,17 @@ functional validation does not establish those production characteristics.
 
 ## Validation
 
+Local development and both release architectures use the same sandbox Dockerfile,
+locked dependencies, Office scripts, Liberation Sans and Noto CJK. Each build
+runs `runtime/renderer_checks/design.py` offline as UID 65532. It verifies
+Chinese page rendering, editable chart values, Word body pagination, spreadsheet
+formula caches, PDF extraction, contact sheets and standalone HTML script syntax.
+The image self-check and live smoke rerun this probe. The latter uses a private
+Run with shell and guide snapshots to select the standard resource profile.
+Run the smoke on the exact candidate image on an isolated host of each target
+architecture. Promote the tested image with the matching application version.
+Host Python alone cannot establish font, pagination or guest parity.
+
 ```bash
 uv run --project sandbox python -m sandbox.tests
 bash sandbox/run_coverage.sh

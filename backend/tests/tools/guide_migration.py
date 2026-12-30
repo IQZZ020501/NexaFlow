@@ -2,13 +2,13 @@
 
 from dataclasses import asdict, replace
 from datetime import datetime
-from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from unittest.mock import patch
 
 import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from alembic.script import ScriptDirectory
 
 from app.domain.tools.catalog.service import (
     build_skill_artifact_tool,
@@ -16,8 +16,9 @@ from app.domain.tools.catalog.service import (
 )
 
 
-def check_upgrade(connection):
+def check_upgrade(connection, *, revision="202611170003"):
     """Use a fresh SQLite DB or isolated PostgreSQL temporary tables."""
+    design = revision != "202611170003"
     workspace = "guide-upgrade-workspace"
     originals = [
         build_skill_artifact_tool(workspace, name)
@@ -65,7 +66,6 @@ def check_upgrade(connection):
         },
     )
     metadata.create_all(connection)
-    original_policies = {}
     for tool, version, policy in originals:
         old_version = replace(
             version, id=stable_catalog_id("old:" + tool.id), definition_hash="a" * 64
@@ -76,7 +76,7 @@ def check_upgrade(connection):
             definition_hash="a" * 64,
             approval="disabled" if tool.function_name == "pdf_skill" else "each_call",
             allowed_access_sources=["console"],
-            workflow_callable=True,
+            workflow_callable=not design or tool.function_name != "documents_skill",
             revision=7,
         )
         connection.execute(
@@ -97,32 +97,33 @@ def check_upgrade(connection):
                 created_at=tool.created_at,
             )
         )
-        original_policies[tool.id] = asdict(old_policy)
+    original_policies = {
+        row["tool_id"]: row for row in connection.execute(sa.select(policies)).mappings()
+    }
 
-    source = (
-        Path(__file__).parents[2]
-        / "alembic/versions/202611170003_builtin_authoring_guides.py"
-    )
-    spec = spec_from_file_location("guide_upgrade", source)
-    migration = module_from_spec(spec)
-    spec.loader.exec_module(migration)
-    with patch.object(
-        migration, "op", Operations(MigrationContext.configure(connection))
-    ):
+    refreshed = {
+        tool.id: version.id for tool, version, _ in originals
+        if revision != "202612300002" or tool.function_name != "spreadsheets_skill"
+    }
+    scripts = ScriptDirectory(str(Path(__file__).parents[2] / "alembic"))
+    migration = scripts.get_revision(revision).module
+    context = MigrationContext.configure(connection, opts={"script": scripts})
+    with patch.object(migration, "op", Operations(context)):
         migration.upgrade()
         first_versions = list(connection.execute(sa.select(versions)).mappings())
         first_policies = list(connection.execute(sa.select(policies).order_by(policies.c.id)).mappings())
-        assert len(first_versions) == 9
-        assert connection.scalar(sa.select(sa.func.count()).select_from(tools)) == 5
-        creator, creator_version, _creator_policy = build_skill_artifact_tool(
-            workspace, "skill-creator"
-        )
-        assert (
-            connection.scalar(
-                sa.select(tools.c.current_version_id).where(tools.c.id == creator.id)
+        assert len(first_versions) == len(originals) + len(refreshed) + int(not design)
+        assert connection.scalar(sa.select(sa.func.count()).select_from(tools)) == (4 if design else 5)
+        if not design:
+            creator, creator_version, _creator_policy = build_skill_artifact_tool(
+                workspace, "skill-creator"
             )
-            == creator_version.id
-        )
+            assert (
+                connection.scalar(
+                    sa.select(tools.c.current_version_id).where(tools.c.id == creator.id)
+                )
+                == creator_version.id
+            )
         for tool, version, _policy in originals:
             actual = (
                 connection.execute(
@@ -132,7 +133,20 @@ def check_upgrade(connection):
                 .one()
             )
             prior = original_policies[tool.id]
-            assert actual["workflow_callable"] is False
+            if tool.id not in refreshed:
+                assert actual == prior
+                assert connection.scalar(
+                    sa.select(tools.c.current_version_id).where(tools.c.id == tool.id)
+                ) == prior["tool_version_id"]
+                continue
+            assert actual["workflow_callable"] is (prior["workflow_callable"] if design else False)
+            assert actual["definition_hash"] == version.definition_hash
+            assert connection.scalar(
+                sa.select(tools.c.current_version_id).where(tools.c.id == tool.id)
+            ) == version.id
+            assert connection.scalar(
+                sa.select(versions.c.definition_hash).where(versions.c.id == prior["tool_version_id"])
+            ) == "a" * 64
             assert actual["revision"] == 8
             assert actual["tool_version_id"] == version.id
             for field in (
@@ -152,18 +166,18 @@ def check_upgrade(connection):
                 == version.id
             )
         # Repair a stale editable binding even when the current tool is already upgraded.
-        connection.execute(
-            bindings.update().values(tool_version_id="older-frozen-binding")
-        )
+        editable = bindings.update().where(bindings.c.tool_id.in_(list(refreshed)))
+        connection.execute(editable.values(tool_version_id="older-frozen-binding"))
         migration.upgrade()
-        for tool, version, _policy in originals:
+        for tool, _, _policy in originals:
+            expected = refreshed.get(tool.id, original_policies[tool.id]["tool_version_id"])
             assert (
                 connection.scalar(
                     sa.select(bindings.c.tool_version_id).where(
                         bindings.c.tool_id == tool.id
                     )
                 )
-                == version.id
+                == expected
             )
         migration.upgrade()
         migration.downgrade()
@@ -176,8 +190,9 @@ def check_upgrade(connection):
 
 
 def test_guide_upgrade():
-    with sa.create_engine("sqlite://").begin() as connection:
-        check_upgrade(connection)
+    for revision in ("202611170003", "202612300001", "202612300002"):
+        with sa.create_engine("sqlite://").begin() as connection:
+            check_upgrade(connection, revision=revision)
 
 
 if __name__ == "__main__":

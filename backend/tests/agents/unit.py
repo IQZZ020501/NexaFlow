@@ -3708,6 +3708,10 @@ def test_web_page_delivery_instructions_match_preview_capabilities() -> None:
     assert "one short summary" in protocol
     assert "code fences on separate lines" in protocol
     assert "pymupdf.Font('cjk')" in protocol
+    assert "pdf_kit.Report" in protocol
+    assert "Omit decorative bars and rules unless requested or in the template" in protocol
+    assert "contact-sheet.png" in protocol
+    assert "office_design/web.py" in protocol
     assert "PDF, Word, spreadsheet or presentation Skills" in protocol
     assert "only when the user requests those formats" in protocol
     assert "authorized file-producing tool" not in protocol

@@ -101,6 +101,10 @@ def _check_cjk_render(page):
 
 
 def _inspect_content(filename, content):
+    # In the isolated parser (-I), load only the image's read-only helpers.
+    skills = str(Path(__file__).resolve().parents[1] / "skills")
+    if skills not in sys.path:
+        sys.path.insert(0, skills)
     kind = Path(filename).suffix.removeprefix(".").lower() or "file"
     if not 0 < len(content) <= MAX_FILE:
         raise ValueError("File must be between 1 byte and 5 MiB.")
@@ -180,14 +184,19 @@ def _inspect_content(filename, content):
             workbook.close()
         checks.append("workbook_parse")
     elif kind == "pptx":
+        from office_design.text_fit import slide_warnings
         from pptx import Presentation
 
         deck = Presentation(BytesIO(content))
         if not 0 < len(deck.slides) <= 500:
             raise ValueError("Presentation must have between 1 and 500 slides.")
         outside = 0
-        for slide in deck.slides:
+        for number, slide in enumerate(deck.slides, 1):
+            if len(warnings) < 10:
+                warnings.extend(slide_warnings(slide, number)[:10 - len(warnings)])
             for shape in slide.shapes:
+                if None in (shape.left, shape.top, shape.width, shape.height):
+                    continue
                 outside += int(
                     shape.left < -9144 or shape.top < -9144
                     or shape.left + shape.width > deck.slide_width + 9144
@@ -218,13 +227,18 @@ def _inspect_content(filename, content):
                 details["cjk_pages_checked"] = checked
                 checks.append("pdf_cjk_render")
         checks.append("pdf_parse")
-    elif kind in {"txt", "md", "markdown", "html", "csv", "json", "xml"}:
+    elif kind in {"txt", "md", "markdown", "html", "htm", "csv", "json", "xml"}:
         text = content.decode("utf-8-sig")
         if kind == "json":
             def invalid_constant(_value):
                 raise ValueError("JSON contains a non-finite number.")
 
             json.loads(text, parse_constant=invalid_constant)
+        elif kind in {"html", "htm"}:
+            from office_design.web import check_html
+
+            warnings.extend(check_html(text))
+            checks.append("html_offline_preview")
         elif kind == "csv":
             import csv
             from io import StringIO

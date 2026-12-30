@@ -64,9 +64,11 @@ class PptxAuthoringTests(unittest.TestCase):
             source = Path(temporary) / "source.pptx"
             source.write_bytes(b"placeholder")
             preview = helper("preview")
-            with patch.object(preview.shutil, "which", return_value=None):
-                with self.assertRaisesRegex(RuntimeError, "unavailable"):
-                    preview.preview_deck(source, Path(temporary) / "preview")
+            with (
+                patch("office_design.preview.shutil.which", return_value=None),
+                self.assertRaisesRegex(RuntimeError, "unavailable"),
+            ):
+                preview.preview_deck(source, Path(temporary) / "preview")
 
     def test_preview_conversion_failure_is_not_visual_success(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -74,10 +76,11 @@ class PptxAuthoringTests(unittest.TestCase):
             source.write_bytes(b"placeholder")
             preview = helper("preview")
             with (
-                patch.object(
-                    preview.shutil, "which", return_value="/usr/bin/libreoffice"
+                patch(
+                    "office_design.preview.shutil.which",
+                    return_value="/usr/bin/libreoffice",
                 ),
-                patch.object(preview.subprocess, "run") as convert,
+                patch("office_design.preview.subprocess.run") as convert,
             ):
                 convert.return_value.returncode = 1
                 convert.return_value.stderr = "Failed to open source"

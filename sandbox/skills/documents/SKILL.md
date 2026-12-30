@@ -101,6 +101,39 @@ Use section breaks for changed columns, margins or headers. Page numbers and
 TOCs are fields; stored page values may remain stale until a compatible editor
 updates them. Never invent TOC page numbers.
 
+For new reports, build a clear hierarchy with the offline helper. Skip the
+cover for a brief memo. Use a single decision or finding as the opening callout.
+Use spacing, heading weight and a quiet borderless fill to show emphasis.
+Skip decorative lines on covers, headers and callouts. Keep meaningful table
+rules and any styling required by the user or the supplied template.
+Keep headings with their first paragraph, use real Heading styles and put
+detailed evidence in tables. Prefer a wide narrative column over equal widths
+for short labels and long descriptions. Never apply this constructor to an
+existing file.
+
+```python
+import sys
+sys.path.insert(0, "/opt/nexaflow/skills/documents/scripts")
+from doc_kit import Report
+
+report = Report("月度复盘", subtitle="门店运营", metadata={"来源": "演示数据"},
+                theme="ocean", cover=True)
+report.doc.add_heading("履约情况", level=1)
+report.callout("示例 · 南园订单比滨江多三笔。")
+report.doc.add_paragraph("以下按下单门店统计。")
+report.table([["门店", "订单量（笔）"], ["滨江", 12], ["南园", 15]], [2, 1])
+report.save("/workspace/report.docx")
+```
+
+The A4 preset pairs Latin and CJK fonts, 10.5pt body, 1.4 spacing and
+6pt after paragraphs. Use theme ocean, jade, clay, mono or night (adapted for
+white paper), with optional accent="#006C54". Table weights control both grid
+and cell widths. Rows stay intact and headers repeat. Split very tall rows.
+For a 300 dpi exhibit use office_design.charts.plot with theme=report.colors,
+then report.figure("chart.png", "图 1  订单量（笔）"). Use report.save after
+all edits to update the end bookmark. Body numbering starts at 1. The footer
+uses PAGE and a last-page PAGEREF with a cover, NUMPAGES without one.
+
 ## Verify and preview
 
 Save a working document as soon as the necessary content and field mapping are
@@ -124,10 +157,14 @@ Save, reopen the exact output, verify requested changes and compare relevant
 styles, sections, fields, tables, media, relationships and special package parts.
 Run `ZipFile(path).testzip()`. Package validity does not establish page layout.
 
-For page images use the bundled helper:
+For new documents or layout changes preview the saved draft before export.
+Add --expect-cjk for Chinese. Review warnings, then use view_image if available
+on /workspace/word-preview/contact-sheet.png first. Check for stranded headings,
+short spillover pages, table splits and blank tails. Zoom into affected PNGs,
+repair defects, render again and copy the verified file to outputs.
 
 ```bash
-python /opt/nexaflow/skills/documents/scripts/preview.py /workspace/outputs/report.docx --output-dir /workspace/word-preview
+python /opt/nexaflow/skills/documents/scripts/preview.py /workspace/report.docx --output-dir /workspace/word-preview
 ```
 
 It converts a temporary copy through an isolated LibreOffice profile and renders

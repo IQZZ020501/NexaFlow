@@ -101,6 +101,7 @@ export async function openSpreadsheet(
         return
       }
       const table = document.createElement("table")
+      const hideGrid = sheet.views?.[0]?.showGridLines === false
       const conditional = conditionalStyles(sheet)
       const formats = new Map<string, Intl.NumberFormat>()
       const merged = new Map<string, HTMLTableCellElement>()
@@ -135,6 +136,7 @@ export async function openSpreadsheet(
       ) {
         const row = sheet.getRow(rowIndex)
         const tr = body.insertRow()
+        if (row.height) tr.style.height = Math.min(row.height, 120) + "pt"
         const th = document.createElement("th")
         th.scope = "row"
         th.style.cssText = "left:0;top:auto"
@@ -153,6 +155,7 @@ export async function openSpreadsheet(
             }
           }
           const td = tr.insertCell()
+          if (hideGrid) td.style.border = "none"
           if (cell.isMerged) merged.set(cell.address, td)
           const value = cell.value
           td.textContent = cellText(value, cell.numFmt, formats)
@@ -168,6 +171,8 @@ export async function openSpreadsheet(
             td.style.whiteSpace = "nowrap"
           }
           td.style.color = color(cell.font?.color?.argb)
+          if (cell.font?.size)
+            td.style.fontSize = Math.min(36, Math.max(9, cell.font.size)) + "pt"
           td.style.fontWeight = cell.font?.bold ? "700" : "400"
           td.style.fontStyle = cell.font?.italic ? "italic" : "normal"
           const alignment = cell.alignment?.horizontal

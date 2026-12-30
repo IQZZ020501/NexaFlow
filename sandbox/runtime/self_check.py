@@ -141,6 +141,8 @@ plt.plot([1, 2])
 plt.savefig('plot.png')
 """)
         assert Path(directory, "plot.png").read_bytes().startswith(b"\x89PNG")
+        design = Path(__file__).resolve().parent / "renderer_checks/design.py"
+        assert "OFFICE_DESIGN_OK" in run("python", "-I", str(design))
 
 
 def main():

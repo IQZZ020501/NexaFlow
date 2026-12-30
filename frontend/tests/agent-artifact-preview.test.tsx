@@ -36,6 +36,7 @@ import {
 } from "@/components/agents/artifacts/preview-protocol"
 import { openMarkdown } from "@/components/agents/artifacts/preview-runtime/markdown"
 import { openSpreadsheet } from "@/components/agents/artifacts/preview-runtime/spreadsheet"
+import { renderDrawing } from "@/components/agents/artifacts/preview-runtime/spreadsheet-drawings"
 import ExcelJS from "exceljs"
 import JSZip from "jszip"
 
@@ -356,7 +357,10 @@ test("keeps wide worksheet columns, merged cells and numeric values readable", a
   sheet.getCell("A3").value = "EMP0001"
   sheet.getCell("B3").value = new Date("2024-01-01")
   sheet.getCell("C3").value = { formula: "1/8", result: 0.125 }
+  sheet.views = [{ showGridLines: false }]
   sheet.getCell("C3").numFmt = "0.0%"
+  sheet.getCell("C3").font = { size: 19 }
+  sheet.getRow(3).height = 38
   sheet.getCell("P3").value = 691701.1
   sheet.getCell("P3").numFmt = "#,##0.00"
   const container = document.createElement("div")
@@ -373,6 +377,10 @@ test("keeps wide worksheet columns, merged cells and numeric values readable", a
   expect(table.querySelectorAll("tbody td")).toHaveLength(17)
   expect(table.textContent).toContain("2024-01-01")
   expect(table.textContent).toContain("12.5%")
+  const row = table.querySelector<HTMLTableRowElement>("tbody tr:last-child")!
+  expect(row.style.height).toBe("38pt")
+  expect(row.querySelectorAll("td")[2].style.fontSize).toBe("19pt")
+  expect(row.querySelectorAll("td")[2].style.border).toContain("none")
   expect(table.textContent).toContain("691,701.10")
   expect(
     table
@@ -380,6 +388,30 @@ test("keeps wide worksheet columns, merged cells and numeric values readable", a
       .getAttribute("style")
   ).toContain("nowrap")
   viewer.destroy()
+})
+
+test("dashboard charts read bounded cached values only on visible sheets in this file", () => {
+  const book = new ExcelJS.Workbook()
+  const summary = book.addWorksheet("概览")
+  const detail = book.addWorksheet("门店'明细")
+  detail.getCell("A2").value = "滨江"
+  detail.getCell("B2").value = { formula: "2*3", result: 6 }
+  const chart = (name: string) =>
+    new DOMParser().parseFromString(
+      `<chart><barChart><ser><cat><f>'${name}'!$A$2</f></cat><val><f>'${name}'!$B$2</f></val></ser></barChart></chart>`,
+      "application/xml"
+    )
+  const local = chart("门店''明细")
+  const drawing = renderDrawing(summary, local)
+  expect(drawing?.querySelector("meter")?.getAttribute("value")).toBe("6")
+  expect(drawing?.textContent).toContain("滨江")
+  expect(
+    renderDrawing(summary, chart("[Other.xlsx]门店''明细"))
+  ).toBeUndefined()
+  detail.state = "hidden"
+  expect(renderDrawing(summary, local)).toBeUndefined()
+  detail.state = "veryHidden"
+  expect(renderDrawing(summary, local)).toBeUndefined()
 })
 
 test("shows single-series pies using only local worksheet values", async () => {
