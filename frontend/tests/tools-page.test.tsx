@@ -590,13 +590,14 @@ describe("ToolsPage", () => {
     )
   })
 
-  test("hides Skill Creator and keeps other built-in Skills out of batch management", async () => {
+  test("hides Skill Creator and Skill script while keeping built-in Skills out of batch management", async () => {
     const builtinSkills = [
       ["documents_skill", "Documents Skill"],
       ["pdf_skill", "PDF Skill"],
       ["pptx_skill", "PPTX Skill"],
       ["spreadsheets_skill", "Spreadsheets Skill"],
       ["skill_creator", "Skill Creator"],
+      ["run_skill_script", "Skill script"],
     ].map(([functionName, displayName], index) =>
       tool({
         id: `tool-builtin-skill-${index}`,
@@ -626,11 +627,15 @@ describe("ToolsPage", () => {
     renderPage(<ToolsPage initialKind="builtin" />)
     await screen.findByText("生成 PDF")
     expect(screen.queryByText("技能创建")).toBeNull()
+    expect(screen.queryByText("技能脚本")).toBeNull()
+    expect(screen.queryByRole("heading", { name: "内置工具" })).toBeNull()
     expect(screen.queryByRole("button", { name: "批量管理" })).toBeNull()
 
     const search = screen.getByRole("searchbox")
-    fireEvent.change(search, { target: { value: "技能创建" } })
-    expect(screen.getByText("没有匹配的技能")).toBeTruthy()
+    for (const value of ["技能创建", "技能脚本"]) {
+      fireEvent.change(search, { target: { value } })
+      expect(screen.getByText("没有匹配的技能")).toBeTruthy()
+    }
     fireEvent.change(search, { target: { value: "" } })
 
     fireEvent.click(screen.getByRole("button", { name: "MCP" }))

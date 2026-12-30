@@ -333,6 +333,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
       (tool.kind === "mcp" ||
         (tool.kind === "builtin" &&
           tool.function_name !== "skill_creator" &&
+          tool.function_name !== "run_skill_script" &&
           tool.function_name !== "web_search")) &&
       isRegularTool(tool.function_name) &&
       (!initialKind || tool.kind === activeKind)
