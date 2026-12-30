@@ -113,7 +113,7 @@ export function LoginScreen({
           height={228}
           priority
           sizes="(min-width: 1024px) 55vw, 0px"
-          className="h-auto w-full object-contain dark:invert"
+          className="nexaflow-logo-motion h-auto w-full object-contain dark:invert"
         />
       </section>
       <section
@@ -129,7 +129,7 @@ export function LoginScreen({
               height={228}
               priority
               sizes="256px"
-              className="mx-auto h-auto w-full max-w-64 dark:invert"
+              className="nexaflow-logo-motion mx-auto h-auto w-full max-w-64 dark:invert"
             />
           </div>
           <div className="mb-8 space-y-2">
