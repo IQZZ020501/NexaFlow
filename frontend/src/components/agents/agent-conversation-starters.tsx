@@ -8,7 +8,8 @@ import { Button } from "@/components/ui/button"
 import { useLanguage } from "@/contexts/language-provider"
 import type { AgentInteractionConfig } from "@/lib/api/agents"
 import { cn } from "@/lib/utils"
-import { AgentAppearanceContext } from "./agent-chat-icon"
+import { AgentAppearanceContext, CHAT_BOT_VIEW_BOX } from "./agent-chat-icon"
+import { NexaFlowBotAvatar } from "./nexaflow-bot-avatar"
 
 const greetings = [
   "今天想做点什么？",
@@ -27,6 +28,8 @@ export function AgentConversationWelcome({
   const { t } = useLanguage()
   const { appearance, avatar } = React.useContext(AgentAppearanceContext)
   const welcome = appearance?.welcome_message?.trim()
+  const avatarSize = compact ? 48 : 80
+  const avatarClass = compact ? "size-12" : "size-16 @lg:size-20"
   // Both chats mount the welcome after their agent data loads on the client.
   const [index, setIndex] = React.useState(() =>
     Math.floor(Math.random() * greetings.length)
@@ -50,20 +53,23 @@ export function AgentConversationWelcome({
         compact ? "mb-5 gap-2" : "mb-8 gap-4"
       )}
     >
-      {(avatar || !appearance?.hide_branding) && (
+      {avatar ? (
         <Image
-          src={avatar || "/NexaFlow-welcome.svg"}
+          src={avatar}
           alt=""
           loading="eager"
-          width={compact ? 48 : 80}
-          height={compact ? 48 : 80}
-          className={cn(
-            "shrink-0",
-            avatar ? "rounded-2xl object-cover" : "dark:invert",
-            compact ? "size-12" : "size-16 @lg:size-20"
-          )}
+          width={avatarSize}
+          height={avatarSize}
+          className={cn("shrink-0 rounded-2xl object-cover", avatarClass)}
         />
-      )}
+      ) : !appearance?.hide_branding ? (
+        <NexaFlowBotAvatar
+          size={avatarSize}
+          viewBox={CHAT_BOT_VIEW_BOX}
+          className={avatarClass}
+          interactive
+        />
+      ) : null}
       <h2
         className={cn(
           compact

@@ -5,6 +5,10 @@ import Image from "next/image"
 import { MessageCircleIcon } from "lucide-react"
 
 import type { AgentAppearance } from "@/lib/api/agents"
+import { NexaFlowBotAvatar, type NexaFlowBotState } from "./nexaflow-bot-avatar"
+
+// Trim the outer animation margins so the Bot fills the existing chat avatar slots.
+export const CHAT_BOT_VIEW_BOX = "30 30 180 180"
 
 export const AgentAppearanceContext = createContext<{
   appearance?: AgentAppearance
@@ -14,9 +18,11 @@ export const AgentAppearanceContext = createContext<{
 export function AgentAvatarImage({
   src,
   hideBranding,
+  botState,
 }: {
   src?: string
   hideBranding?: boolean
+  botState?: NexaFlowBotState
 }) {
   const { avatar, appearance } = useContext(AgentAppearanceContext)
   const image = src ?? avatar
@@ -31,10 +37,17 @@ export function AgentAvatarImage({
       />
     )
   }
-  return (hideBranding ?? appearance?.hide_branding) ? (
-    <MessageCircleIcon className="size-4" />
-  ) : (
-    <AgentChatIcon className="size-4" />
+  if (hideBranding ?? appearance?.hide_branding) {
+    return <MessageCircleIcon className="size-4" />
+  }
+  if (!botState) return <AgentChatIcon className="size-4" />
+  return (
+    <NexaFlowBotAvatar
+      size={32}
+      viewBox={CHAT_BOT_VIEW_BOX}
+      className="size-full"
+      state={botState}
+    />
   )
 }
 

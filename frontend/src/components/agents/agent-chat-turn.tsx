@@ -101,10 +101,13 @@ export function AgentChatTurn({
     const { events, visible } = segment
     const answer = content ? withAgentAnswerLinks(content, events, t) : ""
     const succeeded = run.status === "succeeded" && Boolean(content)
+    const generating = !completed && run.status === "running" && !run.waiting
     return (
       <div className="flex items-start gap-3">
-        <span className="mt-0.5 hidden size-8 shrink-0 items-center justify-center rounded-lg bg-foreground text-background shadow-sm sm:flex">
-          <AgentAvatarImage />
+        <span className="mt-0.5 hidden size-8 shrink-0 items-center justify-center rounded-lg bg-foreground text-background shadow-sm has-data-[slot=nexaflow-bot-avatar]:bg-transparent has-data-[slot=nexaflow-bot-avatar]:shadow-none sm:flex">
+          <AgentAvatarImage
+            botState={generating ? (content ? "speaking" : "thinking") : "idle"}
+          />
         </span>
         <div className="min-w-0 flex-1">
           <div className="rounded-2xl rounded-tl-md border bg-background p-3 shadow-xs sm:p-4">
