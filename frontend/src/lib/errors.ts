@@ -738,6 +738,18 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Agent Skill snapshot is invalid.": "技能定义已变更或无效，请重新绑定",
   "Configure an active OpenAI-compatible image model in this workspace first.":
     "请先配置并启用可用的图像模型",
+  "Configure an active image model in this workspace first.":
+    "请先配置并启用可用的图像模型",
+  "This provider does not support the selected image model.":
+    "此供应商不支持所选生图模型，请检查模型名称。",
+  "This OpenAI image model has been retired.":
+    "此生图模型已下线，请在模型管理中更换为可用的 GPT Image 模型。",
+  "Image model request parameters are invalid.":
+    "生图参数不适用于该接口，请检查额外请求参数。",
+  "This image model does not support 4K resolution.":
+    "当前生图模型不支持 4K，请降低分辨率。",
+  "These Bedrock image models require us-west-2.":
+    "此生图模型仅在 AWS 的 us-west-2 区域可用。",
   "The queued image model is no longer active in this workspace.":
     "请先配置并启用可用的图像模型",
   "The selected image model is no longer available.":
@@ -832,6 +844,8 @@ function localizedMessage(
       : undefined) ??
     (Object.hasOwn(zhHans, message) ? (message as TranslationKey) : undefined)
   if (key) return t(key)
+  const promptLimit = /^Image prompt exceeds the provider limit of (\d+) characters\.$/.exec(message)
+  if (promptLimit) return t("请将生图提示词缩短至 {value} 个字符以内。", { value: promptLimit[1] })
   const preflight =
     /^Tool '(.{1,256})' cannot run for access source '[a-z_]+': (.+) \([a-z_]+\)\.$/.exec(message)
   if (preflight) {

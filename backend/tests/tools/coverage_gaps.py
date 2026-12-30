@@ -638,8 +638,10 @@ def test_adapters_llm_speech_recording_gaps() -> None:
 
 def test_adapters_llm_image_gaps() -> None:
     from app.adapters.llm import image as img
+    from app.ports.llm import resolve_image_options
 
     settings = test_settings()
+    options = resolve_image_options("dall-e-2")
 
     def _model(provider="model_openai_provider", model_name="dall-e-2", meta=None):
         return RegisteredModel(
@@ -654,37 +656,30 @@ def test_adapters_llm_image_gaps() -> None:
         )
 
     async def run() -> None:
-        # Provider not openai-compatible (line 61)
+        # Provider without a text-to-image adapter
         try:
-            await img.generate_registered_image(_model(provider="model_anthropic_provider"), settings, "cat", "square")
+            await img.generate_registered_image(_model(provider="model_anthropic_provider"), settings, "cat", options)
         except ModelProviderError as exc:
-            assert "OpenAI-compatible" in str(exc)
+            assert "Unsupported image provider" in str(exc)
         else:
             raise AssertionError("Expected provider error")
 
         # Missing api_base (line 65)
         with patch.object(img, "_registered_model_credentials", return_value={"api_key": "k"}):
             try:
-                await img.generate_registered_image(_model(), settings, "cat", "square")
+                await img.generate_registered_image(_model(), settings, "cat", options)
             except ModelProviderError as exc:
                 assert "incomplete" in str(exc)
             else:
                 raise AssertionError("Expected incomplete credentials")
 
-        # Blank model_name (line 68), invalid size (line 70), invalid resolution (line 72), dall-e-3 2K (line 97)
         with patch.object(img, "_registered_model_credentials", return_value={"api_key": "k", "api_base": "https://api.example/v1"}):
-            for m, sz, res, msg in (
-                (_model(model_name="   "), "square", "1K", "missing"),
-                (_model(), "huge", "1K", "orientation"),
-                (_model(), "square", "8K", "resolution"),
-                (_model(model_name="dall-e-3"), "square", "2K", "only supports 1K"),
-            ):
-                try:
-                    await img.generate_registered_image(m, settings, "cat", sz, res)
-                except ModelProviderError as exc:
-                    assert msg in str(exc), f"Expected {msg} in {exc}"
-                else:
-                    raise AssertionError(f"Expected error {msg}")
+            try:
+                await img.generate_registered_image(_model(model_name="   "), settings, "cat", options)
+            except ModelProviderError as exc:
+                assert "missing" in str(exc)
+            else:
+                raise AssertionError("Expected missing model name error")
 
             # dall-e-2 path (line 105) + OpenAIError handling (line 168) + dynamic resolution (lines 236-240)
             req = httpx.Request("POST", "https://api.example/v1/images/generations")
@@ -719,7 +714,7 @@ def test_adapters_llm_image_gaps() -> None:
             )
             with patch.object(img, "AsyncOpenAI", _FakeClient):
                 try:
-                    await img.generate_registered_image(model_with_extra, settings, "cat", "landscape", "1K")
+                    await img.generate_registered_image(model_with_extra, settings, "cat", options)
                 except ModelProviderError:
                     pass
                 else:

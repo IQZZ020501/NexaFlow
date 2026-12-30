@@ -51,6 +51,12 @@ def build_model_runtime_snapshot(model: RegisteredModel) -> dict[str, Any]:
         "stream_usage_supported": meta.get("stream_usage_supported") is True,
     }
     # Omit absent overrides and limits to preserve existing run fingerprints.
+    # New image protocols can share a provider_type, endpoint and model name.
+    # Keep both original Images API providers compatible with frozen calls.
+    if model.model_type == "IMAGE" and model.provider not in {
+        "model_openai_provider", "model_custom_provider"
+    }:
+        payload["provider"] = model.provider
     image_inputs = image_input_override(model)
     if image_inputs is not None:
         payload["image_inputs_override"] = image_inputs

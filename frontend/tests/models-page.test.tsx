@@ -465,6 +465,40 @@ describe("LlmPage", () => {
     expect(writes[0]).not.toHaveProperty("context_window_tokens")
   })
 
+  test("reloads signed image credentials and clears previous keys when switching model types", async () => {
+    const previousFetch = globalThis.fetch
+    const provider = "model_xf_provider"
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(String(input), "https://nexaflow.example")
+      if (url.pathname.endsWith("/model-providers")) {
+        return jsonResponse([{ provider, name: "Spark", model_types: ["LLM", "IMAGE"] }])
+      }
+      if (url.pathname.endsWith("/credential-form")) {
+        const fields = url.searchParams.get("model_type") === "IMAGE"
+          ? ["app_id", "api_key", "api_secret"]
+          : ["api_key"]
+        return jsonResponse(fields.map((field) => ({
+          field, input_type: "PasswordInput", required: true,
+        })))
+      }
+      return previousFetch(input, init)
+    }) as typeof fetch
+    renderPage(<LlmPage />)
+    fireEvent.click(await screen.findByRole("button", { name: "接入模型" }))
+    fireEvent.click(await screen.findByRole("button", { name: /Spark/ }))
+    const dialog = within(await screen.findByRole("dialog"))
+    fireEvent.change(await dialog.findByLabelText("API Key"), { target: { value: "chat-key" } })
+    fireEvent.pointerDown(dialog.getByLabelText("模型类型"), { button: 0 })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "生图模型" }))
+    expect((await dialog.findByLabelText("API Secret")).getAttribute("type")).toBe("password")
+    expect((dialog.getByLabelText("API Key") as HTMLInputElement).value).toBe("")
+    expect(dialog.getByLabelText("应用 ID").getAttribute("type")).toBe("password")
+    fireEvent.pointerDown(dialog.getByLabelText("模型类型"), { button: 0 })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "大语言模型" }))
+    await dialog.findByLabelText("API Key")
+    expect(dialog.queryByLabelText("API Secret")).toBeNull()
+  })
+
   test("lets a disabled speech model switch away from an unsupported provider", async () => {
     const previousFetch = globalThis.fetch
     const speech = model({

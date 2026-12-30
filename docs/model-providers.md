@@ -1,10 +1,10 @@
 # 模型供应商接入
 
-更新时间：2026-12-30。
+更新于 2026-12-31。
 
-NexaFlow 当前提供 22 个供应商目录项，但不会为每家供应商安装一套重复的客户端。运行时保留两类稳定契约：有成熟原生客户端的供应商使用其官方 Python SDK；明确提供 OpenAI 兼容接口的供应商复用官方 `openai` Python SDK。这样既使用厂商支持的协议，又避免把只用于控制台、训练或部署的 SDK 引入在线推理进程。
+NexaFlow 当前提供 22 个供应商目录项。对话模型使用厂商客户端和 OpenAI 兼容 SDK。重排、语音和[文生图](#文生图接口)等能力按各自接口选择 SDK 或 HTTP 请求。
 
-供应商接口返回的 `integration` 字段记录实际适配器、运行时 SDK、厂商专用 SDK（如果存在）、协议、模型目录类型、官方文档和核验日期。模型目录类型含义如下：
+供应商接口返回的 `integration` 字段记录主适配器、运行时 SDK、厂商专用 SDK、协议、模型目录类型、官方文档和核验日期。模型目录类型含义如下：
 
 - `static_recommendations`：仓库维护一组经官方文档核对的当前推荐模型；仍可手动输入其他有效模型 ID。
 - `account_or_region`：可用模型取决于账号、区域或服务开通情况，静态列表只提供当前代表项。
@@ -18,7 +18,7 @@ NexaFlow 当前提供 22 个供应商目录项，但不会为每家供应商安�
 
 接入对话、视觉、向量、重排和语音转文字模型，或编辑这些模型的其他配置时，NexaFlow 会用本次填写的配置向供应商发送测试请求。测试通过后才保存。失败时，错误提示和编辑表单会显示可识别的原因或错误码，方便修改后重试。已有模型的配置保持不变。
 
-供应商可能对测试请求计费。语音转文字模型通过录音转写接口发送一小段静音，无需开启麦克风。静音测试可验证接口能否处理请求，无法评估识别准确率。为避免自动生成付费图片，生图模型在首次调用时验证。
+供应商可能对测试请求计费。语音转文字模型通过录音转写接口发送一小段静音，无需开启麦克风。静音测试可验证接口能否处理请求，无法评估识别准确率。保存生图模型只校验配置，首次实际调用时才验证生成结果。
 
 升级到 `202612250007` 时，原有录音转写模型和绑定保持不变。旧版流式语音模型保留记录和凭据，转为停用的语音转文字模型。系统解除草稿中的旧绑定，读取已发布版本时忽略旧绑定。要恢复这些 Agent 的语音输入，请选择支持录音转写的模型，保存并重新发布。回退数据库版本不会自动重新启用模型或恢复草稿绑定。
 
@@ -71,6 +71,37 @@ NexaFlow 当前提供 22 个供应商目录项，但不会为每家供应商安�
 | 重排 | `qwen3.7-text-rerank`、`qwen3-rerank` | `/compatible-api/v1/reranks` | 500 篇候选文档 |
 
 适配器按供应商、模型类型和模型名读取目录中的 `max_batch_size`。向量请求自动分批发送，按输入顺序合并向量。重排需要一次比较全部候选文档，超限时会在发送前报错。单条文本的 Token 上限仍由模型决定。详见百炼官方的[文本向量接口](https://help.aliyun.com/zh/model-studio/text-embedding-synchronous-api)和[文本排序兼容接口](https://help.aliyun.com/zh/model-studio/text-rerank-api#openai-compatible-rerank)。
+
+## 文生图接口
+
+22 个供应商目录项中，18 个提供「生图模型」选项。下表按 2026-12-31 核对的厂商资料和本地模拟请求整理，具体账号权限、计费和区域以服务商为准。范围为单次同步文生图，不含图片编辑、批量任务或视频。模型页选择供应商后再选「生图模型」，凭据以切换后的表单为准。Agent 可指定生图模型，未指定时需要恰好一个可用的启用模型。
+
+| 供应商与依据 | 填写的模型或凭据 | 请求及取图方式 |
+| --- | --- | --- |
+| [OpenAI](https://developers.openai.com/api/docs/guides/image-generation) | 推荐 `gpt-image-2.6-flare`、`gpt-image-2.6-sunburst`，也列出 2.5 系列 | `/v1/images/generations`，GPT Image 使用 `output_format=png`，读取 `data[0].b64_json` |
+| [Azure OpenAI](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/dall-e) | GPT Image 部署名、Azure 资源地址及 API Key | `/openai/v1/images/generations?api-version=preview`，使用 `api-key` 请求头，返回 Base64 |
+| [Gemini](https://github.com/google-gemini/cookbook/blob/main/quickstarts/rest/Models_REST.ipynb) | Nano Banana 2.1、Gemini 3 Pro Image、3.1 Flash Image 或 Flash Lite Image | `/v1beta/models/{model}:generateContent`，使用 `x-goog-api-key` 和 `IMAGE` 模态，跳过思考过程，提取 `inlineData` |
+| Amazon Bedrock [Core](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-stability-ai-stable-image-core-1-0.html) / [Ultra](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-stability-ai-stable-image-ultra-1-0.html) | Stable Image Core、Ultra 1.0，限已获授权的存量账号，区域 `us-west-2`。两款均处于 Legacy 阶段，计划 2027-05-09 下线 | `bedrock-runtime.InvokeModel`，传画幅和 PNG 格式，检查 `finish_reasons` 后读取 `images[0]` |
+| 阿里云百炼 [千问新版](https://help.aliyun.com/zh/model-studio/qwen-image-generation-and-editing-api-reference) | Qwen Image 3.5、3.0、2.1 系列 | `/compatible-mode/v1/images/generations`，平铺字段，尺寸用 `宽x高`，返回 Base64 |
+| 阿里云百炼 [千问 2.0](https://help.aliyun.com/zh/model-studio/qwen-image-api) / [万相](https://help.aliyun.com/zh/model-studio/wan-image-generation-and-editing-api-reference) | Qwen Image 2.0、Wan 2.7 系列。两条百炼路径均保留地域和业务空间域名 | `/api/v1/services/aigc/multimodal-generation/generation`，传 `input.messages`、`parameters.size`（`宽*高`），下载 `output.choices[0].message.content` 中的图片 |
+| [智谱 AI](https://docs.bigmodel.cn/api-reference/模型-api/图像生成) | `glm-image` 或目录中的 CogView 系列 | `/api/paas/v4/images/generations`，GLM 用 32 的倍数，CogView 用 16 的倍数，下载 `data[0].url` |
+| [SiliconFlow](https://docs.siliconflow.cn/docs/api/images-generations-post) | `OpenMOSS-Team/MOSS-Image`、[Qwen/Qwen-Image](https://www.siliconflow.com/models/qwen-image)、`Kwai-Kolors/Kolors` | `/v1/images/generations`，按模型预设传 `image_size`，下载 `images[0].url` |
+| [腾讯云 TokenHub](https://github.com/TencentCloud/THCLI/blob/main/src/core/gen-registry.ts) | TokenHub API Key，`hy-image-v3.5-preview` 或 Seedream 5.5、5.0 Pro / Flash | 混元走 `/v1/wand/hunyuan-image/v35-generation`，传 `messages`，读取 `choices[0].delta`。Seedream 走 `/v1/wand/si-image/generation`，传 `prompt`，返回 Base64 |
+| [腾讯混元](https://github.com/TencentCloud/tencentcloud-sdk-python/blob/master/tencentcloud/hunyuan/v20230901/models.py) | `TextToImageLite`，腾讯云 SecretId + SecretKey | `hunyuan.tencentcloudapi.com`，TC3 签名，尺寸用 `宽:高`，提取 `Response.ResultImage` |
+| [火山方舟](https://www.volcengine.com/docs/82379/1541523) | 目录中的 Seedream 5.5、5.0、4.0 或对应的 `ep-*` 接入点 | `/api/v3/images/generations`，关闭组图并请求 Base64。接入点隐藏的实际模型规格需由账号方确认 |
+| [百度千帆](https://cloud.baidu.com/doc/qianfan-api/s/8m7u6un8a) | `musesteamer-air-image` | `/v2/musesteamer/images/generations`，传预设尺寸，下载 `data[0].url` |
+| [讯飞星火](https://www.xfyun.cn/doc/spark/ImageGeneration.html) | `general`，App ID、API Key 和 API Secret | `spark-api.cn-huabei-1.xf-yun.com/v2.1/tti`，HMAC 签名，传宽高，读取 `payload.choices.text[0].content` |
+| [Regolo](https://docs.regolo.ai/models/families/images/) | 如 `Qwen-Image` | `/v1/images/generations`，使用默认 Base64 返回格式 |
+| [Docker Model Runner](https://docs.docker.com/ai/model-runner/api-reference/#image-generation-api-diffusers) | Linux 上已启用 Diffusers 的模型名，需要支持 CUDA 的 NVIDIA GPU | `/engines/diffusers/v1/images/generations`，只传模型、提示词和尺寸，返回 Base64 |
+| [vLLM](https://docs.vllm.ai/projects/vllm-omni/en/latest/serving/image_generation_api/) | 需要提供生图接口的 vLLM-Omni 部署 | `/v1/images/generations`，请求 `b64_json` |
+| [Xorbits Inference](https://inference.readthedocs.io/en/latest/models/model_abilities/image.html) | 已启动的 Xinference 生图模型 UID | `/v1/images/generations`，请求 `b64_json` |
+| 本地模型、自定义 OpenAI 兼容 | 使用部署名和实际 API URL，密钥按服务要求选填 | 追加 `/images/generations`，仅填主机时补 `/v1`。支持填写完整生图 URL。服务须在 `data[0].b64_json` 返回 PNG |
+
+**已有 OpenAI 配置**　[官方下线公告](https://developers.openai.com/api/docs/deprecations)列出 `gpt-image-1` 已于 2026-10-23 下线，1.5、1 mini 和 `chatgpt-image-latest` 于 2026-12-01 下线，`gpt-image-2` 计划于 2027-02-10 下线。连接官方地址的旧配置请在模型页手动更换，不自动改动账号或切换计费模型。兼容网关仍可使用其实际支持的旧模型名。
+
+**调用限制**　保存时只做本地配置检查及必要的地址校验，不发送付费生图请求。选择表中已适配的模型，Azure、自建服务和接入点按部署填写。工具固定请求一张图，不自动重试。优先使用自动画质。百炼目录中只有 `wan2.7-image-pro` 支持 4K，腾讯混元轻量版提示词最多 256 字符，TokenHub Seedream 最多 600 字符，千帆和讯飞最多 1000 字符。模型额外请求参数按协议校验，例如千问可传 `seed`、`prompt_extend`，万相可传 `seed`、`watermark`。临时图片只通过公网 HTTPS 下载，最终 PNG 仍限 5 MiB。详见[调用边界](RUN_RELIABILITY.md)。
+
+**未开放的 4 项**　[Anthropic](https://github.com/anthropics/anthropic-sdk-python/blob/main/api.md)、[DeepSeek](https://api-docs.deepseek.com/quick_start/pricing/) 和 [Kimi](https://platform.kimi.com/docs/guide/models-overview) 的公开 API 资料中未核实到可直接调用的文生图接口。Ollama 有[实验性命令行生图](https://ollama.com/blog/image-generation)，当前[服务端生成接口](https://github.com/ollama/ollama/blob/main/server/routes.go#L505)会拒绝生图模型。这四项保留各自现有能力。
 
 ## LLM 上下文长度
 

@@ -16,6 +16,7 @@ from app.adapters.llm.credentials import legacy_credential_config
 from app.adapters.llm.providers import PROVIDER_CATALOG
 from app.application.models.registry import (
     ACTIVE_STATUS,
+    DISABLED_STATUS,
     apply_model_credentials,
     credential_fields,
     member_connection_credentials,
@@ -149,7 +150,7 @@ def model_to_response(
 def list_provider_catalog(model_type: str | None = None) -> list[ModelProviderCatalogResponse]:
     normalized_type = normalize_model_type(model_type) if model_type else None
     entries = [
-        entry
+        model_credential_entry(entry, normalized_type) if normalized_type == "IMAGE" else entry
         for entry in PROVIDER_CATALOG
         if normalized_type is None or normalized_type in provider_model_types(entry)
     ]
@@ -481,6 +482,9 @@ async def update_registered_model(
         )
 
     provider_changed = provider != model.provider or provider_type != model.provider_type
+    if model_type != model.model_type and "IMAGE" in (model_type, model.model_type):
+        # A provider's image credentials may belong to another service entirely.
+        provider_changed = True
     meta = _model_metadata(
         model_type,
         payload,
@@ -526,17 +530,19 @@ async def update_registered_model(
         current_secrets=current_secrets,
         current_hints=current_hints,
     )
-    # Full forms can also change just the display name or local context window.
+    # Even a retired image model must be possible to disable. Re-enabling it
+    # or changing its connection still goes through the provider checks.
+    disabling_image = model_type == "IMAGE" and payload.status == DISABLED_STATUS
     # Compare JSON types too: Python considers True and 1 equal.
     current_params = (model.meta or {}).get(MODEL_REQUEST_PARAMS_META_KEY, {})
     if (
-        (name != model.name or meta != (model.meta or {}))
+        (disabling_image or name != model.name or meta != (model.meta or {}))
         and not provider_changed
         and model_type == model.model_type
         and model_name == model.model_name
         and config == current_config
         and not changed_secrets
-        and payload.status in (None, model.status)
+        and (disabling_image or payload.status in (None, model.status))
         and payload.meta is None
         and json.dumps(request_params, sort_keys=True) == json.dumps(current_params, sort_keys=True)
         and image_inputs == image_input_override(model)
@@ -545,6 +551,9 @@ async def update_registered_model(
             for key in ModelRateLimits.model_fields
         )
     ):
+        if disabling_image:
+            model.status = DISABLED_STATUS
+            local_changes["status"] = DISABLED_STATUS
         model.meta = meta
         model.name = name
         return await _save_model_update(db, model, actor, local_changes, workspace_role)

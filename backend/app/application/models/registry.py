@@ -11,7 +11,7 @@ from app.adapters.llm.credentials import (
     encrypt_credential_secrets,
     legacy_credential_config,
 )
-from app.adapters.llm.providers import PROVIDER_CATALOG
+from app.adapters.llm.providers import PROVIDER_CATALOG, image_credential_entry
 from app.domain.models.errors import provider_error_reason
 from app.entities.defaults import utc_now
 from app.entities.models import RegisteredModel
@@ -30,6 +30,7 @@ from app.ports.llm import (
     ModelProviderTimeoutError,
     discover_context_window,
     test_model_connection,
+    validate_image_configuration,
     validate_member_model_connection,
 )
 from app.ports.speech import SpeechRejected, test_speech_connection
@@ -283,6 +284,9 @@ def validate_provider_support(entry: dict[str, Any], model_type: str) -> None:
 
 
 def model_credential_entry(entry: dict[str, Any], model_type: str | None) -> dict[str, Any]:
+    if model_type == "IMAGE":
+        validate_provider_support(entry, model_type)
+        return image_credential_entry(entry)
     if model_type != "STT":
         return entry
     validate_provider_support(entry, model_type)
@@ -506,6 +510,11 @@ def run_model_test(
 ) -> dict[str, bool]:
     # Do not automatically incur a paid image generation on registration.
     if model_type == "IMAGE":
+        if provider:
+            try:
+                validate_image_configuration(provider, model_name, request_params or {}, credentials)
+            except ValueError as exc:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
         return {}
     try:
         return test_model_connection(

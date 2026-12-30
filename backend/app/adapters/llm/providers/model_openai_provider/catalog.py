@@ -7,8 +7,7 @@ CATALOG = {
     "model_types": [
         "LLM",
         "VISION",
-        "EMBEDDING",
-        "IMAGE"
+        "EMBEDDING"
     ],
     "models": {
         "LLM": [
@@ -65,13 +64,6 @@ CATALOG = {
                 "name": "text-embedding-3-large",
                 "desc": "OpenAI large embedding model",
                 "model_type": "EMBEDDING"
-            }
-        ],
-        "IMAGE": [
-            {
-                "name": "gpt-image-1",
-                "desc": "OpenAI image generation",
-                "model_type": "IMAGE"
             }
         ]
     }

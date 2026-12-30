@@ -20,7 +20,13 @@ from app.infra.db.repositories.models import registry as model_repository
 from app.infra.db.repositories.tools import repository as tool_repository
 from app.infra.db.session import get_session_factory
 from app.ports.execution import execution_scope
-from app.ports.llm import ModelProviderError, generate_image
+from app.ports.llm import (
+    MODEL_REQUEST_PARAMS_META_KEY,
+    ModelProviderError,
+    generate_image,
+    resolve_image_options,
+    validate_image_configuration,
+)
 from app.ports.tools import (
     ToolInvocationContext,
     ToolRuntimeResult,
@@ -39,13 +45,12 @@ def _validate_image_model(
         raise ValueError(
             "The queued image model is no longer active in this workspace."
         )
-    if getattr(model, "provider", None) not in {
-        "model_openai_provider",
-        "model_custom_provider",
-    }:
-        raise ValueError(
-            "The active image model must use an OpenAI-compatible provider."
-        )
+    validate_image_configuration(
+        model.provider,
+        model.model_name,
+        (model.meta or {}).get(MODEL_REQUEST_PARAMS_META_KEY, {}),
+        model.credential_config or {"api_base": model.api_base},
+    )
 
 
 async def build_image_model_resource_snapshot(
@@ -65,7 +70,7 @@ async def build_image_model_resource_snapshot(
         )
         if not models:
             raise ValueError(
-                "Configure an active OpenAI-compatible image model in this workspace first."
+                "Configure an active image model in this workspace first."
             )
         if len(models) != 1:
             raise ValueError("Keep exactly one image model active in this workspace.")
@@ -103,12 +108,14 @@ async def generate_image_artifact(
     prompt = arguments["prompt"].strip()
     if not prompt or len(prompt) > 4000:
         raise ValueError("Image prompt must contain 1–4000 characters.")
-    size = arguments.get("size", "square")
-    if size not in {"square", "landscape", "portrait"}:
-        raise ValueError("Image size is invalid.")
-    resolution = arguments.get("resolution", "1K")
-    if resolution not in {"1K", "2K", "4K"}:
-        raise ValueError("Image resolution is invalid.")
+    options = resolve_image_options(
+        model.model_name,
+        arguments.get("size"),
+        arguments.get("resolution"),
+        arguments.get("quality", "auto"),
+        provider=model.provider,
+        prompt=prompt,
+    )
     if context.worker_task_id:
         async with get_session_factory()() as db:
             invocation = await require_ownership(db, context)
@@ -119,7 +126,7 @@ async def generate_image_artifact(
     scope = execution_scope.get()
     if scope is not None:
         scope.attempt.unconfirmed = True
-    content = await generate_image(settings, model, prompt, size, resolution)
+    content = await generate_image(settings, model, prompt, options)
     if not content or len(content) > MAX_ARTIFACT_BYTES:
         raise ModelProviderError("Generated image exceeds the 5 MiB file limit.")
     # Name the artifact after the user's request instead of a fixed placeholder,
@@ -141,8 +148,9 @@ async def generate_image_artifact(
             filename = derived
             break
     async with get_session_factory()() as db:
-        if context.worker_task_id:
-            invocation = await require_ownership(db, context)
+        invocation = (
+            await require_ownership(db, context) if context.worker_task_id else None
+        )
         link = await create_generated_artifact(
             db,
             settings,
@@ -154,7 +162,7 @@ async def generate_image_artifact(
             content=content,
             invocation_id=context.invocation_id,
         )
-        if context.worker_task_id:
+        if invocation is not None:
             await tool_repository.mark_tool_invocation_dispatch(
                 db, invocation, "completed"
             )

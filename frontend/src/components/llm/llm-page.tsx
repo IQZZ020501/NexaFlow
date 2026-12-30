@@ -105,6 +105,10 @@ const MODEL_TYPE_LABELS: Record<string, TranslationKey> = {
 const CREDENTIAL_FIELD_LABELS: Record<string, TranslationKey> = {
   api_base: "API URL",
   api_key: "API Key",
+  app_id: "应用 ID",
+  api_secret: "API Secret",
+  secret_id: "SecretId",
+  secret_key: "SecretKey",
   api_version: "API Version",
   azure_endpoint: "API URL",
   region_name: "AWS Region",
@@ -524,7 +528,7 @@ export function LlmPage() {
         const fields = await getModelProviderForm(
           token,
           provider,
-          modelType === "STT" ? modelType : undefined
+          modelType === "STT" || modelType === "IMAGE" ? modelType : undefined
         )
         if (requestId !== credentialRequestId.current) {
           return
@@ -733,14 +737,16 @@ export function LlmPage() {
     if (modelType === modelForm.model_type) return
     setSaveError(null)
     const providerCode = modelForm.provider
-    const speechChanged = modelType === "STT" || modelForm.model_type === "STT"
-    if (speechChanged) {
+    const reloadCredentials = [modelType, modelForm.model_type].some(
+      (type) => type === "STT" || type === "IMAGE"
+    )
+    if (reloadCredentials) {
       setCredentialFields([])
       void loadCredentialFields(providerCode, {}, modelType)
     }
     setModelForm((current) => ({
       ...current,
-      ...(speechChanged ? { credential: {}, credential_hints: {} } : {}),
+      ...(reloadCredentials ? { credential: {}, credential_hints: {} } : {}),
       name: current.id ? current.name : "",
       model_type: modelType,
       model_name: "",
@@ -1766,6 +1772,10 @@ function ModelDialog({
               <FieldDescription>
                 {isBaseModelsLoading
                   ? t("正在加载基础模型...")
+                  : form.model_type === "IMAGE"
+                    ? t(form.provider === "model_azure_provider"
+                      ? "填写已部署的 GPT Image 模型的部署名称。"
+                      : "优先选择列表中的生图模型。自建服务请填写已部署的模型名。")
                   : form.model_type === "STT"
                     ? t(selectedProvider?.model_types.includes("STT") === false
                       ? "此供应商不支持录音转写，请更换供应商。"
@@ -1986,7 +1996,7 @@ function ModelDialog({
             >
               {t("取消")}
             </Button>
-            <Button type="submit" disabled={isSaving || isCredentialFieldsLoading || (!settingsChange && form.model_type === "STT" && !credentialFields.length)} aria-busy={isSaving}>
+            <Button type="submit" disabled={isSaving || isCredentialFieldsLoading || (!settingsChange && (form.model_type === "STT" || form.model_type === "IMAGE") && !credentialFields.length)} aria-busy={isSaving}>
               {isSaving ? (
                 <LoaderCircleIcon
                   aria-hidden="true"

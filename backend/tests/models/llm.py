@@ -7,6 +7,7 @@ from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 from typing import ClassVar
+from unittest.mock import patch
 
 import httpx2 as httpx
 from langchain_core.embeddings import Embeddings
@@ -40,7 +41,7 @@ from app.domain.knowledge.models import KnowledgeBase
 from app.domain.models.registered import RegisteredModel
 from app.domain.models.runtime import build_model_runtime_snapshot
 from app.infra.db.session import get_session_factory
-from app.ports.llm import ModelProviderError
+from app.ports.llm import ModelProviderError, generate_image, resolve_image_options
 
 MEMBER_PASSWORD = "Member@12345."
 
@@ -196,6 +197,11 @@ class ModelTestHandler(BaseHTTPRequestHandler):
         if self.path == "/v1/audio/transcriptions":
             text = "recorded text" if self.recording in raw else ""
             self.wfile.write(json.dumps({"text": text}).encode())
+        elif self.path == "/compatible-mode/v1/images/generations":
+            self.wfile.write(
+                b'{"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC'
+                b'AAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]}'
+            )
         elif self.path in {"/v1/embeddings", "/compatible-mode/v1/embeddings"}:
             inputs = body.get("input", [])
             input_count = len(inputs) if isinstance(inputs, list) else 1
@@ -279,6 +285,76 @@ async def assert_model_api_key(model_id: str, expected_api_key: str) -> None:
         assert model.credential_secret_hints == {
             "api_key": f"****{expected_api_key[-4:]}"
         }
+
+
+async def check_image_credentials(model_id: str, secrets: dict[str, str]) -> None:
+    async with get_session_factory()() as db:
+        model = await db.get(RegisteredModel, model_id)
+        assert model is not None
+        snapshot = json.dumps(build_model_runtime_snapshot(model))
+        assert not any(value in snapshot for value in secrets.values())
+        assert decrypt_credential_secrets(model.api_key_ciphertext, settings().model_secret_key) == secrets
+        if model.provider == "aliyun_bai_lian_model_provider":
+            options = resolve_image_options(model.model_name, "16:9", "2K", provider=model.provider)
+            content = await generate_image(settings(), model, "a mountain", options)
+            assert content.startswith(b"\x89PNG")
+
+
+def check_image_registration(client, workspace_id, headers, base):
+    root = models_url(workspace_id)
+    calls = len(ModelTestHandler.calls)
+    payload = {
+        "name": "Image integration",
+        "provider_type": "openai_compatible",
+        "provider": "model_openai_provider",
+        "model_type": "IMAGE",
+        "model_name": "gpt-image-1",
+        "credential": {"api_key": "test-image-key"},
+    }
+    retired = client.post(root, headers=headers, json=payload)
+    assert retired.status_code == 422 and "retired" in retired.text
+    # Simulate a model registered before its shutdown. Deactivation stays local.
+    with patch("app.application.models.registry.validate_image_configuration"):
+        legacy = client.post(root, headers=headers, json=payload)
+    assert legacy.status_code == 201, legacy.text
+    legacy_url = f"{root}/{legacy.json()['id']}"
+    disabled = client.patch(legacy_url, headers=headers, json={"status": "disabled"})
+    assert disabled.status_code == 200 and disabled.json()["status"] == "disabled", disabled.text
+    assert client.patch(legacy_url, headers=headers, json={"status": "active"}).status_code == 422
+    assert client.delete(legacy_url, headers=headers).status_code == 204
+    for provider, name, secrets in (
+        ("model_tencent_provider", "TextToImageLite", {"secret_id": "test-id-1111", "secret_key": "test-secret-2222"}),
+        ("model_xf_provider", "general", {"app_id": "test-app-1111", "api_key": "test-key-2222", "api_secret": "test-secret-3333"}),
+    ):
+        created = client.post(
+            root, headers=headers,
+            json={**payload, "provider": provider, "model_name": name, "credential": secrets},
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["credential"] == {key: f"****{value[-4:]}" for key, value in secrets.items()}
+        model_id = created.json()["id"]
+        url = f"{root}/{model_id}"
+        updated = client.patch(url, headers=headers, json={"credential": created.json()["credential"]})
+        assert updated.status_code == 200, updated.text
+        asyncio.run(check_image_credentials(model_id, secrets))
+        # A switch to chat must not reuse the image service's API key.
+        changed = client.patch(url, headers=headers, json={"model_type": "LLM", "model_name": "chat"})
+        assert changed.status_code == 422, changed.text
+        assert client.delete(url, headers=headers).status_code == 204
+    created = client.post(root, headers=headers, json={
+        **payload, "provider": "aliyun_bai_lian_model_provider", "model_name": "qwen-image-3.5",
+        "credential": {"api_base": f"{base}/compatible-mode/v1", **payload["credential"]},
+    })
+    assert created.status_code == 201, created.text
+    assert len(ModelTestHandler.calls) == calls
+    model_id = created.json()["id"]
+    asyncio.run(check_image_credentials(model_id, payload["credential"]))
+    assert ModelTestHandler.calls[calls:] == [{
+        "path": "/compatible-mode/v1/images/generations",
+        "authorization": "Bearer test-image-key",
+        "body": {"model": "qwen-image-3.5", "prompt": "a mountain", "size": "2048x1152", "n": 1, "response_format": "b64_json"},
+    }]
+    assert client.delete(f"{root}/{model_id}", headers=headers).status_code == 204
 
 
 async def assert_registered_model_runtime_call(
@@ -519,6 +595,21 @@ def assert_provider_catalog_contract() -> None:
         kind for models in models_by_provider.values() for kind in models if kind.startswith("STT")
     } == {"STT"}
     assert "whisper-1" in models_by_provider["model_openai_provider"]["STT"]
+    images = {
+        provider: models["IMAGE"]
+        for provider, models in models_by_provider.items()
+        if "IMAGE" in models
+    }
+    assert "gpt-image-1" not in images["model_openai_provider"]
+    assert {"gpt-image-2.6-flare", "gpt-image-2.6-sunburst"} <= images["model_openai_provider"]
+    assert "qwen-image-3.5" in images["aliyun_bai_lian_model_provider"]
+    assert "wan2.7-image-pro" in images["aliyun_bai_lian_model_provider"]
+    assert "glm-image" in images["model_zhipu_provider"]
+    assert "hy-image-v3.5-preview" in images["model_tencent_cloud_provider"]
+    assert set(models_by_provider) - images.keys() == {
+        "model_anthropic_provider", "model_deepseek_provider",
+        "model_kimi_provider", "model_ollama_provider",
+    }
     assert "STT" not in models_by_provider["model_tencent_cloud_provider"]
     assert "STT" not in models_by_provider["model_xf_provider"]
     assert "gpt-6-astra" in models_by_provider["model_openai_provider"]["LLM"]
@@ -1151,6 +1242,42 @@ def main() -> None:
         assert provider_form.status_code == 200, provider_form.text
         assert [item["field"] for item in provider_form.json()] == ["api_base", "api_key"]
 
+        image_catalog = client.get(
+            "/api/v1/model-providers",
+            headers=auth_headers(admin_token),
+            params={"model_type": "IMAGE"},
+        )
+        assert image_catalog.status_code == 200, image_catalog.text
+        bases = {item["provider"]: item["default_api_base"] for item in image_catalog.json()}
+        assert len(bases) == 18
+        assert bases["model_docker_ai_provider"].endswith("/engines/diffusers/v1")
+        assert bases["model_tencent_provider"] == bases["model_xf_provider"] == ""
+        assert catalog_by_provider["model_docker_ai_provider"]["default_api_base"].endswith("/engines/v1")
+        for provider, field, expected in (
+            ("model_azure_provider", "api_version", "preview"),
+            ("model_aws_bedrock_provider", "region_name", "us-west-2"),
+        ):
+            form = client.get(
+                "/api/v1/model-providers/credential-form",
+                headers=auth_headers(admin_token),
+                params={"provider": provider, "model_type": "IMAGE"},
+            )
+            assert form.status_code == 200, form.text
+            assert next(f["default_value"] for f in form.json() if f["field"] == field) == expected
+
+        for provider, fields in (
+            ("model_xf_provider", {"app_id", "api_key", "api_secret"}),
+            ("model_tencent_provider", {"secret_id", "secret_key"}),
+        ):
+            form = client.get(
+                "/api/v1/model-providers/credential-form",
+                headers=auth_headers(admin_token),
+                params={"provider": provider, "model_type": "IMAGE"},
+            )
+            assert form.status_code == 200, form.text
+            assert {item["field"] for item in form.json()} == fields
+            assert all(item["input_type"] == "PasswordInput" for item in form.json())
+
         custom_provider_form = client.get(
             "/api/v1/model-providers/credential-form",
             headers=auth_headers(admin_token),
@@ -1219,6 +1346,7 @@ def main() -> None:
         )
         assert deleted_vision_model.status_code == 204
 
+        check_image_registration(client, workspace_id, auth_headers(admin_token), model_base_url)
         calls_before_image_registration = len(ModelTestHandler.calls)
         image_model = client.post(
             models_url(workspace_id),

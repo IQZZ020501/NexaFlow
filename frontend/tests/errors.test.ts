@@ -22,6 +22,9 @@ describe("API error localization", () => {
     ["Knowledge model test failed with provider status 429: insufficient quota.", "额度", "額度", "quota"],
     ["Knowledge model test failed with provider status 429.", "频率", "頻率", "rate limit"],
     ["Speech provider rejected the request (code 10105).", "错误码 10105", "錯誤碼 10105", "code 10105"],
+    ["This OpenAI image model has been retired.", "已下线", "已下線", "retired"],
+    ["Image prompt exceeds the provider limit of 256 characters.", "256 个字符", "256 個字元", "256 characters"],
+    ["These Bedrock image models require us-west-2.", "us-west-2", "us-west-2", "us-west-2"],
   ] as const)("localizes model connection diagnostics for %s", (detail, hans, hant, english) => {
     const failure = new ApiError(400, detail)
     expect(getErrorMessage(failure, tFor("zh-Hans"))).toContain(hans)
