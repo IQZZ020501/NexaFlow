@@ -15,6 +15,7 @@ from app.domain.agents.runtime import (
 from app.domain.agents.subagents import SUBAGENT_VERSION
 from app.domain.knowledge.service import get_default_knowledge_model
 from app.domain.models.runtime import build_model_runtime_snapshot
+from app.domain.tools.integrations.service import status as integration_status
 from app.entities.agents import AgentToolCall
 from app.infra.db.repositories.agents import repository
 from app.infra.db.session import get_session_factory
@@ -68,22 +69,43 @@ def question_tool():
     )
 
 
-def connection_tool(contracts):
+async def connection_tool(db, run, contracts, snapshots, settings):
     async def unavailable(_raw):
         raise AgentRunnerError("Connecting requires an interactive Run.")
 
     schema = IntegrationPrompt.model_json_schema()
     schema["properties"]["provider"] = {"type": "string", "enum": sorted(contracts)}
-    available = "; ".join(
-        f"{provider}: {', '.join(contract['operations'])}"
-        if 0 < len(contract["operations"]) <= 8 else provider
-        for provider, contract in contracts.items()
-    )
+    services = []
+    for provider, contract in contracts.items():
+        account = await integration_status(
+            db, run.workspace_id, run.consumer_id, provider, settings=settings
+        )
+        state = account["status"]
+        operations = contract["operations"]
+        if state == "connected":
+            granted = [
+                item.execution_spec["operation"]
+                for item in snapshots
+                if item.kind == "integration"
+                and item.bound_by_user_id == run.consumer_id
+                and item.execution_spec["provider"] == provider
+                and item.execution_spec["generation"] == account["generation"]
+            ]
+            if granted:
+                state = "connected, authorized"
+                operations = granted
+            else:
+                state = "connected, no active grant for this Run"
+        detail = f" ({', '.join(operations)})" if 0 < len(operations) <= 8 else ""
+        services.append(f"{provider}: {state}{detail}")
     return create_agent_tool(
         name="connect_integration",
         description=(
             "Call alone when the user's task needs missing or expired personal access. "
-            f"Available services and operations: {available}. Request the user's consent. "
+            f"Personal integration status for this Run: {'; '.join(services)}. "
+            "Inactive or hidden tools can already be authorized. Use search_tools and "
+            "activate_tools for authorized operations. Per-call approval is separate from "
+            "account connection and consent. "
             "Never ask for credentials. On connect, load the matching Skill if available and "
             "activate authorized tools. Respect cancellation. Never retry uncertain writes."
         ),

@@ -991,6 +991,8 @@ async def assert_checkpoint_reuses_durable_tool_result() -> None:
 
 
 async def assert_tool_error_returns_to_model() -> None:
+    from unittest import TestCase
+
     async def execute(_arguments: str) -> AgentToolResult:
         raise RuntimeError("private tool failure")
 
@@ -1004,18 +1006,22 @@ async def assert_tool_error_returns_to_model() -> None:
             ModelCompletion(content="Recovered.", tool_calls=(), finish_reason="stop"),
         ]
     )
-    result = await run_agent(
-        provider,  # type: ignore[arg-type]
-        [{"role": "user", "content": "Run it"}],
-        [
-            create_agent_tool(
-                name="test_tool",
-                description="Test tool",
-                parameters={"type": "object"},
-                execute=execute,
-            )
-        ],
+    tool = create_agent_tool(
+        name="test_tool",
+        description="Test tool",
+        parameters={"type": "object"},
+        execute=execute,
     )
+    with TestCase().assertLogs("NexaFlow.app.domain.agents.runtime.graph", "ERROR") as logs:
+        result = await run_agent(
+            provider,  # type: ignore[arg-type]
+            [{"role": "user", "content": "Run it"}],
+            [tool],
+            run_id="run-test",
+        )
+    line, = logs.output
+    assert "run_id=run-test" in line and "RuntimeError" in line and "execute" in line
+    assert "private tool failure" not in str((line, result.events, provider.requests))
     assert result.content == "Recovered."
     assert result.events[0]["status"] == "failed"
 
@@ -1366,6 +1372,8 @@ def assert_tool_routing_context_is_explicit() -> None:
     )
     system = messages[0]["content"]
     assert "Tools are optional capabilities" in system
+    assert "For capability or connection questions alone" in system
+    assert "Do not run sample queries" in system
     assert "Configured tools are authorized capabilities" in system
     assert "do not refuse solely because the request is outside that role" in system
     assert "let the approval flow pause the Run" in system
