@@ -756,6 +756,12 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
     "请先配置并启用可用的图像模型",
   "The queued image model is no longer available.":
     "请先配置并启用可用的图像模型",
+  "This image model only supports 1K resolution.":
+    "当前生图模型仅支持 1K 分辨率，请调整分辨率或更换模型。",
+  "This image model does not support the requested aspect ratio.":
+    "当前生图模型不支持此比例，请调整画幅或更换模型。",
+  "This image model does not support the requested quality.":
+    "当前生图模型不支持此画质，请选择自动画质或更换模型。",
   "Image generation failed or returned an unusable image.":
     "图片生成失败或返回内容无效，请重试",
   "Image model returned no usable PNG image.":

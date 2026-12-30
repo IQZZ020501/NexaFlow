@@ -99,7 +99,7 @@ NexaFlow 当前提供 22 个供应商目录项。对话模型使用厂商客户�
 
 **已有 OpenAI 配置**　[官方下线公告](https://developers.openai.com/api/docs/deprecations)列出 `gpt-image-1` 已于 2026-10-23 下线，1.5、1 mini 和 `chatgpt-image-latest` 于 2026-12-01 下线，`gpt-image-2` 计划于 2027-02-10 下线。连接官方地址的旧配置请在模型页手动更换，不自动改动账号或切换计费模型。兼容网关仍可使用其实际支持的旧模型名。
 
-**调用限制**　保存时只做本地配置检查及必要的地址校验，不发送付费生图请求。选择表中已适配的模型，Azure、自建服务和接入点按部署填写。工具固定请求一张图，不自动重试。优先使用自动画质。百炼目录中只有 `wan2.7-image-pro` 支持 4K，腾讯混元轻量版提示词最多 256 字符，TokenHub Seedream 最多 600 字符，千帆和讯飞最多 1000 字符。模型额外请求参数按协议校验，例如千问可传 `seed`、`prompt_extend`，万相可传 `seed`、`watermark`。临时图片只通过公网 HTTPS 下载，最终 PNG 仍限 5 MiB。详见[调用边界](RUN_RELIABILITY.md)。
+**调用限制**　保存时只做本地配置检查及必要的地址校验，不发送付费生图请求。选择表中已适配的模型，Azure、自建服务和接入点按部署填写。工具固定请求一张图，不自动重试。优先使用自动画质。百炼目录中只有 `wan2.7-image-pro` 支持 4K，腾讯混元轻量版提示词最多 256 字符，TokenHub Seedream 最多 600 字符，千帆和讯飞最多 1000 字符。模型额外请求参数按协议校验，例如千问可传 `seed`、`prompt_extend`，万相可传 `seed`、`watermark`。临时图片只通过公网 HTTPS 下载，最终 PNG 仍限 5 MiB。详见[调用边界](RUN_RELIABILITY.md)和[画幅与画质](AGENTS_RUNTIME.md#运行策略与生产边界)。
 
 **未开放的 4 项**　[Anthropic](https://github.com/anthropics/anthropic-sdk-python/blob/main/api.md)、[DeepSeek](https://api-docs.deepseek.com/quick_start/pricing/) 和 [Kimi](https://platform.kimi.com/docs/guide/models-overview) 的公开 API 资料中未核实到可直接调用的文生图接口。Ollama 有[实验性命令行生图](https://ollama.com/blog/image-generation)，当前[服务端生成接口](https://github.com/ollama/ollama/blob/main/server/routes.go#L505)会拒绝生图模型。这四项保留各自现有能力。
 

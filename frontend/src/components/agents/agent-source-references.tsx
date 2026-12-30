@@ -183,13 +183,28 @@ function AgentAnswerImage(
   const context = React.useContext(AgentAnswerLinkContext)
   const preview = React.useContext(AgentArtifactPreviewContext)
   const image = context?.images.get(String(props.src))
-  return (
+  const thumbnail = (
     <MarkdownImage
       {...props}
       onPreview={
         image && preview ? (opener) => preview.open(image, opener) : undefined
       }
     />
+  )
+  if (!context || !image?.actualSize) return thumbnail
+  const { actualSize, requestedSize } = image
+  return (
+    <span className="inline-flex max-w-full flex-col items-start align-top">
+      {thumbnail}
+      <span className="text-xs leading-5 text-muted-foreground tabular-nums">
+        {requestedSize && requestedSize !== actualSize
+          ? context.t("实际 {actual} 像素，目标 {target} 像素", {
+              actual: actualSize,
+              target: requestedSize,
+            })
+          : context.t("实际 {actual} 像素", { actual: actualSize })}
+      </span>
+    </span>
   )
 }
 

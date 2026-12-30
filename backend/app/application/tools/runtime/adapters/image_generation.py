@@ -1,5 +1,8 @@
 """Workspace-scoped image Tool operation, using the ordinary artifact store."""
 
+import struct
+from zlib import crc32
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.artifacts.service import create_generated_artifact
@@ -79,10 +82,26 @@ async def build_image_model_resource_snapshot(
     return {"image_model": build_model_runtime_snapshot(model)}
 
 
+def _png_size(content: bytes) -> str:
+    """Read the fixed IHDR only, without inflating a provider-controlled raster."""
+    if (
+        len(content) < 33
+        or not content.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+        or crc32(content[12:29]) != int.from_bytes(content[29:33], "big")
+    ):
+        raise ModelProviderError("Image model returned invalid image data.")
+    width, height = struct.unpack_from(">II", content, 16)
+    if not (0 < width < 2**31 and 0 < height < 2**31):
+        raise ModelProviderError("Image model returned invalid image data.")
+    return f"{width}x{height}"
+
+
 async def generate_image_artifact(
     settings: Settings,
     arguments: dict[str, str],
     context: ToolInvocationContext,
+    *,
+    include_dimensions: bool = True,
 ) -> ToolRuntimeResult:
     image_model_snapshot = context.resource_snapshot.get("image_model")
     if not isinstance(image_model_snapshot, dict):
@@ -129,6 +148,12 @@ async def generate_image_artifact(
     content = await generate_image(settings, model, prompt, options)
     if not content or len(content) > MAX_ARTIFACT_BYTES:
         raise ModelProviderError("Generated image exceeds the 5 MiB file limit.")
+    actual_size = _png_size(content)
+    dimensions = (
+        {"requested_size": options.size, "actual_size": actual_size}
+        if include_dimensions
+        else {}
+    )
     # Name the artifact after the user's request instead of a fixed placeholder,
     # so the download, the preview and the answer all describe the picture. The
     # model may name it explicitly from the user's own wording; an unusable name
@@ -180,6 +205,7 @@ async def generate_image_artifact(
             "preview_url": f"{link.download_url}/preview",
             "expires_at": to_app_timezone(link.expires_at).isoformat(),
             "size_bytes": link.size_bytes,
+            **dimensions,
         },
         summary="Image generated.",
         error_code=None,

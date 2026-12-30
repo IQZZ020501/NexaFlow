@@ -13,6 +13,7 @@ from app.application.tools.runtime.integration_access import integration_run
 from app.application.tools.runtime.ownership import invoke_owned
 from app.domain.agents.approval import can_use_allowed_network
 from app.domain.tools.access.permissions import evaluate_tool_authorization
+from app.domain.tools.catalog.service import image_options_upgrade
 from app.domain.tools.catalog.visibility import INTERACTIVE_SANDBOX_TOOLS
 from app.domain.tools.mcp.agent_calls import agent_call_options
 from app.domain.tools.runtime import (
@@ -605,7 +606,6 @@ async def _validate_live_state(
         or tool.source_id != source.id
         or tool.kind != snapshot.kind
         or tool.function_name != snapshot.function_name
-        or tool.current_version_id != version.id
         or version.tool_id != tool.id
         or version.definition_hash != snapshot.definition_hash
         or version.display_name != snapshot.display_name
@@ -615,19 +615,29 @@ async def _validate_live_state(
         or version.execution_spec != snapshot.execution_spec
     ):
         return _failure("tool_definition_changed", "Tool definition changed."), None
+    # A catalog-only migration advances the live policy pointer once. The
+    # invocation still validates and executes the original immutable contract.
+    policy_version = version
+    policy_revision = snapshot.policy_revision
+    if tool.current_version_id != version.id:
+        upgraded = image_options_upgrade(tool, snapshot)
+        if upgraded is None:
+            return _failure("tool_definition_changed", "Tool definition changed."), None
+        policy_version = upgraded
+        policy_revision += 1
     policy = await tool_repository.get_tool_policy(db, invocation.workspace_id, tool.id)
     policy_matches = (
-            policy is not None
-            and policy.id == snapshot.policy_id
-            and policy.revision == snapshot.policy_revision
-            and policy.tool_version_id == snapshot.version_id
-            and policy.definition_hash == snapshot.definition_hash
-            and policy.approval == snapshot.approval
-            and policy.effect == snapshot.effect
-            and effective_tool_access_sources(policy.allowed_access_sources)
-            == effective_tool_access_sources(snapshot.allowed_access_sources)
-            and policy.workflow_callable == snapshot.workflow_callable
-            and policy.parallel_safe == snapshot.parallel_safe
+        policy is not None
+        and policy.id == snapshot.policy_id
+        and policy.revision == policy_revision
+        and policy.tool_version_id == policy_version.id
+        and policy.definition_hash == policy_version.definition_hash
+        and policy.approval == snapshot.approval
+        and policy.effect == snapshot.effect
+        and effective_tool_access_sources(policy.allowed_access_sources)
+        == effective_tool_access_sources(snapshot.allowed_access_sources)
+        and policy.workflow_callable == snapshot.workflow_callable
+        and policy.parallel_safe == snapshot.parallel_safe
     )
     if not policy_matches:
         return _failure("tool_policy_changed", "Tool policy changed."), None

@@ -25,9 +25,11 @@ from app.entities.tools import (
     Tool,
     ToolAccess,
     ToolPolicy,
+    ToolSnapshot,
     ToolSource,
     ToolVersion,
 )
+from app.ports.llm import IMAGE_QUALITIES, IMAGE_RESOLUTIONS, IMAGE_SHAPES
 
 CATALOG_ID_NAMESPACE = UUID("2df58f89-2f5c-4e2b-9545-d50fb806a6db")
 
@@ -881,11 +883,13 @@ def build_image_generation_tool(
     tool_id = stable_catalog_id(f"tool:{workspace_id}:builtin:generate_image")
     description = (
         "Generate one PNG image from a text prompt using the image model selected for "
-        "this Agent, or the workspace's single active OpenAI-compatible IMAGE model when "
+        "this Agent, or the workspace's single active IMAGE model when "
         "the Agent selects none. Use this for requested artwork or illustrations, not "
         "for drawing charts or editing uploaded images. A user must approve each paid "
-        "generation. The resulting image can be previewed and downloaded for 24 hours; "
-        "include its filename and download link in the response."
+        "generation. Pass requested aspect ratio, resolution and quality as tool fields, "
+        "not just in the prompt. Include filename and download link (valid for 24 hours). "
+        "Report actual_size, flag any missed pixel target (except auto), and never claim a quality "
+        "was verified or regenerate automatically."
     )
     input_schema = {
         "type": "object",
@@ -903,15 +907,29 @@ def build_image_generation_tool(
             },
             "size": {
                 "type": "string",
-                "enum": ["square", "landscape", "portrait"],
-                "description": "Image orientation; defaults to square.",
+                "enum": list(IMAGE_SHAPES),
+                "description": (
+                    "Use the requested ratio, e.g. 16:9 for a wide cover or 9:16 for "
+                    "phone wallpaper. Otherwise choose a suitable ratio or auto. "
+                    "Aliases: square (default), landscape, portrait."
+                ),
             },
             "resolution": {
                 "type": "string",
-                "enum": ["1K", "2K", "4K"],
+                "enum": list(IMAGE_RESOLUTIONS),
                 "description": (
-                    "Output resolution tier. Use 2K or 4K only when the configured "
-                    "image provider supports it; defaults to 1K."
+                    "Pixel target, not rendering quality. Only request 2K or 4K when "
+                    "asked. Use auto for both size and resolution to let the model "
+                    "choose. One fixed dimension defaults the other to square or 1K."
+                ),
+            },
+            "quality": {
+                "type": "string",
+                "enum": list(IMAGE_QUALITIES),
+                "description": (
+                    "Requested rendering detail. Use high for explicit high quality, "
+                    "low for a quick draft. Auto keeps the configured or provider default. "
+                    "The provider may override quality."
                 ),
             },
         },
@@ -927,12 +945,14 @@ def build_image_generation_tool(
             "mime_type": {"const": "image/png"},
             "download_url": {"type": "string", "maxLength": 4096},
             "preview_url": {"type": "string", "maxLength": 4096},
+            "requested_size": {"type": "string", "maxLength": 21},
+            "actual_size": {"type": "string", "maxLength": 21},
             "expires_at": {"type": "string", "maxLength": 64},
             "size_bytes": {"type": "integer", "minimum": 1, "maximum": 5242880},
         },
         "required": [
             "artifact_id", "format", "filename", "mime_type", "download_url",
-            "preview_url", "expires_at", "size_bytes",
+            "preview_url", "expires_at", "size_bytes", "requested_size", "actual_size",
         ],
         "additionalProperties": False,
     }
@@ -988,6 +1008,28 @@ def build_image_generation_tool(
             updated_at=timestamp,
         ),
     )
+
+
+def image_options_upgrade(tool: Tool, snapshot: ToolSnapshot) -> ToolVersion | None:
+    """Recognize the exact pre-202612310001 contract for frozen Runs/publications."""
+    if (
+        snapshot.kind != "builtin"
+        or snapshot.function_name != "generate_image"
+        or snapshot.definition_hash
+        != "9ee43a520ec47c930da4bc5451890e7c134018633565d7f1b667facc4dd3505d"
+    ):
+        return None
+    builtin, current, policy = build_image_generation_tool(tool.workspace_id)
+    if (
+        tool.id != builtin.id
+        or tool.source_id != builtin.source_id
+        or tool.current_version_id != current.id
+        or snapshot.policy_id != policy.id
+        or snapshot.execution_spec != current.execution_spec
+        or snapshot.version_id != stable_catalog_id(f"version:{builtin.id}:{snapshot.definition_hash}")
+    ):
+        return None
+    return current
 
 
 def build_skill_artifact_tool(

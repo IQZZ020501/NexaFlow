@@ -4058,6 +4058,11 @@ export const en = {
     "The skill definition changed or is invalid. Bind it again.",
   请先配置并启用可用的图像模型:
     "Configure and enable an available image model first",
+  "实际 {actual} 像素": "Actual {actual} px",
+  "实际 {actual} 像素，目标 {target} 像素": "Actual {actual} px, requested {target} px",
+  "当前生图模型仅支持 1K 分辨率，请调整分辨率或更换模型。": "This image model only supports 1K. Change the resolution or choose another model.",
+  "当前生图模型不支持此比例，请调整画幅或更换模型。": "This image model does not support this aspect ratio. Choose another ratio or model.",
+  "当前生图模型不支持此画质，请选择自动画质或更换模型。": "This image model does not support this quality setting. Use automatic quality or choose another model.",
   "图片生成失败或返回内容无效，请重试":
     "Image generation failed or returned invalid content. Try again.",
   "生成图片超过 5 MiB 大小限制":

@@ -11,6 +11,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from alembic.script import ScriptDirectory
 from langchain_core.messages import AIMessage
 from openai import AsyncOpenAI
 from tests import support
@@ -25,10 +28,12 @@ from app.application.tools.runtime import service
 from app.application.tools.runtime.adapters import image_generation, shell
 from app.domain.agents.runtime import AgentToolResult, create_agent_tool, run_agent
 from app.domain.models.registered import RegisteredModel
+from app.domain.tools.catalog import service as catalog
 from app.domain.tools.runtime import build_tool_snapshot
 from app.entities.agents import Agent
 from app.entities.defaults import utc_now
 from app.entities.runs import AgentRun
+from app.entities.tools import ApplicationToolBinding
 from app.infra.db.repositories.agents import repository as runs
 from app.infra.db.repositories.execution import sessions as execution_sessions
 from app.infra.db.repositories.identity import users
@@ -42,7 +47,7 @@ VALID_PNG = base64.b64decode(
 )
 
 
-async def fixture(workspace_id, *, image=False, approval_required=False):
+async def fixture(workspace_id, *, image=False, approval_required=False, image_args=None):
     async with get_session_factory()() as db:
         actor = await users.get_active_user_by_username(db, "admin")
         model = RegisteredModel(
@@ -98,7 +103,7 @@ async def fixture(workspace_id, *, image=False, approval_required=False):
         invocation = await service.queue_tool_invocation(
             db,
             snapshot,
-            {"prompt": "image"} if image else {"command": "true"},
+            (image_args or {"prompt": "image"}) if image else {"command": "true"},
             ToolInvocationContext(
                 workspace_id=workspace_id,
                 origin="agent",
@@ -398,6 +403,101 @@ async def check_shell_log_paging(workspace_id):
     assert denied.is_error
 
 
+def prior_image_tool(workspace_id, build=catalog.build_image_generation_tool):
+    """Recreate the closed contract pinned by pre-upgrade publications."""
+    tool, version, policy = build(workspace_id)
+    version.description = (
+        "Generate one PNG image from a text prompt using the image model selected for "
+        "this Agent, or the workspace's single active OpenAI-compatible IMAGE model when "
+        "the Agent selects none. Use this for requested artwork or illustrations, not "
+        "for drawing charts or editing uploaded images. A user must approve each paid "
+        "generation. The resulting image can be previewed and downloaded for 24 hours; "
+        "include its filename and download link in the response."
+    )
+    inputs = version.input_schema["properties"]
+    del inputs["quality"]
+    inputs["size"].update(
+        enum=["square", "landscape", "portrait"],
+        description="Image orientation; defaults to square.",
+    )
+    inputs["resolution"].update(
+        enum=["1K", "2K", "4K"],
+        description="Output resolution tier. Use 2K or 4K only when the configured "
+        "image provider supports it; defaults to 1K.",
+    )
+    for field in ("actual_size", "requested_size"):
+        del version.output_schema["properties"][field]
+        version.output_schema["required"].remove(field)
+    digest = catalog.canonical_definition_hash({
+        "name": tool.function_name,
+        "description": version.description,
+        "input_schema": version.input_schema,
+        "output_schema": version.output_schema,
+        "execution_spec": version.execution_spec,
+    })
+    version.definition_hash = policy.definition_hash = digest
+    version.id = catalog.stable_catalog_id(f"version:{tool.id}:{digest}")
+    tool.current_version_id = policy.tool_version_id = version.id
+    return tool, version, policy
+
+
+async def check_image_upgrade(workspace_id):
+    run, invocation, old = await fixture(workspace_id, image=True)
+    scripts = ScriptDirectory(str(Path(__file__).parents[2] / "alembic"))
+    migration = scripts.get_revision("202612310001").module
+
+    def upgrade(connection):
+        with patch.object(migration, "op", Operations(MigrationContext.configure(connection))):
+            migration.upgrade()
+            migration.upgrade()
+
+    async def preflight(db, snapshot):
+        return await service.preflight_tool_snapshot(
+            db, snapshot, origin="agent", workspace_id=workspace_id,
+            execution_user_id=run.execution_user_id, access_source="public",
+        )
+
+    async with get_session_factory()() as db:
+        binding = ApplicationToolBinding(
+            workspace_id=workspace_id, application_id=run.agent_id, tool_id=old.tool_id,
+            tool_version_id=old.version_id, bound_by_user_id=old.bound_by_user_id,
+        )
+        await tools.save_application_tool_binding(db, binding)
+        await (await db.connection()).run_sync(upgrade)
+        await db.commit()
+    async with get_session_factory()() as db:
+        versions = await tools.list_tool_versions(db, workspace_id, old.tool_id)
+        assert len(versions) == 2 and versions[1].id == old.version_id
+        assert "quality" in versions[0].input_schema["properties"]
+        policy = await tools.get_tool_policy(db, workspace_id, old.tool_id)
+        assert policy.revision == old.policy_revision + 1
+        assert policy.tool_version_id == versions[0].id
+        (current,) = await tools.list_application_tool_bindings(db, workspace_id, run.agent_id)
+        assert current == replace(binding, tool_version_id=versions[0].id, created_at=current.created_at)
+        assert await preflight(db, old) is None
+        for changed in (
+            replace(old, approval="auto"),
+            replace(old, definition_hash="a" * 64),
+            replace(old, policy_revision=old.policy_revision + 1),
+            replace(old, effect="pure"),
+        ):
+            assert await preflight(db, changed) is not None
+        for revoked in (
+            replace(policy, approval="disabled"),
+            replace(policy, allowed_access_sources=[]),
+            replace(policy, revision=policy.revision + 1),
+            replace(policy, definition_hash="a" * 64),
+        ):
+            await tools.save_tool_policy(db, revoked)
+            assert await preflight(db, old) is not None
+        await db.rollback()
+    with patch.object(image_generation, "generate_image", AsyncMock(return_value=VALID_PNG)):
+        result = await service.execute_tool_invocation(
+            invocation.id, settings(), "image-legacy", run_worker_task_id=run.worker_task_id
+        )
+    assert result.ok and "actual_size" not in result.data, result
+
+
 async def check_image_success(workspace_id):
     run, invocation, _snapshot = await fixture(workspace_id, image=True)
 
@@ -430,6 +530,8 @@ async def check_image_success(workspace_id):
     assert result.ok and replay.data["artifact_id"] == result.data["artifact_id"], (
         result
     )
+    assert result.data["actual_size"] == "1x1"
+    assert result.data["requested_size"] == "1024x1024"
     provider.assert_awaited_once()
     started.assert_awaited_once()
     async with get_session_factory()() as db:
@@ -451,7 +553,10 @@ async def check_image_success(workspace_id):
 
 
 async def check_image_result_survives_open_connection(workspace_id):
-    run, invocation, _snapshot = await fixture(workspace_id, image=True)
+    run, invocation, _snapshot = await fixture(
+        workspace_id, image=True,
+        image_args={"prompt": "image", "size": "16:9", "resolution": "2K", "quality": "high"},
+    )
     requests = []
     png = VALID_PNG
 
@@ -496,6 +601,10 @@ async def check_image_result_survives_open_connection(workspace_id):
     assert result.ok and result.outcome == "confirmed", result
     assert replay.data["artifact_id"] == result.data["artifact_id"]
     assert len(requests) == 1
+    body = json.loads(requests[0].content)
+    assert body["quality"] == "high"
+    assert body["size"] == replay.data["requested_size"] == "2048x1152"
+    assert result.data["actual_size"] == replay.data["actual_size"] == "1x1"
     async with get_session_factory()() as db:
         row = await tools.get_tool_invocation_by_id(db, invocation.id)
         assert row.status == "succeeded" and row.policy_snapshot["dispatch_state"] == "completed"
@@ -593,7 +702,9 @@ def main():
 
 
 def check_all(client):
-    _token, workspace_id = activate_admin(client)
+    with patch.object(catalog, "build_image_generation_tool", prior_image_tool):
+        _token, workspace_id = activate_admin(client)
+    client.portal.call(check_image_upgrade, workspace_id)
     client.portal.call(check_unconfirmed_creation_fails_without_resource_wait, workspace_id)
     client.portal.call(check_renewal, workspace_id)
     client.portal.call(check_expired_result_without_takeover, workspace_id)

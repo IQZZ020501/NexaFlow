@@ -129,10 +129,18 @@ export function imageDownloadUrl(file: Record<string, unknown>, url: string) {
   return UUID_V4_PATTERN.test(id) ? `/api/v1/artifacts/${id}` : url
 }
 
+function pixelSize(value: unknown) {
+  if (typeof value === "string" && /^[1-9]\d{0,9}x[1-9]\d{0,9}$/.test(value))
+    return value.replace("x", "×")
+}
+
 // The image tool already displays a thumbnail and a download link in the answer.
 // Register its PNG in the same switcher without creating a duplicate card.
 export function inlineImagePreviews(events: readonly ArtifactEvent[]) {
-  const images = new Map<string, PreviewArtifact>()
+  const images = new Map<
+    string,
+    PreviewArtifact & { actualSize?: string; requestedSize?: string }
+  >()
   for (const { tool_name, status, output } of events) {
     if (
       tool_name !== "generate_image" ||
@@ -156,6 +164,8 @@ export function inlineImagePreviews(events: readonly ArtifactEvent[]) {
       filename,
       downloadUrl,
       format: "png",
+      actualSize: pixelSize(file.actual_size),
+      requestedSize: pixelSize(file.requested_size),
     })
   }
   return images

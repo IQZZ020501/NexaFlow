@@ -1149,6 +1149,47 @@ test("preserves mixed download sections and fenced examples", () => {
   expect(body).toBe("## 下载\n\n" + other + "\n\n" + code)
 })
 
+test("shows measured PNG dimensions per image and distinguishes a missed target", async () => {
+  const images = [
+    { actual_size: "1024x1536", requested_size: "2048x1152" },
+    { actual_size: "3840x2160", requested_size: "3840x2160" },
+    { actual_size: "1312x1199", requested_size: "auto" },
+    { actual_size: "bad", requested_size: "2048x1152" },
+    {},
+  ].map((metadata, index) => ({
+    tool_name: "generate_image",
+    status: "succeeded",
+    output: {
+      ...metadata,
+      filename: "mountain.png",
+      download_url: `/api/v1/artifacts/generated-${index}`,
+      preview_url: `/api/v1/artifacts/generated-${index}/preview`,
+    },
+  }))
+  function Answer() {
+    const { t } = useLanguage()
+    return (
+      <AgentAnswer
+        t={t}
+        events={images}
+        content={images
+          .map(({ output }) => `![mountain](${output.preview_url})`)
+          .join("\n\n")}
+      />
+    )
+  }
+  renderPage(<Answer />)
+  expect(
+    await screen.findAllByRole("button", { name: "预览：mountain" })
+  ).toHaveLength(5)
+  expect(
+    screen.getByText("实际 1024×1536 像素，目标 2048×1152 像素")
+  ).toBeTruthy()
+  expect(screen.getByText("实际 3840×2160 像素")).toBeTruthy()
+  expect(screen.getByText("实际 1312×1199 像素")).toBeTruthy()
+  expect(screen.getAllByText(/实际 .*像素/)).toHaveLength(3)
+})
+
 test("shows file descriptions on cards without duplicate links or an empty download section", () => {
   function Answer() {
     const { t } = useLanguage()

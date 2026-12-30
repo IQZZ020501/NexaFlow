@@ -19,6 +19,24 @@ const translated = (language: Language) =>
   ((key, values) => translate(language, key, values)) as TFunction
 
 describe("tool display helpers", () => {
+  test("explains unsupported image options in the chat language", () => {
+    const image = {
+      tool_kind: "builtin",
+      tool_name: "generate_image",
+      status: "failed",
+    }
+    for (const language of ["zh-Hans", "zh-Hant", "en"] as const) {
+      const t = translated(language)
+      for (const [output, message] of [
+        ["This image model only supports 1K resolution.", "当前生图模型仅支持 1K 分辨率，请调整分辨率或更换模型。"],
+        ["This image model does not support the requested quality.", "当前生图模型不支持此画质，请选择自动画质或更换模型。"],
+        ["This image model does not support the requested aspect ratio.", "当前生图模型不支持此比例，请调整画幅或更换模型。"],
+      ] as const) {
+        expect(toolOutputText({ ...image, output }, t)).toBe(t(message))
+      }
+    }
+  })
+
   test("localizes web search configuration and provider failures", () => {
     const tool = { kind: "builtin", function_name: "web_search", display_name: "", description: "" }
     const mcp = { ...tool, kind: "mcp", display_name: "web_search", description: "Tavily" }
