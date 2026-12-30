@@ -40,6 +40,7 @@ from app.domain.knowledge.models import KnowledgeBase
 from app.domain.models.registered import RegisteredModel
 from app.domain.models.runtime import build_model_runtime_snapshot
 from app.infra.db.session import get_session_factory
+from app.ports.llm import ModelProviderError
 
 MEMBER_PASSWORD = "Member@12345."
 
@@ -195,7 +196,7 @@ class ModelTestHandler(BaseHTTPRequestHandler):
         if self.path == "/v1/audio/transcriptions":
             text = "recorded text" if self.recording in raw else ""
             self.wfile.write(json.dumps({"text": text}).encode())
-        elif self.path == "/v1/embeddings":
+        elif self.path in {"/v1/embeddings", "/compatible-mode/v1/embeddings"}:
             inputs = body.get("input", [])
             input_count = len(inputs) if isinstance(inputs, list) else 1
             self.wfile.write(
@@ -211,7 +212,7 @@ class ModelTestHandler(BaseHTTPRequestHandler):
                     }
                 ).encode()
             )
-        elif self.path == "/v1/rerank":
+        elif self.path in {"/v1/rerank", "/compatible-api/v1/reranks"}:
             self.wfile.write(b'{"results":[{"index":0,"relevance_score":1.0}]}')
         else:
             self.wfile.write(
@@ -525,7 +526,12 @@ def assert_provider_catalog_contract() -> None:
     assert "gemini-3.7-flash" in models_by_provider["model_gemini_provider"]["LLM"]
     assert "deepseek-flash" in models_by_provider["model_deepseek_provider"]["LLM"]
     assert "kimi-k3" in models_by_provider["model_kimi_provider"]["LLM"]
-    assert "qwen3.8-max" in models_by_provider["aliyun_bai_lian_model_provider"]["LLM"]
+    bailian = models_by_provider["aliyun_bai_lian_model_provider"]
+    assert "qwen3.8-max" in bailian["LLM"]
+    assert {"qwen3-rerank", "qwen3.7-text-rerank"} <= bailian["RERANKER"]
+    assert {
+        "qwen3.7-text-embedding", "qwen3.7-text-embedding-flash", "text-embedding-v4"
+    } <= bailian["EMBEDDING"]
     assert "glm-5.3" in models_by_provider["model_zhipu_provider"]["LLM"]
 
 
@@ -537,6 +543,107 @@ async def assert_active_knowledge_model_preserved(
         assert knowledge_base is not None
         assert knowledge_base.embedding_model_id == model_id
         assert await db.get(RegisteredModel, model_id) is not None
+
+
+def test_bailian_retrieval_models() -> None:
+    async def saved_model(model_id: str) -> RegisteredModel:
+        async with get_session_factory()() as db:
+            model = await db.get(RegisteredModel, model_id)
+            assert model is not None
+            return model
+
+    with test_client() as client, model_test_server() as host:
+        admin, workspace_id = activate_admin(client)
+        headers = auth_headers(admin)
+        provider = "aliyun_bai_lian_model_provider"
+
+        def register(kind: str, name: str, base: str) -> RegisteredModel:
+            response = client.post(
+                models_url(workspace_id),
+                headers=headers,
+                json={
+                    **model_payload(host + base, "test-key"),
+                    "name": name,
+                    "provider": provider,
+                    "provider_type": "openai_compatible",
+                    "model_type": kind,
+                    "model_name": name,
+                },
+            )
+            assert response.status_code == 201, response.text
+            return asyncio.run(saved_model(response.json()["id"]))
+
+        for name, base in (
+            ("qwen3-rerank", "/compatible-mode/v1"),
+            ("qwen3.7-text-rerank", "/compatible-api/v1/reranks"),
+        ):
+            model = register("RERANKER", name, base)
+            reranker = build_registered_reranker(model, settings())
+            assert reranker.rerank("question", ["first", "second"]) == [
+                {"index": 0, "relevance_score": 1.0}
+            ]
+            probe, runtime = ModelTestHandler.calls[-2:]
+            assert probe["path"] == runtime["path"] == "/compatible-api/v1/reranks"
+            assert probe["authorization"] == runtime["authorization"] == "Bearer test-key"
+            assert runtime["body"] == {
+                "model": name,
+                "query": "question",
+                "documents": ["first", "second"],
+            }
+
+            count = len(ModelTestHandler.calls)
+            reranker.rerank("question", ["candidate"] * 500)
+            try:
+                reranker.rerank("question", ["candidate"] * 501)
+            except ModelProviderError as exc:
+                assert "500 documents" in str(exc)
+            else:
+                raise AssertionError("Oversized rerank request was accepted")
+            assert len(ModelTestHandler.calls) == count + 1
+
+        texts = [f"chunk {index}" for index in range(26)]
+        for name, base, sizes in (
+            ("qwen3.7-text-embedding", "/compatible-mode/v1", [20, 6]),
+            ("qwen3.7-text-embedding-flash", "/compatible-api/v1", [20, 6]),
+            ("text-embedding-v4", "/compatible-mode/v1/embeddings", [10, 10, 6]),
+            ("text-embedding-v3", "/compatible-mode/v1", [10, 10, 6]),
+            ("text-embedding-v2", "/compatible-mode/v1", [25, 1]),
+            ("text-embedding-v1", "/compatible-mode/v1", [25, 1]),
+        ):
+            model = register("EMBEDDING", name, base)
+            assert ModelTestHandler.calls[-1]["path"] == "/compatible-mode/v1/embeddings"
+            embeddings = build_registered_embeddings(model, settings())
+            ModelTestHandler.calls.clear()
+            assert embeddings.embed_documents(texts) == [[0.0]] * len(texts)
+            batches = [call["body"]["input"] for call in ModelTestHandler.calls]
+            assert [len(batch) for batch in batches] == sizes
+            assert [text for batch in batches for text in batch] == texts
+
+        # A gateway serving the same model IDs has its own routes and limits.
+        credentials = {"api_base": host, "api_key": "test-key"}
+        ModelTestHandler.calls.clear()
+        build_embeddings(
+            "openai_compatible",
+            credentials,
+            "text-embedding-v4",
+            provider="model_custom_provider",
+        ).embed_documents(texts)
+        build_reranker(
+            "openai_compatible",
+            credentials,
+            "qwen3-rerank",
+            provider="model_custom_provider",
+        ).rerank("question", ["candidate"])
+        assert [call["path"] for call in ModelTestHandler.calls] == [
+            "/v1/embeddings",
+            "/v1/rerank",
+        ]
+        gateway = register("RERANKER", "gateway-reranker", "/v1")
+        build_registered_reranker(gateway, settings()).rerank("question", ["candidate"])
+        assert [call["path"] for call in ModelTestHandler.calls[-2:]] == [
+            "/v1/rerank",
+            "/v1/rerank",
+        ]
 
 
 def test_auto_context_window() -> None:
@@ -1391,6 +1498,7 @@ def main() -> None:
         assert "model.delete" in actions
 
     test_auto_context_window()
+    test_bailian_retrieval_models()
     test_context_window_settings()
     test_edit_models_bound_to_agent()
     test_delete_model_with_active_knowledge_reference()

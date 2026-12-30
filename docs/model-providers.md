@@ -1,6 +1,6 @@
 # 模型供应商接入
 
-更新时间：2026-12-28。
+更新时间：2026-12-30。
 
 NexaFlow 当前提供 22 个供应商目录项，但不会为每家供应商安装一套重复的客户端。运行时保留两类稳定契约：有成熟原生客户端的供应商使用其官方 Python SDK；明确提供 OpenAI 兼容接口的供应商复用官方 `openai` Python SDK。这样既使用厂商支持的协议，又避免把只用于控制台、训练或部署的 SDK 引入在线推理进程。
 
@@ -33,7 +33,7 @@ NexaFlow 当前提供 22 个供应商目录项，但不会为每家供应商安�
 | Gemini | `langchain-google-genai` + `google-genai` | `google-genai` | 静态推荐 | [SDK](https://ai.google.dev/gemini-api/docs/libraries) / [模型](https://ai.google.dev/gemini-api/docs/models) |
 | Ollama | `langchain-ollama` + `ollama` | `ollama` | 运行时动态 | [API](https://docs.ollama.com/api/introduction) / [模型库](https://ollama.com/library) |
 | DeepSeek | `langchain-deepseek`，底层使用 OpenAI 兼容协议 | 无需专用 SDK | 静态推荐 | [API 与模型](https://api-docs.deepseek.com/quick_start/pricing/) |
-| 阿里云百炼 | `openai`，DashScope OpenAI 兼容端点 | `dashscope`（本项目推理未使用） | 静态推荐 | [调用](https://help.aliyun.com/zh/model-studio/developer-reference/use-qwen-by-calling-api) / [模型](https://help.aliyun.com/zh/model-studio/models) |
+| 阿里云百炼 | `openai`，DashScope OpenAI 兼容端点，重排使用兼容 HTTP 接口 | `dashscope`（本项目推理未使用） | 静态推荐 | [调用](https://help.aliyun.com/zh/model-studio/developer-reference/use-qwen-by-calling-api) / [模型](https://help.aliyun.com/zh/model-studio/models) |
 | Kimi | `openai`，OpenAI Chat Completions 兼容端点 | 无需专用 SDK | 静态推荐 | [调用](https://platform.kimi.com/docs/api/chat) / [模型](https://platform.kimi.com/docs/guide/models-overview) |
 | 智谱 AI | `openai`，OpenAI Chat Completions 兼容端点 | `zhipuai`（本项目推理未使用） | 静态推荐 | [兼容接口](https://docs.bigmodel.cn/cn/guide/develop/openai/introduction) / [模型](https://docs.bigmodel.cn/cn/guide/models/text/glm-5) |
 | SiliconFlow | `openai`，Chat Completions / Embeddings；Rerank 使用兼容 HTTP | 无需专用 SDK | 静态推荐 | [Chat API](https://docs.siliconflow.cn/docs/api/chat-completions-post) / [模型](https://cloud.siliconflow.cn/models) |
@@ -53,11 +53,24 @@ NexaFlow 当前提供 22 个供应商目录项，但不会为每家供应商安�
 
 - LLM 与 Vision：原生供应商分别走 Anthropic Messages、Bedrock Converse、Google GenAI 或 Ollama；其他供应商走 `{api_base}/chat/completions`。
 - Embedding：原生供应商走各自 SDK，其余兼容供应商走 `{api_base}/embeddings`。
-- Reranker：Bedrock 使用官方 Rerank 客户端；OpenAI 兼容供应商走 `{api_base}/rerank`。
+- Reranker：Bedrock 使用官方 Rerank 客户端，阿里云百炼走 `/compatible-api/v1/reranks`，其他 OpenAI 兼容供应商走 `{api_base}/rerank`。
 - 注册模型时可以覆盖目录中的默认 API URL，并可直接输入静态列表之外的有效模型 ID。AWS 可用模型受区域与账号授权影响，Azure 和火山方舟还可能要求使用自己的部署名或 Endpoint ID。
 - 表中「NexaFlow 实际调用」列对 OpenAI 兼容供应商（阿里云百炼、Kimi、智谱、SiliconFlow、腾讯云 TokenHub、腾讯混元、火山方舟、百度千帆、讯飞星火、Regolo、Docker Model Runner、vLLM、Xorbits Inference、本地模型、自定义兼容）以运行时 SDK 简写为 `openai`；代码中的 `integration.adapter` 一律为 `langchain-openai`。
 
 仓库只直接声明运行时确实导入的厂商 SDK：`openai`、`anthropic`、`boto3` / `botocore`、`google-genai` 和 `ollama`；此外还声明并导入矩阵中实际使用的 `langchain-*` 适配器与 `langgraph`。矩阵中其他厂商 SDK 只在需要其非兼容能力时才应引入，不能仅为“每家一个包”增加在线依赖。
+
+### 百炼知识库模型
+
+在「模型」页选择「阿里云百炼」，分别接入向量模型和重排模型。北京地域可沿用默认 API URL，或使用业务空间地址 `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`。将 `{WorkspaceId}` 替换为百炼业务空间 ID，填写同地域的 API Key。两种模型可以填写同一地址，保存前测试和知识库调用都会保留该域名并按模型类型选择路径。自建网关可保留百炼的兼容路径前缀，使用普通 `/v1` 地址时走通用的 `/embeddings` 和 `/rerank`。
+
+| 模型类型 | 推荐模型 | 请求路径 | 单次请求上限 |
+| --- | --- | --- | --- |
+| 向量 | `qwen3.7-text-embedding`、`qwen3.7-text-embedding-flash` | `/compatible-mode/v1/embeddings` | 20 条文本 |
+| 向量 | `text-embedding-v4`、`text-embedding-v3` | `/compatible-mode/v1/embeddings` | 10 条文本 |
+| 向量 | `text-embedding-v2`、`text-embedding-v1` | `/compatible-mode/v1/embeddings` | 25 条文本 |
+| 重排 | `qwen3.7-text-rerank`、`qwen3-rerank` | `/compatible-api/v1/reranks` | 500 篇候选文档 |
+
+适配器按供应商、模型类型和模型名读取目录中的 `max_batch_size`。向量请求自动分批发送，按输入顺序合并向量。重排需要一次比较全部候选文档，超限时会在发送前报错。单条文本的 Token 上限仍由模型决定。详见百炼官方的[文本向量接口](https://help.aliyun.com/zh/model-studio/text-embedding-synchronous-api)和[文本排序兼容接口](https://help.aliyun.com/zh/model-studio/text-rerank-api#openai-compatible-rerank)。
 
 ## LLM 上下文长度
 

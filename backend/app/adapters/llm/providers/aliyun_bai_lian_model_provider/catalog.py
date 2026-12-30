@@ -51,18 +51,51 @@ CATALOG = {
         "EMBEDDING": [
             {
                 "name": "qwen3.7-text-embedding",
+                "max_batch_size": 20,
                 "desc": "Qwen 3.7 text embedding",
                 "model_type": "EMBEDDING"
             },
             {
+                "name": "qwen3.7-text-embedding-flash",
+                "max_batch_size": 20,
+                "desc": "Qwen 3.7 text embedding Flash",
+                "model_type": "EMBEDDING"
+            },
+            {
                 "name": "text-embedding-v4",
+                "max_batch_size": 10,
                 "desc": "Qwen text embedding v4",
+                "model_type": "EMBEDDING"
+            },
+            {
+                "name": "text-embedding-v3",
+                "max_batch_size": 10,
+                "desc": "Text embedding v3",
+                "model_type": "EMBEDDING"
+            },
+            {
+                "name": "text-embedding-v2",
+                "max_batch_size": 25,
+                "desc": "Text embedding v2",
+                "model_type": "EMBEDDING"
+            },
+            {
+                "name": "text-embedding-v1",
+                "max_batch_size": 25,
+                "desc": "Text embedding v1",
                 "model_type": "EMBEDDING"
             }
         ],
         "RERANKER": [
             {
+                "name": "qwen3.7-text-rerank",
+                "max_batch_size": 500,
+                "desc": "Qwen 3.7 text reranker",
+                "model_type": "RERANKER"
+            },
+            {
                 "name": "qwen3-rerank",
+                "max_batch_size": 500,
                 "desc": "Qwen 3 reranker",
                 "model_type": "RERANKER"
             }

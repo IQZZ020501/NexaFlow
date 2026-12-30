@@ -234,6 +234,7 @@ def test_model_connection(
     request_params: dict[str, Any] | None = None,
     *,
     timeout: float = 60,
+    provider: str = "",
 ) -> dict[str, bool]:
     from app.adapters.llm.runtime import test_model_connection as _test
 
@@ -244,6 +245,7 @@ def test_model_connection(
         model_type,
         request_params,
         timeout=timeout,
+        provider=provider,
     )
 
 

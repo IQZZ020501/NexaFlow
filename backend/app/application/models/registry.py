@@ -502,6 +502,7 @@ def run_model_test(
     request_params: dict[str, Any] | None = None,
     *,
     timeout_seconds: float = 60,
+    provider: str = "",
 ) -> dict[str, bool]:
     # Do not automatically incur a paid image generation on registration.
     if model_type == "IMAGE":
@@ -514,6 +515,7 @@ def run_model_test(
             model_type,
             request_params,
             timeout=timeout_seconds,
+            provider=provider,
         )
     except Exception as exc:
         raise _model_test_error(exc) from None
@@ -545,6 +547,7 @@ async def test_registered_model(
                 model_type,
                 request_params,
                 timeout_seconds=timeout_seconds,
+                provider=provider,
             )
     except (TimeoutError, ModelProviderError) as exc:
         raise _model_test_error(exc) from None
