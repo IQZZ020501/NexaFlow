@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240" role="img" aria-label="NexaFlow logo">
+  <title>NexaFlow</title>
+  <rect x="4" y="4" width="232" height="232" rx="56" fill="#ffffff" stroke="#e6e6e3" stroke-width="2" />
+  <g transform="translate(120 120) scale(0.92) translate(-120 -120)">
+    <g id="bubble-float">
+      <animateTransform
+        attributeName="transform"
+        type="translate"
+        values="0 3; 0 -6; 0 3"
+        keyTimes="0; 0.5; 1"
+        calcMode="spline"
+        keySplines="0.45 0.05 0.55 0.95; 0.45 0.05 0.55 0.95"
+        dur="3.4s"
+        repeatCount="indefinite"
+      />
+      <g id="bubble-tilt">
+        <animateTransform
+          attributeName="transform"
+          type="rotate"
+          values="-1.8 120 120; 1.8 120 120; -1.8 120 120"
+          keyTimes="0; 0.5; 1"
+          calcMode="spline"
+          keySplines="0.45 0.05 0.55 0.95; 0.45 0.05 0.55 0.95"
+          dur="4.6s"
+          repeatCount="indefinite"
+        />
+        <g transform="translate(120 120) scale(1.051429) translate(-119.5 -120.7563)">
+          <path
+            fill="#101011"
+            d="M60 55C82 36 110 33 130 43C153 33 177 42 187 62C207 84 212 117 202 145C192 172 171 185 142 187L126 201C119 207 109 204 108 195L107 187L87 187C55 187 32 166 32 136L32 104C32 83 42 66 60 55Z"
+          />
+          <path
+            id="wave"
+            fill="none"
+            stroke="#ffffff"
+            stroke-width="12"
+            stroke-linecap="round"
+            d="M75 110 C81.5 119 88.5 123.5 96 123.5 S110.5 119 117 110 S130.75 96.5 138.75 96.375 S154.5 100.5 162 109"
+          >
+            <animate
+              attributeName="d"
+              dur="3.2s"
+              repeatCount="indefinite"
+              values="
+                M75 110 C81.5 119 88.5 123.5 96 123.5 S110.5 119 117 110 S130.75 96.5 138.75 96.375 S154.5 100.5 162 109;
+                M75 102 C81.5 111 88.5 118.5 96 120 S110.5 118 117 109.5 S130.75 96.5 138.75 96.375 S154.5 100.5 162 109;
+                M75 110 C81.5 115 88.5 115.5 96 115 S110.5 113 117 105.5 S130.75 94.5 138.75 95.5 S154.5 100.5 162 109;
+                M75 118 C81.5 127 88.5 127.5 96 124 S110.5 112 117 102 S130.75 90.5 138.75 92 S154.5 99.5 162 108;
+                M75 114 C81.5 125 88.5 132 96 131.5 S110.5 122.5 117 110 S130.75 88.5 138.75 88 S154.5 95 162 105;
+                M75 110 C81.5 119.5 88.5 126 96 127.5 S110.5 127 117 117.5 S130.75 99 138.75 96 S154.5 93 162 101;
+                M75 110 C81.5 119 88.5 123.5 96 123.5 S110.5 120.5 117 113.5 S130.75 105 138.75 104.5 S154.5 104 162 114;
+                M75 110 C81.5 119 88.5 123.5 96 123.5 S110.5 119 117 110 S130.75 96.5 138.75 96.375 S154.5 100.5 162 109
+              "
+            />
+          </path>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>
