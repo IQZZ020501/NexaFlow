@@ -256,7 +256,8 @@ export function WeixinDialog({
   const connected = settings?.status === "connected"
   const requestingQR = !connected && busy && !qr
   const target = settings?.agents.find((item) => item.id === targetAgentId)
-  const unavailable = settings && targetAgentId && !target
+  const unavailable =
+    settings && targetAgentId && !target && settings.agent_id !== targetAgentId
   const linked = settings?.agents.find((item) => item.id === settings.agent_id)
   return (
     <Dialog
@@ -277,7 +278,7 @@ export function WeixinDialog({
           </DialogTitle>
           <DialogDescription>
             {t(
-              "所选 Agent 只接收你与微信 ClawBot 的私聊消息和附件。默认开启「完全访问」，已授权的工具会自动运行。强制审批和追问请在网页处理。"
+              "所选 Agent 只接收你与微信 ClawBot 的私聊消息和附件。新消息自动跟随最新发布版本。默认开启「完全访问」，已授权的工具会自动运行。强制审批和追问请在网页处理。"
             )}
           </DialogDescription>
         </DialogHeader>
@@ -295,8 +296,8 @@ export function WeixinDialog({
         ) : connected ? (
           <div className="space-y-2 text-sm">
             <p role="status" className="break-words">
-              {!linked
-                ? t("此 Agent 未发布或不可访问。")
+              {!linked || settings.last_error === "paused"
+                ? t("微信对话已暂停。恢复访问后会自动继续，无需重新扫码。")
                 : target && target.id !== linked.id
                   ? t("微信已连接到「{name}」。断开后可扫码接入当前 Agent。", {
                       name: linked.name,
@@ -305,7 +306,7 @@ export function WeixinDialog({
                       name: linked.name,
                     })}
             </p>
-            {settings.last_error && (
+            {settings.last_error && settings.last_error !== "paused" && (
               <p role="alert" className="text-destructive">
                 {t(
                   settings.last_error === "delivery"
@@ -337,7 +338,7 @@ export function WeixinDialog({
             )}
             {settings.status === "reauthorization_required" && !qr && !busy && (
               <p className="text-sm">
-                {t("微信授权或 Agent 版本已变更，请重新扫码。")}
+                {t("微信授权已失效，请重新扫码。")}
               </p>
             )}
             {(requestingQR || (qr && stage !== "pin")) && (

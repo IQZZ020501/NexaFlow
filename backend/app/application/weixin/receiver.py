@@ -10,9 +10,11 @@ from fastapi import HTTPException, UploadFile
 from app.application import agents
 from app.application.artifacts.service import get_generated_artifact
 from app.application.weixin.binding import check_hosts, disconnect, published
+from app.domain.agents.models import AGENT_RUN_ACTIVE_STATUSES
 from app.domain.artifacts.services import MAX_ARTIFACT_BYTES
-from app.domain.tools.integrations.service import seal, unseal
+from app.domain.tools.integrations.service import seal, unseal, utc
 from app.domain.tools.integrations.weixin import message_content, receive
+from app.entities.defaults import utc_now
 from app.infra.db.repositories.agents import repository as runs
 from app.infra.db.repositories.tools import integrations, weixin
 from app.infra.db.session import get_session_factory
@@ -24,6 +26,7 @@ _ARTIFACT = re.compile(
 _WAIT = "请在 NexaFlow 网页打开这次对话，完成审批或补充信息。处理完后我会在微信回复。"
 _UNSUPPORTED = "请发送文字、带转写的语音、图片或文件。文字最多 4000 字，附件最多 8 个，每个不超过 5 MiB。"
 _FAILED = "这次任务未完成，请在 NexaFlow 网页中查看详情。"
+_UPDATED = "Agent 已更新，上一条消息不会自动重试。请在 NexaFlow 网页查看处理记录。"
 
 
 class StaleChannel(Exception):
@@ -40,9 +43,7 @@ async def _access(db, channel, state):
         or connection.status != "connected"
     ):
         raise StaleChannel
-    context, version_id = await published(db, connection, channel.agent_id)
-    if version_id != state["version"]:
-        raise api.LoginExpired
+    context = await published(db, connection, channel.agent_id)
     await check_hosts(db, state["host"])
     return connection, context
 
@@ -71,6 +72,7 @@ async def _start(db, channel, state, settings, client, connection, context):
             if old.application_snapshot.get("weixin_channel_id") != channel.id:
                 raise StaleChannel
             run = old
+            entry["version"] = old.agent_publication_version_id
         else:
             goal, files = message_content(entry["items"])
             ids = []
@@ -104,6 +106,7 @@ async def _start(db, channel, state, settings, client, connection, context):
                 use_memory=False,
                 weixin_channel_id=channel.id,
             )
+            entry["version"] = context.agent.current_published_version_id
         entry["run"] = run.id
     except api.LoginExpired:
         raise
@@ -111,13 +114,39 @@ async def _start(db, channel, state, settings, client, connection, context):
         await db.rollback()
         entry["reply"] = [{"text": _UNSUPPORTED}]
     except HTTPException as exc:
-        if exc.status_code in (403, 404):
-            raise
         await db.rollback()
+        if exc.status_code in (403, 404, 409):
+            # A concurrent publication can win the Agent lock during Run creation.
+            _, current = await _access(db, channel, state)
+            if (
+                current.agent.current_published_version_id
+                != context.agent.current_published_version_id
+            ):
+                return
         entry["reply"] = [
             {"text": _UNSUPPORTED if exc.status_code in (413, 422) else _FAILED}
         ]
     entry.pop("items", None)
+
+
+async def _retire_superseded_run(db, channel, entry, connection):
+    # A stale Run cannot resume under the new version. Release the conversation
+    # without replaying its input, cached answers or pending approval prompts.
+    if not await weixin.current(db, channel, lock=True):
+        raise StaleChannel
+    run = await runs.get_agent_run_by_id(db, entry["run"])
+    if run and run.application_snapshot.get("weixin_channel_id") != channel.id:
+        raise StaleChannel
+    if run and run.status in AGENT_RUN_ACTIVE_STATUSES:
+        try:
+            await agents.cancel_external_agent_run(
+                db, channel.agent_id, run.id, "public", connection.user_id
+            )
+        except HTTPException as exc:
+            if exc.status_code != 409:  # The worker may have finished first.
+                raise
+    entry.pop("run")
+    entry["reply"] = [{"text": _UPDATED}]
 
 
 async def _result(db, channel, state, settings, connection):
@@ -201,15 +230,35 @@ async def _deliver(db, channel, state, settings, client, connection):
 
 async def _step(db, channel, state, settings, client):
     connection, context = await _access(db, channel, state)
+    if channel.last_error == "paused":
+        # Skip messages sent while access was denied. A fresh publication gives
+        # us a precise resume time even if the listener has not polled yet.
+        released = int(utc(context.agent.published_at or utc_now()).timestamp() * 1000)
+        state["since"] = (
+            released if released > state["since"] else int(utc_now().timestamp() * 1000)
+        )
+        channel.last_error = None
     if not state.get("inbox"):
         await db.commit()
         updates = await client.updates(state)
+        if updates.get("msgs"):
+            # Access can change while waiting on the long poll.
+            await _access(db, channel, state)
         receive(state, updates)
         if channel.last_error == "network":
             channel.last_error = None
-    elif "reply" in state["inbox"][0]:
+        return
+    entry = state["inbox"][0]
+    # Older encrypted checkpoints kept the version on the channel itself.
+    if (
+        "run" in entry
+        and entry.get("version", state.get("version"))
+        != context.agent.current_published_version_id
+    ):
+        await _retire_superseded_run(db, channel, entry, connection)
+    elif "reply" in entry:
         await _deliver(db, channel, state, settings, client, connection)
-    elif "run" in state["inbox"][0]:
+    elif "run" in entry:
         await _result(db, channel, state, settings, connection)
     else:
         await _start(db, channel, state, settings, client, connection, context)
@@ -226,7 +275,7 @@ async def process(channel, settings):
                 "run" in state["inbox"][0] and "reply" not in state["inbox"][0]
             ):
                 delay = 2
-        except (api.LoginExpired, HTTPException):
+        except api.LoginExpired:
             await db.rollback()
             account = await integrations.connection_by_id(db, channel.connection_id)
             if account:
@@ -234,6 +283,14 @@ async def process(channel, settings):
                     db, account.workspace_id, account.user_id, channel=channel
                 )
             return
+        except HTTPException as exc:
+            await db.rollback()
+            if exc.status_code in (403, 404):
+                channel.last_error = "paused"
+                state["since"] = int(utc_now().timestamp() * 1000)
+            else:
+                channel.last_error = "network"
+            delay = 10
         except (api.ChannelError, TimeoutError, ValueError):
             await db.rollback()
             channel.last_error = channel.last_error or "network"

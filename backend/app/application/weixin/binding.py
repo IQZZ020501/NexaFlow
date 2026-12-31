@@ -48,7 +48,7 @@ async def published(db, connection, agent_id):
         or not context.publication_version
     ):
         raise HTTPException(404, "Published agent not found.")
-    return context, context.publication_version.id
+    return context
 
 
 async def info(db, workspace_id, user_id):
@@ -86,7 +86,7 @@ async def start(db, workspace_id, user_id, agent_id, settings):
     if await weixin.for_connection(db, account.id):
         raise HTTPException(409, "Weixin already connected.")
     await check_hosts(db)
-    _, version_id = await published(db, account, agent_id)
+    await published(db, account, agent_id)
     await integrations.clear_authorizations(db, account.id)
     state = secrets.token_urlsafe(32)
     attempt = IntegrationAuthorization(
@@ -109,7 +109,6 @@ async def start(db, workspace_id, user_id, agent_id, settings):
             "qr": qr,
             "host": api.API_HOST,
             "agent_id": agent_id,
-            "version": version_id,
         },
         settings,
     )
@@ -193,9 +192,7 @@ async def poll(db, workspace_id, user_id, state, pin, settings):
         await integrations.save_authorization(db, attempt)
     else:
         await check_hosts(db, result["host"])
-        _, version_id = await published(db, account, grant["agent_id"])
-        if version_id != grant["version"]:
-            raise HTTPException(409, "Weixin authorization expired.")
+        await published(db, account, grant["agent_id"])
         channel = WeixinChannel(
             connection_id=account.id,
             agent_id=grant["agent_id"],
@@ -203,7 +200,6 @@ async def poll(db, workspace_id, user_id, state, pin, settings):
             state_ciphertext=seal(
                 {
                     **result,
-                    "version": grant["version"],
                     "since": int(utc_now().timestamp() * 1000),
                 },
                 settings,
