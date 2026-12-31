@@ -124,6 +124,7 @@ async def resolve_application_tool_snapshots(
     workspace_id: str,
     application_id: str,
     *,
+    exclude_tool_ids: tuple[str, ...] = (),
     reconnect_user_id: str | None = None,
     deferred_integrations: dict[str, set[str]] | None = None,
 ) -> list[ToolSnapshot]:
@@ -134,6 +135,9 @@ async def resolve_application_tool_snapshots(
     )
     snapshots: list[ToolSnapshot] = []
     for binding in bindings:
+        # Legacy manual pins for runtime defaults must not block a new Run.
+        if binding.tool_id in exclude_tool_ids:
+            continue
         binder = await user_repository.get_user_by_id(db, binding.bound_by_user_id)
         if binder is None or not binder.is_active:
             raise HTTPException(
@@ -211,6 +215,8 @@ async def resolve_application_tool_snapshot_map(
     db: AsyncSession,
     workspace_id: str,
     application_ids: list[str],
+    *,
+    exclude_tool_ids: tuple[str, ...] = (),
 ) -> dict[str, list[ToolSnapshot] | None]:
     snapshots: dict[str, list[ToolSnapshot] | None] = {
         application_id: [] for application_id in application_ids
@@ -262,7 +268,7 @@ async def resolve_application_tool_snapshot_map(
         grant,
     ) in rows:
         items = snapshots[application_id]
-        if items is None:
+        if items is None or binding.tool_id in exclude_tool_ids:
             continue
         if (
             tool is None

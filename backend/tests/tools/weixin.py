@@ -27,7 +27,6 @@ from app.application.artifacts.service import create_generated_artifact
 from app.application.runs.lifecycle import require_agent_run_access
 from app.application.weixin import disconnect
 from app.application.weixin.receiver import StaleChannel, process
-from app.domain.tools.catalog.web_search import build_web_search_tool
 from app.domain.tools.integrations import service
 from app.domain.tools.integrations.guides import integration_guides
 from app.domain.tools.integrations.models import WeixinChannel
@@ -120,6 +119,8 @@ def channel_test():
     configured = replace(settings(), searxng_url="https://search.example.org")
     with (
         patch("tests.support.settings", return_value=configured),
+        patch(f"{__name__}.settings", return_value=configured),
+        patch("tests.agents.interactive.test_settings", return_value=configured),
         test_client() as client,
         patch("app.ports.weixin.client", return_value=fake),
         patch(
@@ -133,11 +134,9 @@ def channel_test():
         url = root + "/integrations/weixin"
         assert client.get(url).status_code == 401
         assert client.get(url, headers=headers).json()["agents"] == []
-        tool, version, _ = build_web_search_tool(workspace)
         payload = {
             "name": "Weixin test",
             "model_id": _seed_model(client, token, workspace),
-            "tools": [{"tool_id": tool.id, "version_id": version.id}],
             "integrations": [{"provider": "mailbox", "operations": ["list_emails"]}],
         }
         response = client.post(root + "/agents", headers=headers, json=payload)
@@ -232,11 +231,9 @@ def channel_test():
         link = asyncio.run(delivered_file(workspace, run_id))
         search_call = _call("web_search", {"query": "example"})
         reply = ModelCompletion(f"Reply [report]({link})", (), "stop")
-        with patch(
-            "app.application.tools.runtime.adapters.builtin.search_web", return_value=[]
-        ) as search:
+        with patch("app.adapters.searxng.search", return_value=[]) as search:
             assert _drive(run_id, model(search_call, reply)) == "finished"
-            search.assert_awaited_once()
+            search.assert_awaited_once_with(configured.searxng_url, "example")
         state = asyncio.run(step())
         assert len(state["inbox"][0]["reply"]) == 2, state["inbox"][0]
         asyncio.run(step())

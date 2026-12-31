@@ -47,6 +47,7 @@ from app.domain.agents.access.publications import (
 from app.domain.agents.approval import (
     DEFAULT_AGENT_APPROVAL_MODE,
     AgentApprovalMode,
+    agent_tool_requires_approval,
     can_manage_automations,
     normalize_agent_approval_mode,
 )
@@ -69,9 +70,10 @@ from app.domain.agents.service import (
     ACTIVE_STATUS,
     AgentPublication,
     accessible_agent_knowledge_bases,
+    agent_default_tool_ids,
     agent_publication_from_version,
     configurable_agent_tools,
-    default_skill_creator,
+    default_agent_tools,
     get_agent,
     get_agent_model,
     skill_creator_tool_id,
@@ -89,9 +91,12 @@ from app.domain.tools.catalog.sandbox import (
     build_network_shell_tool,
 )
 from app.domain.tools.catalog.service import build_shell_tool
+from app.domain.tools.catalog.web_search import web_search_tool_id
 from app.domain.tools.integrations.guides import integration_manifest
 from app.domain.tools.runtime import (
+    TOOL_APPROVAL_AUTO,
     TOOL_APPROVAL_EACH_CALL,
+    TOOL_SAFE_EXTERNAL_EFFECTS,
     is_mailbox_tool,
     tool_snapshot_from_payload,
     tool_snapshot_payload,
@@ -1611,6 +1616,7 @@ async def prepare_agent_run(
             db,
             workspace_id,
             agent.id,
+            exclude_tool_ids=agent_default_tool_ids(workspace_id),
             reconnect_user_id=actor.id,
             deferred_integrations=restricted_operations,
         )
@@ -1681,6 +1687,8 @@ async def prepare_agent_run(
             ) from exc
         skill_knowledge_base_ids.extend(skill_definition.knowledge_base_ids)
         for skill_tool in skill_definition.tools:
+            if skill_tool.tool_id == web_search_tool_id(workspace_id):
+                continue
             reference = ToolRef(
                 tool_id=skill_tool.tool_id,
                 version_id=skill_tool.version_id,
@@ -1730,12 +1738,30 @@ async def prepare_agent_run(
             )
         if existing is None:
             tools_by_id[implicit_tool.tool_id] = implicit_tool
-    creator = None
-    if execution_enabled and skill_creator_tool_id(workspace_id) not in tools_by_id:
-        creator = await default_skill_creator(db, workspace_id, actor, workspace_role)
-        if creator is not None:
-            tools_by_id[creator.tool_id] = creator
-    tool_snapshots = list(tools_by_id.values())
+    defaults = await default_agent_tools(
+        db,
+        workspace_id,
+        actor,
+        workspace_role,
+        include_skill_creator=(
+            execution_enabled and skill_creator_tool_id(workspace_id) not in tools_by_id
+        ),
+        include_web_search=(
+            bool(runtime_settings.searxng_url)
+            and feishu_chat_id is None
+            and not any(t.function_name == "web_search" for t in tools_by_id.values())
+        ),
+    )
+    if authorized_by_parent:
+        # Workflow children cannot pause for a tool approval.
+        defaults = [
+            tool
+            for tool in defaults
+            if tool.approval == TOOL_APPROVAL_AUTO
+            and tool.effect in TOOL_SAFE_EXTERNAL_EFFECTS
+            and not agent_tool_requires_approval(approval_mode, tool)
+        ]
+    tool_snapshots = [*tools_by_id.values(), *defaults]
     require_mailbox_access(
         tool_snapshots,
         access_source=access_source,
@@ -1779,7 +1805,7 @@ async def prepare_agent_run(
             mcp_calls=mcp_calls,
             private_publication=private,
         )
-        if snapshot is creator and failure is not None:
+        if failure is not None and snapshot in defaults:
             continue
         if (
             restricted_operations is not None

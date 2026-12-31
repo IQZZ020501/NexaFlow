@@ -724,8 +724,10 @@ describe("AgentDetailWorkspace preview", () => {
       name: "基本信息",
       level: 2,
     }).parentElement!.parentElement!
-    expect(within(header).getByText("5")).toBeTruthy()
-    expect(screen.getByText("5 个工具")).toBeTruthy()
+    // Only the MCP service, integration, web_fetch and unavailable binding count.
+    expect(within(header).getByText("4")).toBeTruthy()
+    expect(screen.getByText("4 个工具")).toBeTruthy()
+    expect(screen.queryByText("联网搜索")).toBeNull()
   })
 
   test("switches between stopping and sending as the running draft changes", async () => {

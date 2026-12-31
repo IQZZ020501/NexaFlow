@@ -57,6 +57,7 @@ from app.domain.tools.access.bindings import (
 )
 from app.domain.tools.catalog.service import get_tool_catalog_detail, stable_catalog_id
 from app.domain.tools.catalog.visibility import INTERACTIVE_SANDBOX_TOOLS
+from app.domain.tools.catalog.web_search import web_search_tool_id
 from app.domain.tools.integrations.guides import integration_manifest
 from app.domain.tools.mcp.service import resolve_mcp_tools
 from app.domain.tools.runtime import is_mailbox_tool
@@ -101,38 +102,68 @@ def skill_creator_tool_id(workspace_id: str) -> str:
     return stable_catalog_id(f"tool:{workspace_id}:builtin:skill:skill-creator")
 
 
-async def default_skill_creator(
-    db: AsyncSession, workspace_id: str, actor: User, workspace_role: str | None
-) -> ToolSnapshot | None:
-    """Pin the workspace's current guide without requiring a manual binding."""
-    try:
-        detail = await get_tool_catalog_detail(
-            db, workspace_id, skill_creator_tool_id(workspace_id), actor, workspace_role
+def agent_default_tool_ids(workspace_id: str) -> tuple[str, ...]:
+    """These defaults replace manual Agent bindings only, never workflow nodes."""
+    return skill_creator_tool_id(workspace_id), web_search_tool_id(workspace_id)
+
+
+async def default_agent_tools(
+    db: AsyncSession,
+    workspace_id: str,
+    actor: User,
+    workspace_role: str | None,
+    *,
+    include_skill_creator: bool,
+    include_web_search: bool,
+) -> list[ToolSnapshot]:
+    """Pin the current authorized versions, skipping unavailable optional tools."""
+    defaults = []
+    if include_skill_creator:
+        defaults.append(
+            (
+                skill_creator_tool_id(workspace_id),
+                "skill_creator",
+                {"builtin": "skill_guide", "skill": "skill-creator"},
+            )
         )
-        if (
-            not detail.access.can_use
-            or detail.tool.kind != "builtin"
-            or detail.tool.function_name != "skill_creator"
-            or detail.version is None
-            or detail.version.execution_spec.get("builtin") != "skill_guide"
-            or detail.version.execution_spec.get("skill") != "skill-creator"
-            or detail.policy is None
-        ):
-            return None
-        return build_bindable_tool_snapshot(
-            detail.tool, detail.source, detail.version, detail.policy, actor.id
+    if include_web_search:
+        defaults.append(
+            (web_search_tool_id(workspace_id), "web_search", {"builtin": "web_search"})
         )
-    except HTTPException as exc:
-        # A missing or disabled optional guide must not block unrelated chats.
-        if exc.status_code in {403, 404, 422}:
-            return None
-        raise
+    snapshots = []
+    for tool_id, name, spec in defaults:
+        try:
+            detail = await get_tool_catalog_detail(
+                db, workspace_id, tool_id, actor, workspace_role
+            )
+            if (
+                not detail.access.can_use
+                or detail.tool.kind != "builtin"
+                or detail.tool.function_name != name
+                or detail.version is None
+                or any(
+                    detail.version.execution_spec.get(k) != v for k, v in spec.items()
+                )
+                or detail.policy is None
+            ):
+                continue
+            snapshots.append(
+                build_bindable_tool_snapshot(
+                    detail.tool, detail.source, detail.version, detail.policy, actor.id
+                )
+            )
+        except HTTPException as exc:
+            if exc.status_code not in {403, 404, 422}:
+                raise
+    return snapshots
 
 
 def is_agent_implicit_tool(
     workspace_id: str, tool_id: str, app_type: str = "agent"
 ) -> bool:
-    return (app_type == "agent" and tool_id == skill_creator_tool_id(workspace_id)) or any(
+    return (
+        app_type == "agent" and tool_id in agent_default_tool_ids(workspace_id)
+    ) or any(
         tool_id == stable_catalog_id(f"tool:{workspace_id}:builtin:{name}")
         for name in AGENT_IMPLICIT_TOOL_NAMES
     )
@@ -186,11 +217,10 @@ def agent_to_response(
     creator: User | None = None,
     tool_group_count: int = 0,
 ) -> AgentResponse:
-    # Only Agent bindings are implicit. A workflow node can still explicitly
-    # reference the guide and must keep its tool count.
-    creator_id = skill_creator_tool_id(agent.workspace_id)
-    if agent.app_type == "agent" and any(item.tool_id == creator_id for item in tools):
-        tool_group_count = max(0, tool_group_count - 1)
+    if agent.app_type == "agent":
+        defaults = set(agent_default_tool_ids(agent.workspace_id))
+        legacy_count = len(defaults.intersection(item.tool_id for item in tools))
+        tool_group_count = max(0, tool_group_count - legacy_count)
     legacy_integrations = [t for t in tool_snapshots or [] if t.kind == "integration"]
     legacy_ids = {t.tool_id for t in legacy_integrations}
     operations = integration_operations(agent.integration_operations, legacy_integrations)
@@ -414,6 +444,7 @@ async def agent_has_unpublished_changes(
             db,
             agent.workspace_id,
             agent.id,
+            exclude_tool_ids=agent_default_tool_ids(agent.workspace_id),
         )
     except HTTPException:
         tools = None
@@ -463,14 +494,12 @@ def _agent_has_unpublished_changes(
     )
     if agent.publication_scope == "private":
         resources["publication_scope"] = "private"
-    # Older publications pinned the creator explicitly. Compare against that
-    # same pin without modifying the published version or the new Run.
-    creator_id = skill_creator_tool_id(agent.workspace_id)
+    # Preserve older explicit pins for hash comparison only.
+    defaults = agent_default_tool_ids(agent.workspace_id)
     for item in version.resource_snapshot.get("tools", []):
-        if isinstance(item, dict) and item.get("tool_id") == creator_id:
+        if isinstance(item, dict) and item.get("tool_id") in defaults:
             resources["tools"].append(item)
-            resources["tools"].sort(key=lambda tool: tool["tool_id"])
-            break
+    resources["tools"].sort(key=lambda tool: tool["tool_id"])
     return agent_publication_hash(configuration, resources) != version.configuration_hash
 
 
@@ -658,6 +687,7 @@ async def list_agents(
         db,
         workspace_id,
         application_ids,
+        exclude_tool_ids=agent_default_tool_ids(workspace_id),
     )
     creators = {
         user.id: user
@@ -732,7 +762,12 @@ async def get_agent_response(
     snapshots = None
     if tool_bindings[agent.id] and agent.app_type == "agent":
         snapshots = (
-            await resolve_application_tool_snapshot_map(db, agent.workspace_id, [agent.id])
+            await resolve_application_tool_snapshot_map(
+                db,
+                agent.workspace_id,
+                [agent.id],
+                exclude_tool_ids=agent_default_tool_ids(agent.workspace_id),
+            )
         )[agent.id]
     knowledge_bases = await accessible_agent_knowledge_bases(
         db,
@@ -979,6 +1014,7 @@ async def prepare_agent_version(
         db,
         agent.workspace_id,
         agent.id,
+        exclude_tool_ids=agent_default_tool_ids(agent.workspace_id),
     )
     publication_tools = configurable_agent_tools(agent.workspace_id, publication_tools)
     if not personal_mailbox and len(publication_tools) != len(
@@ -998,6 +1034,8 @@ async def prepare_agent_version(
     for skill_snapshot in publication_skills:
         definition = AgentSkillDefinition.model_validate(skill_snapshot.definition)
         for skill_tool in definition.tools:
+            if skill_tool.tool_id == web_search_tool_id(agent.workspace_id):
+                continue
             reference = ToolRef(
                 tool_id=skill_tool.tool_id,
                 version_id=skill_tool.version_id,

@@ -34,6 +34,7 @@ CORE_TOOL_KINDS = {
     "connect_integration": "builtin",
     "view_image": "builtin",
     "bash": "builtin",
+    "web_search": "builtin",
     "generate_image": "builtin",
     "search_knowledge": "knowledge",
 }

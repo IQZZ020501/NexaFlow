@@ -98,6 +98,7 @@ def test_tool_ref_requires_stable_ids() -> None:
     else:
         raise AssertionError("ToolRef must be immutable.")
 
+
 def test_agent_publication_snapshot_is_canonical_and_tool_versioned() -> None:
     from app.domain.agents.access.publications import (
         agent_publication_hash,
@@ -108,8 +109,10 @@ def test_agent_publication_snapshot_is_canonical_and_tool_versioned() -> None:
     from app.domain.agents.service import (
         _agent_has_unpublished_changes,
         agent_publication_from_version,
+        is_agent_implicit_tool,
         skill_creator_tool_id,
     )
+    from app.domain.tools.catalog.web_search import build_web_search_tool
     from app.entities.agents import AgentPublicationVersion
     from app.entities.runs import AgentRun
     from app.entities.tools import ToolSnapshot
@@ -208,17 +211,23 @@ def test_agent_publication_snapshot_is_canonical_and_tool_versioned() -> None:
         tool_id=skill_creator_tool_id(agent.workspace_id),
         function_name="skill_creator",
     )
-    old_resources = build_agent_resource_snapshot([], [first, creator])
+    search, _, _ = build_web_search_tool(agent.workspace_id)
+    assert is_agent_implicit_tool(agent.workspace_id, search.id)
+    assert not is_agent_implicit_tool(agent.workspace_id, search.id, "workflow")
+    web = replace(first, kind="builtin", tool_id=search.id, function_name="web_search")
+    old_resources = build_agent_resource_snapshot([], [first, creator, web])
     old_version = replace(
         version,
         resource_snapshot=old_resources,
         configuration_hash=agent_publication_hash(configuration, old_resources),
     )
     published = replace(agent, published=True)
-    assert not _agent_has_unpublished_changes(published, [], old_version, [first, creator])
+    assert not _agent_has_unpublished_changes(
+        published, [], old_version, [first, creator, web]
+    )
     assert not _agent_has_unpublished_changes(published, [], old_version, [first])
     assert _agent_has_unpublished_changes(published, [], old_version, [])
-    assert len(old_version.resource_snapshot["tools"]) == 2
+    assert len(old_version.resource_snapshot["tools"]) == 3
 
     version.configuration_hash = "0" * 64
     try:
