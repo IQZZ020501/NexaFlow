@@ -59,6 +59,7 @@ nexaflow-extension-api = { path = "packages/extension-api" }
 [dependency-groups]
 dev = [
     "aiosqlite>=0.22.1",
+    "blockbuster>=1.5.29,<1.6",
     "coverage[toml]>=7.0.0",
     "pyright>=1.1.408,<2",
     "ruff>=0.17.8,<0.18.0",

@@ -1,6 +1,7 @@
 const toolIcons = {
   activate_tools: "tools",
   read_conversation_history: "history",
+  read_referenced_conversation: "history",
   ask_user: "question",
   view_image: "images",
   generate_image: "images",

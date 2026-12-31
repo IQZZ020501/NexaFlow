@@ -32,6 +32,8 @@ from app.infra.db.repositories.workflows import repository as workflow_repositor
 from app.infra.db.repositories.workspaces import repository as workspace_repository
 from app.infra.storage.object_storage import (
     EmptyObjectError,
+    ObjectStorage,
+    ObjectStorageError,
     ObjectTooLargeError,
     create_object_storage,
     with_local_file,
@@ -263,6 +265,14 @@ async def upload_workspace_agent_files(
     ]
 
 
+async def _upload_storage(settings: Settings) -> ObjectStorage:
+    if settings.knowledge_storage_dir is None:
+        raise ObjectStorageError("Missing object storage directory.")
+    return await asyncio.to_thread(
+        create_object_storage, settings.knowledge_storage_dir, settings=settings
+    )
+
+
 async def _upload_files(
     db: AsyncSession,
     agent: Agent,
@@ -343,7 +353,7 @@ async def _upload_files(
             db, agent.workspace_id, settings, None if embed_consumer_id else user_id
         )
 
-    storage = create_object_storage(settings.knowledge_storage_dir, settings=settings)
+    storage = await _upload_storage(settings)
     stored: list[WorkflowUpload] = []
     stored_keys: list[str] = []
     total_size = 0
@@ -528,7 +538,7 @@ async def _resolve_workflow_files(
     _validate_upload_policy(ordered, config, "workflow")
     contents: dict[str, str] = {}
     if extract_text:
-        storage = create_object_storage(settings.knowledge_storage_dir, settings=settings)
+        storage = await _upload_storage(settings)
         image_text_extractor = (
             await _vision_text_extractor(
                 db, agent.workspace_id, settings, None if embed_consumer_id else user_id
@@ -652,7 +662,7 @@ async def _resolve_agent_file_text(
     if sum(item.size_bytes for item in ordered) > MAX_WORKFLOW_UPLOAD_BYTES:
         raise HTTPException(413, "Agent uploads are too large.")
 
-    storage = create_object_storage(settings.knowledge_storage_dir, settings=settings)
+    storage = await _upload_storage(settings)
     text_only = {
         item.id
         for item in ordered

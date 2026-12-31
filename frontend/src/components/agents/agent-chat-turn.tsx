@@ -10,9 +10,10 @@ import type { TFunction } from "@/i18n"
 import type { AgentRun } from "@/lib/api/agents"
 import type { ExternalAgentRun } from "@/lib/api/public-agents"
 import { getErrorMessage } from "@/lib/errors"
-import { withAgentAnswerLinks } from "@/lib/tool-display"
+import { builtinSkillDisplayName, withAgentAnswerLinks } from "@/lib/tool-display"
 import { RunAttachmentCards } from "./agent-attachment-list"
 import { AgentAvatarImage } from "./agent-chat-icon"
+import { ChatContextTags } from "./agent-chat-context"
 import {
   AgentExecutionProcess,
   isAnswerEvent,
@@ -155,6 +156,15 @@ export function AgentChatTurn({
             ) : !completed && run.status === "cancelled" ? (
               <p className="text-sm text-muted-foreground">{t("运行已取消")}</p>
             ) : null}
+            {!completed && !!run.used_skills?.length && (
+              <p className="mt-2 text-xs leading-5 wrap-anywhere text-muted-foreground">
+                {t("使用的技能 · {names}", {
+                  names: [...new Set(run.used_skills)]
+                    .map((name) => builtinSkillDisplayName(name, t) ?? name)
+                    .join(" · "),
+                })}
+              </p>
+            )}
           </div>
           {!completed && (
             <div className="bui-answer-footer" data-ready={succeeded}>
@@ -225,6 +235,7 @@ export function AgentChatTurn({
     <article className="space-y-4">
       <div className="flex items-start justify-end gap-2">
         <div className="flex max-w-[85%] min-w-0 flex-col items-end gap-1">
+          <ChatContextTags context={run} t={t} />
           <RunAttachmentCards
             attachments={run.attachments}
             runId={run.id}

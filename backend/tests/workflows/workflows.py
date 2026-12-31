@@ -2477,6 +2477,7 @@ class _FakeWorkflowToolRuntime:
             },
             kind="mcp",
             execution_spec={"tool_name": "weather"},
+            effect="external_read",
             parallel_safe=False,
             definition_hash="hash-1",
         )

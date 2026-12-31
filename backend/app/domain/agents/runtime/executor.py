@@ -166,6 +166,11 @@ async def run_agent(
     callback = NexaFlowCallback(
         AgentEventBus([on_event] if on_event is not None else [])
     )
+
+    async def save_compaction(prepared: AgentState) -> None:
+        if on_checkpoint is not None:
+            await on_checkpoint(serialize_agent_state(prepared), "agent")
+
     async for value in agent_graph.astream(
         initial_state,
         config={"recursion_limit": max_turns * 2 + 1},
@@ -181,6 +186,7 @@ async def run_agent(
             max_tool_calls=max_tool_calls,
             session=session,
             execution_deadline_at=execution_deadline_at,
+            on_compacted=save_compaction,
         ),
         stream_mode="values",
     ):

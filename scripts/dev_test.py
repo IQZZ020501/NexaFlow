@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import select
+import shutil
 import signal
 import socket
 import stat
@@ -19,6 +20,7 @@ from unittest.mock import Mock, patch
 
 from backend.scripts import dev as api_dev
 from deploy.opensandbox.configure import server_config
+from scripts import dev
 from scripts.dev import (
     BUILD_INPUTS_LABEL,
     VENDOR_IMAGES,
@@ -565,6 +567,124 @@ class OpenSandboxConfigurationTests(unittest.TestCase):
                 self.assertFalse(set(values).intersection(env))
             else:
                 self.assertEqual(env["EAST_KEY"], "private-east")
+
+
+class DevelopmentDiagnosticsTests(unittest.TestCase):
+    def test_doctor_reports_missing_prerequisites_without_changing_files_or_showing_values(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sample = root / ".env.example"
+            sample.write_text("OPENSANDBOX_URL=https://private.invalid/hidden\n")
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                patch.object(dev, "ENV_FILE", root / ".env"),
+                patch.object(dev, "ENV_EXAMPLE", sample),
+                patch.object(dev, "log") as log,
+                patch.object(dev, "require_development_ports"),
+                patch.object(dev, "_request_status") as request,
+                patch("shutil.which", side_effect=lambda name: None if name == "bun" else name),
+                patch("subprocess.run", side_effect=subprocess.TimeoutExpired("private", 5)) as run,
+            ):
+                self.assertEqual(dev.main(["--doctor"]), 1)
+                self.assertEqual(list(root.iterdir()), [sample])
+                request.assert_not_called()
+                output = "\n".join(call.args[0] for call in log.call_args_list)
+                self.assertNotIn("private", output)
+                self.assertIn("[failed] bun", output)
+                self.assertIn("[failed] OpenSandbox", output)
+                self.assertIn("[failed] Docker Engine", output)
+                self.assertEqual([call.args[0] for call in run.call_args_list], [
+                    ("docker", "info"), ("docker", "compose", "config", "--quiet")
+                ])
+
+    def test_start_failure_runs_diagnostics_without_repeating_setup(self) -> None:
+        with (
+            patch("signal.signal"),
+            patch.object(dev, "log"),
+            patch.object(dev, "require_commands", side_effect=DevError("offline")) as check,
+            patch.object(dev, "doctor") as diagnose,
+        ):
+            self.assertEqual(dev.main(["--no-sandbox"]), 1)
+            check.assert_called_once()
+            diagnose.assert_called_once_with(infrastructure_only=False, no_sandbox=True)
+
+
+@unittest.skipIf(sys.platform == "win32", "development launcher requires Unix")
+class DevelopmentDaemonTests(unittest.TestCase):
+    # Exercise the real launcher, supervisor and process guards. Only the external
+    # binaries are stand-ins. The restricted PATH cannot reach a live Docker host.
+    FAKE_TOOL = """
+import http.server, json, os, sys, time
+command = os.path.basename(sys.argv[0])
+if command == "docker" and "--format" in sys.argv:
+    print(json.dumps({"services": {"db": {"healthcheck": {}}, "redis": {}, "qdrant": {}}}))
+elif command == "uv" and "scripts/dev_worker.py" in sys.argv:
+    time.sleep(60)
+elif (command == "bun" and sys.argv[1:] == ["run", "dev"]) or "scripts/dev.py" in sys.argv:
+    port = int(os.environ["PORT"] if command == "bun" else sys.argv[-1])
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+    http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+"""
+
+    def checkout(self, root: Path) -> None:
+        for folder in ("scripts", "backend", "frontend", "deploy/dockerfiles", "bin"):
+            (root / folder).mkdir(parents=True)
+        for script in ("dev.py", "dev_process.py", "dev_daemon.py"):
+            shutil.copy(dev.ROOT / "scripts" / script, root / "scripts")
+        (root / "deploy/dockerfiles/postgres.Dockerfile").touch()
+        (root / "deploy/vendor-images.toml").write_text('redis="redis"\nqdrant="qdrant"\n')
+        (root / ".env.example").write_text("BOOTSTRAP_ADMIN_PASSWORD=isolated-test\n")
+        for tool in ("uv", "bun", "docker", "node"):
+            path = root / "bin" / tool
+            path.write_text(f"#!{sys.executable}\n" + self.FAKE_TOOL)
+            path.chmod(0o700)
+
+    def test_detach_stop_and_stale_state_are_checkout_local(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            other = root / "other"
+            self.checkout(root)
+            self.checkout(other)
+            with socket.create_server(("127.0.0.1", 0)) as api, socket.create_server(("127.0.0.1", 0)) as web:
+                ports = api.getsockname()[1], web.getsockname()[1]
+
+            def launch(folder: Path, *args: str) -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    [sys.executable, "scripts/dev.py", "--no-sandbox", *args],
+                    cwd=folder, capture_output=True, text=True, timeout=25, check=False,
+                    env={
+                        "PATH": str(folder / "bin"), "HOME": str(folder),
+                        "NEXAFLOW_DEV_API_PORT": str(ports[0]),
+                        "NEXAFLOW_DEV_FRONTEND_PORT": str(ports[1]),
+                    },
+                )
+
+            log = root / "deploy/data/dev/supervisor.log"
+            try:
+                result = launch(root, "--daemon")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
+                self.assertIn("NexaFlow is ready", log.read_text())
+                self.assertEqual(launch(root, "--daemon").returncode, 1)
+                self.assertEqual(launch(other, "--stop").returncode, 0)
+                for port in ports:
+                    with socket.create_connection(("127.0.0.1", port), timeout=2):
+                        pass
+            finally:
+                self.assertEqual(launch(root, "--stop").returncode, 0)
+            self.assertEqual(launch(root, "--stop").returncode, 0)
+            require_development_ports(*ports)
+            # A failed startup must reach the caller without forwarding logs
+            # or allowing an old readiness flag to produce a false success.
+            with socket.create_server(("127.0.0.1", ports[0])):
+                result = launch(root, "--daemon")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("[failed] Development ports", result.stdout)
+                self.assertNotIn("isolated-test", result.stdout + result.stderr)
+            self.assertEqual(launch(root, "--stop").returncode, 0)
 
 
 class DevelopmentPortTests(unittest.TestCase):

@@ -68,13 +68,14 @@ def select_memories(
         items, project_id, now, agent_id=agent_id, access_source=access_source
     ):
         overlap = len(query_terms & terms(f"{item.key} {item.content} {item.recall_terms}"))
-        followup = (resume and item.category == "progress") or (
-            recall and item.category == "episode"
-        )
-        if item.category != "preference" and not overlap and not followup:
+        resume_progress = resume and item.category == "progress"
+        recall_episode = recall and item.category == "episode"
+        preference = item.category == "preference"
+        if not (resume_progress or recall_episode or preference or overlap):
             continue
-        rank = (item.category == "preference", followup, bool(overlap), overlap,
-                timestamp(item.source_created_at))
+        rank = (
+            resume_progress, recall_episode, preference, overlap, timestamp(item.source_created_at)
+        )
         ranked.append((rank, item))
     ranked.sort(key=lambda pair: pair[0], reverse=True)
     selected, chars = [], 0

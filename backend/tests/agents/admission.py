@@ -7,12 +7,13 @@ from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
 import tests.support  # noqa: F401
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.domain.agents.models import AGENT_CHAT_WAIT_ERROR, AgentRunState
 from app.domain.applications.admission import AdmissionLimits, RunQueueFull
 from app.domain.governance.models import ModelUsageReservation
+from app.domain.workflows.models import WorkflowNodeExecution
 from app.domain.workflows.runtime.engine import (
     NodeResult,
     NodeState,
@@ -27,6 +28,7 @@ from app.infra.db.base import Base
 from app.infra.db.repositories.agents import repository as agents
 from app.infra.db.repositories.governance import tokens
 from app.infra.db.repositories.runs import admission, leases, runs
+from app.infra.db.repositories.tools import repository as tools
 from app.infra.db.repositories.workflows import repository as workflows
 from app.infra.models.admission import ModelRunScope, model_run_scope
 from app.ports.llm import ModelAdmissionBusy, ModelProviderError
@@ -95,6 +97,15 @@ async def check_chat_wait_expiry(factory):
             assert call.status == "failed" and call.last_error == AGENT_CHAT_WAIT_ERROR
         assert not await leases.queue_agent_run(db, approval)
         assert not await leases.queue_agent_run_from_input(db, question, {})
+        approved = await agents.create_agent_tool_call(
+            db, AgentToolCall(
+                workspace_id="test", run_id=recent, call_id="approved",
+                tool_name="write", status="awaiting_approval", approval_required=True,
+            ),
+        )
+        assert await tools.resolve_tool_invocation_approval(
+            db, "test", approved.id, "owner", now, now + timedelta(minutes=5), approve=True,
+        )
         assert await leases.queue_agent_run(db, recent)
         assert not await leases.expire_agent_chat_waits(db, now + timedelta(days=1))
         for run_id, status in (
@@ -106,6 +117,26 @@ async def check_chat_wait_expiry(factory):
         ):
             run = await runs.get_agent_run_by_id(db, run_id)
             assert run is not None and run.status == status
+
+        resumed_workflow = await waiting("queued_v2", now)
+        for index, status in enumerate((
+            "succeeded", "awaiting_child", "awaiting_input", "awaiting_approval", "running",
+        )):
+            db.add(WorkflowNodeExecution(
+                run_id=resumed_workflow, workspace_id="test", node_id=str(index),
+                node_type="agent", status=status, sequence=index,
+            ))
+        await admission.initialize_waiters(db, now, AdmissionLimits(wait_seconds=5))
+        await admission.expire_waiters(db, now + timedelta(seconds=6))
+        await db.commit()
+        run = await runs.get_agent_run_by_id(db, recent)
+        assert run.status == "failed"
+        (call,) = await tools.list_tool_invocations(db, "test", recent)
+        assert call.status == "failed" and call.finished_at == run.finished_at
+        assert call.error_message == run.last_error
+        nodes = await workflows.list_node_executions(db, resumed_workflow)
+        assert [node.status for node in nodes] == ["succeeded", *["failed"] * 4]
+        assert all(node.finished_at == run.finished_at for node in nodes[1:])
 
 
 async def check():
@@ -156,6 +187,33 @@ async def check():
                 return granted
 
         try:
+            # A stalled worker must not regain capacity already granted elsewhere.
+            stalled = await enqueue("stalled", "owner")
+            assert await claim(stalled)
+            replacement = await enqueue("replacement", "owner")
+            async with factory() as db:
+                now = utc_now()
+                await db.execute(
+                    update(AgentRunState)
+                    .where(AgentRunState.run_id == stalled.id)
+                    .values(lease_expires_at=now - timedelta(seconds=1))
+                )
+                assert await leases.claim_agent_run(
+                    db,
+                    replacement.id,
+                    replacement.id,
+                    now,
+                    now + timedelta(seconds=90),
+                    generation="unified",
+                    admission_limits=replace(policy, run_concurrency=1),
+                )
+                assert not await leases.renew_agent_run_lease(
+                    db, stalled.id, stalled.id, now + timedelta(seconds=90)
+                )
+                await leases.cancel_agent_run_tree(db, stalled.id, now)
+                await leases.cancel_agent_run_tree(db, replacement.id, now)
+                await db.commit()
+
             # An explicit resume needs one new delivery even inside the lease window.
             resumed = await enqueue("resume", "owner")
             async with factory() as db:
@@ -222,6 +280,28 @@ async def check():
             assert not await claim(a2)
             assert await claim(b1)
             assert not await claim(b2)
+            # A full pool only needs its live leases. With capacity, neither
+            # the fairness query nor candidate selection needs Run payloads.
+            statements = []
+
+            def capture(_conn, _cursor, statement, *_args):
+                statements.append(statement)
+
+            event.listen(engine.sync_engine, "before_cursor_execute", capture)
+            try:
+                async with factory() as db:
+                    assert not await admission.candidates(db, utc_now(), policy)
+                    assert len(statements) == 1, len(statements)
+                    assert not await admission.candidates(
+                        db, utc_now(), replace(policy, run_concurrency=3)
+                    )
+                assert all(
+                    "agent_run_states.checkpoint" not in sql
+                    and "agent_run_states.result" not in sql
+                    for sql in statements
+                )
+            finally:
+                event.remove(engine.sync_engine, "before_cursor_execute", capture)
             async with factory() as db:
                 running = list(
                     (

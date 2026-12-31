@@ -413,6 +413,7 @@ def external_run_to_response(run: AgentRun | dict[str, Any]) -> ExternalAgentRun
     Returns:
     	ExternalAgentRunResponse: The external run response, including status, result, progress, timestamps, feedback, and regeneration information.
     """
+    from app.application.agents.runs.chat import chat_details
     from app.domain.applications.admission import waiting_state
 
     # Keep large snapshots, checkpoints and event histories shared.
@@ -434,7 +435,12 @@ def external_run_to_response(run: AgentRun | dict[str, Any]) -> ExternalAgentRun
     events = value.get("events") or []
     result = normalize_agent_source_links(clean_model_text(str(value.get("result") or "")), events)
     session_inputs = session_inputs_to_response(value)
+    details = (
+        {key: value[key] for key in ("knowledge_scope", "conversation_references", "used_skills") if key in value}
+        if isinstance(run, dict) else chat_details(run)
+    )
     return ExternalAgentRunResponse(
+        **details,
         id=str(value["id"]),
         conversation_id=str(value["conversation_id"]),
         regenerated_from_run_id=(
@@ -938,6 +944,8 @@ async def create_external_agent_run(
     from_suggestion: bool = False,
     *,
     integration: AgentIntegrationSelection | None = None,
+    selected_knowledge_ids: list[str] | None = None,
+    reference_ids: list[str] | None = None,
     responses: dict | None = None,
     api_files: list[UploadFile] | None = None,
     api_memory: dict | None = None,
@@ -958,6 +966,8 @@ async def create_external_agent_run(
             "conversation_id": conversation_id,
             "file_ids": file_ids or [],
             **({"integration": integration.model_dump(exclude_none=True)} if integration else {}),
+            **({"knowledge_base_ids": selected_knowledge_ids} if selected_knowledge_ids is not None else {}),
+            **({"conversation_references": reference_ids} if reference_ids else {}),
             **({"use_memory": False} if not use_memory else {}),
             **({"weixin_channel_id": weixin_channel_id} if weixin_channel_id else {}),
             **({"from_suggestion": True} if from_suggestion else {}),
@@ -1013,6 +1023,8 @@ async def create_external_agent_run(
             use_memory=use_memory,
             from_suggestion=from_suggestion,
             integration=integration,
+            selected_knowledge_ids=selected_knowledge_ids,
+            reference_ids=reference_ids,
             request_hash=fingerprint,
             responses=responses,
             api_memory=api_memory,

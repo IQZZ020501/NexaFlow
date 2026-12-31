@@ -38,6 +38,10 @@ from app.application.agents.access.service import (
 )
 from app.application.agents.appearance import get_agent_avatar, upload_agent_avatar
 from app.application.agents.prompts import generate_agent_instructions
+from app.application.agents.runs.chat import (
+    list_chat_conversations,
+    list_chat_knowledge_bases,
+)
 from app.application.agents.runs.response_approvals import (
     ResponseApproval,
     list_response_approvals,
@@ -173,6 +177,8 @@ __all__ = [
     "list_agent_run_tool_calls",
     "list_agent_runs",
     "list_agents",
+    "list_chat_conversations",
+    "list_chat_knowledge_bases",
     "list_external_agent_run_tool_calls",
     "list_external_agent_runs",
     "list_public_agent_conversations",

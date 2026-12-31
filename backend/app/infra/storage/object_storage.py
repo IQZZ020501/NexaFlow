@@ -124,7 +124,7 @@ class LocalObjectStorage(ReadableStorage):
         yield self.path(key)
 
     async def put_chunks(self, key, chunks, max_bytes, *, allow_empty=False) -> int:
-        target = self.path(key)
+        target = await asyncio.to_thread(self.path, key)
         await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
         size = 0
         output = await asyncio.to_thread(target.open, "wb")

@@ -262,6 +262,18 @@ def _snapshot_event(
     step = event.get("event")
     if isinstance(step, dict) and step.get("summary") == "agent.subagent":
         return {**event, "event": {**step, "sequence": sequence}}
+    # A Run snapshot can date a delivered artifact from its original tool
+    # event, even when a later poll is the first time the client sees it.
+    if (
+        isinstance(step, dict)
+        and step.get("type") == "tool"
+        and step.get("status") == "succeeded"
+        and not step.get("created_at")
+    ):
+        return {
+            **event,
+            "event": {**step, "created_at": to_app_timezone(created_at).isoformat()},
+        }
     return _with_answer_ready_timestamp(event, created_at)
 
 

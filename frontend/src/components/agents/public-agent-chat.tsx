@@ -830,6 +830,12 @@ export function PublicAgentChat({
   const artifactPreview = useAgentArtifactPreview(
     `${agentId}:${activeConversationId ?? ""}`
   )
+  const contextTarget = React.useMemo(
+    () => token
+      ? { agentId, token, conversationId: activeConversationId, conversations }
+      : undefined,
+    [agentId, token, activeConversationId, conversations]
+  )
   const [activeProjectId, setActiveProjectId] = React.useState<string | null>(
     initialProjectId
   )
@@ -1288,6 +1294,7 @@ export function PublicAgentChat({
   }
 
   function leaveConversation() {
+    composerApiRef.current?.clearContext()
     const current = currentConversation(activePlaceholderIdRef.current)
     if (current) rememberConversation(current)
     cancelPublicAgentStream(streamControllerRef)
@@ -1813,6 +1820,7 @@ export function PublicAgentChat({
     if (!nextQuestion && !outgoingFiles.some(isPastedTextUpload)) return
     if (isSending || !token || !currentProfile) return
     followOutput()
+    const context = suggestedQuestion ? undefined : composerApiRef.current?.getContext()
     if (!suggestedQuestion) {
       composerApiRef.current?.setDraft("")
       setFiles([])
@@ -1826,6 +1834,7 @@ export function PublicAgentChat({
     activePlaceholderIdRef.current = placeholderId
     cancelRequestedRef.current = false
     const placeholder: ExternalAgentRun = {
+      ...context,
       id: placeholderId,
       conversation_id: activeConversationId ?? "",
       question: nextQuestion,
@@ -1922,7 +1931,7 @@ export function PublicAgentChat({
         conversationIdForRun,
         uploaded.map((item) => item.id),
         approvalMode,
-        { fromSuggestion: Boolean(suggestedQuestion), integration }
+        { fromSuggestion: Boolean(suggestedQuestion), integration, context }
       )
       askBatcher.flushNow()
       if (controller.signal.aborted) return
@@ -1934,13 +1943,18 @@ export function PublicAgentChat({
         !controller.signal.aborted &&
         streamControllerRef.current === controller
       ) {
-        if (liveRunId === placeholderId && integration) {
-          composerApiRef.current?.setDraft(nextQuestion, integration)
+        if (liveRunId === placeholderId && (integration || context)) {
+          composerApiRef.current?.setDraft(nextQuestion, integration, context)
         }
         if (liveRunId === placeholderId && outgoingFiles.length) {
           setFiles((current) => [...outgoingFiles, ...current])
         }
         const message = getErrorMessage(error, t)
+        if (liveRunId === placeholderId && context) {
+          setSendError(message)
+          setRuns((current) => current.filter((run) => run.id !== placeholderId))
+          return
+        }
         setRuns((current) =>
           current.map((run) =>
             run.id === placeholderId
@@ -2262,6 +2276,7 @@ export function PublicAgentChat({
                 <AgentChatComposer
                   key={agentId}
                   mode="public"
+                  contextTarget={contextTarget}
                   integrations={profile.integrations}
                   integrationWorkspaceId={profile.workspace_id}
                   onConnectWeixin={

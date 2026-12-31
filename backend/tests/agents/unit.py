@@ -1136,6 +1136,7 @@ def test_agent_tool_definition_comes_from_unified_snapshot() -> None:
         "server_id": "",
         "definition_hash": "hash-1",
         "source_tool_name": "",
+        "effect": "pure",
     }
 
 def test_agent_tool_runtime_uses_stable_invocation_identity_and_envelope() -> None:
@@ -2902,6 +2903,47 @@ def test_agent_memory_reuses_history_with_large_context() -> None:
     save.assert_not_awaited()
     assert prepared.messages == agent_memory._flatten(history)
     assert prepared.model_usage["model_calls"] == 0
+
+
+def test_agent_memory_uses_history_reader_before_summarizing_attachments() -> None:
+    from langchain_core.tools import StructuredTool
+
+    from app.application.agents.runs import memory as agent_memory
+    from app.entities.runs import AgentRun
+
+    history = [
+        AgentRun(
+            id=f"run-{i}", status="succeeded", goal=f"Keep rule {i}", result=f"Answer {i}",
+            attachment_context="old file " * 330 if i < 2 else "recent file " * 60 if i == 7 else "",
+        )
+        for i in range(8)
+    ]
+    reader = StructuredTool(
+        name="read_conversation_history", description="Read history",
+        args_schema={"type": "object"}, coroutine=AsyncMock(),
+    )
+    model = SimpleNamespace(profile={"max_input_tokens": 8192}, ainvoke=AsyncMock())
+    anchor = AgentRun(context_summary="Preserve the original constraint")
+    with patch.object(
+        agent_memory.agent_repository, "list_conversation_memory_runs",
+        new=AsyncMock(return_value=(anchor, history)),
+    ), patch.object(
+        agent_memory.agent_repository, "save_conversation_summary", new=AsyncMock(),
+    ) as save:
+        prepared = asyncio.run(agent_memory.prepare_conversation_memory(
+            AsyncMock(), AgentRun(goal="continue"), SimpleNamespace(meta={}), model,
+            [{"role": "system", "content": "rules"}], [reader],
+        ))
+    model.ainvoke.assert_not_awaited()
+    save.assert_not_awaited()
+    assert len(prepared.messages) == 17 and prepared.model_usage["model_calls"] == 0
+    assert prepared.messages[0]["content"].endswith(anchor.context_summary)
+    assert "read_conversation_history(run_id='run-0'" in prepared.messages[1]["content"]
+    assert "old file" not in prepared.messages[1]["content"]
+    assert "recent file" in prepared.messages[-2]["content"]
+    for i in range(8):
+        assert f"Keep rule {i}" in prepared.messages[2 * i + 1]["content"]
+        assert prepared.messages[2 * i + 2]["content"] == f"Answer {i}"
 
 
 def test_agent_memory_compaction_leaves_headroom() -> None:
@@ -4897,7 +4939,10 @@ def test_context_clearing_matches_reused_call_ids_to_own_group() -> None:
 def test_context_clearing_requires_native_reader_and_unique_target() -> None:
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-    from app.domain.agents.runtime.context import AgentContextManager
+    from app.domain.agents.runtime.context import (
+        AgentContextManager,
+        project_tool_outputs,
+    )
 
     manager = AgentContextManager(SimpleNamespace(), 4096)
     for page in (
@@ -4923,6 +4968,20 @@ def test_context_clearing_requires_native_reader_and_unique_target() -> None:
     ]
     cleared = manager._clear_redundant_tool_outputs(messages, [], manager.budget)
     assert cleared[1].content == repeated, "A duplicate stub must not point to an ambiguous call ID"
+    assert project_tool_outputs(messages) == messages
+
+    def pair(call_id, status="success"):
+        return [
+            AIMessage(content="", tool_calls=[{"name": "lookup", "args": {}, "id": call_id}]),
+            ToolMessage(content=repeated, tool_call_id=call_id, status=status),
+        ]
+
+    original = [*pair("first"), *pair("second")]
+    saved = manager._clear_redundant_tool_outputs(original, [], manager.budget)
+    assert json.loads(saved[1].text)["superseded_by_call_id"] == "second"
+    resumed = [*saved, *pair("failed", "error"), *pair("third")]
+    assert project_tool_outputs(resumed) == resumed
+    assert manager._clear_redundant_tool_outputs(resumed, [], manager.budget) == resumed
 
 
 def test_context_reopened_work_survives_merge_and_consolidation() -> None:
@@ -5479,6 +5538,7 @@ def main() -> None:
     test_agent_image_model_selection_is_frozen_and_validated()
     test_agent_memory_compacts_old_turns()
     test_agent_memory_reuses_history_with_large_context()
+    test_agent_memory_uses_history_reader_before_summarizing_attachments()
     test_agent_memory_compaction_leaves_headroom()
     test_agent_memory_summary_options_match_provider()
     test_agent_memory_rolls_up_bounded_history_page()

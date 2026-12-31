@@ -25,7 +25,8 @@ from app.domain.agents.evaluation import (
     agent_evaluation_gate,
     evaluate_agent_observation,
 )
-from scripts.agent_eval_files import MAX_FILE, observe_deliverables
+from scripts.agent_eval_files import MAX_FILE, delivered_files, observe_deliverables
+from scripts.agent_eval_metrics import quality_summary, tool_metrics
 
 TERMINAL_RUN_STATUSES = frozenset(
     {"succeeded", "failed", "cancelled", "awaiting_approval", "awaiting_input"}
@@ -130,12 +131,30 @@ def _parse_timestamp(value: Any) -> datetime | None:
         return None
 
 
-def _duration_ms(run: dict[str, Any], fallback_seconds: float) -> int:
-    started = _parse_timestamp(run.get("started_at"))
-    finished = _parse_timestamp(run.get("finished_at"))
-    if started is not None and finished is not None:
-        return max(0, round((finished - started).total_seconds() * 1000))
-    return max(0, round(fallback_seconds * 1000))
+def _elapsed_ms(start: Any, end: Any) -> int | None:
+    first, last = _parse_timestamp(start), _parse_timestamp(end)
+    if first is None or last is None or (first.tzinfo is None) != (last.tzinfo is None):
+        return None
+    return round((last - first).total_seconds() * 1000) if last >= first else None
+
+
+def _knowledge_hits(events: list[Any]) -> tuple[dict[str, Any], ...]:
+    hits = []
+    for event in events:
+        if (
+            not isinstance(event, dict)
+            or event.get("type") != "tool"
+            or event.get("status") != "succeeded"
+            or (
+                event.get("tool_kind") != "knowledge"
+                and event.get("summary") != "agent.subagents_collected"
+            )
+        ):
+            continue
+        output = event.get("output")
+        if isinstance(output, dict) and isinstance(output.get("hits"), list):
+            hits.extend(hit for hit in output["hits"] if isinstance(hit, dict))
+    return tuple(hits)
 
 
 def observation_from_run(
@@ -163,16 +182,79 @@ def observation_from_run(
         and event.get("tool_name")
     )
     sources = run.get("sources")
+    safe_sources = sources if isinstance(sources, list) else []
     usage = run.get("model_usage")
+    created, started, finished = (run.get(key) for key in ("created_at", "started_at", "finished_at"))
+    duration = _elapsed_ms(created, finished)
+    first_answer = min(
+        (
+            elapsed for event in safe_events
+            if isinstance(event, dict) and event.get("type") == "thought"
+            and event.get("summary") == "agent.answer_ready"
+            and event.get("status") == "succeeded"
+            and (elapsed := _elapsed_ms(created, event.get("created_at"))) is not None
+        ),
+        default=None,
+    )
     return AgentEvaluationObservation(
         status=str(run.get("status") or "unknown"),
         answer=str(run.get("result") or ""),
         successful_tool_names=successful,
         observed_tool_names=observed,
-        source_count=len(sources) if isinstance(sources, list) else 0,
+        source_count=len(safe_sources),
+        sources=tuple(
+            source for source in safe_sources
+            if isinstance(source, dict) and isinstance(source.get("source_ref"), str)
+        ),
+        knowledge_hits=_knowledge_hits(safe_events),
         model_usage=usage if isinstance(usage, dict) else {},
-        duration_ms=_duration_ms(run, fallback_seconds),
+        duration_ms=duration if duration is not None else max(0, round(fallback_seconds * 1000)),
+        queue_ms=_elapsed_ms(created, started),
+        execution_ms=_elapsed_ms(started, finished),
+        first_answer_ms=first_answer,
+        compacted=any(
+            isinstance(event, dict) and event.get("type") == "compaction"
+            and event.get("status") == "succeeded" for event in safe_events
+        ),
     )
+
+
+def _quality_evidence(
+    run: dict[str, Any], turn: AgentEvaluationCase, observation: AgentEvaluationObservation,
+    failures: tuple[str, ...],
+) -> dict[str, Any]:
+    events = run.get("events")
+    events = events if isinstance(events, list) else []
+    facts = turn.expectation.retained_facts if observation.compacted else ()
+    citations = turn.expectation.citations
+    files_passed = first_file = None
+    if turn.expectation.files:
+        files_passed = observation.status == "succeeded" and not any(
+            failure.startswith("file:") for failure in failures
+        )
+        if files_passed:
+            # Match the exact accepted versions, ignoring earlier drafts.
+            accepted = {file.artifact_id for file in observation.files}
+            first_file = min(
+                (
+                    elapsed for event in events
+                    if isinstance(event, dict)
+                    and (elapsed := _elapsed_ms(run.get("created_at"), event.get("created_at"))) is not None
+                    and accepted.intersection(delivered_files([event]).values())
+                ),
+                default=None,
+            )
+    return {
+        **tool_metrics(events),
+        "compacted": observation.compacted,
+        "checked_facts": len(facts),
+        "retained_facts": sum(fact in observation.answer for fact in facts),
+        "evidence_retrieval": len(citations) - sum(f.startswith("retrieval:") for f in failures),
+        "answer_claims": sum(rule.claim in observation.answer for rule in citations),
+        "citation_matches": len(citations) - sum(f.startswith("citation:") for f in failures),
+        "files_passed": files_passed,
+        "first_file_ms": first_file,
+    }
 
 
 def execute_case(
@@ -196,7 +278,8 @@ def execute_case(
     failures = []
     evidence = []
     run_id = ""
-    for number, turn in enumerate((case, *case.follow_ups), 1):
+    turns = (case, *case.follow_ups)
+    for number, turn in enumerate(turns, 1):
         started = time.monotonic()
         if started >= deadline:
             failures.append(f"turn:{number}:timed_out")
@@ -230,12 +313,20 @@ def execute_case(
         evidence.append({
             "run_id": run_id,
             "duration_ms": observation.duration_ms,
+            "queue_ms": observation.queue_ms,
+            "execution_ms": observation.execution_ms,
+            "first_answer_ms": observation.first_answer_ms,
+            **_quality_evidence(run, turn, observation, result.failures),
             "model_usage": {key: value for key, value in observation.model_usage.items() if key in {"input_tokens", "output_tokens", "total_tokens", "model_calls", "reported_model_calls"} and type(value) in {int, float}},
             "execution_manifest": run.get("execution_manifest", {}),
             "files": [{"artifact_id": file.artifact_id, "sha256": file.sha256, "inspection_passed": file.inspection_passed, "readable": not file.error} for file in observation.files],
         })
         if run.get("status") != "succeeded":
             break
+    # A pause can satisfy this turn's assertion, but cannot satisfy later turns.
+    for number in range(len(evidence) + 1, len(turns) + 1):
+        if f"turn:{number}:timed_out" not in failures:
+            failures.append(f"turn:{number}:not_run")
     if case.follow_ups:
         for index, (source_run_id, artifact_id, digest) in enumerate(saved_files, 1):
             try:
@@ -256,6 +347,7 @@ def _report(
     results: list[AgentEvaluationResult],
 ) -> tuple[bool, dict[str, Any]]:
     passed, summary = agent_evaluation_gate(suite, results)
+    summary["quality"] = quality_summary(suite, results)
     return passed, {
         "schema_version": 2,
         "gate": "passed" if passed else "failed",

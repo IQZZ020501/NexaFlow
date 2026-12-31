@@ -659,6 +659,87 @@ def _transcript_chunks(
         yield existing_header, pending, False
 
 
+def _tool_output_replacements(
+    messages: list[BaseMessage], *, allow_retrieval: bool
+) -> Iterator[tuple[int, ToolMessage]]:
+    candidates = [
+        (index, message, message.content)
+        for index, message in enumerate(messages)
+        if isinstance(message, ToolMessage)
+        and isinstance(message.content, str)
+        and len(message.content) > MIN_CLEARABLE_TOOL_CHARS
+    ]
+    if not candidates:
+        return
+    if not allow_retrieval and len({text for _, _, text in candidates}) == len(candidates):
+        return
+
+    protected = _protected_tool_indices(messages)
+    declarations = _tool_result_declarations(messages)
+    counts = Counter(m.tool_call_id for m in messages if isinstance(m, ToolMessage))
+    # A previous over-budget turn may already have stored a reference.
+    # Its target must stay readable, including after a checkpoint resume.
+    retained = set()
+    for message in messages:
+        if (
+            isinstance(message, ToolMessage)
+            and isinstance(message.content, str)
+            and '"superseded_by_call_id"' in message.content
+        ):
+            stub = _parse_json_object(message.content)
+            if stub and stub.get("cleared_tool_output") is True:
+                target_id = stub.get("superseded_by_call_id")
+                if isinstance(target_id, str):
+                    retained.add(target_id)
+    latest: dict[tuple[str, str], int] = {}
+    eligible = []
+    for index, message, text in candidates:
+        name, args = declarations.get(index, ("", {}))
+        if not name:
+            continue
+        payload = _parse_json_object(text)
+        if _is_error_tool_message(message, payload) or (
+            payload and payload.get("cleared_tool_output") is True
+        ):
+            continue
+        latest[name, text] = index
+        eligible.append((index, message, text, name, args, payload))
+
+    for index, message, text, name, args, payload in eligible:
+        if index in protected or message.tool_call_id in retained:
+            continue
+        stub = _retrievable_tool_stub(message, name, args, payload) if allow_retrieval else None
+        target = latest[name, text]
+        if stub is None and index < target:
+            call_id = cast(ToolMessage, messages[target]).tool_call_id
+            if call_id and counts[call_id] == 1:
+                stub = json.dumps(
+                    {
+                        "cleared_tool_output": True,
+                        "reason": "duplicate_tool_output",
+                        "tool_name": name,
+                        "superseded_by_call_id": call_id,
+                        "original_characters": len(text),
+                        "retrieval": f"Identical output retained at later tool call {call_id}.",
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                protected.add(target)
+        if stub and len(stub) < len(text):
+            yield index, _with_tool_content(message, stub)
+
+
+def project_tool_outputs(messages: list[BaseMessage]) -> list[BaseMessage]:
+    """Only the provider request shares identical results. Keep checkpoints intact."""
+    projected = messages
+    for index, replacement in _tool_output_replacements(messages, allow_retrieval=False):
+        if projected is messages:
+            projected = list(messages)
+        projected[index] = replacement
+    return projected
+
+
 def context_budget(context_window: int) -> int:
     return max(0, int(context_window * 0.8) - min(4096, context_window // 4))
 
@@ -704,73 +785,10 @@ class AgentContextManager:
         tools: list[StructuredTool],
         budget: int,
     ) -> list[BaseMessage]:
-        protected = _protected_tool_indices(messages)
-        call_index = _tool_result_declarations(messages)
-        call_id_counts = Counter(
-            message.tool_call_id for message in messages if isinstance(message, ToolMessage)
-        )
-        parsed_by_index: dict[int, dict[str, Any] | None] = {}
-        latest_by_content: dict[tuple[str, str], int] = {}
-        for index, message in enumerate(messages):
-            if not isinstance(message, ToolMessage) or not isinstance(
-                message.content, str
-            ):
-                continue
-            payload = _parse_json_object(message.content)
-            parsed_by_index[index] = payload
-            if _is_error_tool_message(message, payload) or (
-                isinstance(payload, dict) and payload.get("cleared_tool_output") is True
-            ):
-                continue
-            tool_name, _tool_args = call_index.get(index, ("", {}))
-            latest_by_content[(tool_name, message.content)] = index
-
         working = list(messages)
         target_tokens = int(budget * COMPACTION_TARGET_RATIO)
-        referenced_originals: set[int] = set()
-        for index, message in enumerate(messages):
-            if not isinstance(message, ToolMessage) or not isinstance(
-                message.content, str
-            ):
-                continue
-            if index in protected or index in referenced_originals:
-                continue
-            if len(message.content) <= MIN_CLEARABLE_TOOL_CHARS:
-                continue
-            payload = parsed_by_index.get(index)
-            if _is_error_tool_message(message, payload) or (
-                isinstance(payload, dict) and payload.get("cleared_tool_output") is True
-            ):
-                continue
-            tool_name, tool_args = call_index.get(index, ("", {}))
-            stub = _retrievable_tool_stub(message, tool_name, tool_args, payload)
-            if stub is None:
-                latest_index = latest_by_content.get((tool_name, message.content))
-                if latest_index is not None and index < latest_index:
-                    latest_call_id = (
-                        getattr(messages[latest_index], "tool_call_id", "") or ""
-                    )
-                    if latest_call_id and call_id_counts[latest_call_id] == 1:
-                        candidate_stub = json.dumps(
-                            {
-                                "cleared_tool_output": True,
-                                "reason": "duplicate_tool_output",
-                                "tool_name": tool_name or "tool",
-                                "superseded_by_call_id": latest_call_id,
-                                "original_characters": len(message.content),
-                                "retrieval": (
-                                    "Identical output retained at later tool call "
-                                    f"{latest_call_id}."
-                                ),
-                            },
-                            ensure_ascii=False,
-                        )
-                        if len(candidate_stub) < len(message.content):
-                            stub = candidate_stub
-                            referenced_originals.add(latest_index)
-            if stub is None:
-                continue
-            working[index] = _with_tool_content(message, stub)
+        for index, replacement in _tool_output_replacements(messages, allow_retrieval=True):
+            working[index] = replacement
             if self.tokens(working, tools) <= target_tokens:
                 break
         return working

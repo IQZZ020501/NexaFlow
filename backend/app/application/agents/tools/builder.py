@@ -239,6 +239,10 @@ def knowledge_tool_message(payload: dict[str, Any]) -> str:
     return json.dumps(_model_knowledge_context_output(payload), ensure_ascii=False)
 
 
+def cited_source_refs(answer: str) -> set[str]:
+    return {match.group("source_ref") for match in _AGENT_SOURCE_LINK_RE.finditer(answer)}
+
+
 def knowledge_sources_from_events(
     events: list[dict[str, Any]],
     result: str,
@@ -246,11 +250,9 @@ def knowledge_sources_from_events(
 ) -> list[AgentRunSourceResponse]:
     # The search trace keeps all hits. Only resolve citations in the normalized
     # answers, including completed replies before a follow-up in this Run.
-    cited = {
-        match.group("source_ref")
-        for answer in [result, *(item.get("previous_answer") for item in session_inputs)]
-        for match in _AGENT_SOURCE_LINK_RE.finditer(answer or "")
-    }
+    cited = cited_source_refs(result)
+    for item in session_inputs:
+        cited.update(cited_source_refs(item.get("previous_answer") or ""))
     if not cited:
         return []
     sources: list[AgentRunSourceResponse] = []
@@ -461,11 +463,13 @@ def run_to_response(run: AgentRun, *, trace_id: str = "") -> AgentRunResponse:
     Returns:
     	AgentRunResponse: The response containing the run's identifiers, status, execution data, feedback, timestamps, and trace ID.
     """
+    from app.application.agents.runs.chat import chat_details
     from app.domain.applications.admission import waiting_state
 
     result = normalize_agent_source_links(clean_model_text(str(run.result or "")), run.events)
     session_inputs = session_inputs_to_response(run)
     return AgentRunResponse(
+        **chat_details(run),
         id=run.id,
         workspace_id=run.workspace_id,
         agent_id=run.agent_id,
@@ -913,6 +917,7 @@ def build_unified_agent_tool(
         display_name=snapshot.display_name,
         kind=snapshot.kind,
         parallel_safe=snapshot.parallel_safe,
+        effect=snapshot.effect,
         definition_hash=snapshot.definition_hash,
         model_decides_approval=model_decides_approval and snapshot.kind in {"mcp", "integration"},
     )

@@ -25,11 +25,18 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+if sys.platform != "win32":
+    if __package__:
+        from . import dev_daemon
+    else:
+        import dev_daemon
+
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR_IMAGES = tomllib.loads(
     (ROOT / "deploy" / "vendor-images.toml").read_text(encoding="utf-8")
 )
 LAUNCHER_PID = os.getppid()
+SUPERVISOR_FD: int | None = None
 BACKEND = ROOT / "backend"
 # The root launcher can have its own .venv. Always use the backend project environment.
 BACKEND_PYTHON = ("uv", "run", "--no-active", "python")
@@ -95,7 +102,7 @@ def should_forward_log(line: str, minimum_level: int) -> bool:
 def development_log_level(values: dict[str, str]) -> int:
     level = os.getenv("LOG_LEVEL", values.get("LOG_LEVEL", "WARNING")).upper()
     if level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
-        raise DevError(f"Invalid LOG_LEVEL: {level}.")
+        raise DevError("Invalid LOG_LEVEL. Choose DEBUG, INFO, WARNING, ERROR or CRITICAL.")
     return logging.getLevelNamesMapping()[level]
 
 
@@ -212,6 +219,8 @@ def run(
     env: dict[str, str] | None = None,
     input: str | None = None,
 ) -> None:
+    if SUPERVISOR_FD is not None and dev_daemon.stopping(SUPERVISOR_FD):
+        raise KeyboardInterrupt
     log(f"[setup] {shlex.join(command)}")
     try:
         subprocess.run(command, cwd=cwd, env=env, input=input, text=True, check=True)
@@ -328,18 +337,108 @@ def require_commands(*, infrastructure_only: bool = False) -> None:
             ["docker", "info"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            timeout=15,
             check=True,
         )
         subprocess.run(
             ["docker", "compose", "version"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            timeout=15,
             check=True,
         )
-    except subprocess.CalledProcessError as exc:
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         raise DevError(
             "Docker Desktop/Engine is not running or Docker Compose v2 is unavailable."
         ) from exc
+
+
+def _sandbox_diagnostic(values: dict[str, str]) -> str:
+    """Check configuration without contacting hosts or materializing credentials."""
+    hosts = (os.getenv("OPENSANDBOX_HOSTS") or values.get("OPENSANDBOX_HOSTS", "")).strip()
+    if hosts:
+        entries = json.loads(hosts)
+        if not isinstance(entries, list) or not entries:
+            raise ValueError
+        for host in entries:
+            if not isinstance(host, dict) or not host.get("url"):
+                raise ValueError
+            name = host["api_key_env"]
+            if not (os.getenv(name) or values.get(name, "")).strip():
+                raise ValueError
+        return "external fleet configured (offline check)"
+    url = (os.getenv("OPENSANDBOX_URL") or values.get("OPENSANDBOX_URL", "")).strip()
+    key = (os.getenv("OPENSANDBOX_API_KEY") or values.get("OPENSANDBOX_API_KEY", "")).strip()
+    if url and not is_managed_opensandbox_url(url):
+        endpoint = urlsplit(url)
+        if not key or endpoint.scheme not in {"http", "https"} or not endpoint.hostname:
+            raise ValueError
+        return "external host configured (offline check)"
+    if not OPEN_SANDBOX_CONFIG.exists():
+        return "local configuration will be created on first launch"
+    configured = _configured_server_key(OPEN_SANDBOX_CONFIG)
+    if key and configured != key:
+        raise ValueError
+    return "local configuration present"
+
+
+def doctor(*, infrastructure_only: bool = False, no_sandbox: bool = False) -> int:
+    """Summarize prerequisites without writing configuration or echoing private data."""
+    failures = 0
+
+    def check(label: str, passed: bool, hint: str) -> None:
+        nonlocal failures
+        if passed:
+            log(f"[ok] {label}")
+        else:
+            failures += 1
+            log(f"[failed] {label} — {hint}")
+
+    def probe(*command: str) -> bool:
+        try:
+            result = subprocess.run(
+                command, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=5, check=False,
+            )
+            return result.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    log("Local development diagnostics")
+    for name in ("uv", "docker") if infrastructure_only else ("uv", "docker", "bun", "node"):
+        check(name, shutil.which(name) is not None, f"Install {name} and check PATH.")
+    if shutil.which("docker"):
+        check("Docker Engine", probe("docker", "info"), "Start Docker and check its context.")
+        check(
+            "Docker Compose", probe("docker", "compose", "config", "--quiet"),
+            "Check docker-compose.yml and install Docker Compose v2.23.1+.",
+        )
+    path = ENV_FILE if ENV_FILE.exists() else ENV_EXAMPLE
+    try:
+        values = read_env(path)
+        if not values:
+            raise ValueError
+        if not infrastructure_only:
+            development_log_level(values)
+        check("Local .env" if path == ENV_FILE else ".env.example (first launch)", True, "")
+    except (DevError, OSError, ValueError):
+        check("Local configuration", False, "Check .env or .env.example and LOG_LEVEL.")
+    else:
+        if not infrastructure_only and not no_sandbox:
+            try:
+                check(f"OpenSandbox: {_sandbox_diagnostic(values)}", True, "")
+            except (DevError, KeyError, TypeError, OSError, ValueError):
+                check("OpenSandbox", False, "Check the host and key settings against the server configuration.")
+    if not infrastructure_only:
+        try:
+            api = development_port("NEXAFLOW_DEV_API_PORT", 8000)
+            web = development_port("NEXAFLOW_DEV_FRONTEND_PORT", 3000)
+            require_development_ports(api, web)
+            check(f"API port {api} and frontend port {web} available", True, "")
+        except DevError as exc:
+            check("Development ports", False, str(exc))
+    log(f"Diagnostics complete ({failures} failed).")
+    return int(failures > 0)
 
 
 def ensure_local_opensandbox(
@@ -646,6 +745,12 @@ def require_development_ports(api_port: int, frontend_port: int) -> None:
             )
 
 
+def supervisor_active() -> bool:
+    if SUPERVISOR_FD is not None:
+        return not dev_daemon.stopping(SUPERVISOR_FD)
+    return os.getppid() == LAUNCHER_PID
+
+
 @dataclass
 class ManagedProcess:
     label: str
@@ -701,7 +806,7 @@ def wait_for_http(
 ) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if os.getppid() != LAUNCHER_PID:
+        if not supervisor_active():
             raise DevError("Development launcher exited during startup.")
         status = _request_status(url, headers=headers)
         if status is not None and 200 <= status < 300:
@@ -854,6 +959,10 @@ def start_stack(
         managed.append(frontend)
         wait_for_http("Frontend", frontend_url, process=frontend)
 
+        if SUPERVISOR_FD is not None:
+            for item in managed:
+                if item.process.poll() is not None:
+                    raise DevError(f"{item.label} exited during startup.")
         log("")
         log("NexaFlow is ready:")
         log(f"  Web:      {frontend_url}")
@@ -861,16 +970,16 @@ def start_stack(
         log(f"  OpenAPI:  {api_url}/docs")
         if sandbox_mode == "disabled":
             log("  Sandbox:  disabled for isolated testing")
-            log("Press Ctrl+C to stop API, Worker and Frontend.")
         elif sandbox_mode == "external":
-            target = "hosts fleet" if opensandbox_hosts else opensandbox_url
-            log(f"  Sandbox:  external ({target})")
-            log("Press Ctrl+C to stop API, Worker and Frontend.")
+            log("  Sandbox:  external")
+        if SUPERVISOR_FD is not None:
+            log("Use make stop to stop this daemon.")
+            dev_daemon.ready(SUPERVISOR_FD)
         else:
-            log("Press Ctrl+C to stop OpenSandbox, API, Worker and Frontend.")
+            log("Press Ctrl+C to stop the development processes.")
 
         # uv can itself be killed without forwarding a signal to this script.
-        while os.getppid() == LAUNCHER_PID:
+        while supervisor_active():
             for item in managed:
                 code = item.process.poll()
                 if code is not None:
@@ -880,19 +989,31 @@ def start_stack(
     except KeyboardInterrupt:
         log("\nStopping NexaFlow development processes...")
         return 0
+    except (DevError, OSError, ValueError):
+        for item in managed:
+            code = item.process.poll()
+            status = "running" if code is None else f"exited ({code})"
+            log(f"[diagnostics] {item.label}: {status}")
+        raise
     finally:
         for item in reversed(managed):
             item.stop()
 
 
 def main(argv: list[str] | None = None) -> int:
+    global SUPERVISOR_FD
     parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--doctor", action="store_true", help="check local development prerequisites")
+    mode.add_argument("--daemon", action="store_true", help="start in the background and wait for readiness")
+    mode.add_argument("--stop", action="store_true", help="stop this checkout's development daemon")
+    mode.add_argument("--supervisor-fd", type=int, help=argparse.SUPPRESS)
     parser.add_argument(
         "--rebuild-images",
         action="store_true",
         help="re-run local PostgreSQL and OpenSandbox image builds",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--infrastructure-only",
         action="store_true",
         help="start only host-development PostgreSQL, Redis and Qdrant",
@@ -912,6 +1033,33 @@ def main(argv: list[str] | None = None) -> int:
     if sys.platform == "win32":
         log("Native Windows is unsupported; run make dev inside WSL2.")
         return 2
+    if args.doctor:
+        return doctor(no_sandbox=args.no_sandbox)
+    if args.stop or args.daemon:
+        try:
+            if args.stop:
+                return dev_daemon.stop()
+            options = []
+            if args.no_sandbox:
+                options.append("--no-sandbox")
+            if args.rebuild_images:
+                options.append("--rebuild-images")
+            result = dev_daemon.start(options)
+            if result == 1:
+                doctor(no_sandbox=args.no_sandbox)
+            return result
+        except OSError:
+            log("Cannot access private daemon state. Check deploy/data/dev and its permissions.")
+            return 1
+        except KeyboardInterrupt:
+            return 130
+    if args.supervisor_fd is not None:
+        try:
+            dev_daemon.validate(args.supervisor_fd)
+        except (OSError, ValueError):
+            log("Invalid background supervisor. Start it with make dev-daemon.")
+            return 2
+        SUPERVISOR_FD = args.supervisor_fd
 
     def terminate(_signum: int, _frame: object) -> None:
         raise KeyboardInterrupt
@@ -936,7 +1084,7 @@ def main(argv: list[str] | None = None) -> int:
             local_opensandbox=sandbox_mode == "local",
             rebuild_images=args.rebuild_images,
         )
-        if os.getppid() != LAUNCHER_PID:
+        if not supervisor_active():
             return 130
         return start_stack(
             values,
@@ -947,8 +1095,10 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         log("\nDevelopment startup interrupted.")
         return 130
-    except (DevError, OSError) as exc:
+    except (DevError, OSError, ValueError) as exc:
         log(f"\nDevelopment startup failed: {exc}")
+        if SUPERVISOR_FD is None:
+            doctor(infrastructure_only=args.infrastructure_only, no_sandbox=args.no_sandbox)
         return 1
 
 

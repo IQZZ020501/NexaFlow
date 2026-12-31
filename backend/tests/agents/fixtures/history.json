@@ -1,0 +1,165 @@
+{
+  "version": 1,
+  "calls": [
+    {
+      "mode": "stream",
+      "request": "8273948ef4c63e7e5c90751ea7b68a719e05001929b011f25837ce4ce5f125ae",
+      "frames": [
+        {
+          "content": "",
+          "tool_call_chunks": [
+            {
+              "name": "read_conversation_history",
+              "args": "{\"query\"",
+              "id": "find",
+              "index": 0,
+              "type": "tool_call_chunk"
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_call_chunks": [
+            {
+              "name": null,
+              "args": ":\"launch",
+              "id": null,
+              "index": 0,
+              "type": "tool_call_chunk"
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_call_chunks": [
+            {
+              "name": null,
+              "args": "\"}",
+              "id": null,
+              "index": 0,
+              "type": "tool_call_chunk"
+            }
+          ]
+        },
+        {
+          "content": "",
+          "response_metadata": {
+            "finish_reason": "tool_calls"
+          }
+        }
+      ]
+    },
+    {
+      "mode": "stream",
+      "request": "6f05a2342c02be56eb5024f61b36184d60f35e4cfaae57c55e465fd988b84016",
+      "frames": [
+        {
+          "content": "No earlier launch messages."
+        },
+        {
+          "content": "",
+          "response_metadata": {
+            "finish_reason": "stop"
+          }
+        }
+      ]
+    },
+    {
+      "mode": "invoke",
+      "request": "47589c3b0219506abfc2da1e62cfc07b5617069a52a4fdd2f5d800d796fac7db",
+      "frames": [
+        {
+          "content": "[\"What should I include?\"]",
+          "response_metadata": {
+            "finish_reason": "stop"
+          }
+        }
+      ]
+    }
+  ],
+  "expected": {
+    "events": [
+      [
+        "run",
+        null,
+        null,
+        null
+      ],
+      [
+        "waiting",
+        null,
+        null,
+        null
+      ],
+      [
+        "process",
+        "thought",
+        "",
+        "running"
+      ],
+      [
+        "process",
+        "thought",
+        "",
+        "running"
+      ],
+      [
+        "process",
+        "tool",
+        "read_conversation_history",
+        "running"
+      ],
+      [
+        "process",
+        "thought",
+        "",
+        "succeeded"
+      ],
+      [
+        "process",
+        "tool",
+        "read_conversation_history",
+        "running"
+      ],
+      [
+        "process",
+        "tool",
+        "read_conversation_history",
+        "succeeded"
+      ],
+      [
+        "process",
+        "thought",
+        "",
+        "running"
+      ],
+      [
+        "process",
+        "thought",
+        "",
+        "succeeded"
+      ],
+      [
+        "tool_input_delta",
+        null,
+        null,
+        null
+      ],
+      [
+        "answer_delta",
+        null,
+        null,
+        null
+      ],
+      [
+        "complete",
+        null,
+        null,
+        null
+      ]
+    ],
+    "answer": "7afb06331e3d97a507cd03120b27c24cdbb2bb6651e55cd694f630516a00d7b0",
+    "deltas": "1b5bc813a367f15459846d64edbbe22026ff0f3aadc6be3ebe6895cb1411bbb3",
+    "suggestions": "6066d8112778b120c12caec898875a154e393f154a818a355bd26ffdf11a4119"
+  }
+}

@@ -1545,6 +1545,15 @@ async def exercise_repository_runs(
             db, r3.id, after=events[0].id
         )
         assert after == []
+        exported = await agent_repository.append_agent_run_event(
+            db, workspace_id, r3.id, {"type": "process", "event": {
+                "type": "tool", "status": "succeeded", "turn": 2, "tool_name": "bash",
+                "call_id": "export", "output": {"artifacts": [{"artifact_id": "file"}]},
+            }},
+        )
+        projected = await agent_repository.get_agent_run_by_id(db, r3.id, include_events=True)
+        assert projected is not None
+        assert datetime.fromisoformat(projected.events[-1]["created_at"]).astimezone(UTC) == exported.created_at.replace(tzinfo=UTC)
         owned = await agent_repository.append_owned_agent_run_event(
             db, workspace_id, r3.id, "worker-x", {"type": "process"}
         )

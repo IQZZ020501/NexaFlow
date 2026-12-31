@@ -104,6 +104,10 @@ def delegated_read_tools(parent: AgentRun) -> list[dict]:
     return allowed
 
 
+def delegated_goal(request: SpawnAgent) -> str:
+    return json.dumps(request.model_dump(exclude_defaults=True), ensure_ascii=False)
+
+
 def delegated_run(
     parent: AgentRun, call: AgentToolCall, request: SpawnAgent
 ) -> AgentRun:
@@ -141,7 +145,7 @@ def delegated_run(
         parent_run_id=parent.id,
         parent_node_id=call.id,
         depth=1,
-        goal=json.dumps(request.model_dump(exclude_defaults=True), ensure_ascii=False),
+        goal=delegated_goal(request),
         instructions=parent.instructions,
         knowledge_base_ids=parent.knowledge_base_ids,
         knowledge_resource_snapshot=parent.knowledge_resource_snapshot,
@@ -153,6 +157,8 @@ def delegated_run(
             "schema_version": parent.snapshot_schema_version,
             "runtime_protocol": parent.application_snapshot["runtime_protocol"],
             "approval_mode": "ask_risky",
+            **({"knowledge_scope": parent.application_snapshot["knowledge_scope"]}
+               if "knowledge_scope" in parent.application_snapshot else {}),
             **(
                 {"configuration": {"interaction_config": parameters}}
                 if parameters
@@ -194,27 +200,56 @@ def child_result(child: AgentRun, *, limit: int = MAX_RESULT_CHARS) -> dict:
         "status": agent_run_display_status(child.status),
     }
     if child.status == "succeeded":
-        item["result"] = child.result[:limit]
-        if len(child.result) > limit:
-            item["truncated"] = True
+        return _limit_report({**item, "result": child.result}, limit)
     return item
 
 
+def _limit_report(report: dict, limit: int) -> dict:
+    text = report.get("result", "")
+    if len(text) <= limit:
+        return report
+    # Do not leave an incomplete citation target for the parent to copy.
+    prefix = text[:limit]
+    link = prefix.rfind("]")
+    if link >= 0 and text.startswith("](#nexaflow-source-", link) and ")" not in prefix[link:]:
+        prefix = prefix[:link + 1]
+    return {**report, "result": prefix, "truncated": True}
+
+
+def share_report_budget(reports: list[dict]) -> list[dict]:
+    """Spend short reports' unused space on longer findings, preserving order."""
+    bounded = list(reports)
+    remaining = MAX_RESULT_CHARS
+    by_length = sorted(range(len(reports)), key=lambda i: len(reports[i].get("result", "")))
+    for count, index in enumerate(by_length):
+        bounded[index] = _limit_report(reports[index], remaining // (len(reports) - count))
+        remaining -= len(bounded[index].get("result", ""))
+    return bounded
+
+
 def fit_delegated_results(content: str, available: int) -> str:
-    """Keep every outcome in a tight parent context, shortening only prose."""
+    """Keep every outcome and budget for JSON escaping as well as prose."""
     if len(content) <= available:
         return content
     reports = json.loads(content)
-    limit = MAX_RESULT_CHARS // len(reports)
-    # Leave useful evidence for compaction even when the history is full.
-    while len(content) > available and limit > 160:
-        limit = max(160, limit // 2)
-        for report in reports:
-            if len(report.get("result", "")) > limit:
-                report["result"] = report["result"][:limit]
-                report["truncated"] = True
-        content = json.dumps(reports, ensure_ascii=False)
-    return content
+
+    def encode(limit: int) -> str:
+        return json.dumps(
+            [_limit_report(report, limit) for report in reports],
+            ensure_ascii=False, separators=(",", ":"),
+        )
+
+    # Leave evidence for normal context compaction even if space runs out.
+    low, high = 160, max((len(item.get("result", "")) for item in reports), default=0)
+    best = encode(low)
+    while low < high:
+        middle = (low + high + 1) // 2
+        candidate = encode(middle)
+        if len(candidate) <= available:
+            low, best = middle, candidate
+        else:
+            high = middle - 1
+    return best
 
 
 def progress_event(child: AgentRun) -> dict:

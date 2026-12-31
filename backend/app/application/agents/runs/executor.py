@@ -12,6 +12,7 @@ from typing import Any
 from langchain_core.tools import StructuredTool
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.agents.runs.chat import select_chat_knowledge
 from app.application.agents.runs.legacy_tool_ledger import DurableToolLedger
 from app.application.agents.runs.memory import (
     PreparedConversationMemory,
@@ -279,6 +280,22 @@ async def _list_all_agent_run_events(db: Any, run_id: str) -> list[Any]:
         cursor = last_id
 
 
+async def _current_knowledge_bases(db, run, actor):
+    bases = await accessible_agent_knowledge_bases(
+        db, run.workspace_id, run.knowledge_base_ids, actor
+    )
+    if "knowledge_scope" in run.application_snapshot:
+        from fastapi import HTTPException
+
+        try:
+            return await select_chat_knowledge(
+                db, run.workspace_id, bases, run.knowledge_base_ids, run.consumer_id, actor.id
+            )
+        except HTTPException as exc:
+            raise AgentRunnerError("Agent knowledge access changed after run creation.") from exc
+    return bases
+
+
 async def _load_execution_scope(run_id: str) -> ExecutionScope:
     async with get_session_factory()() as db:
         run = await agent_repository.get_agent_run_by_id(db, run_id, include_events=True)
@@ -323,12 +340,7 @@ async def _load_execution_scope(run_id: str) -> ExecutionScope:
             model = configured_agent_model(model, run.application_snapshot)
         except ValueError as exc:
             raise AgentRunnerError(str(exc)) from exc
-        knowledge_bases = await accessible_agent_knowledge_bases(
-            db,
-            run.workspace_id,
-            run.knowledge_base_ids,
-            actor,
-        )
+        knowledge_bases = await _current_knowledge_bases(db, run, actor)
         if {item.id for item in knowledge_bases} != set(run.knowledge_base_ids):
             raise AgentRunnerError(
                 "Agent knowledge access changed after run creation."
@@ -412,12 +424,7 @@ async def _require_current_knowledge_snapshot(scope: ExecutionScope) -> None:
     if not scope.run.knowledge_base_ids:
         return
     async with get_session_factory()() as db:
-        knowledge_bases = await accessible_agent_knowledge_bases(
-            db,
-            scope.run.workspace_id,
-            scope.run.knowledge_base_ids,
-            scope.actor,
-        )
+        knowledge_bases = await _current_knowledge_bases(db, scope.run, scope.actor)
         if {item.id for item in knowledge_bases} != set(
             scope.run.knowledge_base_ids
         ):
@@ -714,9 +721,13 @@ async def _execute_claimed_agent_run(
         async with get_session_factory()() as db:
             await require_pinned_skill_access(db, run.workspace_id, snapshot)
 
+    from functools import partial
+
     from app.application.agents.runs.history import (
         conversation_references,
         read_conversation_history,
+        read_referenced_conversation,
+        search_conversation_history,
     )
     from app.application.agents.tools.results import read_run_tool_result
 
@@ -735,12 +746,16 @@ async def _execute_claimed_agent_run(
     receives_messages = (
         (run.application_snapshot.get("subagent") or {}).get("version") == SUBAGENT_VERSION
     )
+    chat = not delegated and is_interactive_chat(run)
     registry = CapabilityRegistry(
         extensions,
         skills,
         authorize_skill,
         result_reader=result_reader,
         history_reader=None if delegated else history_reader,
+        history_searcher=partial(search_conversation_history, run) if chat else None,
+        reference_reader=partial(read_referenced_conversation, run) if chat else None,
+        reference_count=len(run.application_snapshot.get("conversation_references", [])),
     )
 
     async def session_inputs(consumed: list[int]):

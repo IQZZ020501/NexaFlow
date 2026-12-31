@@ -1055,6 +1055,93 @@ def _history_turn_condition(run: AgentRunEntity):
     )
 
 
+def _visible_chat_turns(run: AgentRunEntity):
+    successor = aliased(AgentRun)
+    successor_state = aliased(AgentRunState)
+    return (
+        AgentRun.workspace_id == run.workspace_id,
+        AgentRun.agent_id == run.agent_id,
+        AgentRun.access_source == run.access_source,
+        AgentRun.consumer_id == run.consumer_id,
+        AgentRun.execution_user_id == run.execution_user_id,
+        AgentRun.parent_run_id.is_(None),
+        AgentRun.depth == 0,
+        ~exists(
+            select(successor.id)
+            .join(successor_state, successor_state.run_id == successor.id)
+            .where(
+                successor.regenerated_from_run_id == AgentRun.id,
+                successor_state.status.notin_(
+                    (AGENT_RUN_FAILED_STATUS, AGENT_RUN_CANCELLED_STATUS)
+                ),
+            )
+        ),
+    )
+
+
+async def chat_reference_candidates(
+    db: AsyncSession, run: AgentRunEntity, conversation_ids: list[str] | None = None,
+):
+    # Rank before limiting so one long conversation cannot crowd out the rest.
+    turns = (
+        select(
+            AgentRun.id,
+            AgentRun.conversation_id,
+            AgentRun.created_at,
+            func.substr(AgentRun.goal, 1, 120).label("title"),
+            func.row_number().over(
+                partition_by=AgentRun.conversation_id,
+                order_by=(AgentRun.created_at.desc(), AgentRun.id.desc()),
+            ).label("rank"),
+        )
+        .join(AgentRunState, AgentRunState.run_id == AgentRun.id)
+        .where(*_visible_chat_turns(run), AgentRunState.status == AGENT_RUN_SUCCEEDED_STATUS)
+    )
+    if conversation_ids is not None:
+        turns = turns.where(AgentRun.conversation_id.in_(conversation_ids))
+    ranked = turns.subquery()
+    query = select(ranked).where(ranked.c.rank <= (20 if conversation_ids else 1))
+    if conversation_ids is None:
+        query = query.limit(100)
+    return (await db.execute(
+        query.order_by(ranked.c.created_at.desc(), ranked.c.id.desc())
+    )).mappings().all()
+
+
+async def chat_source_turns(
+    db: AsyncSession, run: AgentRunEntity, *, offset: int, limit: int,
+    reference: dict | None = None,
+):
+    """Project only message text. Never load tool output, files or full checkpoints."""
+    query = (
+        select(
+            AgentRun.id, AgentRunState.status, AgentRun.goal, AgentRunState.result,
+            AgentRunState.checkpoint["harness"]["inputs"].label("inputs"),
+        )
+        .join(AgentRunState, AgentRunState.run_id == AgentRun.id)
+        .where(*_visible_chat_turns(run))
+    )
+    if reference is None:
+        query = query.where(
+            AgentRun.conversation_id == run.conversation_id,
+            _history_turn_condition(run),
+            or_(
+                AgentRun.created_at < run.created_at,
+                and_(AgentRun.created_at == run.created_at, AgentRun.id < run.id),
+            ),
+        )
+    else:
+        query = query.where(
+            AgentRun.conversation_id == reference["conversation_id"],
+            AgentRun.id.in_(reference["run_ids"]),
+            AgentRunState.status == AGENT_RUN_SUCCEEDED_STATUS,
+        )
+    return (await db.execute(
+        query.order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
+        .offset(offset).limit(limit)
+    )).mappings().all()
+
+
 async def list_conversation_source_runs(db, run, *, offset: int, limit: int):
     rows = (
         (

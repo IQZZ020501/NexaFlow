@@ -74,6 +74,7 @@ describe("tool display helpers", () => {
         ["search_tools", "搜索工具"],
         ["read_tool_result", "读取工具结果"],
         ["read_conversation_history", "读取历史对话"],
+        ["read_referenced_conversation", "读取引用对话"],
         ["load_skill", "加载技能"],
         ["read_skill_file", "读取技能文件"],
         ["run_skill_script", "运行技能脚本"],

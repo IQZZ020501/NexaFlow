@@ -64,6 +64,7 @@ class AgentSession:
         harness.pop("retried_truncation", None)
         harness.pop("repair_until", None)
         harness.pop("delivery_error", None)
+        harness.pop("tool_rounds", None)
         harness["segment_start"] = state["turn"]
         harness["input_ids"] = [*consumed, *(item["id"] for item in inputs)]
         harness["inputs"] = [*harness.get("inputs", []), *inputs]
@@ -81,10 +82,6 @@ class AgentSession:
         self, state: AgentState, *, on_compaction: CompactionProgressHandler | None = None,
         allow_tools: bool = True,
     ) -> AgentState:
-        # Delegated instructions can steer the next model call. User chat
-        # follow-ups still wait for the current answer to finish.
-        if self.receive_before_turn:
-            state, _ = await self.apply_follow_ups(state)
         self.capabilities.restore(state.get("harness") or {})
         messages = await self.capabilities.extensions.prepare_context(
             [

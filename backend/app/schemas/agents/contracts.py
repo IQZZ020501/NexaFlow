@@ -321,7 +321,20 @@ class ExternalAgentRunCreateRequest(BaseModel):
     conversation_id: str | None = Field(default=None, min_length=1, max_length=36)
 
 
+ConversationId = Annotated[str, StringConstraints(min_length=1, max_length=36)]
+
+
 class _ChatRunCreateRequest(ExternalAgentRunCreateRequest):
+    knowledge_base_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=36)]] | None = None
+    conversation_references: list[ConversationId] = Field(default_factory=list, max_length=3)
+
+    @field_validator("knowledge_base_ids", "conversation_references")
+    @classmethod
+    def distinct_chat_ids(cls, value: list[str] | None) -> list[str] | None:
+        if value and len(value) != len(set(value)):
+            raise ValueError("Chat selections must be distinct.")
+        return value
+
     goal: str = Field(max_length=4000)
     integration: AgentIntegrationSelection | None = None
     use_memory: bool = True
@@ -484,7 +497,27 @@ class RunWaitingResponse(BaseModel):
     deadline_at: AppDateTime | None = None
 
 
-class AgentRunResponse(BaseModel):
+class ChatKnowledgeBase(BaseModel):
+    id: str
+    name: str
+
+
+class ChatConversationReference(BaseModel):
+    conversation_id: str
+    title: str
+
+
+class _ChatRunDetails(BaseModel):
+    knowledge_scope: list[ChatKnowledgeBase] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    conversation_references: list[ChatConversationReference] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    used_skills: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+
+
+class AgentRunResponse(_ChatRunDetails):
     id: str
     workspace_id: str
     agent_id: str
@@ -641,7 +674,7 @@ class ExternalAgentProgressEventResponse(BaseModel):
     )
 
 
-class ExternalAgentRunResponse(BaseModel):
+class ExternalAgentRunResponse(_ChatRunDetails):
     id: str
     conversation_id: str
     regenerated_from_run_id: str | None = None
@@ -679,9 +712,6 @@ class ExternalAgentRunListResponse(BaseModel):
     total: int
     offset: int
     limit: int
-
-
-ConversationId = Annotated[str, StringConstraints(min_length=1, max_length=36)]
 
 
 class PublicAgentConversationResponse(ChatConversationMetadata):

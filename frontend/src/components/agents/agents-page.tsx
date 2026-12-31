@@ -949,6 +949,7 @@ export function AgentsPage({
 
   React.useEffect(() => {
     activeConversationIdRef.current = initialConversationId
+    composerApiRef.current?.clearContext()
     // oxlint-disable-next-line react/set-state-in-effect
     setRegeneratingRunId(null)
     setFeedbackPendingRunId(null)
@@ -1703,6 +1704,7 @@ export function AgentsPage({
       "",
       appViewPath(selectedAgent.id, "agent", "settings", conversationId)
     )
+    const context = suggestedQuestion ? undefined : composerApiRef.current?.getContext()
     if (!suggestedQuestion) {
       composerApiRef.current?.setDraft("")
       setAgentFiles([])
@@ -1712,6 +1714,7 @@ export function AgentsPage({
     const askAbortController = new AbortController()
     setAskAbortController(askAbortController)
     const placeholderRun: AgentRun = {
+      ...context,
       id: `pending-${Date.now()}`,
       workspace_id: selectedWorkspaceId,
       agent_id: selectedAgent.id,
@@ -1806,7 +1809,8 @@ export function AgentsPage({
         conversationId,
         uploaded.map((item) => item.id),
         approvalMode,
-        integration
+        integration,
+        context
       )
       askBatcher.flushNow()
     } catch (error) {
@@ -1818,7 +1822,7 @@ export function AgentsPage({
       )
       if (!liveRunId && isCurrentConversation) {
         if (!suggestedQuestion)
-          composerApiRef.current?.setDraft(nextQuestion, integration)
+          composerApiRef.current?.setDraft(nextQuestion, integration, context)
         if (outgoingFiles.length) {
           setAgentFiles((current) => [...outgoingFiles, ...current])
         }

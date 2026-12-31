@@ -43,6 +43,7 @@ from app.infra.db.repositories.runs.session_inputs import (
     pending_session_inputs,
 )
 from app.infra.db.session import get_session_factory
+from app.ports.llm import ModelAdmissionBusy
 
 
 def call(name, args, call_id):
@@ -759,6 +760,37 @@ async def assert_shell_follow_up_budget():
     assert not result.harness.get("delivery_error")
     assert not results
 
+    # Neither a different file nor a same-named export in another folder
+    # repairs a missing deliverable. A follow-up may repair the original path.
+    for path, follow_up, incomplete in (
+        ("notes.txt", False, True),
+        ("draft/slides.pptx", False, True),
+        ("notes.txt", True, True),
+        ("final/slides.pptx", True, False),
+    ):
+        results = [
+            {"exit_code": 0, "warnings": [
+                "Output omitted: final/slides.pptx (limit: 8 files, 5 MiB each).",
+                "Output omitted: Report: draft.pdf: ValueError: invalid package",
+            ]},
+            {"exit_code": 0, "artifacts": [
+                {"relative_path": path, "filename": path.split("/")[-1]},
+                {"relative_path": "Report: draft.pdf", "filename": "Report: draft.pdf"},
+            ]},
+        ]
+        model = ScriptedModel([
+            call("bash", {}, "first"),
+            *([answer_message("Export failed.")] if follow_up else []),
+            call("bash", {}, "second"), answer_message("Done."),
+        ])
+        result = await run_agent(
+            model, [{"role": "user", "content": "Create a deck and report"}], registry.tools,
+            session=AgentSession(registry, input_source=inputs if follow_up else None),
+        )
+        assert result.harness.get("delivery_error") == (
+            "Agent file delivery incomplete." if incomplete else None
+        )
+
 
 async def assert_follow_up_queue():
     inputs = [
@@ -1253,6 +1285,50 @@ def assert_session_input_api_isolation():
         assert "Then summarize" not in str(AgentModelHandler.calls[0])
 
 
+async def assert_compaction_survives_model_wait():
+    from app.domain.agents.runtime.context import MEMORY_FIELDS
+
+    summaries = []
+    checkpoints = []
+    messages = [
+        {"role": "user", "content": "A" * 5700},
+        {"role": "assistant", "content": "B" * 1100},
+        {"role": "user", "content": "C" * 2650},
+    ]
+
+    async def save(state, _phase):
+        checkpoints.append(json.loads(json.dumps(state)))
+
+    class Model(ScriptedModel):
+        async def ainvoke(self, messages):
+            if "Extract durable memory" in str(messages[0].content):
+                summaries.append(messages)
+                memory = {key: [] for key in MEMORY_FIELDS}
+                memory["goals"] = ["Finish the report"]
+                return answer_message(json.dumps(memory), tokens=60)
+            if not self.responses:
+                raise ModelAdmissionBusy("model_rate_limit", 60)
+            assert "Finish the report" in str(messages)
+            return await super().ainvoke(messages)
+
+    for attempt in range(3):
+        model = Model([answer_message("Done", tokens=10)] if attempt == 2 else [])
+        registry = CapabilityRegistry(ExtensionRuntime([]), [])
+        try:
+            result = await run_agent(
+                model, messages, [], on_checkpoint=save,
+                checkpoint=checkpoints[-1] if checkpoints else None,
+                session=AgentSession(registry, AgentContextManager(model, 16384)),
+            )
+        except ModelAdmissionBusy:
+            assert attempt < 2 and checkpoints[-1]["turn"] == 0
+        else:
+            assert attempt == 2 and result.content == "Done"
+            assert result.model_usage["total_tokens"] == 70
+            assert result.model_usage["compaction"]["model_calls"] == 1
+    assert len(summaries) == 1
+
+
 async def assert_compaction_checkpoint_resume_and_result_readback():
     from app.domain.agents.runtime import deserialize_agent_state
     from app.domain.agents.runtime.context import MEMORY_FIELDS
@@ -1449,6 +1525,7 @@ def main():
     asyncio.run(assert_shell_follow_up_budget())
     asyncio.run(assert_follow_up_queue())
     asyncio.run(assert_context_compaction_and_hooks())
+    asyncio.run(assert_compaction_survives_model_wait())
     asyncio.run(assert_compaction_checkpoint_resume_and_result_readback())
     asyncio.run(assert_durable_input_finalization())
     assert_session_input_api_isolation()

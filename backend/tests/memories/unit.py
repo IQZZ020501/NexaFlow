@@ -143,6 +143,40 @@ class MemoryTests(unittest.TestCase):
         items[0].expires_at = now
         self.assertEqual(select_memories(items, "继续", "p", now, **scope), [])
 
+    def test_explicit_followups_keep_task_memories_with_a_full_preference_budget(self):
+        now = utc_now()
+        tasks = [
+            UserMemory(
+                agent_id="a", access_source="public", project_id="p",
+                category="progress", key="论文", content="已完成引言",
+            ),
+            UserMemory(
+                agent_id="a", access_source="public", project_id="p",
+                category="episode", key="月报", content="已生成月报",
+            ),
+        ]
+        for query, size, expected, remaining in (
+            ("继续", 10, ["progress"], 7),
+            ("上次任务", 10, ["episode"], 7),
+            ("继续上次的月报", 10, ["progress", "episode"], 6),
+            ("月报", 10, [], 8),
+            ("继续", 600, ["progress"], 3),
+            ("上次任务", 600, ["episode"], 3),
+            ("继续上次的月报", 600, ["progress", "episode"], 3),
+            ("月报", 600, [], 4),
+        ):
+            with self.subTest(size=size, query=query):
+                preferences = [
+                    UserMemory(key=f"p{i}", content="偏好" * (size // 2)) for i in range(8)
+                ]
+                selected = select_memories(
+                    preferences + tasks, query, "p", now, agent_id="a", access_source="public"
+                )
+                self.assertEqual(
+                    [item["category"] for item in selected], expected + ["preference"] * remaining
+                )
+                self.assertLessEqual(sum(len(item["content"]) for item in selected), 2400)
+
     def test_task_evidence_cannot_write_shared_preferences_or_fake_success(self):
         answer = "处理销售表格时跳过前三行后成功读取了数据。"
         task = {"answer": answer, "tools": [{"kind": "bash", "status": "succeeded"}]}

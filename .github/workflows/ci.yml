@@ -64,12 +64,17 @@ jobs:
           uv run ruff check
           uv run pyright --pythonpath .venv/bin/python app/entities app/ports app/infra/observability/telemetry.py
 
+      - name: Detect blocking I/O on async application paths
+        run: uv run python -m tests.infra.blocking_io
+
       - name: Run unit tests
         run: |
           uv run python -m tests.agents.unit
           uv run python -m tests.agents.event_id_migration
           uv run python -m tests.agents.harness
           uv run python -m tests.agents.harness_efficiency
+          uv run python -m tests.agents.chat
+          uv run python -m tests.agents.replay
           uv run python -m tests.agents.extensions
           uv run python -m tests.agents.reliability
           uv run python -m tests.agent_skills.unit

@@ -3389,6 +3389,8 @@ def assert_external_agent_access() -> None:
                 "use_memory",
                 "from_suggestion",
                 "integration",
+                "knowledge_base_ids",
+                "conversation_references",
             }
             integration_schema = openapi_payload["components"]["schemas"][
                 "AgentIntegrationSelection"

@@ -1,4 +1,10 @@
-import type { RunWaiting, RunWaitingEvent } from "@/lib/api/agents"
+import {
+  chatContextPayload,
+  type AgentChatContext,
+  type ChatKnowledgeBase,
+  type RunWaiting,
+  type RunWaitingEvent,
+} from "@/lib/api/agents"
 import type { InterestDecision, InterestSuggestion } from "@/lib/api/memories"
 import { agentUploadForm } from "@/lib/agent-upload"
 import { requestRun } from "@/lib/api/run-request"
@@ -97,7 +103,8 @@ export type ExternalAgentProgressEvent = {
   created_at?: string | null
 }
 
-export type ExternalAgentRun = {
+export type ExternalAgentRun = AgentChatContext & {
+  used_skills?: string[]
   id: string
   conversation_id: string
   regenerated_from_run_id?: string | null
@@ -246,6 +253,17 @@ export function getPublicAgentProfile(agentId: string, token: AccessToken) {
   })
 }
 
+export function listPublicChatKnowledgeBases(
+  agentId: string,
+  token: AccessToken,
+  signal: AbortSignal
+) {
+  return request<ChatKnowledgeBase[]>(
+    publicAgentPath(agentId, "/chat-knowledge-bases"),
+    { token, signal }
+  )
+}
+
 /**
  * Lists the conversations available for a public agent.
  *
@@ -335,6 +353,7 @@ export function listPublicAgentRuns(
 }
 
 type PublicRunOptions = {
+  context?: AgentChatContext
   useMemory?: boolean
   fromSuggestion?: boolean
   integration?: AgentIntegrationSelection
@@ -367,6 +386,7 @@ export function createPublicAgentRun(
     {
       goal,
       integration: options.integration,
+      ...chatContextPayload(options.context),
       request_id: requestId,
       ...(conversationId ? { conversation_id: conversationId } : {}),
       ...(fileIds.length ? { file_ids: fileIds } : {}),

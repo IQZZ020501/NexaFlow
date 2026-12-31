@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+from unittest.mock import Mock
 
 import tests.support  # noqa: F401  # sets required env before app imports
 from langchain_core.messages import (
@@ -31,6 +32,8 @@ from app.domain.agents.runtime import (
 from scripts.agent_eval import (
     AgentEvaluationClient,
     AgentEvaluationError,
+    _report,
+    execute_case,
     observation_from_run,
 )
 
@@ -279,6 +282,188 @@ def test_gate_rejects_blocked_tools_and_unreported_usage() -> None:
     assert summary["required_failures"] == ["security#1"]
 
 
+def test_citation_gate_checks_the_passage_beside_each_claim() -> None:
+    claim = "现行补贴每天 200 元"
+    document = "差旅手册.md"
+    quote = "自五月起每日补贴为 200 元"
+    rule = {
+        "claim": claim,
+        "document": document,
+        "quote": quote,
+        "knowledge_base": "人事",
+    }
+    suite = AgentEvaluationSuite.from_dict(
+        {
+            "cases": [
+                {
+                    "id": "current-rate",
+                    "goal": "现行差旅补贴多少？",
+                    "expect": {
+                        "answer_contains": ["200 元"],
+                        "min_sources": 1,
+                        "citations": [rule],
+                    },
+                }
+            ]
+        }
+    )
+    current = {
+        "source_ref": "a" * 16,
+        "knowledge_base": "人事",
+        "document": document,
+        "content": f"新标准：{quote}。",
+    }
+    old = {**current, "source_ref": "b" * 16, "content": "旧标准每日 100 元"}
+    right = f"[source](#nexaflow-source-{current['source_ref']})"
+    wrong = f"[source](#nexaflow-source-{old['source_ref']})"
+
+    def check(answer, sources, events=()):
+        observed = observation_from_run(
+            {
+                "status": "succeeded",
+                "result": answer,
+                "sources": sources,
+                "events": list(events),
+            },
+            fallback_seconds=0,
+        )
+        return evaluate_agent_observation(suite.cases[0], observed, sample=1).failures
+
+    assert check(f"{claim}。{wrong}", [old]) == (
+        "retrieval:1:missing",
+        "citation:1:source_mismatch",
+    )
+    assert not check(f"{claim}。 {right}", [current])
+    assert not check(f"{claim}。{wrong} {right}", [old, current])
+    assert check(f"{claim}。{wrong} 另见附录。{right}", [old, current]) == (
+        "citation:1:source_mismatch",
+    )
+    assert check(f"{claim}。", [current]) == ("citation:1:link_missing",)
+    assert check(f"其他城市 200 元。{right}", [current]) == (
+        "citation:1:claim_missing",
+    )
+    for other in (
+        {"document": "附录.md"},
+        {"knowledge_base": "已归档"},
+        {"content": None},
+    ):
+        assert check(f"{claim}。{right}", [{**current, **other}])
+    for kind in ({"tool_kind": "knowledge"}, {"summary": "agent.subagents_collected"}):
+        event = {
+            "type": "tool",
+            "status": "succeeded",
+            "output": {"hits": [current]},
+            **kind,
+        }
+        assert check(f"{claim}。{wrong}", [old], [event]) == (
+            "citation:1:source_mismatch",
+        )
+        assert "retrieval:1:missing" in check(
+            f"{claim}。{wrong}",
+            [old],
+            [{**event, "status": "failed"}],
+        )
+
+
+def test_citation_follow_up_gate_and_report_privacy() -> None:
+    rule = {"claim": "最新金额", "document": "内部制度", "quote": "限定原文"}
+    suite = AgentEvaluationSuite.from_dict(
+        {
+            "cases": [
+                {
+                    "id": "follow-up",
+                    "goal": "first",
+                    "expect": {"citations": [rule]},
+                    "follow_ups": [
+                        {"goal": "next", "expect": {"citations": [rule]}},
+                        {"goal": "last", "expect": {"citations": [rule]}},
+                    ],
+                }
+            ]
+        }
+    )
+    source = {"source_ref": "a" * 16, "document": "内部制度", "content": "限定原文"}
+    client = Mock()
+    client.request.side_effect = [
+        {
+            "id": "first",
+            "status": "succeeded",
+            "sources": [source],
+            "result": "最新金额。[source](#nexaflow-source-aaaaaaaaaaaaaaaa)",
+        },
+        {
+            "id": "second",
+            "status": "succeeded",
+            "sources": [source],
+            "result": "最新金额。",
+            "session_inputs": [
+                {
+                    "previous_answer": "最新金额。[source](#nexaflow-source-aaaaaaaaaaaaaaaa)"
+                }
+            ],
+        },
+        {"id": "third", "status": "succeeded", "sources": [], "result": "无数据。"},
+    ]
+    result = execute_case(
+        client,
+        suite.cases[0],
+        workspace_id="ws",
+        agent_id="agent",
+        sample=1,
+        poll_seconds=0.01,
+        timeout_seconds=10,
+    )
+    passed, report = _report(suite, [result])
+    assert not passed and result.failures == (
+        "turn:2:citation:1:link_missing",
+        "turn:3:retrieval:1:missing",
+        "turn:3:citation:1:claim_missing",
+    )
+    quality = report["summary"]["quality"]
+    assert quality["evidence_retrieval"] == {
+        "passed": 2,
+        "total": 3,
+        "pass_rate": 0.666667,
+    }
+    assert quality["answer_claims"] == {"passed": 2, "total": 3, "pass_rate": 0.666667}
+    assert quality["citation_matches"] == {
+        "passed": 1,
+        "total": 3,
+        "pass_rate": 0.333333,
+    }
+    assert all(
+        value not in str(report) for value in (*rule.values(), source["source_ref"])
+    )
+
+
+def test_invalid_citation_rules_are_rejected() -> None:
+    rule = {"claim": "claim", "document": "doc", "quote": "excerpt"}
+    for invalid in (
+        None,
+        {},
+        [None],
+        [rule] * 51,
+        [{"claim": "claim", "document": "doc"}],
+        [dict(rule, quote=" ")],
+        [dict(rule, claim=42)],
+        [dict(rule, document="")],
+        [dict(rule, knowledge_base=1)],
+        [dict(rule, typo="x")],
+    ):
+        try:
+            AgentEvaluationSuite.from_dict(
+                {
+                    "cases": [
+                        {"id": "bad", "goal": "test", "expect": {"citations": invalid}},
+                    ]
+                }
+            )
+        except ValueError as exc:
+            assert "citations" in str(exc)
+        else:
+            raise AssertionError("Invalid citation rule accepted.")
+
+
 def test_plain_answer_has_no_grounding_stage() -> None:
     async def execute() -> None:
         result = await run_agent(
@@ -522,6 +707,9 @@ def main() -> None:
     test_capabilities_share_the_same_loop_and_budget()
     test_legacy_checkpoint_uses_the_generic_protocol_without_replaying_tools()
     test_release_gate()
+    test_citation_gate_checks_the_passage_beside_each_claim()
+    test_citation_follow_up_gate_and_report_privacy()
+    test_invalid_citation_rules_are_rejected()
     test_gate_rejects_blocked_tools_and_unreported_usage()
     test_live_runner_contract_is_safe_and_observable()
     print("AGENT_EVALUATION_OK")

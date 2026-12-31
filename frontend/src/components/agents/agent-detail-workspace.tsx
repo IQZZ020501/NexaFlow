@@ -879,8 +879,14 @@ export function AgentDetailWorkspace({
                         <AgentConversationWelcome compact />
                       )}
                       <AgentChatComposer
-                        key={agent.id}
+                        key={`${workspaceId}:${agent.id}`}
                         mode="debug"
+                        contextTarget={{
+                          agentId: agent.id,
+                          workspaceId,
+                          token,
+                          conversationId: runs[0]?.conversation_id,
+                        }}
                         integrations={agent.integrations}
                         integrationWorkspaceId={workspaceId}
                         modelName={selectedModel?.name}
