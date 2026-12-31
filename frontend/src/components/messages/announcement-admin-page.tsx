@@ -538,7 +538,7 @@ export function AnnouncementAdminPage() {
         ) : null}
 
         <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(19rem,0.82fr)_minmax(0,1.18fr)]">
-          <Card className="min-w-0 gap-0 overflow-hidden py-0 xl:sticky xl:top-4">
+          <Card className="min-w-0 gap-0 overflow-hidden py-0 xl:sticky xl:top-20">
             <CardHeader className="border-b bg-muted/20 px-4 py-4 sm:px-5">
               <div className="flex items-center justify-between gap-3">
                 <CardTitle className="text-base">

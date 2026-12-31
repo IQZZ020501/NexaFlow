@@ -1370,8 +1370,10 @@ export const en = {
   暂无消息: "No messages",
   查看全部消息: "View all messages",
   全部标为已读: "Mark all as read",
-  "查看全局和当前工作空间的公告。":
-    "View global and current workspace announcements.",
+  "查看全局、工作空间公告和自动化任务通知。":
+    "View global and workspace announcements, plus automation notifications.",
+  "新的系统公告和自动化任务通知会显示在这里。":
+    "New announcements and automation notifications will appear here.",
   "消息加载失败，请稍后重试。":
     "Messages could not be loaded. Please try again.",
   未读: "Unread",
