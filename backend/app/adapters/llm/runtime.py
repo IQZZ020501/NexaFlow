@@ -104,6 +104,7 @@ logger = get_logger(__name__)
 
 MODEL_REQUEST_TIMEOUT_SECONDS = 60
 STREAM_USAGE_SUPPORTED_META_KEY = "stream_usage_supported"
+BAILIAN_PROVIDER = "aliyun_bai_lian_model_provider"
 # DeepSeek publishes MMDD releases of these families. Match only a complete ID.
 # https://api-docs.deepseek.com/updates/
 DEEPSEEK_1M_MODELS = {
@@ -118,6 +119,13 @@ CATALOG_CONTEXT_WINDOWS = {
     for provider in PROVIDER_CATALOG
     for item in provider["models"].get("LLM", [])
     if "context_window_tokens" in item
+}
+CATALOG_BATCH_LIMITS = {
+    (provider["provider"], kind, item["name"].casefold()): item["max_batch_size"]
+    for provider in PROVIDER_CATALOG
+    for kind, models in provider["models"].items()
+    for item in models
+    if "max_batch_size" in item
 }
 RUNTIME_PROVIDERS = {
     provider["provider"]
@@ -228,6 +236,25 @@ def _model_provider_error(exc: Exception) -> ModelProviderError:
 def openai_compatible_base(api_base: str) -> str:
     base = api_base.rstrip("/")
     return f"{base}/v1" if urlparse(base).path in {"", "/"} else base
+
+
+def _bailian_retrieval_root(provider: str, api_base: str) -> str | None:
+    if provider != BAILIAN_PROVIDER:
+        return None
+    # Preserve workspace origins and proxy prefixes. A custom gateway with
+    # its own API path keeps the usual OpenAI-compatible routes.
+    parsed = urlparse(api_base.rstrip("/"))
+    for suffix in (
+        "/compatible-mode/v1",
+        "/compatible-mode/v1/embeddings",
+        "/compatible-api/v1",
+        "/compatible-api/v1/reranks",
+    ):
+        if parsed.path.endswith(suffix):
+            return parsed._replace(path=parsed.path.removesuffix(suffix)).geturl()
+    if parsed.path in {"", "/v1"} and (parsed.hostname or "").endswith(".aliyuncs.com"):
+        return parsed._replace(path="").geturl()
+    return None
 
 
 def _reasoning_content(value: Any) -> str:
@@ -489,17 +516,32 @@ class OpenAICompatibleReranker:
         api_key: str,
         model_name: str,
         timeout: float = MODEL_REQUEST_TIMEOUT_SECONDS,
+        *,
+        provider: str = "",
     ) -> None:
-        self.api_base = openai_compatible_base(api_base)
+        root = _bailian_retrieval_root(provider, api_base)
+        if root:
+            self.api_base = f"{root}/compatible-api/v1"
+            self.url = f"{self.api_base}/reranks"
+        else:
+            self.api_base = openai_compatible_base(api_base)
+            self.url = f"{self.api_base}/rerank"
+        self.max_documents = CATALOG_BATCH_LIMITS.get(
+            (provider, "RERANKER", model_name.casefold())
+        )
         self.api_key = api_key
         self.model_name = model_name
         self.timeout = timeout
         self.public_endpoint_only = False
 
     def rerank(self, query: str, documents: list[str]) -> list[dict[str, Any]]:
+        # A single ranking must compare the entire candidate set.
+        if self.max_documents is not None and len(documents) > self.max_documents:
+            raise ModelProviderError(
+                f"Reranker accepts at most {self.max_documents} documents per request."
+            )
         payload = {"model": self.model_name, "query": query, "documents": documents}
         budget = active_probe.get() or ResponseBudget(MAX_RERANK_BYTES, self.timeout)
-        url = f"{self.api_base}/rerank"
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
@@ -519,7 +561,7 @@ class OpenAICompatibleReranker:
                 )
             )
             with client_factory() as client, client.stream(
-                "POST", url, json=payload, headers=headers
+                "POST", self.url, json=payload, headers=headers
             ) as response:
                 if not 200 <= response.status_code < 300:
                     detail = response.read()[:4096].decode("utf-8", "replace") if active_probe.get() else ""
@@ -750,14 +792,25 @@ def build_embeddings(
     model_name: str,
     *,
     timeout: float = MODEL_REQUEST_TIMEOUT_SECONDS,
+    provider: str = "",
 ) -> Embeddings:
     if provider_type == "openai_compatible":
+        base = _required(credentials, "api_base")
+        root = _bailian_retrieval_root(provider, base)
+        if root:
+            base = f"{root}/compatible-mode/v1"
+        options = public_client_options(credentials, timeout)
+        batch_size = CATALOG_BATCH_LIMITS.get(
+            (provider, "EMBEDDING", model_name.casefold())
+        )
+        if batch_size is not None:
+            options["chunk_size"] = batch_size
         return OpenAICompatibleEmbeddings(
-            _required(credentials, "api_base"),
+            base,
             _openai_api_key(credentials),
             model_name,
             timeout,
-            client_options=public_client_options(credentials, timeout),
+            client_options=options,
         )
     if provider_type == "bedrock":
         return CheckedEmbeddings(
@@ -814,6 +867,7 @@ def build_reranker(
     model_name: str,
     *,
     timeout: float = MODEL_REQUEST_TIMEOUT_SECONDS,
+    provider: str = "",
 ) -> Reranker:
     if provider_type == "openai_compatible":
         reranker = OpenAICompatibleReranker(
@@ -821,6 +875,7 @@ def build_reranker(
             _openai_api_key(credentials),
             model_name,
             timeout,
+            provider=provider,
         )
         reranker.public_endpoint_only = (
             credentials.get(PUBLIC_ENDPOINT_CREDENTIAL) == "true"
@@ -1000,6 +1055,7 @@ def build_registered_embeddings(
         _registered_model_credentials(model, settings, "EMBEDDING"),
         model.model_name,
         timeout=settings.model_request_timeout_seconds,
+        provider=model.provider,
     )
 
 
@@ -1012,6 +1068,7 @@ def build_registered_reranker(
         _registered_model_credentials(model, settings, "RERANKER"),
         model.model_name,
         timeout=settings.model_request_timeout_seconds,
+        provider=model.provider,
     )
 
 
@@ -1023,10 +1080,17 @@ def test_model_connection(
     request_params: dict[str, Any] | None = None,
     *,
     timeout: float = MODEL_REQUEST_TIMEOUT_SECONDS,
+    provider: str = "",
 ) -> dict[str, bool]:
     with model_probe(timeout) as budget:
         return _test_model_connection(
-            provider_type, credentials, model_name, model_type, request_params, budget
+            provider_type,
+            credentials,
+            model_name,
+            model_type,
+            request_params,
+            budget,
+            provider=provider,
         )
 
 
@@ -1037,6 +1101,8 @@ def _test_model_connection(
     model_type: str,
     request_params: dict[str, Any] | None,
     budget: ResponseBudget,
+    *,
+    provider: str,
 ) -> dict[str, bool]:
     if model_type in {"LLM", "VISION"}:
         output_limit = model_output_limit(provider_type, {}, default=1)
@@ -1094,11 +1160,19 @@ def _test_model_connection(
         )
     elif model_type == "EMBEDDING":
         build_embeddings(
-            provider_type, credentials, model_name, timeout=budget.remaining_time()
+            provider_type,
+            credentials,
+            model_name,
+            timeout=budget.remaining_time(),
+            provider=provider,
         ).embed_query("Hello")
     elif model_type == "RERANKER":
         results = build_reranker(
-            provider_type, credentials, model_name, timeout=budget.remaining_time()
+            provider_type,
+            credentials,
+            model_name,
+            timeout=budget.remaining_time(),
+            provider=provider,
         ).rerank("Hello", ["Hello"])
         if not results or not isinstance(results[0], dict) or results[0].get("index") != 0:
             raise ModelProviderError("Model response was invalid.")

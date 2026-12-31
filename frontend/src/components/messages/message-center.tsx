@@ -2,15 +2,21 @@
 
 import * as React from "react"
 import {
+  ArrowRightIcon,
   BellIcon,
   CheckCheckIcon,
+  ChevronRightIcon,
   CircleAlertIcon,
-  InfoIcon,
+  CircleCheckIcon,
+  CircleSlashIcon,
   MegaphoneIcon,
+  PinIcon,
+  RefreshCwIcon,
   TriangleAlertIcon,
 } from "lucide-react"
 import { useRouter } from "next/navigation"
 
+import { TopLoadingBar } from "@/components/app/top-progress"
 import { MarkdownContent } from "@/components/knowledge/markdown-content"
 import {
   SystemPagination,
@@ -32,7 +38,6 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { useLanguage } from "@/contexts/language-provider"
@@ -42,11 +47,7 @@ import {
 } from "@/contexts/message-center-context"
 import { useSession } from "@/contexts/session-context"
 import { languageLocales, type TFunction } from "@/i18n"
-import {
-  listMessages,
-  type MessageItem,
-  type MessageSeverity,
-} from "@/lib/api/messages"
+import { listMessages, type MessageItem } from "@/lib/api/messages"
 import { formatDateTime } from "@/lib/display"
 import { cn } from "@/lib/utils"
 
@@ -77,6 +78,12 @@ function messageBody(message: MessageItem, t: TFunction) {
   return t(key[message.event_type])
 }
 
+function messageScopeLabel(message: MessageItem, t: TFunction) {
+  if (message.scope_type === "global") return t("单条全局公告")
+  if (message.scope_type === "personal") return t("自动化任务")
+  return t("单条工作空间公告")
+}
+
 function formatMessageTime(value: string, locale: string) {
   return formatDateTime(value, locale, {
     month: "short",
@@ -86,22 +93,95 @@ function formatMessageTime(value: string, locale: string) {
   })
 }
 
-function severityClass(severity: MessageSeverity) {
-  if (severity === "critical") return "text-destructive"
-  if (severity === "warning") return "text-amber-600 dark:text-amber-400"
-  return "text-sky-600 dark:text-sky-400"
+function automationTarget(automationId: string, executionId: string | null) {
+  return executionId
+    ? `/app/automations/${encodeURIComponent(automationId)}?execution=${encodeURIComponent(executionId)}`
+    : `/app/automations/${encodeURIComponent(automationId)}`
 }
 
-function SeverityIcon({
-  severity,
-  className,
+type MessageVisual = {
+  icon: typeof CircleCheckIcon
+  tileClass: string
+}
+
+const NOTIFICATION_VISUALS = {
+  succeeded: {
+    icon: CircleCheckIcon,
+    tileClass:
+      "bg-emerald-500/10 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-400",
+  },
+  failed: {
+    icon: CircleAlertIcon,
+    tileClass: "bg-destructive/10 text-destructive",
+  },
+  cancelled: {
+    icon: CircleSlashIcon,
+    tileClass: "bg-muted text-muted-foreground",
+  },
+  awaiting_approval: {
+    icon: TriangleAlertIcon,
+    tileClass:
+      "bg-amber-500/10 text-amber-600 dark:bg-amber-400/15 dark:text-amber-400",
+  },
+  awaiting_input: {
+    icon: TriangleAlertIcon,
+    tileClass:
+      "bg-amber-500/10 text-amber-600 dark:bg-amber-400/15 dark:text-amber-400",
+  },
+} as const satisfies Record<
+  Extract<MessageItem, { kind: "notification" }>["event_type"],
+  MessageVisual
+>
+
+const ANNOUNCEMENT_VISUALS = {
+  info: {
+    icon: MegaphoneIcon,
+    tileClass: "bg-sky-500/10 text-sky-600 dark:bg-sky-400/15 dark:text-sky-400",
+  },
+  warning: {
+    icon: TriangleAlertIcon,
+    tileClass:
+      "bg-amber-500/10 text-amber-600 dark:bg-amber-400/15 dark:text-amber-400",
+  },
+  critical: {
+    icon: CircleAlertIcon,
+    tileClass: "bg-destructive/10 text-destructive",
+  },
+} as const satisfies Record<MessageItem["severity"], MessageVisual>
+
+function MessageIconBadge({
+  message,
+  size = "md",
 }: {
-  severity: MessageSeverity
-  className?: string
+  message: MessageItem
+  size?: "sm" | "md" | "lg"
 }) {
-  if (severity === "critical") return <CircleAlertIcon className={className} />
-  if (severity === "warning") return <TriangleAlertIcon className={className} />
-  return <InfoIcon className={className} />
+  const visual =
+    message.kind === "notification"
+      ? NOTIFICATION_VISUALS[message.event_type]
+      : ANNOUNCEMENT_VISUALS[message.severity]
+  const Icon = visual.icon
+  const boxClass =
+    size === "sm"
+      ? "size-7 rounded-lg"
+      : size === "lg"
+        ? "size-9 rounded-xl"
+        : "size-8 rounded-lg"
+  const iconClass =
+    size === "sm" ? "size-3.5" : size === "lg" ? "size-4.5" : "size-4"
+
+  return (
+    <span
+      className={cn(
+        "flex shrink-0 items-center justify-center",
+        boxClass,
+        visual.tileClass
+      )}
+      aria-hidden="true"
+    >
+      <Icon className={iconClass} />
+    </span>
+  )
 }
 
 function MessagePreview({
@@ -111,42 +191,52 @@ function MessagePreview({
   message: MessageItem
   onSelect: () => void
 }) {
-  const { t } = useLanguage()
+  const { language, t } = useLanguage()
   return (
     <DropdownMenuItem
       onSelect={onSelect}
       className={cn(
-        "items-start gap-3 rounded-lg py-3 whitespace-normal transition-colors",
-        !message.is_read && "bg-muted/50"
+        "cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 whitespace-normal transition-colors",
+        !message.is_read && "bg-primary/[0.04] dark:bg-primary/[0.08]"
       )}
     >
-      <SeverityIcon
-        severity={message.severity}
-        className={cn(
-          "mt-0.5 size-4 shrink-0",
-          severityClass(message.severity)
-        )}
-      />
+      <MessageIconBadge message={message} size="sm" />
       <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-2">
-          <span className="truncate font-medium">
+        <span className="flex items-start gap-1.5">
+          <span
+            className={cn(
+              "line-clamp-2 min-w-0 flex-1 text-[13px] leading-5",
+              message.is_read
+                ? "font-medium text-foreground/85"
+                : "font-semibold text-foreground"
+            )}
+          >
             {messageTitle(message, t)}
           </span>
           {!message.is_read ? (
             <>
               <span
-                className="size-1.5 shrink-0 rounded-full bg-primary"
+                className="mt-1.5 size-1.5 shrink-0 rounded-full bg-primary"
                 aria-hidden="true"
               />
               <span className="sr-only">{t("未读消息")}</span>
             </>
           ) : null}
         </span>
-        {message.kind === "notification" && message.automation_name ? (
-          <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-            {t("自动化任务")} · {message.automation_name}
+        <span className="mt-1 flex items-center justify-between gap-2 text-[11px] leading-4 text-muted-foreground">
+          <span className="flex min-w-0 items-center gap-1.5 truncate">
+            <span className="truncate">{messageScopeLabel(message, t)}</span>
+            {message.pinned ? (
+              <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted px-1 py-0.25 text-[10px] text-foreground/75">
+                <PinIcon className="size-2.5" />
+                {t("置顶")}
+              </span>
+            ) : null}
           </span>
-        ) : null}
+          <span className="shrink-0 tabular-nums">
+            {formatMessageTime(message.published_at, languageLocales[language])}
+          </span>
+        </span>
       </span>
     </DropdownMenuItem>
   )
@@ -155,14 +245,9 @@ function MessagePreview({
 function MessageDetailsDialog({
   message,
   onOpenChange,
-  onNavigateAutomation,
 }: {
   message: MessageItem | null
   onOpenChange: (open: boolean) => void
-  onNavigateAutomation?: (
-    automationId: string,
-    executionId: string | null
-  ) => void
 }) {
   const { language, t } = useLanguage()
 
@@ -172,25 +257,15 @@ function MessageDetailsDialog({
         {message ? (
           <>
             <DialogHeader className="border-b px-6 py-5">
-              <div className="flex items-start gap-3 pr-6">
-                <SeverityIcon
-                  severity={message.severity}
-                  className={cn(
-                    "mt-0.5 size-5 shrink-0",
-                    severityClass(message.severity)
-                  )}
-                />
+              <div className="flex items-start gap-3.5 pr-6">
+                <MessageIconBadge message={message} size="lg" />
                 <div className="min-w-0 flex-1">
-                  <DialogTitle className="text-xl leading-snug">
+                  <DialogTitle className="text-lg leading-snug sm:text-xl">
                     {messageTitle(message, t)}
                   </DialogTitle>
                   <DialogDescription className="mt-2 flex flex-wrap items-center gap-2">
                     <Badge variant="outline">
-                      {message.scope_type === "global"
-                        ? t("单条全局公告")
-                        : message.scope_type === "personal"
-                          ? t("自动化任务")
-                          : t("单条工作空间公告")}
+                      {messageScopeLabel(message, t)}
                     </Badge>
                     <Badge variant="secondary">
                       {t(
@@ -204,7 +279,7 @@ function MessageDetailsDialog({
                     {message.pinned ? (
                       <Badge variant="outline">{t("置顶")}</Badge>
                     ) : null}
-                    <span>
+                    <span className="text-xs tabular-nums">
                       {formatMessageTime(
                         message.published_at,
                         languageLocales[language]
@@ -218,21 +293,6 @@ function MessageDetailsDialog({
               <MarkdownContent content={messageBody(message, t)} />
             </div>
             <DialogFooter className="border-t px-6 py-4">
-              {message.kind === "notification" &&
-              message.automation_id &&
-              onNavigateAutomation ? (
-                <Button
-                  type="button"
-                  onClick={() => {
-                    const autoId = message.automation_id
-                    if (!autoId) return
-                    onOpenChange(false)
-                    onNavigateAutomation(autoId, message.execution_id)
-                  }}
-                >
-                  {t("查看执行详情")}
-                </Button>
-              ) : null}
               <Button
                 type="button"
                 variant="outline"
@@ -257,10 +317,7 @@ export function MessageCenter() {
 
   const navigateToAutomation = React.useCallback(
     (automationId: string, executionId: string | null) => {
-      const target = executionId
-        ? `/app/automations/${encodeURIComponent(automationId)}?execution=${encodeURIComponent(executionId)}`
-        : `/app/automations/${encodeURIComponent(automationId)}`
-      router.push(target)
+      router.push(automationTarget(automationId, executionId))
     },
     [router]
   )
@@ -294,7 +351,7 @@ export function MessageCenter() {
             {unreadCount > 0 ? (
               <Badge
                 variant="destructive"
-                className="absolute -top-0.5 -right-0.5 min-w-4 justify-center rounded-full px-1 py-0 text-[10px] leading-4"
+                className="absolute -top-0.5 -right-0.5 h-[18px] min-w-[18px] justify-center rounded-full px-1 py-0 text-[10px] leading-none ring-2 ring-background"
               >
                 {unreadCount > 99 ? "99+" : unreadCount}
               </Badge>
@@ -304,52 +361,67 @@ export function MessageCenter() {
         <DropdownMenuContent
           align="end"
           collisionPadding={8}
-          className="max-h-[min(24rem,calc(100svh-9rem))] w-[min(20rem,calc(100vw-1.5rem))]"
+          className="flex w-[min(21rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-xl p-0 shadow-lg"
         >
-          <DropdownMenuLabel className="flex items-center justify-between">
-            <span className="flex items-center gap-2">
-              <MegaphoneIcon className="size-4" />
-              {t("消息中心")}
-            </span>
-            <span className="text-xs font-normal text-muted-foreground">
-              {error || isLoading ? null : unreadCount > 0
-                ? t("{value} 条未读", { value: unreadCount })
-                : t("已全部读")}
-            </span>
+          <DropdownMenuLabel className="flex items-center justify-between gap-2 border-b px-3.5 py-2.5">
+            <span className="text-sm font-semibold">{t("消息中心")}</span>
+            {error || isLoading ? null : unreadCount > 0 ? (
+              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary tabular-nums">
+                {t("{value} 条未读", { value: unreadCount })}
+              </span>
+            ) : (
+              <span className="text-xs font-normal text-muted-foreground">
+                {t("已全部读")}
+              </span>
+            )}
           </DropdownMenuLabel>
-          <DropdownMenuSeparator />
-          {error && (
-            <p role="alert" className="px-3 py-4 text-sm text-destructive">
-              {t("消息加载失败，请稍后重试。")}
-            </p>
-          )}
-          {messages.length ? (
-            <DropdownMenuGroup className="space-y-1 px-1">
-              {messages.slice(0, 5).map((message) => (
-                <MessagePreview
-                  key={message.id}
-                  message={message}
-                  onSelect={() => handleMessageSelect(message)}
-                />
-              ))}
-            </DropdownMenuGroup>
-          ) : error ? null : (
-            <div className="px-3 py-8 text-center text-sm text-muted-foreground">
-              {isLoading ? t("正在加载消息") : t("暂无消息")}
-            </div>
-          )}
-          <DropdownMenuSeparator />
-          <DropdownMenuGroup>
-            <DropdownMenuItem onSelect={() => router.push("/app/messages")}>
-              <MegaphoneIcon />
-              {t("查看全部消息")}
-            </DropdownMenuItem>
+
+          <div className="max-h-[min(23rem,calc(100svh-14rem))] overflow-y-auto p-1.5">
+            {error ? (
+              <p
+                role="alert"
+                className="rounded-lg bg-destructive/5 px-3 py-3 text-sm text-destructive"
+              >
+                {t("消息加载失败，请稍后重试。")}
+              </p>
+            ) : null}
+            {messages.length ? (
+              <DropdownMenuGroup className="space-y-0.5">
+                {messages.slice(0, 5).map((message) => (
+                  <MessagePreview
+                    key={message.id}
+                    message={message}
+                    onSelect={() => handleMessageSelect(message)}
+                  />
+                ))}
+              </DropdownMenuGroup>
+            ) : error ? null : (
+              <div className="flex flex-col items-center justify-center gap-2 px-4 py-10 text-center">
+                <span className="flex size-10 items-center justify-center rounded-xl bg-muted/70 text-muted-foreground">
+                  <BellIcon className="size-4" />
+                </span>
+                <p className="text-sm text-muted-foreground">
+                  {isLoading ? t("正在加载消息") : t("暂无消息")}
+                </p>
+              </div>
+            )}
+          </div>
+
+          <DropdownMenuGroup className="grid grid-cols-2 gap-1 border-t bg-muted/25 p-1.5">
             <DropdownMenuItem
               disabled={unreadCount === 0}
               onSelect={() => void markAllRead().catch(() => undefined)}
+              className="cursor-pointer justify-center rounded-lg py-2 text-xs font-medium text-muted-foreground focus:text-foreground"
             >
-              <CheckCheckIcon />
+              <CheckCheckIcon className="size-3.5" />
               {t("全部标为已读")}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => router.push("/app/messages")}
+              className="cursor-pointer justify-center rounded-lg py-2 text-xs font-medium text-foreground"
+            >
+              {t("查看全部消息")}
+              <ArrowRightIcon className="size-3.5" />
             </DropdownMenuItem>
           </DropdownMenuGroup>
         </DropdownMenuContent>
@@ -359,16 +431,16 @@ export function MessageCenter() {
         onOpenChange={(open) => {
           if (!open) setSelectedMessage(null)
         }}
-        onNavigateAutomation={navigateToAutomation}
       />
     </>
   )
 }
 
 export function MessagesPage() {
-  const { t } = useLanguage()
+  const { language, t } = useLanguage()
   const router = useRouter()
-  const { getToken, isAuthenticated, selectedWorkspaceId, mustChangePassword } = useSession()
+  const { getToken, isAuthenticated, selectedWorkspaceId, mustChangePassword } =
+    useSession()
   const token = isAuthenticated ? getToken : null
   const [selectedMessage, setSelectedMessage] =
     React.useState<MessageItem | null>(null)
@@ -447,10 +519,7 @@ export function MessagesPage() {
       })
     }
     if (message.kind === "notification" && message.automation_id) {
-      const target = message.execution_id
-        ? `/app/automations/${encodeURIComponent(message.automation_id)}?execution=${encodeURIComponent(message.execution_id)}`
-        : `/app/automations/${encodeURIComponent(message.automation_id)}`
-      router.push(target)
+      router.push(automationTarget(message.automation_id, message.execution_id))
       return
     }
     setSelectedMessage(message)
@@ -472,30 +541,44 @@ export function MessagesPage() {
 
   const loading = isLoading || isPageLoading
   const loadError = error ?? pageError
+  const locale = languageLocales[language]
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold">{t("消息中心")}</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {t("查看全局和当前工作空间的公告。")}
+    <>
+      {loading && pageMessages.length > 0 ? <TopLoadingBar /> : null}
+      <header className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-2xl font-semibold tracking-tight">
+              {t("消息中心")}
+            </h1>
+            {!loadError && unreadCount > 0 ? (
+              <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary tabular-nums">
+                {t("{value} 条未读", { value: unreadCount })}
+              </span>
+            ) : null}
+          </div>
+          <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
+            {t("查看全局、工作空间公告和自动化任务通知。")}
           </p>
         </div>
-        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           <Button
             type="button"
             variant="outline"
-            className="max-sm:flex-1"
+            size="icon"
+            aria-label={t("刷新")}
+            title={t("刷新")}
             onClick={() => void refresh()}
             disabled={loading}
           >
-            {t("刷新")}
+            <RefreshCwIcon
+              className={loading ? "motion-safe:animate-spin" : undefined}
+            />
           </Button>
           <Button
             type="button"
             variant="outline"
-            className="max-sm:flex-1"
             onClick={handleMarkAllRead}
             disabled={unreadCount === 0 || loading}
           >
@@ -503,89 +586,141 @@ export function MessagesPage() {
             {t("全部标为已读")}
           </Button>
         </div>
+      </header>
+
+      <div aria-busy={loading} className="flex min-w-0 flex-col gap-4">
+        {loadError ? (
+          <div
+            role="alert"
+            className="rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-destructive"
+          >
+            {t("消息加载失败，请稍后重试。")}
+          </div>
+        ) : null}
+
+        {pageMessages.length ? (
+          <>
+            <section
+              aria-label={t("消息中心")}
+              className="overflow-hidden rounded-xl border bg-card p-1.5"
+            >
+              <ul className="space-y-0.5">
+                {pageMessages.map((message) => {
+                  const opensDialog =
+                    message.kind !== "notification" || !message.automation_id
+                  const formattedTime = formatMessageTime(
+                    message.published_at,
+                    locale
+                  )
+                  const scopeLabel = messageScopeLabel(message, t)
+                  return (
+                    <li key={message.id}>
+                      <button
+                        type="button"
+                        aria-haspopup={opensDialog ? "dialog" : undefined}
+                        className={cn(
+                          "group flex w-full cursor-pointer items-center gap-3.5 rounded-lg px-3 py-3 text-left transition-colors outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset sm:px-3.5",
+                          !message.is_read &&
+                            "bg-primary/[0.035] dark:bg-primary/[0.07]"
+                        )}
+                        onClick={() => handleMessageSelect(message)}
+                      >
+                        <MessageIconBadge message={message} size="md" />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-2">
+                            <span
+                              className={cn(
+                                "truncate text-sm leading-5",
+                                message.is_read
+                                  ? "font-medium text-foreground/85"
+                                  : "font-semibold text-foreground"
+                              )}
+                            >
+                              {messageTitle(message, t)}
+                            </span>
+                            {!message.is_read ? (
+                              <>
+                                <span
+                                  className="size-1.5 shrink-0 rounded-full bg-primary"
+                                  aria-hidden="true"
+                                />
+                                <span className="sr-only">{t("未读")}</span>
+                              </>
+                            ) : null}
+                            {message.pinned ? (
+                              <Badge
+                                variant="outline"
+                                className="h-5 shrink-0 gap-1 rounded-full px-2 text-[11px] font-normal"
+                              >
+                                <PinIcon className="size-2.5" />
+                                {t("置顶")}
+                              </Badge>
+                            ) : null}
+                          </span>
+                          <span className="mt-1 flex items-center gap-2 text-xs text-muted-foreground sm:hidden">
+                            <span className="truncate">{scopeLabel}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="shrink-0 tabular-nums">
+                              {formattedTime}
+                            </span>
+                          </span>
+                        </span>
+                        <span className="hidden shrink-0 items-center gap-3 sm:flex">
+                          <span className="rounded-md bg-muted/70 px-2 py-0.5 text-xs text-muted-foreground">
+                            {scopeLabel}
+                          </span>
+                          <span className="min-w-[6.5rem] text-right text-xs text-muted-foreground tabular-nums">
+                            {formattedTime}
+                          </span>
+                          <ChevronRightIcon
+                            className="size-4 text-muted-foreground/45 transition-transform group-hover:translate-x-0.5 group-hover:text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                        </span>
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            </section>
+            <SystemPagination
+              page={page}
+              pageSize={pageSize}
+              itemCount={pageMessages.length}
+              total={total}
+              hasNext={page * pageSize < total}
+              onPageChange={setPage}
+              onPageSizeChange={(nextPageSize) => {
+                setPageSize(nextPageSize)
+                setPage(1)
+              }}
+            />
+          </>
+        ) : !loadError ? (
+          <div className="mx-auto flex min-h-[320px] w-full max-w-xl flex-col items-center justify-center gap-4 p-6 text-center">
+            <span className="flex size-14 items-center justify-center rounded-xl bg-muted">
+              <BellIcon className="size-5 text-muted-foreground" />
+            </span>
+            <div className="flex flex-col gap-1.5">
+              <h2 className="text-base font-semibold">
+                {isPageLoading ? t("正在加载消息") : t("暂无消息")}
+              </h2>
+              {!isPageLoading ? (
+                <p className="text-sm leading-6 text-muted-foreground">
+                  {t("新的系统公告和自动化任务通知会显示在这里。")}
+                </p>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
       </div>
 
-      {loadError ? (
-        <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-destructive">
-          {t("消息加载失败，请稍后重试。")}
-        </div>
-      ) : null}
-
-      {pageMessages.length ? (
-        <div className="flex flex-col gap-2">
-          {pageMessages.map((message) => (
-            <article
-              key={message.id}
-              className={cn(
-                "overflow-hidden rounded-lg border bg-card py-0 shadow-sm transition-[border-color,box-shadow] hover:border-foreground/20 hover:shadow-md",
-                !message.is_read && "border-primary/40"
-              )}
-            >
-              <button
-                type="button"
-                aria-haspopup="dialog"
-                className="flex w-full items-center gap-3 px-4 py-4 text-left transition-colors outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset sm:px-5"
-                onClick={() => {
-                  handleMessageSelect(message)
-                }}
-              >
-                <SeverityIcon
-                  severity={message.severity}
-                  className={cn(
-                    "size-4 shrink-0",
-                    severityClass(message.severity)
-                  )}
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="flex flex-wrap items-center gap-2">
-                    <span className="truncate text-sm font-semibold sm:text-base">
-                      {messageTitle(message, t)}
-                    </span>
-                    {!message.is_read ? (
-                      <Badge variant="secondary" className="rounded-full">
-                        {t("未读")}
-                      </Badge>
-                    ) : null}
-                    {message.pinned ? (
-                      <Badge variant="outline" className="rounded-full">
-                        {t("置顶")}
-                      </Badge>
-                    ) : null}
-                  </span>
-                </span>
-              </button>
-            </article>
-          ))}
-          <SystemPagination
-            page={page}
-            pageSize={pageSize}
-            itemCount={pageMessages.length}
-            total={total}
-            hasNext={page * pageSize < total}
-            onPageChange={setPage}
-            onPageSizeChange={(nextPageSize) => {
-              setPageSize(nextPageSize)
-              setPage(1)
-            }}
-          />
-        </div>
-      ) : (
-        !loadError && <div className="rounded-lg border border-dashed px-6 py-16 text-center text-sm text-muted-foreground">
-          {isPageLoading ? t("正在加载消息") : t("暂无消息")}
-        </div>
-      )}
       <MessageDetailsDialog
         message={selectedMessage}
         onOpenChange={(open) => {
           if (!open) setSelectedMessage(null)
         }}
-        onNavigateAutomation={(automationId, executionId) => {
-          const target = executionId
-            ? `/app/automations/${encodeURIComponent(automationId)}?execution=${encodeURIComponent(executionId)}`
-            : `/app/automations/${encodeURIComponent(automationId)}`
-          router.push(target)
-        }}
       />
-    </div>
+    </>
   )
 }

@@ -330,23 +330,147 @@ def channel_test():
             url + "/poll", headers=member, json={"state": new_qr["state"]}
         )
         assert response.json()["status"] == "connected"
-        fake.updates.return_value = {"msgs": [message(3)]}
+        fake.updates.return_value = {"msgs": [message(3), message(4)]}
         asyncio.run(step())
         state = asyncio.run(step())
         pending_run = asyncio.run(_current(state["inbox"][0]["run"]))
         assert pending_run.conversation_id != run.conversation_id
         assert pending_run.consumer_id == member_id != pending_run.execution_user_id
         asyncio.run(authorization(pending_run, True))
-        client.patch(
+        question = model(_call("ask_user", {"question": "Which account?"}))
+        assert _drive(pending_run.id, question) == "awaiting_input"
+        state = asyncio.run(step())
+        assert state["inbox"][0]["reply"]
+        # Simulate a pre-upgrade checkpoint with a channel-wide version pin.
+        state["version"] = state["inbox"][0].pop("version")
+        legacy = asyncio.run(claim())
+        legacy.state_ciphertext = service.seal(state, settings())
+        updated = client.patch(
             agent, headers=headers, json={"published": True, "integrations": []}
-        ).raise_for_status()
-        asyncio.run(authorization(pending_run, False))
-        assert not asyncio.run(step())
-        assert (
-            client.get(url, headers=member).json()["status"]
-            == "reauthorization_required"
         )
-        assert fake.send_text.await_count == 3
+        updated.raise_for_status()
+        asyncio.run(authorization(pending_run, False))
+        # A question from a superseded Run must not block or leak into the next turn.
+        asyncio.run(process(legacy, settings()))
+        assert client.get(url, headers=member).json()["status"] == "connected"
+        assert asyncio.run(_current(pending_run.id)).status == "cancelled"
+        asyncio.run(step())
+        assert "Agent 已更新" in fake.send_text.await_args.args[2]
+        state = asyncio.run(step())
+        current = asyncio.run(_current(state["inbox"][0]["run"]))
+        assert current.conversation_id == pending_run.conversation_id
+        assert (
+            current.agent_publication_version_id
+            == updated.json()["current_published_version_id"]
+        )
+        assert current.goal == "Question 4"
+        asyncio.run(authorization(current, True))
+
+
+def publication_test():
+    """QR confirmation, temporary access loss and new turns follow the same Agent."""
+    fake = AsyncMock()
+    fake.qr.return_value = ("qr-private", "weixin://test")
+    fake.login.return_value = GRANT
+    with (
+        test_client() as client,
+        patch("app.ports.weixin.client", return_value=fake),
+        patch("app.application.agents.access.service.enqueue_prepared_agent_run"),
+        patch("app.adapters.llm.network.public_addresses", return_value=("8.8.8.8",)),
+    ):
+        token, workspace = activate_admin(client)
+        admin = auth_headers(token)
+        root = f"/api/v1/workspaces/{workspace}"
+        user_id, member_token = create_active_user(client, token, "wechat-reader")
+        member = auth_headers(member_token)
+        client.post(
+            root + "/members",
+            headers=admin,
+            json={"user_id": user_id, "role": "member"},
+        ).raise_for_status()
+        created = client.post(
+            root + "/agents",
+            headers=admin,
+            json={"name": "Helper", "model_id": _seed_model(client, token, workspace)},
+        )
+        created.raise_for_status()
+        agent_id = created.json()["id"]
+        agent = root + "/agents/" + agent_id
+        url = root + "/integrations/weixin"
+
+        def publish(**changes):
+            response = client.patch(
+                agent, headers=admin, json={"published": True, **changes}
+            )
+            response.raise_for_status()
+            return response.json()["current_published_version_id"]
+
+        def info():
+            return client.get(url, headers=member).json()
+
+        original = publish()
+        qr = client.post(url + "/qr", headers=member, json={"agent_id": agent_id})
+        first_version = publish(instructions="Answer briefly.")
+        assert first_version != original
+        confirmation = client.post(
+            url + "/poll", headers=member, json={"state": qr.json()["state"]}
+        )
+        assert confirmation.json() == {"status": "connected"}
+        fake.updates.return_value = {"msgs": [message(1)], "get_updates_buf": "cursor"}
+        asyncio.run(step())
+        state = asyncio.run(step())
+        first = asyncio.run(_current(state["inbox"][0]["run"]))
+        assert first.agent_publication_version_id == first_version
+        assert (
+            _drive(first.id, model(ModelCompletion("Old reply", (), "stop")))
+            == "finished"
+        )
+        assert asyncio.run(step())["inbox"][0]["reply"]
+
+        # Unpublishing or restricting the audience pauses all iLink I/O.
+        for changes in ({"published": False}, {"publication_scope": "private"}):
+            publish(**changes)
+            assert asyncio.run(step())["cursor"] == "cursor"
+            assert info()["last_error"] == "paused"
+            assert info()["agent_id"] == agent_id
+            fake.send_text.assert_not_awaited()
+            fake.updates.assert_awaited_once()
+        paused = message(2)
+        latest = publish(
+            publication_scope="workspace", instructions="Answer in detail."
+        )
+        fake.updates.return_value = {"msgs": [message(1), paused, message(3)]}
+        asyncio.run(step())
+        asyncio.run(step())
+        assert "Old reply" not in fake.send_text.await_args.args[2]
+        assert len(asyncio.run(step())["inbox"]) == 1
+        state = asyncio.run(step())
+        current = asyncio.run(_current(state["inbox"][0]["run"]))
+        assert current.goal == "Question 3"
+        assert current.agent_publication_version_id == latest
+        assert current.conversation_id == first.conversation_id
+        assert info()["status"] == "connected" and info()["last_error"] is None
+        fake.login.assert_awaited_once()
+        assert (
+            _drive(current.id, model(ModelCompletion("New reply", (), "stop")))
+            == "finished"
+        )
+        asyncio.run(step())
+        asyncio.run(step())
+        assert fake.send_text.await_args.args[2] == "New reply"
+
+        def unpublish_during_poll(_):
+            publish(published=False)
+            return {"msgs": [message(4)]}
+
+        fake.updates.side_effect = unpublish_during_poll
+        assert not asyncio.run(step())["inbox"]
+        assert info()["last_error"] == "paused"
+        publish()
+        fake.updates.side_effect = api.LoginExpired
+        assert not asyncio.run(step())
+        assert info()["status"] == "reauthorization_required"
+        assert info()["agent_id"] is None
 
 
 async def install_github(workspace, user_id):
@@ -455,7 +579,7 @@ def personal_integrations_test():
 
         # Installation and the publisher's consent are both insufficient.
         consent(admin, "github", 1)
-        bind(member, 1, 2, 3)
+        bind(member, 1, 2, 3, 4, 5)
         first = next_run()
         assert not any(t["kind"] == "integration" for t in first.tool_snapshots)
         assert _drive(first.id, model(done)) == "finished"
@@ -516,6 +640,40 @@ def personal_integrations_test():
             assert _drive(run.id, stream) == "finished"
             mail.assert_awaited_once()
             assert mail.await_args.args[1] == "send_email"
+        asyncio.run(step())
+        asyncio.run(step())
+
+        # A broader operation list requires fresh web consent, not a new QR login.
+        client.patch(
+            root + "/agents/" + agent_id,
+            headers=admin,
+            json={
+                "published": True,
+                "integrations": [
+                    {
+                        "provider": "github",
+                        "operations": ["list_commits", "create_issue", "list_issues"],
+                    },
+                    {"provider": "mailbox", "operations": ["send_email"]},
+                ],
+            },
+        ).raise_for_status()
+        unconfirmed = next_run()
+        assert unconfirmed.conversation_id == run.conversation_id
+        assert not any(t["kind"] == "integration" for t in unconfirmed.tool_snapshots)
+        assert _drive(unconfirmed.id, model(done)) == "finished"
+        asyncio.run(step())
+        asyncio.run(step())
+        consent(member, "github", 1)
+        consent(member, "mailbox", mailbox.json()["generation"])
+        confirmed = next_run()
+        assert {
+            t["execution_spec"]["operation"]
+            for t in confirmed.tool_snapshots
+            if t["kind"] == "integration"
+        } == {*names, "list_issues"}
+        fake.login.assert_awaited_once()
+        assert _drive(confirmed.id, model(done)) == "finished"
         asyncio.run(step())
         asyncio.run(step())
 
@@ -699,5 +857,6 @@ if __name__ == "__main__":
     asyncio.run(http_test())
     asyncio.run(protocol_test())
     channel_test()
+    publication_test()
     personal_integrations_test()
     print("Weixin iLink checks passed.")

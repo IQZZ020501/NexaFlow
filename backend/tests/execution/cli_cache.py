@@ -13,7 +13,7 @@ from app.ports.execution import (
     ExecutionNotStarted,
     ExecutionOutcomeUnknown,
 )
-from app.ports.integrations import CLI_VERSIONS
+from app.ports.integrations import CLI_VERSIONS, install_progress
 
 _DATA = b"\x1f\x8bpublic-cli-archive"
 _DIGEST = sha256(_DATA).hexdigest()
@@ -84,12 +84,16 @@ class CliCacheTests(unittest.IsolatedAsyncioTestCase):
         guest.files.read_bytes_stream.assert_not_awaited()
 
     async def test_fresh_guests_reuse_only_the_authenticated_archive(self):
+        stages = []
+        self.addCleanup(install_progress.reset, install_progress.set(stages.append))
         await self.install()
+        self.assertEqual(stages, ["cache", "download", "save"])
         original = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         self.assertEqual(len(original), 2)
         self.assertIn(_DATA, original.values())
         for action in ("install", "login", "invoke"):
             with self.subTest(action=action):
+                stages.clear()
                 guest = _guest("amd64")
                 job: dict = {**_INSTALL, "action": action}
                 if action == "invoke":
@@ -98,6 +102,8 @@ class CliCacheTests(unittest.IsolatedAsyncioTestCase):
                     )
                 send = AsyncMock(return_value={**_OK, "result": "user-specific"})
                 result = await cli_cache.run_cached(self.settings, guest, job, send)
+                expected = {"install": ["cache", "verify"], "login": ["authorization"]}
+                self.assertEqual(stages, expected.get(action, []))
                 self.assertIs(result, send.return_value)
                 self.assertNotIn("digest", job)
                 send.assert_awaited_once_with({**job, "digest": _DIGEST})

@@ -1,5 +1,23 @@
 """Personal account authorization and versioned, isolated CLI operations."""
 
+from collections.abc import Callable
+from contextvars import ContextVar
+from typing import Literal
+
+InstallStage = Literal[
+    "waiting", "sandbox", "cache", "download", "verify", "save", "authorization"
+]
+# Request-local hints only. Never forward a command, guest output or account data.
+install_progress: ContextVar[Callable[[InstallStage], None] | None] = ContextVar(
+    "install_progress", default=None
+)
+
+
+def report_install_stage(stage: InstallStage) -> None:
+    if report := install_progress.get():
+        report(stage)
+
+
 CLI_VERSIONS = {
     "dida": "0.1.16",
     "feishu": "1.0.101",

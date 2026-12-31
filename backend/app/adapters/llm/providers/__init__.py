@@ -1,5 +1,6 @@
 from importlib import import_module
 
+from .images import image_credential_entry, image_models
 from .integrations import PROVIDER_INTEGRATIONS
 from .speech import speech_models
 
@@ -31,14 +32,14 @@ PROVIDER_MODULES = [
 PROVIDER_CATALOG = []
 for provider_module in PROVIDER_MODULES:
     catalog = import_module(f"{__name__}.{provider_module}.catalog").CATALOG
-    speech = speech_models(catalog["provider"])
+    additional = {**image_models(provider_module), **speech_models(provider_module)}
     PROVIDER_CATALOG.append(
         {
             **catalog,
-            "model_types": [*catalog["model_types"], *speech],
-            "models": {**catalog["models"], **speech},
+            "model_types": [*catalog["model_types"], *additional],
+            "models": {**catalog["models"], **additional},
             "integration": PROVIDER_INTEGRATIONS[catalog["provider"]],
         }
     )
 
-__all__ = ["PROVIDER_CATALOG"]
+__all__ = ["PROVIDER_CATALOG", "image_credential_entry"]

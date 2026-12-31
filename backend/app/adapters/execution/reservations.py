@@ -14,7 +14,8 @@ from app.ports.execution import ExecutionBusy, ExecutionNotStarted
 
 # Keys: host, consumer, workspace, reservation, waiters, workspace grants, costs.
 # Args: now, expiry, ttl, id, member, owner, profiles, host/consumer/workspace limits,
-#       track consumer/workspace, workspace identity.
+#       track consumer/workspace, workspace/consumer identity, memory/CPU limits,
+#       costs, scope prefix, ephemeral flag.
 _RESERVE = """
 local now, expiry, ttl = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
 local id, member, owner = ARGV[4], ARGV[5], ARGV[6]
@@ -69,7 +70,8 @@ end
 if not queued then
   if #entries >= 1000 or workspace_count >= 100 then return -6 end
   local item = {workspace=workspace, consumer=ARGV[14], count=count, cost=costs[1], arrived=now, expires=math.min(expiry,now+300000)}
-  redis.call('HSET', KEYS[5], id, cjson.encode(item))
+  -- One-shot guests compete normally but never retry with the same ID.
+  if ARGV[19] ~= '1' then redis.call('HSET', KEYS[5], id, cjson.encode(item)) end
   entries[#entries+1] = {id=id, data=item}
 end
 redis.call('PEXPIRE', KEYS[5], 360000)
@@ -279,6 +281,7 @@ async def acquire_reservation(capacity, lifetime, scope):
                 capacity.cpu_limit,
                 json.dumps([RESOURCE_COSTS[profile] for profile in profiles]),
                 capacity.scope_prefix,
+                "1" if reservation.get("ephemeral") else "0",
             )
     except (RedisError, OSError) as exc:
         raise ExecutionNotStarted(

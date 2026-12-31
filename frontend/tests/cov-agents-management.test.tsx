@@ -213,9 +213,10 @@ describe("agent-management-panels phone layout, locales & error paths", () => {
     }
 
     renderPage(<UsersWrapper />)
-    expect((await screen.findAllByText("auto-consumer")).length).toBeGreaterThan(0)
-    expect(screen.getAllByText("匿名用户").length).toBeGreaterThan(0)
-    expect(screen.getAllByText("Alice").length).toBeGreaterThan(0)
+    expect(await screen.findByText("匿名用户")).toBeTruthy()
+    expect(screen.getByText("Alice")).toBeTruthy()
+    expect(screen.queryByText(userItem.consumer_id)).toBeNull()
+    expect(screen.queryByText("u-2")).toBeNull()
 
     shouldFail = true
     fireEvent.click(screen.getByRole("button", { name: "刷新" }))

@@ -57,7 +57,7 @@ def encoded(value: str) -> str:
 
 
 @asynccontextmanager
-async def isolated_run_store(runtime):
+async def isolated_run_store(runtime, *, tools=()):
     with TemporaryDirectory(prefix="nexaflow-execution-smoke-db-") as temporary:
         engine = create_async_engine(f"sqlite+aiosqlite:///{temporary}/sessions.db")
         factory = async_sessionmaker(engine, expire_on_commit=False)
@@ -75,6 +75,7 @@ async def isolated_run_store(runtime):
                         configuration_source="draft",
                         status="running_v2",
                         worker_task_id="smoke-worker",
+                        tool_snapshots=[{"execution_spec": {"builtin": name}} for name in tools],
                         execution_deadline_at=utc_now() + timedelta(seconds=900),
                         application_snapshot={
                             "execution_profile": execution_profile(runtime)
@@ -133,6 +134,21 @@ async def assert_pause_recovery(platform):
 
 
 async def assert_live_shell(platform):
+    # Use the same offline render probe as the release image, through the
+    # actual bash supervisor, resource limits and Run-private working directory.
+    design = await platform.execute(
+        {
+            "execution_session": "agent_run",
+            "command": {
+                "command": "python -I /opt/nexaflow/runtime/renderer_checks/design.py",
+                "timeout_seconds": 60,
+            },
+        },
+        timeout_seconds=70,
+        max_output_bytes=16384,
+    )
+    assert design["exit_code"] == 0 and "OFFICE_DESIGN_OK" in design["stdout"], design
+    print("OPENSANDBOX_OFFICE_DESIGN_OK")
     local = await platform.execute(
         {
             "execution_session": "agent_run",
@@ -830,7 +846,7 @@ async def run(url: str, image: str, redis_url: str | None = None) -> None:
         opensandbox_api_key=os.environ["OPENSANDBOX_API_KEY"],
     )
     await assert_live_network_policy(runtime)
-    async with isolated_run_store(runtime):
+    async with isolated_run_store(runtime, tools=("shell", "skill_guide")):
         await run_checks(runtime)
         if redis_url:
             await assert_live_pool_and_capacity(runtime, redis_url)

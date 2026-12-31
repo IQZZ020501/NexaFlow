@@ -889,6 +889,36 @@ html[data-content-width="wide"] {
 }
 
 @layer components {
+  /* A restrained blob-like motion keeps the brand mark alive without
+   * changing the source asset used for the favicon and social previews. */
+  .nexaflow-logo-motion {
+    transform-origin: center;
+    animation: nexaflow-logo-float 7s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  @keyframes nexaflow-logo-float {
+    0%,
+    100% {
+      transform: translate3d(0, 0, 0) rotate(-0.35deg) scale(1);
+    }
+
+    35% {
+      transform: translate3d(0, -0.45rem, 0) rotate(0.45deg) scale(1.012, 0.988);
+    }
+
+    65% {
+      transform: translate3d(0.18rem, -0.2rem, 0) rotate(-0.1deg) scale(0.992, 1.008);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .nexaflow-logo-motion {
+      animation: none;
+      will-change: auto;
+    }
+  }
+
   .markdown-shiki .shiki,
   .markdown-shiki .shiki span {
     color: var(--shiki-light);

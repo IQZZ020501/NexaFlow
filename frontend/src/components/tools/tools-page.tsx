@@ -8,10 +8,11 @@ import {
   NetworkIcon,
   PlusIcon,
   PowerIcon,
+  PuzzleIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
-  SparklesIcon,
   Trash2Icon,
+  UploadIcon,
   WrenchIcon,
   XIcon,
 } from "lucide-react"
@@ -119,7 +120,7 @@ import { cn } from "@/lib/utils"
  */
 function kindIcon(kind: ToolKind) {
   if (kind === "mcp") return NetworkIcon
-  return SparklesIcon
+  return PuzzleIcon
 }
 
 /**
@@ -225,12 +226,14 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
   const [taskSource, setTaskSource] = React.useState<ToolSourceDetail | null>(
     null
   )
-  const [skillDialogOpen, setSkillDialogOpen] = React.useState(false)
+  const [skillDialog, setSkillDialog] = React.useState<
+    "new" | "import" | AgentSkill | null
+  >(null)
+  const skillTriggerRef = React.useRef<HTMLElement | null>(null)
   const [workspaceSkills, setWorkspaceSkills] = React.useState<AgentSkill[]>(cached?.skills ?? [])
   const deletedSkillIds = React.useRef(new Set<string>())
-  const [editingSkill, setEditingSkill] = React.useState<
-    AgentSkill | undefined
-  >()
+  const editingSkill =
+    skillDialog && typeof skillDialog === "object" ? skillDialog : undefined
   const [permissionTool, setPermissionTool] =
     React.useState<ToolSummary | null>(null)
   const [moveTarget, setMoveTarget] = React.useState<ResourceMoveTarget>(null)
@@ -333,6 +336,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
       (tool.kind === "mcp" ||
         (tool.kind === "builtin" &&
           tool.function_name !== "skill_creator" &&
+          tool.function_name !== "run_skill_script" &&
           tool.function_name !== "web_search")) &&
       isRegularTool(tool.function_name) &&
       (!initialKind || tool.kind === activeKind)
@@ -534,8 +538,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
         current.filter((item) => item.id !== skill.id)
       )
       if (editingSkill?.id === skill.id) {
-        setSkillDialogOpen(false)
-        setEditingSkill(undefined)
+        setSkillDialog(null)
       }
       message("success", t("技能已删除"))
     } catch (cause) {
@@ -703,25 +706,59 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
             {t("管理自己的 MCP 与技能；共享给你的资源可按授权使用。")}
           </p>
         </div>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button ref={addToolTriggerRef} type="button">
-              <PlusIcon />
-              {t("添加工具")}
+        {isSkillsTab ? (
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              onClick={(event) => {
+                skillTriggerRef.current = event.currentTarget
+                setSkillDialog("import")
+              }}
+            >
+              <UploadIcon />
+              {t("导入技能")}
             </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-56">
-            <DropdownMenuItem onSelect={() => setMcpDialogOpen(true)}>
-              <NetworkIcon />
-              {t("MCP Server")}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => setSkillDialogOpen(true)}>
-              <SparklesIcon />
-              {t("技能")}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+            <Button
+              onClick={(event) => {
+                skillTriggerRef.current = event.currentTarget
+                setSkillDialog("new")
+              }}
+            >
+              <PlusIcon />
+              {t("新建技能")}
+            </Button>
+          </div>
+        ) : initialKind && activeKind === "mcp" ? (
+          <Button ref={addToolTriggerRef} onClick={() => setMcpDialogOpen(true)}>
+            <PlusIcon />
+            {t("添加 MCP Server")}
+          </Button>
+        ) : (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button ref={addToolTriggerRef} type="button">
+                <PlusIcon />
+                {t("添加工具")}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-56">
+              <DropdownMenuItem onSelect={() => setMcpDialogOpen(true)}>
+                <NetworkIcon />
+                {t("MCP Server")}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onSelect={() => {
+                  skillTriggerRef.current = addToolTriggerRef.current
+                  setSkillDialog("new")
+                }}
+              >
+                <PuzzleIcon />
+                {t("技能")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </div>
 
       <ResourceFolderLayout
@@ -1034,30 +1071,29 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
                       skill.status === "disabled"
                         ? t("已停用")
                         : skill.current_version_number
-                          ? `${t("已发布版本")} ${skill.current_version_number}`
+                          ? t("已发布")
                           : t("草稿")
                     return (
                       <ResourceCard
                         key={skill.id}
                         as="article"
+                        interactive
+                        aria-label={skill.name}
+                        aria-haspopup="dialog"
                         className="h-auto gap-0"
+                        onActivate={(card) => {
+                          skillTriggerRef.current = card
+                          setSkillDialog(skill)
+                        }}
                       >
                         <ResourceCardHeader className="h-9 shrink-0 items-center">
                           <div className="flex min-w-0 flex-1 items-center gap-3">
-                            <ResourceCardIcon>
-                              <SparklesIcon className="size-5" />
+                            <ResourceCardIcon tone="emerald">
+                              <PuzzleIcon className="size-5" />
                             </ResourceCardIcon>
-                            <Button
-                              variant="ghost"
-                              title={skill.name}
-                              className="h-auto min-w-0 shrink justify-start px-0 py-0 text-left text-sm font-semibold"
-                              onClick={() => {
-                                setEditingSkill(skill)
-                                setSkillDialogOpen(true)
-                              }}
-                            >
-                              <span className="truncate">{skill.name}</span>
-                            </Button>
+                            <ResourceCardTitle as="h3" title={skill.name}>
+                              {skill.name}
+                            </ResourceCardTitle>
                           </div>
                           <ResourceCardActions className="max-w-1/2 min-w-0">
                             {!skill.can_manage ? (
@@ -1156,16 +1192,8 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
             <div className="flex min-h-36 flex-col items-center justify-center rounded-xl border border-dashed bg-muted/20 px-6 text-center">
               <p className="font-medium">{t("还没有可用的技能")}</p>
               <p className="mt-1 max-w-md text-sm text-muted-foreground">
-                {t("从添加工具新建或导入技能。")}
+                {t("新建技能，或导入 SKILL.md、ZIP 或文件夹。")}
               </p>
-              <Button
-                className="mt-4"
-                type="button"
-                onClick={() => setSkillDialogOpen(true)}
-              >
-                <SparklesIcon />
-                {t("新建技能")}
-              </Button>
             </div>
           )
         ) : catalogTools.length === 0 && catalogSources.length === 0 ? (
@@ -1253,20 +1281,22 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
           onMessage={message}
         />
       ) : null}
-      <SkillDialog
-        key={`${workspaceId}:${editingSkill?.id ?? "new"}:${skillDialogOpen}`}
-        open={skillDialogOpen}
-        onOpenChange={(open) => {
-          setSkillDialogOpen(open)
-          if (!open) setEditingSkill(undefined)
-        }}
-        token={accessToken}
-        workspaceId={workspaceId}
-        skill={editingSkill}
-        onSaved={() => void load()}
-        onMessage={message}
-        returnFocusRef={addToolTriggerRef}
-      />
+      {skillDialog && (
+        <SkillDialog
+          key={workspaceId}
+          open
+          startImport={skillDialog === "import"}
+          onOpenChange={(open) => {
+            if (!open) setSkillDialog(null)
+          }}
+          token={accessToken}
+          workspaceId={workspaceId}
+          skill={editingSkill}
+          onSaved={() => void load()}
+          onMessage={message}
+          returnFocusRef={skillTriggerRef}
+        />
+      )}
       <ToolPermissionsDialog
         open={Boolean(permissionTool)}
         onOpenChange={(open) => !open && setPermissionTool(null)}

@@ -826,6 +826,11 @@ describe("AgentDetailWorkspace preview", () => {
     )
 
     const content = container.textContent ?? ""
+    expect(
+      container
+        .querySelector('article [data-slot="nexaflow-bot-avatar"]')
+        ?.getAttribute("data-state")
+    ).toBe("speaking")
     expect(content.indexOf("First answer is still streaming")).toBeGreaterThan(
       content.indexOf("Summarize the latest releases")
     )
@@ -841,7 +846,7 @@ describe("AgentDetailWorkspace preview", () => {
     expect(within(composer).getByText("DeepSeek Chat")).toBeTruthy()
     const welcome = composer.previousElementSibling
     const icon = welcome?.querySelector(
-      'img[src="/NexaFlow-welcome.svg"][alt=""]'
+      '[data-slot="nexaflow-bot-avatar"][aria-hidden="true"]'
     )
     const greeting = welcome?.querySelector("h2")
     expect(icon?.classList.contains("size-12")).toBe(true)
@@ -1938,6 +1943,11 @@ describe("AgentDetailWorkspace preview", () => {
     }
     const running = makeRun({ status: "running", result: "", events: [event] })
     const view = renderPage(<Harness activeView="settings" runs={[running]} />)
+    const botState = () =>
+      view.container
+        .querySelector('article [data-slot="nexaflow-bot-avatar"]')
+        ?.getAttribute("data-state")
+    expect(botState()).toBe("thinking")
     const process = screen.getByText("执行过程").closest("details")!
     expect(process.open).toBe(true)
     expect(screen.queryByText("First chunk")).toBeNull()
@@ -1982,6 +1992,14 @@ describe("AgentDetailWorkspace preview", () => {
     )
     expect(process.open).toBe(false)
     expect(screen.getByText("Final answer")).toBeTruthy()
+    expect(botState()).toBe("idle")
+    const body = view.container.querySelector(
+      'article [data-slot="nexaflow-bot-body"]'
+    )!.parentElement!
+    const initialPose = body.getAttribute("transform")
+    await waitFor(() =>
+      expect(body.getAttribute("transform")).not.toBe(initialPose)
+    )
     fireEvent.click(screen.getByText("执行过程"))
     await waitFor(() => expect(process.open).toBe(true))
     fireEvent.click(step)
@@ -3474,7 +3492,7 @@ describe("AgentConversationUsersPanel", () => {
     ]
     renderPage(<Harness activeView="users" />)
     await waitFor(() => expect(screen.getByText("Visitor")).toBeTruthy())
-    expect(screen.getByText("anonymous-1")).toBeTruthy()
+    expect(screen.queryByText(userItem.consumer_id)).toBeNull()
     expect(screen.getByText("对话页")).toBeTruthy()
     expect(screen.getByText("4 / 7")).toBeTruthy()
 

@@ -57,22 +57,48 @@ sensitive; compare relevant blocks or page images when needed.
   apply deliberate redaction annotations and `apply_redactions`, then add new
   content if appropriate. Reopen and verify text and image layers. Do not claim
   secure redaction of attachments, metadata or other pages without checking them.
-- New documents: choose page geometry, margins, font and a pagination strategy.
-  Use text boxes with measured fit and keep blocks together. Check insertion
-  return values for overflow. CJK text needs a compatible bundled/embedded font;
-  do not assume a Latin built-in font contains Chinese glyphs.
 
-For Chinese text created with PyMuPDF, register the built-in CJK TrueType font
-on each page before writing. Reuse the buffer across pages.
+## Create a report
+
+For a new flowing document, start with the bundled PyMuPDF Story helper.
+Outline the sections in reading order, lead with the finding and keep units
+with evidence. Use a cover for longer publications. For a short brief use
+cover=False. Choose a subject-appropriate theme (ocean, jade, clay, mono,
+night) and optional accent="#006C54". The primitives can be mixed freely.
+Use type size, spacing and a light borderless tint for emphasis. Leave covers,
+running headers and callouts free of decorative bars and rules. Keep lines
+that convey data or follow the user's brief or template.
 
 ```python
-font_data = pymupdf.Font("cjk").buffer
-page.insert_font(fontname="CN", fontbuffer=font_data)
-page.insert_text((48, 72), "年度销售报告", fontname="CN", fontsize=16)
-# After writing every page, subset the document once.
-doc.subset_fonts()
-doc.save(output_path, garbage=4, deflate=True)
+import sys
+sys.path.insert(0, "/opt/nexaflow/skills/pdf/scripts")
+from pdf_kit import Report, text_box
+from office_design.charts import plot
+
+r = Report("门店月报", subtitle="订单量", metadata={"来源": "演示数据"}, theme="clay")
+r.heading("两店合计 27 笔")
+r.callout("示例 · 南园比滨江多三笔。")
+r.kpis({"滨江": "12 笔", "南园": "15 笔"})
+r.paragraph("按下单门店统计。")
+r.table(["门店", "订单量（笔）"], [["滨江", 12], ["南园", 15]])
+plot("/workspace/orders.png", "ranking", ["滨江", "南园"], [12, 15], theme=r.colors)
+r.figure("/workspace/orders.png", "图 1  各店订单量（笔）")
+r.save("/workspace/report.pdf")
 ```
+
+Report automatically paginates A4 text, repeats table headers over complete
+rows, keeps captions with images, uses actual body page counts and subsets
+CJK fonts. Use heading(text, level=2) or level=3. Use paragraph() for untrusted
+text. Reserve html() for your own escaped local markup supported by Story.
+Check long tokens and split oversized rows or graphics before retrying. Keep
+charts local and high resolution (plot produces 300 dpi PNG). Avoid repeating
+the same numbers in three forms unless each serves a distinct reader need.
+
+For certificates, overlays or other precise placement, use
+`text_box(page, (48, 48, 500, 98), "年度报告", size=18)` in points.
+It registers `pymupdf.Font("cjk").buffer` with page.insert_font and rejects
+overflow. Use doc.subset_fonts() once before saving newly created files
+with garbage=4 and deflate=True. Do not rebuild a supplied form as a report.
 
 Use fill-only text (`render_mode=0`) with an explicit contrasting color. Use a
 real bold font or larger type for headings. PyMuPDF scales `border_width` by
@@ -90,10 +116,17 @@ without a signature verifier.
 
 ## Preview and validate
 
-Render pages with `page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)`.
-Choose a bounded scale (for example a 1600px longest side) and save scratch PNGs
-outside the deliverables directory. Inspect changed pages with an available
-image-viewing capability. Conversion success is not visual review.
+Preview new or changed pages before export. Add --expect-cjk for Chinese.
+
+```bash
+python /opt/nexaflow/skills/pdf/scripts/preview.py /workspace/report.pdf --output-dir /workspace/pdf-preview --expect-cjk
+```
+
+Review sizes, blank-page warnings and pages with extractable Chinese. If
+view_image is available open /workspace/pdf-preview/contact-sheet.png, then the
+affected PNGs. Check painted glyphs, line endings, isolated headings, table
+breaks, repeated headers and page numbers. Correct defects and rerender before
+copying the verified file to outputs. Conversion success is not visual review.
 
 Reopen the output, verify page count/order/rotation, requested text and fields,
 and unaffected content. Extract text to check readability and missing glyphs;

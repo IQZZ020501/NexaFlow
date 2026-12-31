@@ -14,7 +14,11 @@ from app.ports.execution import (
     ExecutionScope,
     execution_scope,
 )
-from app.ports.integrations import CLI_VERSIONS, IntegrationProviderError
+from app.ports.integrations import (
+    CLI_VERSIONS,
+    IntegrationProviderError,
+    install_progress,
+)
 from app.ports.tools import ToolAdapterBusy
 
 
@@ -233,6 +237,28 @@ class CliAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.reply = {"ok": True}
         with self.assertRaisesRegex(IntegrationProviderError, "authorization failed"):
             await cli.login("tencent_meeting", "workspace", self.settings, Mock())
+
+    async def test_interactive_install_waits_only_for_pre_dispatch_capacity(self):
+        stages = []
+        self.addCleanup(install_progress.reset, install_progress.set(stages.append))
+        busy = ExecutionBusy("full")
+        with (
+            patch.object(cli.asyncio, "sleep", AsyncMock()) as sleep,
+            patch.object(
+                cli.build_execution_platform.return_value,
+                "execute",
+                AsyncMock(
+                    side_effect=[busy, {"ok": True}, ExecutionOutcomeUnknown("lost")]
+                ),
+            ) as dispatch,
+        ):
+            await cli.install("github", "workspace", self.settings)
+            self.assertEqual(stages, ["waiting"])
+            with self.assertRaises(IntegrationProviderError):
+                await cli.install("github", "workspace", self.settings)
+            self.assertEqual(dispatch.await_count, 3)
+            sleep.assert_awaited_once_with(5)
+        self.assertIs(execution_scope.get(), self.parent_scope)
 
     async def test_capacity_and_write_uncertainty_preserve_the_parent_attempt(self):
         self.reply = ExecutionBusy("no slot")

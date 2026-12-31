@@ -24,6 +24,16 @@ def model(*calls):
     return StreamingProvider(list(calls), [[] for _ in calls])
 
 
+def drive_with_status(identity, stream, expected):
+    with patch.object(stream, "bind_tools", wraps=stream.bind_tools) as bind:
+        result = _drive(identity, stream)
+    tools = bind.call_args_list[0].args[0]
+    description = next(t.description for t in tools if t.name == "connect_integration")
+    assert f"mailbox: {expected}" in description, description
+    assert ACCOUNT["password"] not in description and "@" not in description
+    return result
+
+
 async def shared_questions(workspace):
     async with get_session_factory()() as db:
         start = utc_now() - timedelta(days=1)
@@ -131,7 +141,7 @@ def assert_personal_integrations():
                 item["kind"] == "integration" for item in before.tool_snapshots
             )
             assert "connection_id" not in str(before.application_snapshot)
-            assert _drive(identity, model(connect)) == "awaiting_input"
+            assert drive_with_status(identity, model(connect), "disconnected") == "awaiting_input"
             endpoint = f"{chat}/{identity}"
             (question,) = client.get(endpoint, headers=headers).json()["questions"]
             assert (
@@ -181,7 +191,7 @@ def assert_personal_integrations():
                 _call(write, OUTGOING),
                 done,
             )
-            assert _drive(identity, stream) == "awaiting_approval"
+            assert drive_with_status(identity, stream, "connected, authorized") == "awaiting_approval"
             assert (
                 mail.await_args.args[0]["email"] == email
                 and mail.await_args.args[1] == "list_emails"
@@ -217,7 +227,9 @@ def assert_personal_integrations():
                     t["kind"] == "integration"
                     for t in asyncio.run(_current(rebound)).tool_snapshots
                 )
-                assert _drive(rebound, model(connect)) == "awaiting_input"
+                assert drive_with_status(
+                    rebound, model(connect), "connected, no active grant"
+                ) == "awaiting_input"
                 endpoint = f"{chat}/{rebound}"
                 (prompt,) = client.get(endpoint, headers=headers).json()["questions"]
                 client.post(

@@ -190,22 +190,58 @@ def extract_image_text(
     return extract_registered_image_text(model, settings, media_type, image_bytes)
 
 
+IMAGE_SHAPES = (
+    "auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3",
+    "square", "landscape", "portrait",
+)
+IMAGE_RESOLUTIONS = ("auto", "1K", "2K", "4K")
+IMAGE_QUALITIES = ("auto", "low", "medium", "high")
+
+
+@dataclass(frozen=True)
+class ImageOptions:
+    size: str
+    aspect_ratio: str
+    resolution: str
+    quality: str | None
+
+
+def validate_image_configuration(
+    provider: str, name: str, params: dict, credentials: dict[str, str]
+) -> None:
+    from app.adapters.llm.image_options import validate_configuration
+
+    validate_configuration(provider, name, params, credentials)
+
+
+def resolve_image_options(
+    model_name: str,
+    size: str | None = None,
+    resolution: str | None = None,
+    quality: str = "auto",
+    *,
+    provider: str = "model_custom_provider",
+    prompt: str = "",
+) -> ImageOptions:
+    """Resolve provider constraints before recording a billable dispatch."""
+    from app.adapters.llm.image_options import resolve_options
+
+    if size is None:
+        size = "auto" if resolution == "auto" else "square"
+    if resolution is None:
+        resolution = "auto" if size == "auto" else "1K"
+    return resolve_options(model_name, size, resolution, quality, provider, prompt)
+
+
 async def generate_image(
     settings: Settings,
     model: RegisteredModel,
     prompt: str,
-    size: str,
-    resolution: str = "1K",
+    options: ImageOptions,
 ) -> bytes:
     from app.adapters.llm.image import generate_registered_image
 
-    return await generate_registered_image(
-        model,
-        settings,
-        prompt,
-        size,
-        resolution,
-    )
+    return await generate_registered_image(model, settings, prompt, options)
 
 
 PUBLIC_ENDPOINT_POLICY = "public_endpoint_only"
@@ -234,6 +270,7 @@ def test_model_connection(
     request_params: dict[str, Any] | None = None,
     *,
     timeout: float = 60,
+    provider: str = "",
 ) -> dict[str, bool]:
     from app.adapters.llm.runtime import test_model_connection as _test
 
@@ -244,6 +281,7 @@ def test_model_connection(
         model_type,
         request_params,
         timeout=timeout,
+        provider=provider,
     )
 
 
@@ -259,6 +297,10 @@ __all__ = [
     "ChatProvider",
     "EmbeddingProvider",
     "ExternalServiceError",
+    "IMAGE_QUALITIES",
+    "IMAGE_RESOLUTIONS",
+    "IMAGE_SHAPES",
+    "ImageOptions",
     "ModelCompletion",
     "ModelProviderError",
     "ModelAdmissionBusy",
@@ -276,6 +318,8 @@ __all__ = [
     "discover_context_window",
     "extract_image_text",
     "generate_image",
+    "resolve_image_options",
+    "validate_image_configuration",
     "normalize_finish_reason",
     "test_model_connection",
 ]

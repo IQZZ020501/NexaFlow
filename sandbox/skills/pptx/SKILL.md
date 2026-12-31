@@ -71,6 +71,56 @@ their preservation afterward rather than assuming python-pptx supports all OOXML
 
 ## Design a new deck
 
+Before drawing, outline the argument slide by slide. Assign each slide a
+headline, evidence and composition. Unless matching a supplied template, never
+repeat a grid on adjacent slides. Split an overloaded feature matrix into a
+decision and examples. For a product walkthrough, crop to one legible screenshot
+and move paragraphs to notes. For covers and chapter breaks actively use a
+relevant supplied visual or, if authorized and useful, an image Tool. Avoid
+generic filler, fabricated screenshots and text baked into images.
+
+Compose with the offline helpers below. All geometry is in inches, font sizes
+in pt, palette colors in hex without #. Reuse the same palette across formats
+when appropriate. Choose ocean, jade, clay, mono, night or override the accent.
+Use your own shapes, type and brand colors freely.
+
+```python
+import sys
+sys.path.insert(0, "/opt/nexaflow/skills/pptx/scripts")
+from design_kit import Design, plot, icon_names, text_height
+from pptx import Presentation
+from pptx.util import Inches
+
+deck = Presentation()
+deck.slide_width, deck.slide_height = Inches(13 + 1/3), Inches(7.5)
+d = Design("jade", accent="#006C54")
+s = deck.slides.add_slide(deck.slide_layouts[6])
+d.background(s)
+d.text(s, "示例 · 南园订单多出三笔", .7, .6, 12, 1, size=38, bold=True)
+d.chart(s, ["滨江", "南园"], {"订单量（笔）": [12, 15]}, .7, 2, 8, 4.7)
+d.kpi(s, "合计（笔）", "27", 9.2, 3)
+deck.save("/workspace/review.pptx")
+```
+
+Use whitespace, alignment and a strong headline to group related text.
+If a panel helps, use a single borderless tint with generous, even insets.
+Skip decorative rules, sidebars and strips along the edges of panels, covers
+and headers. Reserve lines for data, timelines or meaningful connections.
+Follow supplied templates and explicit design requests.
+
+Use d.panel(slide,x,y,w,h), d.badge(slide,
+label,x,y,w), d.icon(slide,name,x,y) from icon_names(), d.timeline(slide,
+labels,x,y,length,vertical=True) and d.table(slide,rows,x,y,widths) selectively.
+Tables include a header row. Budget height for the longest cell. d.text sets
+Latin and East Asian fonts, 1.3 spacing and explicit padding. Estimate wraps
+with text_height(text, available_width_in_points, size) before placing text.
+For native charts choose kind="column", "line", "pie" or "bar". Give the chart
+a concise title with units via `title=` or the series name so the chat preview
+doesn't substitute a generic title. For specialized
+raster figures, plot("chart.png","ranking",labels,values,theme=d.colors)
+also supports radar, waterfall and dual (pass secondary and both units).
+These are transparent 300 dpi PNGs. Keep the underlying numbers available.
+
 Decide audience, purpose, narrative and the conclusion each slide should convey.
 Use a takeaway headline, one dominant visual anchor and only the support needed
 to understand it. Put detail, assumptions and `[Sources]` citations in notes or
@@ -110,14 +160,18 @@ the source: slide order, text/runs, notes, charts, chart workbooks, media and
 other package parts. A changed title should not silently delete an image or a
 chart workbook. Investigate geometry warnings; intentional bleed can be valid.
 
-Generate raster previews when layout or visual design changes:
+For new or changed layouts run both checks on the scratch file before export.
+Resolve unexpected warnings and rerun. Text overlap and height are estimates,
+especially with inherited fonts, auto-fit, groups or rotation. Verify exceptions
+visually. Include --expect-cjk for Chinese content only.
 
 ```bash
-python /opt/nexaflow/skills/pptx/scripts/preview.py /workspace/outputs/review.pptx --output-dir /workspace/pptx-preview
+python /opt/nexaflow/skills/pptx/scripts/inspect_deck.py /workspace/review.pptx --check
+python /opt/nexaflow/skills/pptx/scripts/preview.py /workspace/review.pptx --output-dir /workspace/pptx-preview --expect-cjk
 ```
 
 The helper uses an isolated headless LibreOffice profile and writes a PDF and
-numbered PNGs. Keep previews out of the deliverables directory unless requested.
+numbered PNGs. Use view_image when available on /workspace/pptx-preview/contact-sheet.png first. Check pacing and visual repetition, then enlarge individual slides. Keep previews out of the deliverables directory unless requested.
 If an image-viewing capability is available, inspect every changed page for
 clipping, overlaps, missing media, poor contrast, cropping, font substitution
 and hierarchy. A successful conversion or bounds check alone is not visual QA.
@@ -125,5 +179,6 @@ When images cannot be viewed, report that limitation and the checks actually
 performed; do not claim to have visually approved them.
 
 Correct defects and recheck affected slides, including neighboring elements.
+Copy only the verified file to outputs. Check the export's inspection warnings.
 Search for leftover placeholders and template instructions. Confirm units,
 sources and the requested changes before returning the final exported deck.

@@ -299,6 +299,20 @@ def main():
             installer.assert_not_awaited()
         finally:
             client.app.state.settings = settings
+        stream_headers = {**owner, "Accept": "text/event-stream"}
+        streamed = client.post(root + "/dida/authorize", headers=stream_headers)
+        events = support.run_stream_events(streamed)
+        assert "no-store" in streamed.headers["cache-control"]
+        assert events[:-1] == [
+            {"type": "progress", "stage": "sandbox"},
+            {"type": "progress", "stage": "authorization"},
+        ]
+        assert events[-1]["type"] == "complete"
+        assert events[-1]["authorization"]["mode"] == "redirect"
+        assert events[-1]["authorization"]["state"].startswith(f"{workspace_id}.dida.")
+        assert "verifier" not in streamed.text
+        assert exchange.await_count == 0
+        registration.reset_mock()
         with patch.object(
             provider_api,
             "install_cli",
@@ -311,6 +325,15 @@ def main():
             assert (
                 client.post(root + "/dida/authorize", headers=owner).status_code == 503
             )
+            failed = client.post(root + "/dida/authorize", headers=stream_headers)
+            assert support.run_stream_events(failed) == [
+                {"type": "progress", "stage": "sandbox"},
+                {
+                    "type": "error",
+                    "status": 503,
+                    "detail": provider_api.CLI_INSTALL_FAILED,
+                },
+            ]
             registration.assert_not_awaited()
 
             async def failed_installation():

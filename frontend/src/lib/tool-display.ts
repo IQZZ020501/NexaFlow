@@ -78,7 +78,9 @@ export function toolOutputText(event: ToolOutputEvent, t: TFunction) {
     return mcpTimeoutMessage(event.output, t) ?? event.output
   return (event.tool_kind === "integration" ||
     (event.tool_kind === "builtin" &&
-      (isAutomationTool(event.tool_name) || event.tool_name === "web_search"))) &&
+      (isAutomationTool(event.tool_name) ||
+        event.tool_name === "web_search" ||
+        event.tool_name === "generate_image"))) &&
     event.status === "failed"
     ? getErrorMessage(new Error(event.output), t)
     : event.output

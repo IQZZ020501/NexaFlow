@@ -16,7 +16,12 @@ from app.infra.storage.object_storage import (
     create_object_storage,
 )
 from app.ports.execution import ExecutionError, ExecutionNotStarted
-from app.ports.integrations import CLI_INSTALL_FAILED, CLI_UNAVAILABLE, CLI_VERSIONS
+from app.ports.integrations import (
+    CLI_INSTALL_FAILED,
+    CLI_UNAVAILABLE,
+    CLI_VERSIONS,
+    report_install_stage,
+)
 
 _ARCHES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
 _ARCHIVE = "/tmp/nexaflow-cli.tar.gz"
@@ -94,6 +99,10 @@ async def run_cached(settings, sandbox, job: dict, send) -> dict:
             or (action == "install" and set(job) != {"provider", "version", "action"})
         ):
             raise ExecutionNotStarted(CLI_UNAVAILABLE)
+        if action == "install":
+            report_install_stage("cache")
+        elif action == "login":
+            report_install_stage("authorization")
         arch = await _architecture(sandbox)
         key = f"integration-cli/v1/{provider}/{version}/linux-{arch}"
         try:
@@ -103,6 +112,8 @@ async def run_cached(settings, sandbox, job: dict, send) -> dict:
                 return {"ok": False, "install_error": "cache"}
             raise
         if cached is not None:
+            if action == "install":
+                report_install_stage("verify")
             digest, data = cached
             await sandbox.files.write_files(
                 [
@@ -118,6 +129,8 @@ async def run_cached(settings, sandbox, job: dict, send) -> dict:
             job = {**job, "digest": digest}
         elif action != "install":
             raise ExecutionNotStarted(CLI_UNAVAILABLE)
+        else:
+            report_install_stage("download")
     except ExecutionNotStarted:
         raise
     except Exception as exc:
@@ -126,6 +139,7 @@ async def run_cached(settings, sandbox, job: dict, send) -> dict:
     # Do not translate failures after dispatch to "not started".
     response = await send(job)
     if action == "install" and cached is None and response.get("ok") is True:
+        report_install_stage("save")
         if response.get("arch") != arch:
             raise ExecutionError(CLI_INSTALL_FAILED)
         content = bytearray()

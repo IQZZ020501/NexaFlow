@@ -178,6 +178,15 @@ async def check(url):
         ephemeral = replace(
             ephemeral, reservation={**ephemeral.reservation, "ephemeral": True}
         )
+        # Interactive installs retry with a fresh guest ID. A rejected guest
+        # must not keep a place in front of its own replacement.
+        capacity.limit = 1
+        await capacity.acquire(60, a)
+        await busy(ephemeral, "host_capacity")
+        await close_bundle(a)
+        ephemeral = replace(
+            ephemeral, reservation={**ephemeral.reservation, "id": "retry"}
+        )
         token = await capacity.acquire(60, ephemeral)
         await capacity.release(token, ephemeral)
         async with capacity._redis() as redis:

@@ -375,15 +375,18 @@ not trigger unrelated cleanup.
   Migration `202612270001` adds Agent operation selections, consent records
   and pinned automation grants.
 - Weixin iLink is an owner-only chat channel under Integrations. Bind one
-  published Agent version per connection. Keep its encrypted credentials,
-  cursor and pending replies in `weixin_channels` under a database lease.
+  Agent per connection and resolve its current published version for each new
+  Run. Pause on loss of access and resume without a QR login when access
+  returns. Only an expired iLink login requires reauthorization. Keep encrypted
+  credentials, cursor and pending replies in `weixin_channels` under a database lease.
   The API listener accepts only the owner's direct messages. Reserve `wx:`
   conversations for this channel, with approvals and questions answered on
   the web. Reuse only the channel owner's existing consent to the published
   Agent's declared integration operations, including writes. Recheck the
-  binding at dispatch and preserve mandatory approvals. Keep new account
-  authorization, automations, long-term memory and subagents disabled for
-  these Runs. See `docs/INTEGRATIONS.md`.
+  binding and Run version at dispatch and before delivery. Retire superseded
+  Runs without replaying their inputs or replies. Preserve mandatory approvals.
+  Keep new account authorization, automations, long-term memory and subagents
+  disabled for these Runs. See `docs/INTEGRATIONS.md`.
 - The personal mailbox integration uses native IMAP/SMTP over verified TLS on
   public destinations only. Keep mailbox credentials out of system SMTP, model
   inputs, CLI jobs and logs. Require the owner's
@@ -483,7 +486,7 @@ not trigger unrelated cleanup.
   The base image includes Node.js/npm/npx, locked tools under `runtime/node/`
   (pnpm, tsx and TypeScript), SQLite, archive and shell tools,
   python-docx, PyMuPDF, openpyxl, python-pptx, pandas, Pillow, MarkItDown, SciPy,
-  DuckDB, Matplotlib, Seaborn, Plotly, headless LibreOffice and Noto CJK fonts.
+  DuckDB, Matplotlib, Seaborn, Plotly, headless LibreOffice, Liberation Sans and Noto CJK.
   All Runs use one execution image. Bash and its children inherit soft and
   hard file descriptor limits of 128. Standalone script jobs and artifact
   checks retain their limits of 64.
@@ -540,7 +543,9 @@ not trigger unrelated cleanup.
   through the existing execution port and artifact ledger. They are not
   Workflow-callable; Workflows use authorized MCP Tools or Agent nodes for file work.
   Standalone Python Tools and Python Code nodes are removed. Helpers
-  inspect packages, preview Office files and validate importable Skill drafts.
+  inspect packages, preview Office files and PDFs, and validate importable Skill drafts.
+  Shared offline authoring helpers live in `sandbox/skills/office_design`.
+  Keep file guides within 12,000 UTF-8 bytes and sync `frontend/src/lib/builtin-skill-docs.ts`.
   Do not impose fixed PPT layouts or palettes. The old PPT layout/PPTD/WASM
   implementation is removed; DOCX/PDF/XLSX renderers only serve frozen legacy
   contracts. Guides and package contents never grant capabilities or permissions.
@@ -834,7 +839,8 @@ examples.
     `sandbox/run_coverage.sh` measure the job protocol (excluding test code).
     Renderer quality, child-process resource limits, cgroups and VM/network
     isolation are verified behaviorally by direct image and live OpenSandbox
-    checks, not inferred from the host coverage tracer.
+    checks, not inferred from the host coverage tracer. Image builds, self-checks
+    and live smoke run the same `runtime/renderer_checks/design.py` Chinese file probe.
   - Frontend: `frontend/scripts/coverage.sh` — runs `bun test --isolate
     --coverage` (serial + per-file fresh globals; bun's parallel-worker lcov
     aggregation under-reports and inflates the line denominator); the gate is

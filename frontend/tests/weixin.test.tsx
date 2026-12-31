@@ -85,6 +85,25 @@ test("retrying settings keeps the binding visible if disconnect fails", async ()
   expect(screen.queryByText("获取微信二维码")).toBeNull()
 })
 
+test("a paused binding stays connected without starting a new QR login", async () => {
+  const calls: string[] = []
+  withFetch((url) => {
+    calls.push(url)
+    return jsonResponse({
+      ...settings,
+      status: "connected",
+      agent_id: "one",
+      last_error: "paused",
+    })
+  })
+  dialog("one")
+  await screen.findByText(/微信对话已暂停/)
+  expect(screen.getByText(/恢复访问后会自动继续/)).toBeTruthy()
+  expect(screen.getByRole("button", { name: "断开连接" })).toBeTruthy()
+  expect(screen.queryByText("获取微信二维码")).toBeNull()
+  expect(calls).toEqual([base + "/weixin"])
+})
+
 test("a channel with a missing publication can still be disconnected", async () => {
   withFetch(() =>
     jsonResponse({
@@ -95,7 +114,7 @@ test("a channel with a missing publication can still be disconnected", async () 
     })
   )
   dialog()
-  await screen.findByText("此 Agent 未发布或不可访问。")
+  await screen.findByText(/微信对话已暂停/)
   expect(screen.getByText("微信连接暂时中断，系统将自动重试。")).toBeTruthy()
   expect(screen.getByRole("button", { name: "断开连接" })).toBeTruthy()
 })
@@ -248,6 +267,8 @@ test("the Weixin card shows a new binding only after confirmation", async () => 
   renderPage(<IntegrationsCatalog token="test" workspaceId="ws-1" />)
   const card = within(await screen.findByRole("article", { name: "微信" }))
   fireEvent.click(card.getByRole("button", { name: "微信对话" }))
+  await screen.findByText("微信授权已失效，请重新扫码。")
+  expect(screen.getByText(/自动跟随最新发布版本/)).toBeTruthy()
   expect(
     await screen.findByText(/默认开启「完全访问」，已授权的工具会自动运行/)
   ).toBeTruthy()

@@ -197,4 +197,25 @@ describe("MessageCenter", () => {
     expect(screen.queryByRole("dialog")).toBeNull()
     await waitFor(() => expect(markReadCalls).toEqual(["notif-1"]))
   })
+
+  test("renders semantic icon badges without duplicating the automation name in dropdown previews", async () => {
+    const criticalAnnouncement: MessageItem = {
+      ...message,
+      id: "announcement-critical",
+      title: "服务异常通告",
+      severity: "critical",
+      pinned: true,
+      is_read: true,
+      read_at: "2026-09-07T15:20:00Z",
+    }
+    activeMessages = [criticalAnnouncement, notificationMessage]
+    renderPage(<MessageCenter />)
+
+    fireEvent.pointerDown(screen.getByLabelText("打开消息中心"))
+    const menu = await screen.findByRole("menu")
+    expect(within(menu).getByText("服务异常通告")).toBeTruthy()
+    expect(within(menu).getByText("置顶")).toBeTruthy()
+    expect(within(menu).getByText("自动化任务")).toBeTruthy()
+    expect(within(menu).queryByText("自动化任务 · 日报助手")).toBeNull()
+  })
 })

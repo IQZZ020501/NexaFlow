@@ -155,6 +155,15 @@ describe("ToolsPage", () => {
     }) as typeof fetch
     const view = renderPage(<ToolsRoute />)
     await screen.findByText("还没有可用的技能")
+    expect(screen.queryByRole("button", { name: "添加工具" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "导入技能" }))
+    const picker = within(await screen.findByRole("dialog", { name: "导入技能" }))
+    expect(picker.getByRole("button", { name: "选择文件" })).toBeTruthy()
+    expect(picker.getByRole("button", { name: "选择文件夹" })).toBeTruthy()
+    fireEvent.click(picker.getByRole("button", { name: "取消" }))
+    fireEvent.click(screen.getByRole("button", { name: "新建技能" }))
+    expect(screen.getByLabelText("技能指令")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "取消" }))
     const restore = (search: string) => {
       route.search = search
       view.rerender(
@@ -168,6 +177,10 @@ describe("ToolsPage", () => {
     expect(window.location.search).toBe("?tab=mcp")
     restore(window.location.search)
     expect(screen.getByText("Owned source")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "导入技能" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "添加 MCP Server" }))
+    const mcpDialog = within(await screen.findByRole("dialog", { name: "添加 MCP Server" }))
+    fireEvent.click(mcpDialog.getByRole("button", { name: "取消" }))
     const historyLength = window.history.length
     fireEvent.click(mcp)
     expect(window.history.length).toBe(historyLength)
@@ -287,15 +300,18 @@ describe("ToolsPage", () => {
     }) as typeof fetch
     renderPage(<ToolsPage initialKind="builtin" />)
     await screen.findByRole("button", { name: "Research package" })
+    expect(screen.getByTitle("已发布").textContent).toBe("已发布")
     fireEvent.change(screen.getByPlaceholderText("搜索名称、描述或来源"), {
       target: { value: "research" },
     })
     expect(
       Boolean(screen.queryByRole("button", { name: "Research package" }))
     ).toBe(true)
-    fireEvent.click(screen.getByRole("button", { name: "Research package" }))
+    fireEvent.click(screen.getByText("Research tasks"))
     await screen.findByRole("heading", { name: "编辑技能" })
-    expect(screen.getByText(/assets\/data.bin/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "assets/data.bin" }))
+    expect(screen.getByText("此文件无法作为文本预览。")).toBeTruthy()
+    expect(screen.getByText(/BIN · 2 B/)).toBeTruthy()
     expect(screen.getByText("已发布版本：1")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "保存草稿" }))
     await waitFor(() =>
@@ -312,6 +328,7 @@ describe("ToolsPage", () => {
     expect(screen.getByText("没有匹配的技能")).toBeTruthy()
     fireEvent.change(screen.getByPlaceholderText("搜索名称、描述或来源"), { target: { value: "" } })
     openSkillMenu("Research package")
+    expect(screen.queryByRole("dialog")).toBeNull()
     fireEvent.click(screen.getByRole("menuitem", { name: "删除" }))
     const confirm = await screen.findByRole("dialog", { name: "确认操作" })
     fireEvent.click(within(confirm).getByRole("button", { name: "删除" }))
@@ -376,6 +393,11 @@ describe("ToolsPage", () => {
   })
 
   test("does not offer mutation controls for view-only workspace Skills", async () => {
+    const testWindow = window as typeof window & {
+      happyDOM: { setURL: (url: string) => void; settings: { handleDisabledFileLoadingAsSuccess: boolean } }
+    }
+    testWindow.happyDOM.setURL("https://nexaflow.example/app/tools")
+    testWindow.happyDOM.settings.handleDisabledFileLoadingAsSuccess = true
     globalThis.fetch = (async (input) =>
       String(input).includes("/agent-skills?")
         ? jsonResponse([
@@ -386,17 +408,24 @@ describe("ToolsPage", () => {
               status: "disabled",
               current_version_number: 1,
               can_manage: false,
-              definition: { instructions: "Read only", files: {} },
+              definition: { instructions: "Read only", files: { "scripts/main.py": "cHJpbnQoMSk=" } },
             },
           ])
         : jsonResponse([])) as typeof fetch
     renderPage(<ToolsPage initialKind="builtin" />)
-    fireEvent.click(await screen.findByRole("button", { name: "View package" }))
+    const card = (await screen.findByText("View package")).closest("article")!
+    fireEvent.keyDown(card, { key: "Enter" })
     await screen.findByRole("heading", { name: "编辑技能" })
     expect(
       (screen.getByLabelText("显示名称") as HTMLInputElement).disabled
     ).toBe(true)
     expect(screen.queryByRole("button", { name: "保存并发布" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "添加文件" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "scripts/main.py" }))
+    expect(screen.queryByRole("button", { name: "删除文件" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "替换文件" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "源码" }))
+    expect(screen.getByText("print(1)")).toBeTruthy()
     expect(screen.queryByRole("button", { name: "启用" })).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "取消" }))
     await waitFor(() =>
@@ -590,13 +619,14 @@ describe("ToolsPage", () => {
     )
   })
 
-  test("hides Skill Creator and keeps other built-in Skills out of batch management", async () => {
+  test("hides Skill Creator and Skill script while keeping built-in Skills out of batch management", async () => {
     const builtinSkills = [
       ["documents_skill", "Documents Skill"],
       ["pdf_skill", "PDF Skill"],
       ["pptx_skill", "PPTX Skill"],
       ["spreadsheets_skill", "Spreadsheets Skill"],
       ["skill_creator", "Skill Creator"],
+      ["run_skill_script", "Skill script"],
     ].map(([functionName, displayName], index) =>
       tool({
         id: `tool-builtin-skill-${index}`,
@@ -626,11 +656,15 @@ describe("ToolsPage", () => {
     renderPage(<ToolsPage initialKind="builtin" />)
     await screen.findByText("生成 PDF")
     expect(screen.queryByText("技能创建")).toBeNull()
+    expect(screen.queryByText("技能脚本")).toBeNull()
+    expect(screen.queryByRole("heading", { name: "内置工具" })).toBeNull()
     expect(screen.queryByRole("button", { name: "批量管理" })).toBeNull()
 
     const search = screen.getByRole("searchbox")
-    fireEvent.change(search, { target: { value: "技能创建" } })
-    expect(screen.getByText("没有匹配的技能")).toBeTruthy()
+    for (const value of ["技能创建", "技能脚本"]) {
+      fireEvent.change(search, { target: { value } })
+      expect(screen.getByText("没有匹配的技能")).toBeTruthy()
+    }
     fireEvent.change(search, { target: { value: "" } })
 
     fireEvent.click(screen.getByRole("button", { name: "MCP" }))

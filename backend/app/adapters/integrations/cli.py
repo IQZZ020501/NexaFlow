@@ -32,6 +32,8 @@ from app.ports.integrations import (
     CLI_UNAVAILABLE,
     CLI_VERSIONS,
     IntegrationProviderError,
+    install_progress,
+    report_install_stage,
 )
 from app.ports.tools import ToolAdapterBusy
 
@@ -140,9 +142,23 @@ async def _execute(
     # used for credentials. Keep the tool ledger's dispatch evidence.
     token = execution_scope.set(scope)
     try:
-        return await build_execution_platform(settings).execute(
-            request, timeout_seconds=timeout, max_output_bytes=3 * 1024 * 1024
+        platform = build_execution_platform(settings)
+        # Only wait on confirmed pre-dispatch contention during interactive
+        # installation. Login still has its own 40 s challenge deadline.
+        waits = (
+            {"install": 24, "login": 3}.get(action, 0) if install_progress.get() else 0
         )
+        while True:
+            try:
+                return await platform.execute(
+                    request, timeout_seconds=timeout, max_output_bytes=3 * 1024 * 1024
+                )
+            except ExecutionBusy:
+                if not waits:
+                    raise
+                report_install_stage("waiting")
+                waits -= 1
+                await asyncio.sleep(5)
     except ExecutionBusy as exc:
         if action == "invoke":
             raise ToolAdapterBusy(CLI_BUSY) from exc

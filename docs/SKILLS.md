@@ -7,8 +7,13 @@ Skill 也不能把整个 Run 的执行预算收紧。
 
 ## 工作空间版本化包
 
-工具页 `/app/tools` 的「Skills」页签（`kind=builtin`）可创建、导入、编辑、保存草稿、发布和停用包；导入检查与授权查询接口为 `POST /api/v1/workspaces/{workspace_id}/agent-skills/imports/inspect` 与 `GET …/{skill_id}/permissions`。
-支持 UTF-8 `SKILL.md` 或包含单个包的 ZIP；包内可有 `scripts/`、
+工具页 `/app/tools` 的「技能」页签提供「新建技能」和「导入技能」。
+可以选择或拖入 UTF-8 `SKILL.md`、单个包的 ZIP 或包含 `SKILL.md` 的文件夹。
+浏览器按相对路径将文件夹打包为 ZIP，沿用聊天上传的依赖、缓存和 Git 目录过滤规则。
+所有来源均通过 `POST /api/v1/workspaces/{workspace_id}/agent-skills/imports/inspect`
+检查后再打开编辑抽屉。检查不会保存或发布技能。
+
+包内可有 `scripts/`、
 `references/`、`assets/` 和二进制文件。ZIP 可以带根目录，但不能包含
 包根以外的文件、路径穿越、重复路径、链接、特殊文件或加密项。
 上传/解压后的总大小均限 2 MiB，最多 64 个文件。
@@ -36,6 +41,9 @@ Read references/guide.md when needed. Use scripts/main.py for the calculation.
 ```
 
 前置 YAML 必须有非空 name/description；正文限 12,000 字符。
+在抽屉中选择 `SKILL.md` 编辑名称、描述和指令，切换 Markdown 预览。
+多文件包可按目录查看文件，脚本仅供只读审查。创建者可以添加、替换和删除附件。
+保存草稿和发布是独立操作，授权查询接口为 `GET …/{skill_id}/permissions`。
 服务端保存时统一生成 `SKILL.md`，保证正文/名称/描述和编辑字段一致，
 保留其他 YAML 元数据、脚本、参考资料和二进制资产。
 
@@ -148,9 +156,32 @@ Word、Excel、PDF 和 PPT 技能。可在设置中取消，后续保存不会�
 - `skill_creator`：生成可导入的 SKILL.md/ZIP，并检查项目导入限制。
   不写宿主账户目录，不自动发布、绑定或授权新 Skill。
 
+在控制台和登录后的发布版聊天中，命令新交付的 `SKILL.md` 与 ZIP 在服务端
+通过技能包检查后，成功回复的文件卡片会显示「导入技能」。点击时按当前用户
+权限读取该文件版本，在原工作空间重新检查，保留脚本和附件供审核。聊天中只能
+手动保存草稿，发布仍在工具页完成。未带检查标记的历史文件可下载后从工具页导入。
+回复下方的「保存为技能」仍只提炼问答文本。
+
 每份完整指引随 ToolVersion 参与定义哈希并冻结，业务镜像只携带 Markdown，
 辅助代码和锁定依赖预装在执行镜像。文件通过现有 bash 出口自动持久化和
 交付，沿用 5 MiB 上限、租户隔离、连续会话恢复与不可变版本。
+
+新建文件可组合使用各自的 `design_kit.py`、`doc_kit.py`、`sheet_kit.py` 和
+`pdf_kit.py`。共享的 `office_design` 提供可选色板、图标、图表与预览，修改旧稿仍使用
+原始文件和原样式。新建或调整版式时先在工作区草稿上检查，PPT 先运行
+`inspect_deck.py --check`，再由各自的 `scripts/preview.py` 生成逐页 PNG 和
+`contact-sheet.png`。检查警告，在可用时用 `view_image` 看拼图与相关单页，
+修正后重新渲染，只将最终稿复制到 `outputs/`。PPT 文字重叠和溢出是估算，
+导出检查保留提示，允许有意的叠放。独立 HTML 从 bash 调用
+`office_design.web`，检查移动视口、外部资源及脚本语法，聊天预览仍使用隔离 iframe。
+
+新版指南需配套发布同一提交的应用镜像和执行镜像。迁移 `202612300001` 更新
+已有工作空间的四项内置文件指南和可编辑绑定，保留审批、访问范围和历史快照。
+迁移 `202612300002` 同步 PPT、Word 和 PDF 的无装饰线指引。新稿默认使用
+留白、字号和浅底色强调重点，填改模板保留原样式。已保存的演示文稿脚本仍可
+传入 `stripe`，新版 `panel` 仅生成一块底色。
+需要使用新版指南的已发布 Agent 须重新发布。各架构的镜像构建和真实 OpenSandbox
+冒烟测试会运行同一份中文样稿检查，详见[部署验证](../deploy/opensandbox/README.md#validation)。
 
 这些加载器仅供 Agent 使用，`workflow_callable=false`；Workflow 的文件
 生成可通过已授权 MCP 工具或 Agent 节点完成，独立 Python Tool 与 Python Code 节点已删除。DOCX/PDF/XLSX 旧 renderer 仍仅用于

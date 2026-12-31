@@ -25,6 +25,7 @@ RUN apt-get update \
         curl \
         file \
         fontconfig \
+        fonts-liberation2 \
         fonts-noto-cjk \
         git \
         jq \
@@ -68,6 +69,11 @@ RUN for script in job command artifact_check self_check; do \
     && ln -s /opt/nexaflow/runtime/preview.py /usr/local/bin/nexaflow-preview \
     && ln -s /opt/nexaflow/runtime/snapshot.py /usr/local/bin/nexaflow-snapshot \
     && chmod -R a+rX,a-w runtime skills
+# Check the exact fonts, rendering engines and guides on each release architecture.
+USER 65532:65532
+RUN --network=none --mount=type=tmpfs,target=/tmp \
+    HOME=/tmp OPENBLAS_NUM_THREADS=1 python -I runtime/renderer_checks/design.py
+USER root
 RUN mkdir -p /skills /tmp/nexaflow-skill /tmp/nexaflow-protocol /tmp/nexaflow-exports \
     && chmod 755 /skills /tmp/nexaflow-skill \
     && chmod 700 /tmp/nexaflow-protocol /tmp/nexaflow-exports

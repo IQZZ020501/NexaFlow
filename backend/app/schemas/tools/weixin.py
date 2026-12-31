@@ -12,7 +12,7 @@ class WeixinSettings(BaseModel):
     agents: list[WeixinAgent]
     agent_id: str | None
     status: Literal["connected", "disconnected", "reauthorization_required"]
-    last_error: Literal["delivery", "network"] | None
+    last_error: Literal["delivery", "network", "paused"] | None
 
 
 class WeixinBind(BaseModel):

@@ -670,13 +670,20 @@ def installation():
 
         async def cancelled_during_exchange(*_args):
             async with get_session_factory()() as db:
-                await service.cancel(
+                actor = type("Actor", (), {"id": owner_id})()
+                # A retried status check must not mistake the old connection
+                # for a completed renewal or start a second exchange.
+                pending = await service.complete(
                     db,
                     workspace_id,
-                    type("Actor", (), {"id": owner_id})(),
+                    actor,
                     "feishu",
-                    state,
+                    type("Payload", (), {"state": state, "code": None})(),
+                    settings,
                 )
+                assert pending["status"] == "connected"
+                assert pending["authorization_pending"] is True
+                await service.cancel(db, workspace_id, actor, "feishu", state)
             return replacement
 
         api.side_effect = cancelled_during_exchange

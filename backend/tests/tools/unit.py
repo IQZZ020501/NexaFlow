@@ -24,11 +24,17 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from zlib import crc32
 
 from fastapi import HTTPException
 
 from app.entities.identity.user import User
 from app.entities.workspaces.resource_permissions import ResourcePermission
+from app.ports.llm import resolve_image_options
+
+PIXEL_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
 
 
 def expect_http_error(callback, status_code: int) -> None:
@@ -131,12 +137,83 @@ def test_image_generation_is_a_bounded_approval_backed_builtin() -> None:
         snapshot,
         {"prompt": "A watercolor mountain", "size": "landscape", "resolution": "4K"},
     )
-    for arguments in ({"prompt": ""}, {"prompt": "hello", "size": "gigantic"}):
+    for size in ("auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"):
+        validate_tool_arguments(
+            snapshot,
+            {"prompt": "A mountain", "size": size, "resolution": "auto", "quality": "high"},
+        )
+    for arguments in (
+        {"prompt": ""},
+        {"prompt": "hello", "size": "gigantic"},
+        {"prompt": "hello", "quality": "ultra"},
+        {"prompt": "hello", "resolution": "8K"},
+        {"prompt": "hello", "n": 2},
+    ):
         try:
             validate_tool_arguments(snapshot, arguments)
         except ValueError:
             continue
         raise AssertionError("Invalid image arguments were accepted.")
+
+
+def test_image_options_respect_provider_limits() -> None:
+    model = "gpt-image-2.6-flare"
+    for ratio in ("1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"):
+        x, y = map(int, ratio.split(":"))
+        previous = 0
+        for tier in ("1K", "2K", "4K"):
+            options = resolve_image_options(model, ratio, tier)
+            w, h = map(int, options.size.split("x"))
+            assert w * y == h * x
+            assert w % 16 == h % 16 == 0 and max(w, h) <= 3840
+            assert 655_360 <= w * h <= 8_294_400
+            assert previous < w * h
+            previous = w * h
+    assert resolve_image_options(model).size == "1024x1024"
+    assert resolve_image_options(model, "auto").size == "auto"
+    assert resolve_image_options(model, resolution="auto").size == "auto"
+    assert resolve_image_options(model, "auto", "2K").size == "2048x2048"
+    assert resolve_image_options(model, "portrait", "auto").size == "1024x1536"
+    assert resolve_image_options(model, "9:16", "4K").size == "2160x3840"
+    assert resolve_image_options("gpt-image-1", "landscape").size == "1536x1024"
+    assert resolve_image_options("dall-e-2", "auto").size == "1024x1024"
+    assert resolve_image_options("dall-e-3", "portrait").size == "1024x1792"
+    assert resolve_image_options("dall-e-3", "landscape", quality="high").quality == "hd"
+    assert resolve_image_options("dall-e-3", quality="medium").quality == "standard"
+    for name, size, tier, quality in (
+        ("gpt-image-1.5", "landscape", "2K", "auto"),
+        ("gpt-image-1-mini", "16:9", "1K", "low"),
+        ("dall-e-3", "portrait", "4K", "auto"),
+        ("dall-e-3", "square", "1K", "low"),
+        ("dall-e-2", "portrait", "1K", "medium"),
+        ("dall-e-2", "1:1", "1K", "high"),
+        (model, "bad", "1K", "low"),
+        (model, "auto", "8K", "low"),
+        (model, "auto", "1K", "ultra"),
+    ):
+        try:
+            resolve_image_options(name, size, tier, quality)
+        except ValueError:
+            continue
+        raise AssertionError((name, size, tier, quality))
+
+
+def test_image_dimensions_reject_invalid_png_headers() -> None:
+    from app.application.tools.runtime.adapters.image_generation import _png_size
+    from app.ports.llm import ModelProviderError
+
+    zero_width = PIXEL_PNG[:16] + bytes(4) + PIXEL_PNG[20:29]
+    zero_width += crc32(zero_width[12:]).to_bytes(4, "big") + PIXEL_PNG[33:]
+    for invalid in (
+        PIXEL_PNG[:24],
+        PIXEL_PNG[:29] + bytes(4) + PIXEL_PNG[33:],
+        zero_width,
+    ):
+        try:
+            _png_size(invalid)
+        except ModelProviderError:
+            continue
+        raise AssertionError("Invalid image dimensions were accepted.")
 
 
 def test_image_tool_queue_freezes_its_model_configuration() -> None:
@@ -250,7 +327,7 @@ def test_image_provider_decodes_only_embedded_png() -> None:
     from app.ports.llm import ModelProviderError
 
     png = image_adapter.PNG_SIGNATURE + b"test-image"
-    model = SimpleNamespace(provider="model_openai_provider", model_name="gpt-image-1")
+    model = SimpleNamespace(provider="model_openai_provider", model_name="gpt-image-2.6-flare")
     settings = SimpleNamespace(model_request_timeout_seconds=60)
     generated = SimpleNamespace(
         data=[SimpleNamespace(b64_json=base64.b64encode(png).decode())]
@@ -287,15 +364,17 @@ def test_image_provider_decodes_only_embedded_png() -> None:
         assert (
             asyncio.run(
                 image_adapter.generate_registered_image(
-                    model, settings, "A mountain", "landscape", "2K"
+                    model, settings, "A mountain",
+                    resolve_image_options(model.model_name, "16:9", "2K", "high"),
                 )
             )
             == png
         )
         images.generate.assert_awaited_once_with(
-            model="gpt-image-1",
+            model="gpt-image-2.6-flare",
             prompt="A mountain",
-            size="3072x2048",
+            size="2048x1152",
+            quality="high",
             output_format="png",
             n=1,
         )
@@ -305,7 +384,7 @@ def test_image_provider_decodes_only_embedded_png() -> None:
         try:
             asyncio.run(
                 image_adapter.generate_registered_image(
-                    model, settings, "A mountain", "square"
+                    model, settings, "A mountain", resolve_image_options(model.model_name)
                 )
             )
         except ModelProviderError:
@@ -326,8 +405,8 @@ def test_image_tool_scopes_model_and_stores_one_artifact() -> None:
         provider_type="openai_compatible",
         model_type="IMAGE",
         model_name="gpt-image-1",
-        api_base="https://api.openai.com/v1",
-        credential_config={"api_base": "https://api.openai.com/v1"},
+        api_base="https://compatible.invalid/v1",
+        credential_config={"api_base": "https://compatible.invalid/v1"},
         api_key_updated_at=None,
         status="active",
         meta={},
@@ -375,7 +454,7 @@ def test_image_tool_scopes_model_and_stores_one_artifact() -> None:
             new=AsyncMock(return_value=model),
         ) as get_model,
         patch.object(
-            image_generation, "generate_image", new=AsyncMock(return_value=b"valid png")
+            image_generation, "generate_image", new=AsyncMock(return_value=PIXEL_PNG)
         ) as provider,
         patch.object(
             image_generation,
@@ -390,13 +469,33 @@ def test_image_tool_scopes_model_and_stores_one_artifact() -> None:
         )
         get_model.assert_awaited_once_with(db, "image-model-1")
         provider.assert_awaited_once_with(
-            SimpleNamespace(), model, "A mountain at dawn。第二句", "square", "1K"
+            SimpleNamespace(), model, "A mountain at dawn。第二句",
+            resolve_image_options(model.model_name),
         )
+        assert result.data["requested_size"] == "1024x1024"
+        assert result.data["actual_size"] == "1x1"
         assert store.await_args.kwargs["workspace_id"] == "workspace-1"
         assert store.await_args.kwargs["idempotency_key"] == "image-key"
         assert store.await_args.kwargs["filename"] == "A mountain at dawn.png"
         assert result.data["preview_url"] == "/api/v1/artifacts/signed/preview"
         assert result.ok is True
+
+        with patch.object(image_generation, "require_ownership", AsyncMock()) as ownership:
+            try:
+                asyncio.run(
+                    image_generation.generate_image_artifact(
+                        SimpleNamespace(),
+                        {"prompt": "A mountain", "size": "16:9", "resolution": "4K"},
+                        replace(context, worker_task_id="worker"),
+                    )
+                )
+            except ValueError as exc:
+                assert "only supports 1K" in str(exc)
+            else:
+                raise AssertionError("Dispatched an unsupported image size.")
+            ownership.assert_not_awaited()
+            provider.assert_awaited_once()
+            store.assert_awaited_once()
 
         model.model_name = "gpt-image-2"
         try:
@@ -475,7 +574,8 @@ def test_image_provider_updates_configured_resolution_extension() -> None:
         assert (
             asyncio.run(
                 image_adapter.generate_registered_image(
-                    model, settings, "A mountain", "square", "4K"
+                    model, settings, "A mountain",
+                    resolve_image_options(model.model_name, "16:9", "4K"),
                 )
             )
             == png
@@ -484,7 +584,7 @@ def test_image_provider_updates_configured_resolution_extension() -> None:
     images.generate.assert_awaited_once_with(
         model="custom-image",
         prompt="A mountain",
-        size="4096x4096",
+        size="3840x2160",
         quality="high",
         extra_body={"image_size": "4K", "aspect_ratio": "16:9"},
         response_format="b64_json",
@@ -504,7 +604,7 @@ def test_image_tool_honours_the_selected_model() -> None:
                 "provider": "model_openai_provider",
                 "provider_type": "openai_compatible",
                 "model_type": "IMAGE",
-                "model_name": "seedream-3",
+                "model_name": "gpt-image-2.6-sunburst",
                 "api_base": "https://api.openai.com/v1",
                 "credential_config": {"api_base": "https://api.openai.com/v1"},
                 "api_key_updated_at": None,
@@ -612,7 +712,7 @@ def test_image_tool_names_the_image_from_the_model_or_the_prompt() -> None:
         provider="model_openai_provider",
         provider_type="openai_compatible",
         model_type="IMAGE",
-        model_name="gpt-image-1",
+        model_name="gpt-image-2.6-flare",
         api_base="https://api.openai.com/v1",
         credential_config={"api_base": "https://api.openai.com/v1"},
         api_key_updated_at=None,
@@ -658,7 +758,7 @@ def test_image_tool_names_the_image_from_the_model_or_the_prompt() -> None:
             new=AsyncMock(return_value=model),
         ),
         patch.object(
-            image_generation, "generate_image", new=AsyncMock(return_value=b"valid png")
+            image_generation, "generate_image", new=AsyncMock(return_value=PIXEL_PNG)
         ),
         patch.object(image_generation, "create_generated_artifact", new=store),
     ):
@@ -1628,8 +1728,11 @@ def main() -> None:
     test_builtin_tool_summary_accepts_system_owner()
     test_tool_summary_projects_effective_public_access_and_mcp_policy()
     test_image_generation_is_a_bounded_approval_backed_builtin()
+    test_image_options_respect_provider_limits()
+    test_image_dimensions_reject_invalid_png_headers()
     test_image_tool_queue_freezes_its_model_configuration()
     test_image_provider_decodes_only_embedded_png()
+    test_image_provider_updates_configured_resolution_extension()
     test_image_tool_scopes_model_and_stores_one_artifact()
     test_image_tool_honours_the_selected_model()
     test_artifact_filename_follows_the_request()

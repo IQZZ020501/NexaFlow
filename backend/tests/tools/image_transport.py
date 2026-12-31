@@ -9,9 +9,10 @@ from unittest.mock import patch
 
 import httpx
 from openai import AsyncOpenAI
+from tests.tools.image_providers import NativeImageTests as NativeImageTests
 
 from app.adapters.llm import image as image_adapter
-from app.ports.llm import ModelProviderError
+from app.ports.llm import ModelProviderError, resolve_image_options
 
 PNG = image_adapter.PNG_SIGNATURE + b"response-fixture"
 
@@ -32,7 +33,9 @@ class ImageResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.state["client_closed"])
 
     async def generate(
-        self, payload=None, *, end_body=True, close_mode="normal", chunks=None
+        self, payload=None, *, end_body=True, close_mode="normal", chunks=None,
+        options=None, params=None, provider="model_openai_provider",
+        model_name="gpt-image-2.6-flare", base="https://image-fixture.invalid/v1",
     ):
         wire = json.dumps(
             payload
@@ -61,6 +64,8 @@ class ImageResponseTests(unittest.IsolatedAsyncioTestCase):
         class Transport(httpx.AsyncBaseTransport):
             async def handle_async_request(self, request):
                 state["requests"] += 1
+                state["body"] = json.loads(request.content)
+                state["url"] = str(request.url)
                 return httpx.Response(
                     200,
                     headers={"content-type": "application/json"},
@@ -86,7 +91,7 @@ class ImageResponseTests(unittest.IsolatedAsyncioTestCase):
                 "_registered_model_credentials",
                 return_value={
                     "api_key": "fixture-only",
-                    "api_base": "https://image-fixture.invalid/v1",
+                    "api_base": base,
                 },
             ),
         ):
@@ -94,15 +99,57 @@ class ImageResponseTests(unittest.IsolatedAsyncioTestCase):
                 return await image_adapter.generate_registered_image(
                     SimpleNamespace(
                         id="image-model",
-                        provider="model_openai_provider",
-                        model_name="gpt-image-1",
-                        meta={},
+                        provider=provider,
+                        model_name=model_name,
+                        meta={"request_params": params or {}},
                     ),
                     SimpleNamespace(model_request_timeout_seconds=60),
                     "Test image",
-                    "portrait",
-                    "2K",
+                    options or resolve_image_options(model_name, "portrait", "2K"),
                 )
+
+    async def test_dynamic_image_controls_reach_the_wire_once(self):
+        params = {
+            "quality": "low",
+            "extra_body": {
+                "image_size": "1K", "resolution": "1K", "aspect_ratio": "1:1",
+                "quality": "medium", "size": "1024x1024", "n": 3, "custom": True,
+                "stream": True, "partial_images": 2, "response_format": "url",
+                "model": "other", "output_format": "jpeg", "prompt": "other",
+            },
+        }
+        options = resolve_image_options("gpt-image-2.6-flare", "9:16", "4K", "high")
+        self.assertEqual(await self.generate(options=options, params=params), PNG)
+        self.assertEqual(self.state["requests"], 1)
+        self.assertEqual(self.state["body"], {
+            "model": "gpt-image-2.6-flare", "prompt": "Test image", "n": 1,
+            "size": "2160x3840", "quality": "high", "output_format": "png",
+            "image_size": "4K", "resolution": "4K", "aspect_ratio": "9:16",
+            "custom": True,
+        })
+        self.assertEqual(params["extra_body"]["quality"], "medium")
+        self.assertEqual(params["extra_body"]["image_size"], "1K")
+
+    async def test_complete_endpoint_and_compatible_image_format(self):
+        for provider in ("model_local_provider", "model_custom_provider"):
+            endpoint = "https://example.test/images/generations"
+            self.assertEqual(await self.generate(
+                base=endpoint, provider=provider, model_name="deployed-image",
+                params={"extra_body":{"n": 4, "stream": True, "output_format": "jpeg"}},
+            ), PNG)
+            self.assertEqual(self.state["url"], endpoint)
+            self.assertEqual(self.state["body"], {
+                "model": "deployed-image", "prompt": "Test image", "n": 1,
+                "size": "1344x2016", "response_format": "b64_json",
+            })
+
+    async def test_auto_keeps_the_model_default_without_adding_extensions(self):
+        options = resolve_image_options("gpt-image-2.6-flare", "auto", "auto", "auto")
+        await self.generate(options=options, params={"quality": "medium"})
+        self.assertEqual(self.state["body"], {
+            "model": "gpt-image-2.6-flare", "prompt": "Test image", "n": 1,
+            "size": "auto", "quality": "medium", "output_format": "png",
+        })
 
     async def test_complete_json_response(self):
         self.assertEqual(await self.generate(), PNG)

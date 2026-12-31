@@ -1,6 +1,33 @@
 import type { TFunction } from "@/i18n"
-import type { IntegrationProvider } from "@/lib/api/integrations"
+import type { InstallStage, IntegrationProvider } from "@/lib/api/integrations"
 import { integrationCatalog } from "@/lib/integrations"
+
+export type InstallProgress = InstallStage | "confirming" | "reconnecting"
+
+export function installStageLabel(stage: InstallProgress, t: TFunction) {
+  switch (stage) {
+    case "confirming":
+      return t("正在确认授权结果…")
+    case "reconnecting":
+      return t("连接中断，正在重新查询授权结果…")
+    case "waiting":
+      return t("沙箱繁忙，正在等待空位…")
+    case "sandbox":
+      return t("正在启动安装环境…")
+    case "cache":
+      return t("正在检查安装包缓存…")
+    case "download":
+      return t("正在下载并验证安装包…")
+    case "verify":
+      return t("正在验证缓存的安装包…")
+    case "save":
+      return t("正在保存已验证的安装包…")
+    case "authorization":
+      return t("正在获取授权链接…")
+    default:
+      return t("正在安装并验证 CLI…")
+  }
+}
 
 const loadingStyles = `
   * { box-sizing: border-box; }
@@ -144,4 +171,7 @@ export function showIntegrationLoading(
     )
   )
   target.body.replaceChildren(main)
+  return (stage: InstallStage) => {
+    title.textContent = installStageLabel(stage, t)
+  }
 }

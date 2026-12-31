@@ -108,7 +108,11 @@ class BuiltinToolAdapter:
             )
 
             try:
-                return await generate_image_artifact(self.settings, arguments, context)
+                # Frozen older image tools have a closed output schema.
+                fields = (snapshot.output_schema or {}).get("properties", {})
+                return await generate_image_artifact(
+                    self.settings, arguments, context, include_dimensions="actual_size" in fields
+                )
             except (KeyError, TypeError, ValueError) as exc:
                 return _failure("image_generation_unavailable", str(exc)[:1000])
             except ModelProviderError as exc:

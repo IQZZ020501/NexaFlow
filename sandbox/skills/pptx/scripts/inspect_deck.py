@@ -5,10 +5,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import sys
 import zipfile
 from pathlib import Path
 
 from pptx import Presentation
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from office_design.text_fit import slide_warnings
 
 
 def inspect_deck(path: Path) -> dict:
@@ -39,7 +43,7 @@ def inspect_deck(path: Path) -> dict:
             "name": shape.name,
             "type": int(shape.shape_type),
             "bounds_inches": [
-                round(value / 914400, 3)
+                round(value / 914400, 3) if value is not None else None
                 for value in (shape.left, shape.top, shape.width, shape.height)
             ],
         }
@@ -71,6 +75,8 @@ def inspect_deck(path: Path) -> dict:
     for index, slide in enumerate(deck.slides, start=1):
         shapes = [inventory(shape, index) for shape in slide.shapes]
         for shape in slide.shapes:
+            if None in (shape.left, shape.top, shape.width, shape.height):
+                continue
             if (
                 shape.left < -9144
                 or shape.top < -9144
@@ -80,6 +86,7 @@ def inspect_deck(path: Path) -> dict:
                 warnings.append(
                     f"Slide {index}: '{shape.name}' extends outside the canvas; inspect whether this is intentional."
                 )
+        warnings.extend(slide_warnings(slide, index))
         notes = slide.notes_slide.notes_text_frame.text if slide.has_notes_slide else ""
         slides.append(
             {
@@ -118,10 +125,20 @@ def inspect_deck(path: Path) -> dict:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("presentation", type=Path)
-    arguments = parser.parse_args()
-    print(
-        json.dumps(inspect_deck(arguments.presentation), ensure_ascii=False, indent=2)
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Summarize layout issues and exit 1 if review is needed.",
     )
+    arguments = parser.parse_args()
+    report = inspect_deck(arguments.presentation)
+    if arguments.check:
+        summary = {"slides": report["slide_count"], "warnings": report["warnings"]}
+        print(json.dumps(summary, ensure_ascii=False))
+        if report["warnings"]:
+            raise SystemExit(1)
+    else:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

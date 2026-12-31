@@ -2022,7 +2022,7 @@ describe("PublicAgentChat", () => {
   function expectWelcome(composer: HTMLElement) {
     const welcome = composer.previousElementSibling
     const icon = welcome?.querySelector(
-      'img[src="/NexaFlow-welcome.svg"][alt=""]'
+      '[data-slot="nexaflow-bot-avatar"][aria-hidden="true"]'
     )
     const greeting = welcome?.querySelector("h2")
     expect(greeting?.textContent).toBeTruthy()
@@ -2110,7 +2110,9 @@ describe("PublicAgentChat", () => {
     const greeting = welcome?.querySelector("h2")
     expect(greeting?.textContent?.endsWith("？")).toBe(true)
     expect(
-      welcome?.querySelector("img")?.classList.contains("@lg:size-20")
+      welcome
+        ?.querySelector('[data-slot="nexaflow-bot-avatar"]')
+        ?.classList.contains("@lg:size-20")
     ).toBe(true)
     expect(greeting?.classList.contains("@lg:text-[1.75rem]")).toBe(true)
     expect(greeting?.classList.contains("leading-tight")).toBe(true)
@@ -3004,6 +3006,9 @@ describe("PublicAgentChat", () => {
 
     const composer = await screen.findByRole("form", { name: "开始新对话" })
     expectWelcome(composer)
+    expect(
+      document.querySelectorAll('[data-slot="nexaflow-bot-avatar"]')
+    ).toHaveLength(1)
     expect(screen.getByRole("heading", { name: "公开助手" })).toBeTruthy()
     expect(
       screen.getByText("这是一个公开助手。").closest("header")
@@ -3030,6 +3035,20 @@ describe("PublicAgentChat", () => {
       (screen.getByLabelText("发送问题") as HTMLButtonElement).disabled
     ).toBe(true)
     expect(replaced).toEqual([])
+  })
+
+  test("uses the published Agent avatar in the sidebar and chat header", async () => {
+    const avatar = "data:image/webp;base64,AAAA"
+    fetchHandler = agentFetchHandler({
+      profile: { ...PROFILE, avatar_data: avatar },
+    })
+    const { container } = renderPage(<PublicAgentChat agentId="agent-1" />)
+    await screen.findByRole("heading", { name: PROFILE.name })
+    for (const area of ["aside", "header"]) {
+      expect(container.querySelector(`${area} img`)?.getAttribute("src")).toBe(
+        avatar
+      )
+    }
   })
 
   test("gives an active conversation a full draft row and a compact toolbar row", async () => {
@@ -5293,6 +5312,11 @@ describe("PublicAgentChat", () => {
       <PublicAgentChat agentId="agent-1" initialConversationId="conv-1" />
     )
     const article = (await screen.findByText("第一个回答")).closest("article")!
+    expect(
+      article.querySelectorAll(
+        '[data-slot="nexaflow-bot-avatar"][data-state="idle"]'
+      )
+    ).toHaveLength(2)
     await waitFor(() =>
       expect(within(article).getAllByText("执行过程")).toHaveLength(2)
     )

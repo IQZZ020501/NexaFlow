@@ -10,6 +10,7 @@ export type PreviewFormat = keyof typeof PREVIEW_MIME_TYPES
 
 export type PreviewArtifact = {
   artifactId?: string
+  skillPackage?: boolean
   relativePath?: string
   filename: string
   downloadUrl: string
@@ -129,10 +130,18 @@ export function imageDownloadUrl(file: Record<string, unknown>, url: string) {
   return UUID_V4_PATTERN.test(id) ? `/api/v1/artifacts/${id}` : url
 }
 
+function pixelSize(value: unknown) {
+  if (typeof value === "string" && /^[1-9]\d{0,9}x[1-9]\d{0,9}$/.test(value))
+    return value.replace("x", "×")
+}
+
 // The image tool already displays a thumbnail and a download link in the answer.
 // Register its PNG in the same switcher without creating a duplicate card.
 export function inlineImagePreviews(events: readonly ArtifactEvent[]) {
-  const images = new Map<string, PreviewArtifact>()
+  const images = new Map<
+    string,
+    PreviewArtifact & { actualSize?: string; requestedSize?: string }
+  >()
   for (const { tool_name, status, output } of events) {
     if (
       tool_name !== "generate_image" ||
@@ -156,6 +165,8 @@ export function inlineImagePreviews(events: readonly ArtifactEvent[]) {
       filename,
       downloadUrl,
       format: "png",
+      actualSize: pixelSize(file.actual_size),
+      requestedSize: pixelSize(file.requested_size),
     })
   }
   return images
@@ -234,13 +245,20 @@ export function previewArtifactsForEvents(events: readonly ArtifactEvent[]) {
       if (!format) continue
       const relativePath =
         typeof file.relative_path === "string" ? file.relative_path : filename
+      const contentUrl = artifactContentUrl(file)
       artifacts.set(relativePath, {
         ...(typeof file.artifact_id === "string"
           ? { artifactId: file.artifact_id }
           : {}),
         ...(typeof file.relative_path === "string" ? { relativePath } : {}),
         filename,
-        downloadUrl: artifactContentUrl(file) ?? downloadUrl,
+        ...(contentUrl &&
+        (event.tool_name === "bash" || event.tool_name === "network_bash") &&
+        file.skill_package === true &&
+        (format === "zip" || filename.toLowerCase() === "skill.md")
+          ? { skillPackage: true }
+          : {}),
+        downloadUrl: contentUrl ?? downloadUrl,
         format,
       })
     }

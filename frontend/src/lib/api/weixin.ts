@@ -4,7 +4,7 @@ export type WeixinSettings = {
   agents: { id: string; name: string }[]
   agent_id: string | null
   status: "connected" | "disconnected" | "reauthorization_required"
-  last_error: "network" | "delivery" | null
+  last_error: "network" | "delivery" | "paused" | null
 }
 
 export type WeixinQR = { state: string; content: string }

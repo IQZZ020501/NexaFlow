@@ -123,3 +123,42 @@ test("shows full multiline error details and a localized heading with a close ac
   fireEvent.click(screen.getByRole("button", { name: "关闭提示" }))
   expect(dismissed).toBe(true)
 })
+
+test("renders soft tinted rounded pill cards for success, error, and info notifications", () => {
+  const { rerender } = renderPage(
+    <OperationNotification
+      notification={{ id: 1, kind: "success", message: "文件已下载" }}
+      onDismiss={() => undefined}
+    />
+  )
+  const successStatus = screen.getByRole("status")
+  expect(successStatus.className).toContain("w-fit")
+  const successCard = successStatus.firstElementChild as HTMLElement
+  expect(successCard.className).toContain("rounded-2xl")
+  expect(successCard.className).toContain("bg-emerald-50/95")
+  expect(successCard.className).toContain("border-emerald-200/90")
+
+  rerender(
+    <LanguageProvider defaultLanguage="zh-Hans">
+      <OperationNotification
+        notification={{ id: 2, kind: "info", message: "正在处理" }}
+        onDismiss={() => undefined}
+      />
+    </LanguageProvider>
+  )
+  const infoCard = screen.getByRole("status").firstElementChild as HTMLElement
+  expect(infoCard.className).toContain("bg-sky-50/95")
+  expect(infoCard.className).toContain("border-sky-200/90")
+
+  rerender(
+    <LanguageProvider defaultLanguage="zh-Hans">
+      <OperationNotification
+        notification={{ id: 3, kind: "error", message: "保存失败" }}
+        onDismiss={() => undefined}
+      />
+    </LanguageProvider>
+  )
+  const errorCard = screen.getByRole("alert").firstElementChild as HTMLElement
+  expect(errorCard.className).toContain("bg-rose-50/95")
+  expect(errorCard.className).toContain("border-rose-200/90")
+})

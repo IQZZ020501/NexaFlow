@@ -9,14 +9,12 @@ CATALOG = {
         "LLM",
         "VISION",
         "EMBEDDING",
-        "RERANKER",
-        "IMAGE"
+        "RERANKER"
     ],
     "models": {
         "LLM": [],
         "VISION": [],
         "EMBEDDING": [],
-        "RERANKER": [],
-        "IMAGE": []
+        "RERANKER": []
     }
 }

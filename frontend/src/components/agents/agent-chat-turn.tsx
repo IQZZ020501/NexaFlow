@@ -38,6 +38,7 @@ type AgentChatTurnProps = (
 ) & {
   segments: AnswerSegment[]
   agentId?: string
+  workspaceId?: string
   inline: InlineToolCalls
   editDraft: string | null
   canEdit?: boolean
@@ -59,6 +60,7 @@ export function AgentChatTurn({
   run,
   inConsole,
   agentId,
+  workspaceId,
   segments,
   inline,
   editDraft,
@@ -101,10 +103,13 @@ export function AgentChatTurn({
     const { events, visible } = segment
     const answer = content ? withAgentAnswerLinks(content, events, t) : ""
     const succeeded = run.status === "succeeded" && Boolean(content)
+    const generating = !completed && run.status === "running" && !run.waiting
     return (
       <div className="flex items-start gap-3">
-        <span className="mt-0.5 hidden size-8 shrink-0 items-center justify-center rounded-lg bg-foreground text-background shadow-sm sm:flex">
-          <AgentAvatarImage />
+        <span className="mt-0.5 hidden size-8 shrink-0 items-center justify-center rounded-lg bg-foreground text-background shadow-sm has-data-[slot=nexaflow-bot-avatar]:bg-transparent has-data-[slot=nexaflow-bot-avatar]:shadow-none sm:flex">
+          <AgentAvatarImage
+            botState={generating ? (content ? "speaking" : "thinking") : "idle"}
+          />
         </span>
         <div className="min-w-0 flex-1">
           <div className="rounded-2xl rounded-tl-md border bg-background p-3 shadow-xs sm:p-4">
@@ -138,6 +143,10 @@ export function AgentChatTurn({
             {content ? (
               <AgentAnswer
                 events={events}
+                skillWorkspaceId={
+                  succeeded ? (inConsole ? run.workspace_id : workspaceId) : undefined
+                }
+                requestedBy={inConsole ? run.requested_by_user_id : undefined}
                 content={answer}
                 sources={run.sources}
                 t={t}

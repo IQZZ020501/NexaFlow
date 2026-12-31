@@ -3,6 +3,7 @@ import html
 import json
 import re
 import time
+import traceback
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing
 from copy import copy
@@ -46,12 +47,16 @@ from app.domain.agents.runtime.tools import (
 )
 from app.domain.agents.runtime.usage import merge_usage, usage_from_message
 from app.domain.agents.subagents import fit_delegated_results
+from app.infra.observability.errors import classify_error, log_error
+from app.infra.observability.logger import get_logger
 from app.ports.llm import (
     ModelCompletion,
     ModelProviderError,
     ModelToolCall,
     normalize_finish_reason,
 )
+
+logger = get_logger(__name__)
 
 MAX_AGENT_TURNS = 8
 MAX_AGENT_TOOL_CALLS = 12
@@ -90,6 +95,7 @@ class AgentRuntimeContext:
     max_tool_calls: int = MAX_AGENT_TOOL_CALLS
     session: AgentSession | None = None
     execution_deadline_at: datetime | None = None
+    run_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -913,7 +919,23 @@ async def execute_tool_call(
             raise
         except AgentExecutionPaused:
             raise
-        except Exception:
+        except Exception as exc:
+            # Exception text, arguments and traceback locals may contain private data.
+            frames = [
+                f"{frame.f_globals.get('__name__')}.{frame.f_code.co_name}:{line}"
+                for frame, line in traceback.walk_tb(exc.__traceback__)
+                if frame.f_globals.get("__name__", "").startswith("app.")
+            ]
+            log_error(
+                logger,
+                "Agent tool execution failed.",
+                source=classify_error(exc),
+                run_id=runtime_context.run_id if runtime_context else None,
+                turn=turn,
+                tool_kind=prepared.metadata["kind"],
+                error_type=type(exc).__name__,
+                location=" > ".join(frames[-5:]),
+            )
             result = AgentToolResult(
                 content="Tool execution failed.",
                 summary="Tool execution failed.",

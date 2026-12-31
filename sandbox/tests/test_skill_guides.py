@@ -24,6 +24,7 @@ class SkillGuideTests(unittest.TestCase):
         root = Path(__file__).parents[1] / "skills"
         for name in ("documents", "pdf", "pptx", "spreadsheets", "skill-creator"):
             with self.subTest(skill=name):
+                self.assertLessEqual((root / name / "SKILL.md").stat().st_size, 12_000)
                 report = validator().validate(root / name)
                 self.assertEqual(report["status"], "passed")
 

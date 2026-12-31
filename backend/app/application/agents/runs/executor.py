@@ -671,7 +671,8 @@ async def _execute_claimed_agent_run(
             contracts = interactive["integrations"]
             if selection and selection.get("operation"):
                 contracts = {selection["provider"]: {"operations": [selection["operation"]]}}
-            tools.append(connection_tool(contracts))
+            async with get_session_factory()() as db:
+                tools.append(await connection_tool(db, run, contracts, scope.tool_snapshots, settings))
         if can_delegate(run):
             tools.extend(subagent_tools(run))
         if interactive.get("ask_user"):
@@ -1023,6 +1024,7 @@ async def _execute_claimed_agent_run(
                     messages,
                     tools,
                     on_event=record_event,
+                    run_id=run.id,
                     tool_timeout_seconds=settings.agent_tool_timeout_seconds,
                     checkpoint=run.checkpoint or None,
                     on_checkpoint=save_checkpoint,

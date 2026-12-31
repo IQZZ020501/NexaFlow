@@ -78,6 +78,10 @@ function setup(readOnly = false) {
   fireEvent.click(screen.getByRole("button", { name: /外观设置/ }))
   return {
     config: () => JSON.parse(container.querySelector("output")!.textContent!),
+    bot: () =>
+      screen
+        .getByTestId("preview")
+        .querySelector('[data-slot="nexaflow-bot-avatar"]'),
     image: () =>
       screen.getByTestId("preview").querySelector("img")?.getAttribute("src"),
     choose: (file: File) =>
@@ -88,8 +92,8 @@ function setup(readOnly = false) {
 }
 
 test("edits only the Agent appearance, previews a plain greeting, and restores defaults", () => {
-  const { config, image } = setup()
-  expect(image()).toBe("/NexaFlow-welcome.svg")
+  const { config, bot, image } = setup()
+  expect(bot()).toBeTruthy()
   const message = "Hello\n<b>world</b>"
   fireEvent.change(screen.getByLabelText("欢迎语"), {
     target: { value: message },
@@ -98,6 +102,7 @@ test("edits only the Agent appearance, previews a plain greeting, and restores d
   fireEvent.click(screen.getByRole("button", { name: "主题色 #7c3aed" }))
   expect(screen.getByRole("heading").textContent).toBe(message)
   expect(screen.getByRole("heading").querySelector("b")).toBeNull()
+  expect(bot()).toBeNull()
   expect(image()).toBeUndefined()
   expect(config().appearance).toEqual({
     welcome_message: message,
@@ -113,11 +118,11 @@ test("edits only the Agent appearance, previews a plain greeting, and restores d
   fireEvent.click(screen.getByRole("button", { name: "恢复默认外观" }))
   expect(config().appearance).toBeUndefined()
   expect(config().quick_tasks[0].title).toBe("Hi")
-  expect(image()).toBe("/NexaFlow-welcome.svg")
+  expect(bot()).toBeTruthy()
 })
 
 test("sends the image as multipart and keeps only the scoped key in the draft", async () => {
-  const { config, image, choose } = setup()
+  const { config, bot, image, choose } = setup()
   const avatar = {
     avatar_key: "image-id",
     avatar_data: "data:image/webp;base64,AAAA",
@@ -132,6 +137,7 @@ test("sends the image as multipart and keeps only the scoped key in the draft", 
   choose(new File(["image"], "test.jpg"))
   await screen.findByRole("button", { name: "更换头像" })
   expect(image()).toBe(avatar.avatar_data)
+  expect(bot()).toBeNull()
   expect(config().appearance).toEqual({
     avatar_key: "image-id",
     hide_branding: true,

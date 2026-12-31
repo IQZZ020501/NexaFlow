@@ -21,6 +21,7 @@ const TONE_CLASS = {
   blue: "bg-blue-500/10 text-blue-600 dark:text-blue-400",
   violet: "bg-violet-500/10 text-violet-700 dark:text-violet-400",
   sky: "bg-sky-500/10 text-sky-700 dark:text-sky-400",
+  emerald: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
   muted: "bg-muted/70 text-muted-foreground",
 } as const
 
@@ -55,8 +56,8 @@ type ResourceCardProps = Omit<React.ComponentProps<"div">, "onSelect"> & {
   selected?: boolean
   /** Sets `aria-pressed`; pass a value only while bulk selection is active. */
   pressed?: boolean
-  /** Runs on click or Enter/Space; only used when `interactive`. */
-  onActivate?: () => void
+  /** Receives the activated card so dialogs can return focus to it. */
+  onActivate?: (card: HTMLElement) => void
 }
 
 /**
@@ -91,7 +92,7 @@ export function ResourceCard({
     onClick?.(event)
     if (!activatable || event.defaultPrevented) return
     if (isEventFromDropdownMenu(event)) return
-    onActivate?.()
+    onActivate?.(event.currentTarget)
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
@@ -100,7 +101,7 @@ export function ResourceCard({
     if (event.target !== event.currentTarget) return
     if (event.key !== "Enter" && event.key !== " ") return
     event.preventDefault()
-    onActivate?.()
+    onActivate?.(event.currentTarget)
   }
 
   return (
