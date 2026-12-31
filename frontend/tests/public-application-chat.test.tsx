@@ -44,5 +44,6 @@ test("shows operation notifications on the public chat route", async () => {
   await waitFor(() => expect(screen.getByText("Public Agent")).toBeTruthy())
   const notification = screen.getByRole("status")
   expect(notification.textContent).toContain("已点赞")
-  expect(notification.className).toContain("max-w-xs")
+  expect(notification.className).toContain("w-fit")
+  expect(notification.className).toContain("max-w-[min(calc(100vw-2rem),26rem)]")
 })
