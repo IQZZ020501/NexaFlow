@@ -8,9 +8,9 @@ import {
   NetworkIcon,
   PlusIcon,
   PowerIcon,
+  PuzzleIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
-  SparklesIcon,
   Trash2Icon,
   UploadIcon,
   WrenchIcon,
@@ -120,7 +120,7 @@ import { cn } from "@/lib/utils"
  */
 function kindIcon(kind: ToolKind) {
   if (kind === "mcp") return NetworkIcon
-  return SparklesIcon
+  return PuzzleIcon
 }
 
 /**
@@ -753,7 +753,7 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
                   setSkillDialog("new")
                 }}
               >
-                <SparklesIcon />
+                <PuzzleIcon />
                 {t("技能")}
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -1088,8 +1088,8 @@ export function ToolsPage({ initialKind }: { initialKind?: ToolKind } = {}) {
                       >
                         <ResourceCardHeader className="h-9 shrink-0 items-center">
                           <div className="flex min-w-0 flex-1 items-center gap-3">
-                            <ResourceCardIcon>
-                              <SparklesIcon className="size-5" />
+                            <ResourceCardIcon tone="emerald">
+                              <PuzzleIcon className="size-5" />
                             </ResourceCardIcon>
                             <ResourceCardTitle as="h3" title={skill.name}>
                               {skill.name}

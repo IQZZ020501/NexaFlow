@@ -21,6 +21,7 @@ const TONE_CLASS = {
   blue: "bg-blue-500/10 text-blue-600 dark:text-blue-400",
   violet: "bg-violet-500/10 text-violet-700 dark:text-violet-400",
   sky: "bg-sky-500/10 text-sky-700 dark:text-sky-400",
+  emerald: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
   muted: "bg-muted/70 text-muted-foreground",
 } as const
 
