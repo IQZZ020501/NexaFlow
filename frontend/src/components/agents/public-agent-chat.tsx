@@ -695,6 +695,7 @@ const EMPTY_TOOL_CALLS: AgentToolCall[] = []
 
 const PublicRunTurn = React.memo(function PublicRunTurn({
   agentId,
+  workspaceId,
   run,
   toolCalls,
   resolvingCallId,
@@ -720,6 +721,7 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
   t,
 }: {
   agentId: string
+  workspaceId?: string
   run: ExternalAgentRun
   toolCalls: AgentToolCall[]
   resolvingCallId: string | null
@@ -761,6 +763,7 @@ const PublicRunTurn = React.memo(function PublicRunTurn({
   return (
     <AgentChatTurn
       agentId={agentId}
+      workspaceId={workspaceId}
       run={run}
       segments={segments}
       inline={{
@@ -2174,6 +2177,9 @@ export function PublicAgentChat({
                           <PublicRunTurn
                             key={run.id}
                             agentId={agentId}
+                            workspaceId={
+                              profile.id === agentId ? profile.workspace_id : undefined
+                            }
                             run={run}
                             toolCalls={
                               isTerminalRunStatus(run.status)

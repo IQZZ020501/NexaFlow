@@ -718,6 +718,18 @@ const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   "Disconnect the existing OAuth grant before reconnecting.":
     "请先断开现有授权，再修改配置或重新连接",
   "Skill archive is missing SKILL.md.": "技能包必须包含且仅包含一个 SKILL.md",
+  "Invalid Skill ZIP archive.": "技能包无效，请检查 ZIP 文件后重试。",
+  "Invalid Skill archive size.": "技能包无效，请检查 ZIP 文件后重试。",
+  "Skill package exceeds 64 files.": "技能包须为 1 字节至 2 MiB，且不超过 64 个文件",
+  "Invalid Skill file path.": "技能包包含重复或不安全的文件路径",
+  "SKILL.md must be UTF-8.": "请检查 SKILL.md 的 UTF-8 编码、YAML 名称和描述。",
+  "Invalid SKILL.md YAML frontmatter.": "请检查 SKILL.md 的 UTF-8 编码、YAML 名称和描述。",
+  "SKILL.md requires YAML frontmatter with name and description.":
+    "请检查 SKILL.md 的 UTF-8 编码、YAML 名称和描述。",
+  "SKILL.md requires a bounded name and description.":
+    "请检查 SKILL.md 的 UTF-8 编码、YAML 名称和描述。",
+  "Skill instructions must contain 1–12,000 characters.":
+    "技能指令须包含 1 至 12,000 个字符。",
   "Skill archive must contain exactly one SKILL.md.":
     "技能包必须包含且仅包含一个 SKILL.md",
   "Skill package exceeds 2 MiB.":

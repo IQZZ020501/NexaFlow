@@ -1,9 +1,11 @@
 """Ledger-backed bash results and streamed, idempotent generated artifacts."""
 
+import asyncio
 import hashlib
 from datetime import UTC
 
 from app.application.agent_skills.execution import require_pinned_skill_access
+from app.application.agent_skills.packages import inspect_import
 from app.application.agent_skills.scripts import (
     installed_dependency_plans,
     restore_skill_dependencies,
@@ -27,6 +29,16 @@ from app.ports.execution import (
     build_execution_platform,
 )
 from app.ports.tools import ToolRuntimeResult
+
+
+def _is_skill_package(filename: str, content: bytes) -> bool:
+    try:
+        inspect_import(filename, content)
+    except Exception:
+        # Recognition is optional. Malformed ZIP or YAML must not interrupt
+        # delivery of an otherwise valid generated file.
+        return False
+    return True
 
 
 async def execute_shell(settings, arguments, context, *, network=False):
@@ -190,6 +202,14 @@ async def execute_shell(settings, arguments, context, *, network=False):
                 "mime_type": link.media_type,
             }
         )
+        if (
+            context.origin == "agent"
+            and context.access_source in {"console", "public"}
+            and (filename.lower() == "skill.md" or filename.lower().endswith(".zip"))
+            and link.content_hash == item["sha256"]
+            and await asyncio.to_thread(_is_skill_package, filename, content)
+        ):
+            artifacts[-1]["skill_package"] = True
     data = {
         key: response.get(key)
         for key in (

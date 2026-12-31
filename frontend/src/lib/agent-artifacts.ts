@@ -10,6 +10,7 @@ export type PreviewFormat = keyof typeof PREVIEW_MIME_TYPES
 
 export type PreviewArtifact = {
   artifactId?: string
+  skillPackage?: boolean
   relativePath?: string
   filename: string
   downloadUrl: string
@@ -244,13 +245,20 @@ export function previewArtifactsForEvents(events: readonly ArtifactEvent[]) {
       if (!format) continue
       const relativePath =
         typeof file.relative_path === "string" ? file.relative_path : filename
+      const contentUrl = artifactContentUrl(file)
       artifacts.set(relativePath, {
         ...(typeof file.artifact_id === "string"
           ? { artifactId: file.artifact_id }
           : {}),
         ...(typeof file.relative_path === "string" ? { relativePath } : {}),
         filename,
-        downloadUrl: artifactContentUrl(file) ?? downloadUrl,
+        ...(contentUrl &&
+        (event.tool_name === "bash" || event.tool_name === "network_bash") &&
+        file.skill_package === true &&
+        (format === "zip" || filename.toLowerCase() === "skill.md")
+          ? { skillPackage: true }
+          : {}),
+        downloadUrl: contentUrl ?? downloadUrl,
         format,
       })
     }

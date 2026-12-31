@@ -5,8 +5,10 @@ import hashlib
 import json
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from zipfile import ZipFile
 
 import tests.support  # noqa: F401
 from tests.support import settings
@@ -215,6 +217,42 @@ async def check():
         original = json.loads(result.full_result)
         assert original["stdout"] == response["stdout"]
         assert original["stderr"] == response["stderr"]
+        # The hint must describe the delivered bytes, not a filename or a
+        # sandbox-supplied flag. Failed inspection still delivers the file.
+        markdown = b"---\nname: Research\ndescription: Reports\n---\nSummarize."
+        bundle = BytesIO()
+        with ZipFile(bundle, "w") as archive:
+            archive.writestr("research/SKILL.md", markdown)
+            archive.writestr("research/scripts/task.py", b"print(1)")
+        ordinary = BytesIO()
+        with ZipFile(ordinary, "w") as archive:
+            archive.writestr("notes.md", markdown)
+        for filename, data, expected in (
+            ("SKILL.md", markdown, True),
+            ("notes.md", markdown, False),
+            ("SKILL.md", b"missing metadata", False),
+            ("research.zip", bundle.getvalue(), True),
+            ("ordinary.zip", ordinary.getvalue(), False),
+            ("invalid.zip", b"bad archive", False),
+        ):
+            digest = hashlib.sha256(data).hexdigest()
+            fields = dict(filename=filename, relative_path=filename, size_bytes=len(data))
+            output = SimpleNamespace(**{**vars(link), **fields, "content_hash": digest})
+            manifest = dict(
+                response["artifacts"][0], **fields, sha256=digest, skill_package=True
+            )
+            with (
+                patch.object(
+                    platform, "execute", AsyncMock(return_value={
+                        "ok": True, "exit_code": 0, "artifacts": [manifest],
+                    }),
+                ),
+                patch.object(platform, "read_session_file", AsyncMock(return_value=data)),
+                patch.object(shell, "create_generated_artifact", AsyncMock(return_value=output)),
+            ):
+                exported = await shell.execute_shell(config, {"command": "true"}, context)
+            validate_tool_output(snapshot, exported.data)
+            assert exported.data["artifacts"][0].get("skill_package", False) is expected
         response.update(stdout="partial", stderr="", exit_code=124)
         access.side_effect = ValueError("revoked")
         count = platform.execute.await_count

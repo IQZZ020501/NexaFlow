@@ -21,6 +21,7 @@ import { ArtifactPreviewHeader, DownloadFile } from "./artifact-preview-header"
 import { FilePreviewFrame } from "./file-preview-frame"
 import { AgentArtifactPreviewContext } from "./agent-artifact-preview-context"
 import { ArtifactPreviewPane } from "./artifact-preview-pane"
+import { ArtifactSkillButton } from "../conversation-skill-button"
 
 type PreviewState =
   | { status: "html"; document: string; source: string }
@@ -206,10 +207,14 @@ export function AgentArtifactPreviews({
   events,
   captions,
   images,
+  skillWorkspaceId,
+  requestedBy,
 }: {
   events: readonly ArtifactEvent[]
   captions?: ReadonlyMap<string, string>
   images?: ReadonlyMap<string, PreviewArtifact>
+  skillWorkspaceId?: string
+  requestedBy?: string
 }) {
   const { t } = useLanguage()
   const preview = React.useContext(AgentArtifactPreviewContext)
@@ -268,6 +273,14 @@ export function AgentArtifactPreviews({
                 {t("预览")}
               </span>
             </button>
+            {artifact.skillPackage && skillWorkspaceId && (
+              <ArtifactSkillButton
+                key={skillWorkspaceId}
+                workspaceId={skillWorkspaceId}
+                requestedBy={requestedBy}
+                artifact={artifact}
+              />
+            )}
             <DownloadFile artifact={artifact} />
           </div>
         )

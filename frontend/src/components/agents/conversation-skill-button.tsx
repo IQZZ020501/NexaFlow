@@ -1,19 +1,117 @@
 "use client"
 
 import * as React from "react"
-import { LoaderCircleIcon, PuzzleIcon } from "lucide-react"
+import { ImportIcon, LoaderCircleIcon, PuzzleIcon } from "lucide-react"
 
 import { useConfirmDialog } from "@/components/app/confirm-dialog"
 import { SkillDialog } from "@/components/tools/skill-dialog"
 import { Button } from "@/components/ui/button"
 import { useLanguage } from "@/contexts/language-provider"
 import { useOptionalSession } from "@/contexts/session-context"
+import type { PreviewArtifact } from "@/lib/agent-artifacts"
 import {
+  inspectSkillImport,
   previewConversationSkill,
   type ConversationSkillDraft,
+  type SkillDraft,
 } from "@/lib/api/agent-skills"
-import { ApiError } from "@/lib/api-client"
+import { ApiError, requestBlob } from "@/lib/api-client"
 import { getErrorMessage } from "@/lib/errors"
+
+function useSkillSession(workspaceId?: string) {
+  const session = useOptionalSession()
+  if (!session?.isAuthenticated || !session.me) return null
+  const { me } = session
+  if (
+    !me.user.is_global_admin &&
+    !me.memberships.some(
+      (item) =>
+        (!workspaceId || item.workspace_id === workspaceId) &&
+        (item.role === "admin" || item.role === "member")
+    )
+  )
+    return null
+  return {
+    userId: me.user.id,
+    getToken: session.getToken,
+    notify: session.notify,
+  }
+}
+
+export function ArtifactSkillButton({
+  artifact,
+  workspaceId,
+  requestedBy,
+}: {
+  artifact: PreviewArtifact
+  workspaceId: string
+  requestedBy?: string
+}) {
+  const session = useSkillSession(workspaceId)
+  const { t } = useLanguage()
+  const [draft, setDraft] = React.useState<SkillDraft | null>(null)
+  const [busy, setBusy] = React.useState(false)
+  const trigger = React.useRef<HTMLButtonElement>(null)
+  if (!session || (requestedBy !== undefined && session.userId !== requestedBy))
+    return null
+  const { getToken, notify } = session
+
+  async function inspect() {
+    setBusy(true)
+    try {
+      // Read the immutable file as the current member. The event hint only
+      // controls discoverability. The workspace importer validates it again.
+      const blob = await requestBlob(artifact.downloadUrl, {
+        token: getToken,
+        credentials: "omit",
+        signal: AbortSignal.timeout(30_000),
+      })
+      const file = new File([blob], artifact.filename, { type: blob.type })
+      setDraft(await inspectSkillImport(getToken, workspaceId, file))
+    } catch (error) {
+      notify("error", getErrorMessage(error, t))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <Button
+        ref={trigger}
+        size="sm"
+        variant="outline"
+        disabled={busy}
+        aria-busy={busy}
+        title={t("导入技能")}
+        onClick={() => void inspect()}
+      >
+        {busy ? (
+          <LoaderCircleIcon className="animate-spin motion-reduce:animate-none" />
+        ) : (
+          <ImportIcon />
+        )}
+        <span className="max-sm:sr-only">
+          {t(busy ? "导入中" : "导入技能")}
+        </span>
+      </Button>
+      {draft && (
+        <SkillDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setDraft(null)
+          }}
+          token={getToken}
+          workspaceId={workspaceId}
+          conversationDraft={draft}
+          onMessage={notify}
+          onSaved={() => undefined}
+          returnFocusRef={trigger}
+        />
+      )}
+    </>
+  )
+}
 
 export function ConversationSkillButton({
   agentId,
@@ -26,24 +124,15 @@ export function ConversationSkillButton({
   workspaceId?: string
   requestedBy?: string
 }) {
-  const session = useOptionalSession()
+  const session = useSkillSession(workspaceId)
   const { t } = useLanguage()
   const [confirm, dialog] = useConfirmDialog()
   const [busy, setBusy] = React.useState(false)
   const [draft, setDraft] = React.useState<ConversationSkillDraft | null>(null)
   const trigger = React.useRef<HTMLButtonElement>(null)
-  if (!session?.isAuthenticated || !session.me || !agentId) return null
-  const { me, getToken, notify } = session
-  if (workspaceId && me.user.id !== requestedBy) return null
-  if (
-    !me.user.is_global_admin &&
-    !me.memberships.some(
-      (item) =>
-        (!workspaceId || item.workspace_id === workspaceId) &&
-        (item.role === "admin" || item.role === "member")
-    )
-  )
+  if (!session || !agentId || (workspaceId && session.userId !== requestedBy))
     return null
+  const { getToken, notify } = session
 
   async function generate(id: string) {
     const approved = await confirm({

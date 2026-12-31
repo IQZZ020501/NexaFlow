@@ -38,6 +38,7 @@ type AgentChatTurnProps = (
 ) & {
   segments: AnswerSegment[]
   agentId?: string
+  workspaceId?: string
   inline: InlineToolCalls
   editDraft: string | null
   canEdit?: boolean
@@ -59,6 +60,7 @@ export function AgentChatTurn({
   run,
   inConsole,
   agentId,
+  workspaceId,
   segments,
   inline,
   editDraft,
@@ -141,6 +143,10 @@ export function AgentChatTurn({
             {content ? (
               <AgentAnswer
                 events={events}
+                skillWorkspaceId={
+                  succeeded ? (inConsole ? run.workspace_id : workspaceId) : undefined
+                }
+                requestedBy={inConsole ? run.requested_by_user_id : undefined}
                 content={answer}
                 sources={run.sources}
                 t={t}

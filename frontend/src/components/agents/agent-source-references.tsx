@@ -229,6 +229,8 @@ function AgentAnswerLink(
 export const AgentAnswer = React.memo(function AgentAnswer({
   content,
   events = [],
+  skillWorkspaceId,
+  requestedBy,
   sources,
   t,
   className,
@@ -236,6 +238,8 @@ export const AgentAnswer = React.memo(function AgentAnswer({
 }: {
   content: string
   events?: readonly ArtifactEvent[]
+  skillWorkspaceId?: string
+  requestedBy?: string
   sources?: AgentRunSource[]
   t: TFunction
   className?: string
@@ -315,6 +319,8 @@ export const AgentAnswer = React.memo(function AgentAnswer({
       </AgentAnswerLinkContext.Provider>
       <AgentArtifactPreviews
         events={events}
+        skillWorkspaceId={skillWorkspaceId}
+        requestedBy={requestedBy}
         captions={captions}
         images={images}
       />
