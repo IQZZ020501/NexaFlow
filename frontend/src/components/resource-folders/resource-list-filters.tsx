@@ -41,6 +41,7 @@ export function ResourceSearchInput({
         <button
           type="button"
           aria-label={t("清除搜索")}
+          title={t("清除搜索")}
           className="absolute top-1/2 right-0 grid size-8 -translate-y-1/2 place-items-center rounded-md text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-sm:size-10"
           onClick={() => {
             onChange("")

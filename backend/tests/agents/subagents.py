@@ -30,7 +30,12 @@ from app.domain.agents.models import AgentRunState
 from app.domain.agents.runtime import AgentToolBusy
 from app.domain.agents.runtime.capabilities import CapabilityRegistry
 from app.domain.agents.runtime.extensions import AgentExtension, ExtensionRuntime
-from app.domain.agents.subagents import can_delegate, delegated_run
+from app.domain.agents.subagents import (
+    can_delegate,
+    delegated_run,
+    fit_delegated_results,
+    share_report_budget,
+)
 from app.domain.tools.catalog.web_search import build_web_search_tool
 from app.domain.tools.runtime import build_tool_snapshot, tool_snapshot_payload
 from app.entities.agents import AgentToolCall
@@ -319,7 +324,10 @@ def _join(client, base, owner, enqueue):
         "succeeded",
     ]
     assert "Finding 3" in results[-1]
-    assert json.loads(results[-1])[1]["truncated"]
+    reports = json.loads(results[-1])
+    assert reports[1]["truncated"] and reports[2]["truncated"]
+    lengths = [len(item.get("result", "")) for item in reports]
+    assert sum(lengths) == 4000 and abs(lengths[1] - lengths[2]) <= 1
     calls = client.get(f"{url}/tool-calls", headers=owner).json()
     assert len([item for item in calls if item["tool_name"] == "wait_agent"]) == 1
     assert len(asyncio.run(_children(parent))) == 4
@@ -352,8 +360,13 @@ def _tool_scope(parent):
     registry = CapabilityRegistry(ExtensionRuntime([extension]), [])
     registry.restore({"active_tools": []})
     assert registry.active_names == ["spawn_agent"]
+    directory = registry.catalog_message()
+    assert directory and "spawn_agent directly" in directory.text
+    assert "authoring guide" not in directory.text
     registry.restore({"active_tools": [], "open_subagents": ["child"]})
     assert set(registry.active_names) == {"spawn_agent", "send_message", "wait_agent"}
+    directory = registry.catalog_message()
+    assert directory and "spawn_agent directly" not in directory.text
     registry.restore({"open_subagents": ["child"], "joined_subagents": ["other"]})
     assert set(registry.active_names) == {
         "spawn_agent",
@@ -409,6 +422,56 @@ def _tool_scope(parent):
             assert "no web or MCP tools" in spawn.description
 
 
+def _duplicate_tasks(client, base, owner, enqueue):
+    identity = _start(client, base, owner)
+    tasks = [
+        {"role": "Compare", "task": "Check prices"},
+        {"task": " Check prices ", "role": "Compare", "expected_output": ""},
+        {"role": "Compare", "task": "Check prices", "expected_output": "Cite sources"},
+    ]
+    batch = ModelCompletion("", tuple(
+        ModelToolCall(f"request-{i}", "spawn_agent", json.dumps(task))
+        for i, task in enumerate(tasks)
+    ), "tool_calls")
+    provider = _provider(batch, _call("wait_agent", {}), _answer("Combined"))
+    enqueue.reset_mock()
+    assert _drive(identity, provider) == "awaiting_child"
+    parent = _read_run(identity)
+    children = asyncio.run(_children(parent))
+    assert len(children) == enqueue.await_count == 2
+    assert set(parent.checkpoint["waiting_subagents"]) == {child.id for child in children}
+    assert len(asyncio.run(_ready())) == 2
+    receipts = [json.loads(m.text) for m in provider.requests[1] if isinstance(m, ToolMessage)]
+    assert receipts[0]["agent_id"] == receipts[1]["agent_id"] != receipts[2]["agent_id"]
+    assert receipts[1]["reused"] is True
+    for child in children:
+        assert _drive(child.id, _provider(_answer("Report"))) == "finished"
+    assert asyncio.run(reconcile_workflow_agent_children()) == [identity]
+    assert _drive(identity, provider) == "finished"
+    final = _read_run(identity)
+    assert final.result == "Combined" and final.checkpoint["tool_call_count"] == 4
+    calls = client.get(f"{base}/runs/{identity}/tool-calls", headers=owner).json()
+    assert len([item for item in calls if item["tool_name"] == "spawn_agent"]) == 3
+
+
+def _tight_report_budget():
+    reports = [
+        {"agent_id": "a", "status": "succeeded", "result": 'a"b\n' * 850},
+        {"agent_id": "b", "status": "succeeded", "result": "Short"},
+        {"agent_id": "c", "status": "failed"},
+    ]
+    encoded = json.dumps(reports)
+    fitted = fit_delegated_results(encoded, 1900)
+    assert 1895 <= len(fitted) <= 1900
+    first, *rest = json.loads(fitted)
+    assert first["truncated"] and rest == reports[1:]
+    assert len(json.loads(fit_delegated_results(encoded, 0))[0]["result"]) == 160
+    with_link = {"result": "x" * 1970 + "[source](#nexaflow-source-1234567890)"}
+    shared = share_report_budget([with_link, {"result": "y" * 4000}])
+    assert shared[0]["result"].endswith("[source]") and shared[0]["truncated"]
+    assert sum(len(report["result"]) for report in shared) == 4000
+
+
 def _partial_wait_and_replay(client, base, owner, enqueue, foreign_id):
     identity = _start(client, base, owner)
     provider = _provider(
@@ -450,6 +513,45 @@ def _partial_wait_and_replay(client, base, owner, enqueue, foreign_id):
     assert "too early" not in str(provider.requests[-1])
 
 
+def _followup_requires_target_report(client, base, owner, enqueue):
+    identity = _start(client, base, owner)
+    provider = _provider(
+        _spawn(2), _call("wait_agent", {}), _call("followup_task", {}),
+        _call("followup_task", {}), _call("wait_agent", {}), _answer("Both collected"),
+    )
+    targets = []
+
+    async def dispatched(child_id, *_args, **_kwargs):
+        targets.append(child_id)
+        provider.completions[0] = _call("wait_agent", {"agent_ids": targets[:1]})
+
+    enqueue.side_effect = dispatched
+    try:
+        assert _drive(identity, provider) == "awaiting_child"
+    finally:
+        enqueue.side_effect = None
+    first, second = targets
+    assert _drive(first, _provider(_answer("First report"))) == "finished"
+    assert _drive(second, _provider(_answer("Second report"))) == "finished"
+    assert asyncio.run(reconcile_workflow_agent_children()) == [identity]
+    provider.completions[0] = _call("followup_task", {"agent_id": second, "task": "Refine"})
+    provider.completions[1] = _call("followup_task", {"agent_id": first, "task": "Refine"})
+    # Only the collected child is eligible for queue admission.
+    with patch(
+        "app.application.agents.tools.subagents.admission_limits",
+        return_value=replace(admission_limits(test_settings()), queue_size=1),
+    ):
+        assert _drive(identity, provider) == "finished"
+    errors = [
+        m.content for m in provider.requests[-2]
+        if isinstance(m, ToolMessage) and m.status == "error"
+    ]
+    assert len(errors) == 2 and "wait_agent" in errors[0] and "queue is full" in errors[1]
+    assert "Second report" in str(provider.requests[-1])
+    assert _read_run(second).result == "Second report"
+    assert not _read_run(second).session_inputs
+
+
 def _budget_and_sources(client, base, owner):
     # Exactly one spawn, one join and one synthesis fit this policy. The
     # runtime must collect the result without asking the model to spend a turn.
@@ -464,7 +566,7 @@ def _budget_and_sources(client, base, owner):
     assert (child.max_turns, child.max_tool_calls) == (3, 2)
     assert len(provider.requests) == 1
 
-    async def save_source():
+    async def save_source(child, chunks):
         async with get_session_factory()() as db:
             await repository.append_agent_run_event(
                 db,
@@ -479,15 +581,15 @@ def _budget_and_sources(client, base, owner):
                         "tool_name": "search_knowledge",
                         "tool_kind": "knowledge",
                         "status": "succeeded",
-                        "summary": "agent.knowledge_chunks_returned:1",
+                        "summary": f"agent.knowledge_chunks_returned:{len(chunks)}",
                         "input": {"query": "private search terms"},
                         "output": {
                             "hits": [
                                 {
-                                    "chunk_id": "chunk",
+                                    "chunk_id": chunk,
                                     "document": "Source",
                                     "content": "Evidence",
-                                }
+                                } for chunk in chunks
                             ]
                         },
                     },
@@ -495,7 +597,7 @@ def _budget_and_sources(client, base, owner):
             )
             await db.commit()
 
-    asyncio.run(save_source())
+    asyncio.run(save_source(child, ["chunk"]))
     assert _drive(child.id, _provider(_answer("x" * 4200))) == "finished"
     assert asyncio.run(reconcile_workflow_agent_children()) == [identity]
     assert _drive(identity, provider) == "finished"
@@ -510,6 +612,28 @@ def _budget_and_sources(client, base, owner):
     loaded = client.get(f"{base}/runs/{identity}", headers=owner).json()
     assert loaded["sources"][0]["source_ref"] == knowledge_source_ref("chunk")
     assert "private search terms" not in json.dumps(loaded)
+
+    # A citation in the last report must survive the 20-item event projection.
+    identity = _start(client, base, owner)
+    last_ref = knowledge_source_ref("chunk-2-7")
+    provider = _provider(
+        _spawn(3), _call("wait_agent", {}), _answer(f"[source](#nexaflow-source-{last_ref})")
+    )
+    assert _drive(identity, provider) == "awaiting_child"
+    for index, child in enumerate(asyncio.run(_children(_read_run(identity)))):
+        chunks = [f"chunk-{index}-{n}" for n in range(8)]
+        chunks[0] = "shared"
+        asyncio.run(save_source(child, chunks))
+        report = f"Finding [evidence](#nexaflow-source-{chunks[-1]})"
+        assert _drive(child.id, _provider(_answer(report))) == "finished"
+    assert asyncio.run(reconcile_workflow_agent_children()) == [identity]
+    assert _drive(identity, provider) == "finished"
+    loaded = client.get(f"{base}/runs/{identity}", headers=owner).json()
+    assert [source["source_ref"] for source in loaded["sources"]] == [last_ref]
+    reports = [m.content for m in provider.requests[-1] if isinstance(m, ToolMessage)][-1]
+    assert f"#nexaflow-source-{last_ref})" in reports
+    joined = next(e for e in loaded["events"] if e.get("tool_name") == "wait_agent")
+    assert len({hit["chunk_id"] for hit in joined["output"]["hits"]}) == 20
 
     with patch.object(
         AgentRuntimePolicy,
@@ -670,14 +794,6 @@ def _steer_running_child(client, base, owner, enqueue, foreign_id):
             )
         late = await invoke("late", "send_message", message="Too late")
         assert late.is_error and "no longer active" in late.content
-        # Reopening a task must pass ordinary queue admission. Rejection
-        # keeps the existing result available for the parent's wait.
-        with patch(
-            "app.application.agents.tools.subagents.admission_limits",
-            return_value=replace(admission_limits(test_settings()), queue_size=1),
-        ):
-            full = await invoke("full", "followup_task", task="More")
-            assert full.is_error and "queue is full" in full.content
         with patch("app.application.agents.tools.subagents.MAX_SESSION_INPUTS", 1):
             limited = await invoke("limited", "followup_task", task="More")
             assert limited.is_error and "no remaining" in limited.content
@@ -786,6 +902,7 @@ def _cancel_and_expire(client, base, owner):
 
 
 def assert_subagents():
+    _tight_report_budget()
     _model_overrides()
     with (
         test_client() as client,
@@ -820,12 +937,14 @@ def assert_subagents():
             json={"name": "Delegation", "model_id": model["id"]},
         ).json()
         base = agents_url(workspace, "/" + agent["id"])
+        _duplicate_tasks(client, base, owner, enqueue)
         foreign_id = _join(client, base, owner, enqueue)
         _steer_running_child(client, base, owner, enqueue, foreign_id)
         _legacy_run(client, base, owner)
         asyncio.run(_private_tool_inputs())
         _messages_and_followup(client, base, owner, enqueue)
         _partial_wait_and_replay(client, base, owner, enqueue, foreign_id)
+        _followup_requires_target_report(client, base, owner, enqueue)
         _budget_and_sources(client, base, owner)
         _cancel_and_expire(client, base, owner)
         client.patch(base, headers=owner, json={"published": True}).raise_for_status()

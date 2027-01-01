@@ -25,6 +25,7 @@ from app.domain.agents.models import (
 )
 from app.domain.agents.subagents import can_delegate
 from app.domain.applications.admission import aware
+from app.domain.tools.catalog.web_search import web_search_tool_id
 from app.domain.tools.runtime import is_mailbox_tool, tool_snapshot_from_payload
 from app.entities.agents import AgentPublicationVersion
 from app.entities.defaults import new_id, utc_now
@@ -149,6 +150,9 @@ async def preflight_workflow_agent_snapshots(
     for snapshot in snapshots:
         _version, tools = await _validated_snapshot_tools(db, workspace_id, snapshot)
         for tool in tools:
+            # The child resolves search from current permissions, never this old pin.
+            if tool.tool_id == web_search_tool_id(workspace_id):
+                continue
             if await preflight_tool_snapshot(
                 db,
                 tool,

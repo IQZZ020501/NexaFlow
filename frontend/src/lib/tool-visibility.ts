@@ -24,6 +24,7 @@ export function isRegularTool(functionName: string) {
 export function isRegularAgentTool(tool: ToolSummary) {
   return (
     isRegularTool(tool.function_name) &&
-    !(tool.kind === "builtin" && tool.function_name === "skill_creator")
+    (tool.kind !== "builtin" ||
+      !["skill_creator", "web_search"].includes(tool.function_name))
   )
 }

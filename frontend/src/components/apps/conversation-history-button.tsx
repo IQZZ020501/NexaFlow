@@ -86,7 +86,7 @@ function ConversationPreview({
     <>
       <div className="space-y-1.5 px-3.5 py-3">
         <div className="flex items-center gap-3">
-          <p className="min-w-0 flex-1 truncate text-sm font-semibold">
+          <p className="min-w-0 flex-1 text-sm font-semibold wrap-anywhere">
             {title}
           </p>
           {timestamp ? (
@@ -107,12 +107,12 @@ function ConversationPreview({
         {projectName ? (
           <div className="flex items-center gap-2">
             <FolderIcon aria-hidden="true" className="size-3.5 shrink-0" />
-            <span className="truncate">{projectName}</span>
+            <span className="wrap-anywhere">{projectName}</span>
           </div>
         ) : null}
         <div className="flex items-center gap-2">
           <AppIcon aria-hidden="true" className="size-3.5 shrink-0" />
-          <span className="truncate">{appName}</span>
+          <span className="wrap-anywhere">{appName}</span>
         </div>
       </div>
     </>

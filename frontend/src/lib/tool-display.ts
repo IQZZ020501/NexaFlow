@@ -91,12 +91,11 @@ export function toolInputSummary(input?: Record<string, unknown>) {
   for (const field of ["command", "filename", "relative_path", "path", "query"]) {
     const value = input?.[field]
     if (typeof value !== "string" || !value.trim()) continue
-    const characters = Array.from(value.trim().replace(/\s+/g, " "))
+    const text = value.trim().replace(/\s+/g, " ")
+    const characters = Array.from(text)
     return {
-      text:
-        characters.length > 96
-          ? `${characters.slice(0, 96).join("")}…`
-          : characters.join(""),
+      text: characters.length > 96 ? `${characters.slice(0, 96).join("")}…` : text,
+      ...(characters.length > 96 && { fullText: text }),
       isCode: field !== "query",
     }
   }
@@ -178,6 +177,15 @@ export function isAutomationTool(
   return !!name && Object.hasOwn(automationLabels, name)
 }
 
+export function builtinSkillDisplayName(functionName: string, t: TFunction) {
+  if (functionName === "documents_skill") return t("生成 Word")
+  if (functionName === "pdf_skill") return t("生成 PDF")
+  if (functionName === "pptx_skill") return t("生成 PPT")
+  if (functionName === "spreadsheets_skill") return t("生成 Excel")
+  if (functionName === "skill_creator") return t("技能创建")
+  return null
+}
+
 export function builtinToolDisplayName(functionName: string, t: TFunction) {
   if (functionName === "search_knowledge") return t("知识库检索")
   if (functionName === "connect_integration") return t("连接集成")
@@ -188,14 +196,9 @@ export function builtinToolDisplayName(functionName: string, t: TFunction) {
   if (functionName === "network_bash") return t("联网命令")
   if (functionName === "install_dependencies") return t("安装命令依赖")
   if (functionName === "create_artifact") return t("创建文件")
-  if (functionName === "documents_skill") return t("生成 Word")
-  if (functionName === "pdf_skill") return t("生成 PDF")
-  if (functionName === "pptx_skill") return t("生成 PPT")
-  if (functionName === "spreadsheets_skill") return t("生成 Excel")
   if (functionName === "run_skill_script") return t("技能脚本")
-  if (functionName === "skill_creator") return t("技能创建")
   if (functionName === "generate_image") return t("图片生成")
-  return null
+  return builtinSkillDisplayName(functionName, t)
 }
 
 /** Uses short action labels in execution history while catalogs keep their names. */
@@ -221,6 +224,7 @@ export function toolActivityName(
   if (name === "search_tools") return t("搜索工具")
   if (name === "read_tool_result") return t("读取工具结果")
   if (name === "read_conversation_history") return t("读取历史对话")
+  if (name === "read_referenced_conversation") return t("读取引用对话")
   if (name === "load_skill") return t("加载技能")
   if (name === "read_skill_file") return t("读取技能文件")
   if (name === "run_skill_script") return t("运行技能脚本")

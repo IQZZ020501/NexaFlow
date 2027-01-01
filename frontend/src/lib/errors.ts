@@ -115,6 +115,8 @@ const INTEGRATION_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
 
 const API_ERROR_LABEL_KEYS: Record<string, TranslationKey> = {
   ...INTEGRATION_ERROR_LABEL_KEYS,
+  "Referenced conversation is unavailable.": "引用的对话不可用，请重新选择或移除引用。",
+  "Selected knowledge base is unavailable.": "所选知识库不可用，请重新选择。",
   "Expanded Agent instructions are too long.": "提示词替换变量后过长，请缩短内容。",
   "This model provider does not support reasoning effort.": "此模型提供商不支持推理强度。",
   "This model does not support a temperature override.": "此模型不支持调整温度。",

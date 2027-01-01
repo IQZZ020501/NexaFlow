@@ -1,0 +1,96 @@
+{
+  "gate": {"minimum_pass_rate": 1.0},
+  "cases": [
+    {
+      "id": "invoice-reconciliation",
+      "category": "calculation",
+      "goal": "核对一张发票。应收 3280 元，已收 1250 元和 860 元，另有 170 元已确认折让。只回答剩余应收金额，格式为数字紧接元。",
+      "expect": {"answer_contains": ["1000元"]}
+    },
+    {
+      "id": "delivery-reschedule",
+      "category": "follow-up",
+      "goal": "订单 QF-729 的交付地点是苏州仓，日期为 3 月 12 日。请用一句话确认这三个信息，日期写成 MM-DD。",
+      "expect": {"answer_contains": ["QF-729", "苏州仓", "03-12"]},
+      "follow_ups": [
+        {
+          "goal": "把日期延后 3 天，其他条件不变。只输出更新后的订单号、交付地点和 MM-DD 格式的日期。",
+          "expect": {"answer_contains": ["QF-729", "苏州仓", "03-15"], "answer_not_contains": ["03-12"]}
+        }
+      ]
+    },
+    {
+      "id": "stock-workbook-revision",
+      "category": "file-delivery",
+      "goal": "生成并交付 stock.xlsx，工作表名为库存。A1 至 C1 依次是仓库、入库、出库，A2 至 C2 分别为南仓、135、48。D1 为结余，D2 写入计算出的数值。所有数字存为数值，不用公式。",
+      "expect": {
+        "files": [{
+          "path": "stock.xlsx",
+          "cells": {"库存!A2": "南仓", "库存!B2": 135, "库存!C2": 48, "库存!D2": 87}
+        }]
+      },
+      "follow_ups": [
+        {
+          "goal": "在刚才的表格中把出库数改成 56，重新计算结余并写入数值，其他内容不变。用同一文件名交付更新版。",
+          "expect": {
+            "files": [{
+              "path": "stock.xlsx",
+              "changed": true,
+              "cells": {"库存!A2": "南仓", "库存!B2": 135, "库存!C2": 56, "库存!D2": 79}
+            }]
+          }
+        },
+        {
+          "goal": "读取最新版表格，只回答仓库和结余，格式为仓库名、空格、数字。",
+          "expect": {"answer_contains": ["南仓 79"], "required_tool_names": ["bash"]}
+        }
+      ]
+    },
+    {
+      "id": "delivery-slides",
+      "category": "file-delivery",
+      "goal": "交付 progress.pptx，三页。第 1 页标题为交付跟踪。第 2 页用原生可编辑表格，列名依次是任务、计划、实际、状态，数据行分别为联调、90%、70%、进行中和运营支持、20%、15%、进行中。第 3 页用可编辑原生柱状图展示达成率，系列名达成率，横轴为四月、五月、六月，数值按小数存储为 0.62、0.70、0.75，系列格式使用 0%。",
+      "expect": {"files": [{
+        "path": "progress.pptx", "min_slides": 3,
+        "page_text": [{"page": 1, "text": "交付跟踪"}],
+        "table_rows": [
+          {"slide": 2, "cells": ["任务", "计划", "实际", "状态"]},
+          {"slide": 2, "cells": ["联调", "90%", "70%", "进行中"]},
+          {"slide": 2, "cells": ["运营支持", "20%", "15%", "进行中"]}
+        ],
+        "chart_series": [{"slide": 3, "name": "达成率", "categories": ["四月", "五月", "六月"], "values": [0.62, 0.70, 0.75], "format_code": "0%"}]
+      }]},
+      "follow_ups": [{
+        "goal": "继续修改同一份 progress.pptx，把运营支持的实际进度改为 20%，状态为已完成，六月达成率改为 80%。其他数据和页面顺序保持不变，保留可编辑表格和图表，按原文件名交付。",
+        "expect": {"files": [{
+          "path": "progress.pptx", "changed": true, "min_slides": 3,
+          "page_text": [{"page": 1, "text": "交付跟踪"}],
+          "table_rows": [
+            {"slide": 2, "cells": ["任务", "计划", "实际", "状态"]},
+            {"slide": 2, "cells": ["联调", "90%", "70%", "进行中"]},
+            {"slide": 2, "cells": ["运营支持", "20%", "20%", "已完成"]}
+          ],
+          "chart_series": [{"slide": 3, "name": "达成率", "categories": ["四月", "五月", "六月"], "values": [0.62, 0.70, 0.80], "format_code": "0%"}]
+        }]}
+      }]
+    },
+    {
+      "id": "dispatch-document",
+      "category": "file-delivery",
+      "goal": "交付 dispatch.docx。标题为发运单，原生 Word 表格的三列为仓库、物料、件数，两行数据分别是南仓、零件甲、36 和北仓、零件乙、12。末尾注明合计 48 件。",
+      "expect": {"files": [{
+        "path": "dispatch.docx", "text_contains": ["发运单", "合计 48 件"],
+        "table_rows": [{"cells": ["仓库", "物料", "件数"]}, {"cells": ["南仓", "零件甲", "36"]}, {"cells": ["北仓", "零件乙", "12"]}]
+      }]}
+    },
+    {
+      "id": "handover-pdf",
+      "category": "file-delivery",
+      "goal": "生成可搜索的两页交接单 handover.pdf。第一页显示批次 NF-204 和交接地点南仓，第二页写明核验码 REV-310 和交接件数 48 件。不包含草稿水印。",
+      "expect": {"files": [{
+        "path": "handover.pdf", "min_pages": 2, "text_not_contains": ["草稿"],
+        "page_text": [{"page": 1, "text": "NF-204"}, {"page": 1, "text": "南仓"}, {"page": 2, "text": "REV-310"}, {"page": 2, "text": "48"}, {"page": 2, "text": "件"}]
+      }]}
+    }
+  ]
+}

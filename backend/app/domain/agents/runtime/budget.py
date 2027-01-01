@@ -1,5 +1,6 @@
 """Replaceable model feedback from the actual frozen Run execution limits."""
 
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -10,13 +11,23 @@ from app.domain.agents.runtime.state import AgentState
 RUNTIME_STATUS_MARKER = "nexaflow_runtime_status"
 
 
-def _export_omitted(event: dict[str, Any]) -> bool:
+def _omitted_exports(event: dict[str, Any]) -> set[str]:
+    """Read both inspection and size/count warnings from the shell protocol."""
     output = event.get("output")
-    return (
-        event.get("tool_name") == "bash" and isinstance(output, dict)
-        and isinstance(output.get("warnings"), list)
-        and any(str(item).startswith("Output omitted:") for item in output["warnings"])
-    )
+    if not isinstance(output, dict) or not isinstance(output.get("warnings"), list):
+        return set()
+    omitted = set()
+    for warning in output["warnings"]:
+        if not isinstance(warning, str) or not warning.startswith("Output omitted:"):
+            continue
+        detail = warning.removeprefix("Output omitted:").lstrip()
+        # A path may itself contain ": ". Prefer the supervisor's limit or
+        # exception marker before falling back to an older plain diagnostic.
+        parts = re.split(
+            r" \(limit: |: (?=\w+(?:Error|Exception): |File inspection )", detail, maxsplit=1
+        )
+        omitted.add(parts[0] if len(parts) == 2 else detail.partition(": ")[0])
+    return omitted
 
 
 def turn_limit(state: AgentState, maximum: int, window: int | None) -> int:
@@ -30,8 +41,8 @@ def turn_limit(state: AgentState, maximum: int, window: int | None) -> int:
     if state["turn"] + 1 == limit and limit < maximum:
         # Permit one bounded repair and verification before the final answer.
         if state["finish_reason"] == "length" or any(
-            event.get("turn") == state["turn"] and event.get("tool_name") == "bash"
-            and (event.get("status") == "failed" or _export_omitted(event))
+            event.get("turn") == state["turn"] and event.get("tool_name") in {"bash", "network_bash"}
+            and (event.get("status") == "failed" or _omitted_exports(event))
             for event in state["events"]
         ):
             limit = min(maximum, limit + 2)
@@ -45,23 +56,28 @@ def unfinished_delivery(state: AgentState, *, exhausted: bool) -> str | None:
     guide = False
     failed = False
     earlier_files = False
-    omitted = False
+    omitted: set[str] = set()
     for event in state["events"]:
         name = event.get("tool_name")
         current = event.get("turn", 0) > start
         if name in {"documents_skill", "pdf_skill", "pptx_skill", "spreadsheets_skill"}:
             if current and event.get("status") == "succeeded":
                 guide = True
-        elif name == "bash":
+        elif name in {"bash", "network_bash"}:
             output = event.get("output")
-            if isinstance(output, dict) and output.get("artifacts"):
+            artifacts = output.get("artifacts") if isinstance(output, dict) else None
+            if isinstance(artifacts, list) and artifacts:
                 earlier_files = True
+                for artifact in artifacts:
+                    if isinstance(artifact, dict):
+                        path = artifact.get("relative_path") or artifact.get("filename")
+                        if isinstance(path, str):
+                            omitted.discard(path)
                 if current:
                     guide = False
-                    omitted = False
+            omitted.update(_omitted_exports(event))
             if current:
                 failed = event.get("status") == "failed"
-                omitted = omitted or _export_omitted(event)
     if omitted or (exhausted and guide and failed):
         return "Agent file delivery incomplete." if earlier_files else "Agent file delivery failed."
     return None
@@ -75,8 +91,9 @@ def runtime_status(
     deadline: datetime | None,
     *,
     retry_truncated: bool = False,
+    repeats: int = 0,
 ) -> HumanMessage:
-    tool_turns_left = max(0, max_turns - turn)
+    tool_turns_left = 0 if repeats >= 3 else max(0, max_turns - turn)
     calls_left = max(0, max_tool_calls - tool_calls)
     seconds = None
     if deadline is not None:
@@ -95,10 +112,14 @@ def runtime_status(
         )
     if seconds is not None:
         text += f"Execution deadline in approximately {seconds} seconds. "
-    if not calls_left:
+    if repeats >= 3:
+        text += "Repeated tool calls made no progress. Tools are disabled for this answer. "
+    elif not calls_left:
         text += "The tool-call budget is exhausted. Do not call tools. "
     elif not tool_turns_left:
         text += "This is the final model turn (model-turn limit reached). Do not call tools. "
+    elif repeats == 2:
+        text += "The same tool calls returned unchanged results. Please change approach or finish now. "
     elif (
         tool_turns_left <= min(4, max_turns // 3)
         or calls_left <= min(8, max_tool_calls // 3)

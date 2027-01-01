@@ -153,20 +153,25 @@ describe("ToolPicker", () => {
     ])
   })
 
-  test.each(["active", "disabled"])(
-    "hides the %s built-in skill creator and its old binding, preserving same-name MCP tools",
-    async (status) => {
-      const creator = {
+  test.each([
+    ["skill_creator", "active", "技能创建"],
+    ["skill_creator", "disabled", "技能创建"],
+    ["web_search", "active", "联网搜索"],
+    ["web_search", "disabled", "联网搜索"],
+  ])(
+    "hides implicit %s (%s) and its old binding, preserving same-name MCP tools",
+    async (functionName, status, label) => {
+      const implicit = {
         ...tools[2]!,
-        id: "creator",
-        function_name: "skill_creator",
+        id: "implicit",
+        function_name: functionName,
         status,
       }
       response = async () =>
-        jsonResponse([creator, { ...tools[0]!, function_name: "skill_creator" }])
-      renderPage(picker([{ tool_id: creator.id, version_id: "old" }]))
+        jsonResponse([implicit, { ...tools[0]!, function_name: functionName }])
+      renderPage(picker([{ tool_id: implicit.id, version_id: "old" }]))
       await screen.findByRole("checkbox", { name: "Finance" })
-      expect(screen.queryByText("技能创建")).toBeNull()
+      expect(screen.queryByText(label)).toBeNull()
       expect(screen.queryByText("已选但不可用")).toBeNull()
       expect(screen.getByText("已选择 0 个工具")).toBeTruthy()
       expect(

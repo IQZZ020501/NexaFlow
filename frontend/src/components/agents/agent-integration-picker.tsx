@@ -163,6 +163,7 @@ function PickerDialog({
               size="icon-sm"
               variant="ghost"
               aria-label={t("关闭")}
+              title={t("关闭")}
               onClick={close}
             >
               <XIcon />

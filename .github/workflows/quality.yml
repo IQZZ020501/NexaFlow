@@ -1,0 +1,147 @@
+name: Quality qualification
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: "RC deployed to the isolated QA project, e.g. v1.0.0-rc.1"
+        required: true
+        type: string
+  schedule:
+    - cron: "17 18 * * *"
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: staging-quality
+  cancel-in-progress: false
+
+jobs:
+  quality:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.NEXAFLOW_NIGHTLY_QA == 'true')
+    runs-on: [self-hosted, linux, nexaflow-qa]
+    timeout-minutes: 1680
+    environment: staging-qa
+    outputs:
+      metrics: ${{ steps.summary.outputs.metrics }}
+      proof: ${{ steps.proof.outputs.proof }}
+    env:
+      CANDIDATE: ${{ inputs.candidate || vars.QA_NIGHTLY_VERSION }}
+      QA_SITE_URL: ${{ vars.QA_SITE_URL }}
+      QA_COMPOSE_PROJECT: ${{ vars.QA_COMPOSE_PROJECT }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Require authorized staging and bound real-model budget
+        env:
+          TOKEN_LIMIT: ${{ vars.QA_MAX_REPORTED_TOKENS }}
+        run: |
+          mkdir "$RUNNER_TEMP/metrics"
+          [[ "$TOKEN_LIMIT" =~ ^[1-9][0-9]*$ ]]
+          [[ "$CANDIDATE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[1-9][0-9]*)?$ ]]
+          python -m pip install uv==0.14.0
+          uv --directory backend sync --dev --frozen
+          python -m scripts.qa_health --seconds 0 --output "$RUNNER_TEMP/metrics/health.json"
+      - name: Verify the running staging containers and the RC build when qualifying
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$CANDIDATE" -p release.json -D "$RUNNER_TEMP/candidate"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            python -m scripts.release_gate candidate
+          fi
+          python -m scripts.qa_staging
+      - name: Evaluate the isolated Agent once without exporting trace data
+        env:
+          NEXAFLOW_EVAL_WORKSPACE_ID: ${{ secrets.QA_WORKSPACE_ID }}
+          NEXAFLOW_EVAL_AGENT_ID: ${{ secrets.QA_AGENT_ID }}
+          QA_USERNAME: ${{ secrets.QA_USERNAME }}
+          QA_PASSWORD: ${{ secrets.QA_PASSWORD }}
+          QA_MAX_REPORTED_TOKENS: ${{ vars.QA_MAX_REPORTED_TOKENS }}
+        run: python -m scripts.qa_model
+      - name: Check fixed document fixtures in the deployed sandbox image
+        id: render
+        run: |
+          registry=registry.cn-shanghai.aliyuncs.com/ai-studios
+          uv run --project sandbox --locked python -m scripts.qa_visual \
+            --image "$registry/nexaflow-sandbox:$CANDIDATE" --output "$RUNNER_TEMP/visual"
+      - name: Include visual measurements even when a fixture differs
+        if: always() && !cancelled() && steps.render.outcome != 'skipped'
+        run: |
+          if test -f "$RUNNER_TEMP/visual/visual.json"; then
+            cp "$RUNNER_TEMP/visual/visual.json" "$RUNNER_TEMP/metrics/"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: failure() && steps.render.outcome == 'failure'
+        with:
+          name: document-visual-diff
+          path: ${{ runner.temp }}/visual/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Check 8, 32 and 100 request load
+        run: |
+          registry=registry.cn-shanghai.aliyuncs.com/ai-studios
+          docker pull "$(python -c 'from scripts.release import VENDOR_IMAGES; print(VENDOR_IMAGES["redis"])')"
+          python -m scripts.qa_load --database "$registry/nexaflow-postgres:$CANDIDATE" \
+            --output "$RUNNER_TEMP/metrics/load.json"
+      - name: Observe staging for 24 hours with hourly isolated load
+        if: github.event_name == 'workflow_dispatch'
+        run: python -m scripts.qa_soak
+      - name: Bind qualification to this RC and workflow run
+        id: proof
+        if: success() && github.event_name == 'workflow_dispatch'
+        run: |
+          python -m scripts.release_gate qualify
+          echo "proof=$(cat "$RUNNER_TEMP/qualification.json")" >> "$GITHUB_OUTPUT"
+      - name: Export only numeric measurements
+        id: summary
+        if: always() && !cancelled()
+        env:
+          QUALITY_STATUS: ${{ job.status }}
+        run: |
+          python -m scripts.qa_report --input "$RUNNER_TEMP/metrics" --output "$RUNNER_TEMP/report"
+          echo "metrics=$(cat "$RUNNER_TEMP/report/metrics.json")" >> "$GITHUB_OUTPUT"
+
+  # A fresh job owns all GitHub API calls after the 24-hour observation.
+  report:
+    needs: quality
+    if: always() && !cancelled() && needs.quality.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Render a redacted report including earlier runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          METRICS: ${{ needs.quality.outputs.metrics }}
+        run: |
+          test -n "$METRICS"
+          printf '%s\n' "$METRICS" > "$RUNNER_TEMP/metrics.json"
+          python3 -m scripts.qa_report --input "$RUNNER_TEMP/metrics.json" --output "$RUNNER_TEMP/report" --history
+      - uses: actions/upload-artifact@v7
+        with:
+          name: quality-report
+          path: ${{ runner.temp }}/report/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Require evidence for this successful RC
+        if: needs.quality.result == 'success' && github.event_name == 'workflow_dispatch'
+        env:
+          PROOF: ${{ needs.quality.outputs.proof }}
+        run: |
+          test -n "$PROOF"
+          printf '%s\n' "$PROOF" > "$RUNNER_TEMP/qualification.json"
+      - uses: actions/upload-artifact@v7
+        if: needs.quality.result == 'success' && github.event_name == 'workflow_dispatch'
+        with:
+          name: qualification
+          path: ${{ runner.temp }}/qualification.json
+          if-no-files-found: error
+          retention-days: 14

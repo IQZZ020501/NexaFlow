@@ -192,9 +192,12 @@ not trigger unrelated cleanup.
   `scripts/release.py` verifies published tags, digests
   and both Linux architectures, then packages this template and `SHA256SUMS` without
   publishing or starting services. The manually dispatched Release workflow
-  requires a successful CI run on `main`, publishes all three images, checks
-  anonymous access, and attaches the matching deployment files to a new Release;
-  invoking it requires release authorization. OpenSandbox TOML remains inline
+  requires successful push CI on `main`. Numbered prereleases build all three
+  images after coverage gates. Stable tags promote an exact matching, qualified
+  RC by digest. Both paths check anonymous access and run isolated native Linux
+  installs before creating a Release. See `docs/RELEASE.md` for evidence,
+  permissions and rollback. Invoking Release requires release authorization.
+  OpenSandbox TOML remains inline
   through `configs.content`. Compose runs eight resident containers (`api`,
   `frontend`, `worker`, `agent-worker`, PostgreSQL, Redis, Qdrant, `opensandbox`)
   plus one-shot `migrate` and three `*-image` pre-pull services. Set a private
@@ -267,6 +270,11 @@ not trigger unrelated cleanup.
   control plane, starts PostgreSQL/Redis/Qdrant and local OpenSandbox by default,
   applies Alembic migrations, then supervises Uvicorn, Celery and Next.js with
   one shutdown boundary. External hosts must be reachable when configured.
+  `make doctor` checks local prerequisites without starting services. A failed
+  startup also runs diagnostics. `make dev-daemon` waits for readiness and logs
+  to private `deploy/data/dev/supervisor.log`. `make stop` requests shutdown only
+  of this checkout's background supervisor. It leaves Docker infrastructure
+  and pre-existing services alone.
   Use `--no-sandbox` only for isolated local tests. Use root `make dev-rebuild`
   to force local image builds. `make dev-sandbox` remains a compatibility alias.
   `make sandbox-image` only builds the standalone execution image. `cd backend && make dev`
@@ -367,13 +375,16 @@ not trigger unrelated cleanup.
   but dispatch personal tools using the authenticated consumer's connection
   and recheck ownership and scope. Only the caller in a top-level console
   draft or signed-in published chat may answer `connect_integration`.
-  Bind the answer to the question and Run. Reuse consent only for the same
-  Agent, configuration hash, contract and connection generation. API keys,
+  Bind the answer to the question and Run. Reuse one verified grant for the
+  same Agent, account generation and provider definition when it covers all
+  requested operations. Never combine grants or expand the Run's operations.
+  Keep the original scope hash for pinned schedules. API keys,
   embeds, Workflows and delegated Runs cannot use these integrations.
   Keep personal conversations out of shared question analytics and hide
   their content from other users in management logs, including later turns.
   Migration `202612270001` adds Agent operation selections, consent records
-  and pinned automation grants.
+  and pinned automation grants. Migration `202701010002` recovers verifiable
+  operation lists. Unresolved grants still require an exact scope hash.
 - Weixin iLink is an owner-only chat channel under Integrations. Bind one
   Agent per connection and resolve its current published version for each new
   Run. Pause on loss of access and resume without a QR login when access
@@ -753,7 +764,8 @@ examples.
   Next.js 16 configures `tsconfig.json` with the `react-jsx` runtime.
 - `backend/` Python changes: use the project's Python tooling. Run `compileall`
   over the touched packages, then run the affected suite from `backend/` with
-  `uv run python -m tests.<suite>` (agents.agents, agents.unit, agents.evaluation, agents.harness, agents.admission, agents.agent_access,
+  `uv run python -m tests.<suite>` (agents.agents, agents.unit, agents.evaluation, agents.evaluation_files,
+  agents.harness, agents.harness_efficiency, agents.chat, agents.replay, agents.subagents, agents.reliability, agents.admission, agents.agent_access,
   agents.embed_settings, agents.embed_runtime, agents.chat_completions, agents.responses,
   agents.openai_files, agents.api_memory, agents.personal_integrations,
   agents.openai_streaming, agents.response_approvals, agents.transfer,
@@ -769,8 +781,8 @@ examples.
   identity.enterprise_identity, identity.email, identity.smtp,
   platform.workspaces, platform.unit, platform.workspace_admin_coverage,
   platform.teams, platform.system_governance, platform.resource_folders,
-  models.llm, models.unit, infra.infra_unit_coverage, infra.unit, infra.logger,
-  infra.mcp_transports, infra.architecture, execution.unit, execution.cli_cache,
+  models.llm, models.unit, infra.infra_unit_coverage, infra.unit, infra.blocking_io, infra.logger,
+  infra.mcp_transports, infra.architecture, execution.unit, execution.optional_sandbox, execution.cli_cache,
   execution.sessions, execution.probe_unit,
   agent_skills.unit, agent_skills.api, smoke.test_main). For migration changes,
   run Alembic against the target database or a temporary explicit test
@@ -780,6 +792,9 @@ examples.
   PostgreSQL case requires an isolated `NEXAFLOW_TEST_DATABASE_URL`).
   For Celery wiring changes, verify the expected tasks register on
   `celery_app`.
+  Run `uv run python -m tests.infra.blocking_io` for async I/O changes to
+  uploads, model connections, MCP or sandbox execution. Keep Blockbuster in
+  this standalone test process because it patches process-wide functions.
   Run `tests.tools.integration_concurrency` and `tests.knowledge.postgres` only
   with an explicitly isolated, migrated PostgreSQL database in
   `NEXAFLOW_TEST_DATABASE_URL`. The knowledge suite exercises the deployed
@@ -794,11 +809,17 @@ examples.
   `docker compose config --services`. Render the local infrastructure configuration
   returned by `scripts.dev.infrastructure_configuration` on Compose stdin too.
   Development tooling changes run
-  `uv run --project backend python -m unittest scripts.dev_test scripts.compose_test scripts.release_test`
+  `uv run --project backend python -m unittest scripts.dev_test scripts.compose_test scripts.release_test scripts.qa_test`
   from root. The deployment tests validate the split-container Compose
   topology, credential isolation, worker roles, timezone, and OpenSandbox
   config consistency. `scripts.dev_test.WorkerReloadTests` exercises local
   reloads with a temporary worker and no external services.
+  Test visual comparisons with `uv run --project sandbox --locked python -m unittest scripts.qa_visual_test`.
+  Use the isolated browser API and test Redis for `cd frontend && bun run test:e2e`.
+  `scripts.qa_install` runs only on disposable hosted Linux runners.
+  `scripts.qa_model` and the Quality qualification workflow create billable
+  Runs on staging. They require separate authorization and an explicit budget.
+  Keep scheduled QA and production monitoring disabled until configured.
   For backend development reload changes, also run
   `uv run python -m tests.smoke.test_main` from `backend/` with test Redis
   available to check that idle message streams finish during shutdown.
@@ -830,8 +851,13 @@ examples.
     cross-platform `backend/scripts/coverage.py` runner to execute all suites
     in parallel (each with an isolated `KNOWLEDGE_STORAGE_DIR`), trace TestClient
     threads and SQLAlchemy greenlets, and merge with coverage.py; the gate is
-    97%. The `agents.evaluation` gate runs through `backend/scripts/agent_eval.py`
-    and the layer/module guard through
+    97% with two decimal places. The offline Agent gate runs `tests.agents.evaluation` and
+    `tests.agents.evaluation_files`. Run `uv run python -m tests.agents.replay`
+    to verify recorded model requests and FastAPI SSE events offline. Its
+    explicit `--record` mode calls a provider and requires separate authorization.
+    For live task quality and delivery metrics,
+    see `docs/AGENT_EVALUATION.md` and `uv run python -m scripts.agent_eval --help`.
+    Run the layer/module guard through
     `uv run python scripts/dependency_matrix.py --check` (also exercised by
     `tests.infra.architecture`, including analyzer regression fixtures, public
     interface resolution and application/domain cycle checks).

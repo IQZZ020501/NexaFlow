@@ -20,6 +20,7 @@
 
 - `scripts/dev.py` — 根 `make dev` / `make dev-rebuild` 的本地开发监督器。`make dev-sandbox` 是 `make dev` 的兼容别名。首次运行创建私有 `.env`，按输入指纹构建本地 PostgreSQL 和执行镜像，迁移并托管 OpenSandbox 与开发进程。本地控制面默认启用，旧配置中的空 URL 自动使用回环地址。已配置外部执行主机时复用该主机，控制面不可用时启动失败。仅在隔离测试中可传 `--no-sandbox` 跳过执行环境。基础设施从唯一 Compose 渲染后在内存中覆盖本地数据库凭据、镜像和回环端口，再通过 stdin 交给 Compose，不生成第二份配置文件
 - `scripts/dev.py --infrastructure-only` — `cd backend && make dev` 复用的基础设施入口，不启动前端或 OpenSandbox
+- `scripts/dev_daemon.py` — 后台开发进程的启动、就绪通知和停止请求
 - `scripts/dev_test.py` / `scripts/compose_test.py` — 开发入口、配置隔离及单文件拆分容器拓扑的回归测试，CI 调用
 - `scripts/release.py` / `scripts/release_test.py` — 检查已发布镜像的版本标签、摘要及双架构，使用唯一 Compose 模板生成发行附件与校验文件；不构建、推送镜像或启动服务
 - `scripts/setup-hooks.sh` — 设置 `git config core.hooksPath .githooks` 启用仓库 Git hooks
@@ -27,7 +28,7 @@
 ### 仓库根
 
 - `README.md` — 开发、部署、验证入口
-- `Makefile` — 根开发命令 `make dev` / `make dev-sandbox` / `make dev-rebuild` / `make sandbox-image`
+- `Makefile` — 根开发命令 `make dev` / `make doctor` / `make dev-daemon` / `make stop` / `make dev-sandbox` / `make dev-rebuild` / `make sandbox-image`
 - `.env.example` — 宿主机本地开发的唯一环境变量模板；单机部署直接编辑 Compose，不依赖 `.env`
 - `.githooks/` — 仓库 Git hooks（`pre-commit`，由 `scripts/setup-hooks.sh` 启用）
 - `.dockerignore` — 镜像构建上下文裁剪（同时是 `dev.py` 的镜像构建输入）
@@ -35,6 +36,23 @@
 - `.github/workflows/release.yml` — 从通过 CI 的 `main` 手动发布三种双架构镜像及匹配的 Compose / SHA256SUMS；已有版本禁止覆盖
 - `.gitignore` — 忽略规则（Python/Node 产物、虚拟环境、日志、.env、`deploy/data/`、`docs/local/`、`.agents/`、`coverage/`、.codegraph、.playwright-cli/ 等）
 - `.playwright-cli/` — Playwright 浏览器自动化运行产物目录（已被 gitignore 忽略）
+
+## 本地开发与诊断
+
+在仓库根目录执行下列命令。原生 Windows 请使用 WSL2。
+
+| 命令 | 用途 |
+| --- | --- |
+| `make doctor` | 只读检查本地工具、Docker Engine、Compose 模板、环境配置、OpenSandbox 配置以及 API 和前端端口。失败返回非零退出码。 |
+| `make dev` | 前台运行。用 Ctrl+C 退出。 |
+| `make dev-daemon` | 后台运行同一套开发服务。等待 API 健康检查、前端就绪且受管进程仍存活后返回。每个工作树只允许一个后台实例。 |
+| `make stop` | 请求本工作树的后台开发监督器关闭它启动的本机进程。重复执行安全。 |
+
+诊断不写入配置、不启动服务、不拉取镜像，也不会向远程沙箱发送请求。它检查的是新启动条件，已有服务占用端口也会被报告。首次运行缺少 `.env` 时先检查模板。启动失败时自动运行同样的检查，先看出错步骤和服务状态，再按提示排查。诊断通过仍需在启动时验证真实服务连接和迁移。
+
+后台日志写入 `deploy/data/dev/supervisor.log`，权限为 `0600`，每次新启动覆盖。可用 `tail -f deploy/data/dev/supervisor.log` 查看。日志可能含子进程输出，请勿直接公开。运行期间请保留同目录下的控制文件，监督器使用文件锁和停止标志，不通过 PID 或端口查杀进程。
+
+`make stop` 保留前台进程、独立启动或复用的 OpenSandbox 和 Compose 中的 PostgreSQL、Redis、Qdrant。遇到安装、构建或迁移中的命令，监督器会等当前步骤结束再停止。等待超过 60 秒时命令返回失败，停止请求仍有效。
 
 ## 配置归属
 
@@ -262,14 +280,13 @@ Compose 只写版本标签，例如 `nexaflow-app:vX.Y.Z`。OpenSandbox 官方�
 
 发布维护者完成以下一次性准备：在 ACR 确认上述三个仓库为公开仓库，并在 GitHub 仓库 Secrets 中配置 `ALIYUN_REGISTRY_USERNAME` 与 `ALIYUN_REGISTRY_PASSWORD`。凭据只供 CI 登录使用，不进入 Compose、镜像构建参数或发行附件。
 
-完成代码审查、合入 `main` 并等待该提交 CI 全部通过后，在 GitHub Actions 手动运行 **Release**，选择 `main` 并填写一个未使用的新版本号。该操作会向镜像仓库和 GitHub 写入发布内容，应在取得发布授权后执行。流程依次：
+合入 `main` 并等该提交的 push CI 成功后，按[发布与回滚流程](RELEASE.md)操作。发布、预发布环境付费评测和生产部署分别授权。
 
-1. 校验版本号、部署测试及该提交的 CI 状态，拒绝已存在的标签或 Release。
-2. 从同一个提交构建并推送三种 `linux/amd64` / `linux/arm64` 镜像，记录源码提交和发行版本；沿用 ACR 个人版兼容参数 `provenance=false`、`sbom=false`。
-3. 退出镜像仓库登录，再检查三个版本标签可匿名读取、与构建返回的摘要一致且包含两个 Linux 架构。
-4. 从根 Compose 模板生成配套 `docker-compose.yml` 与 `SHA256SUMS`，校验含 OpenSandbox 的部署配置和附件校验和，再为同一源码提交创建 GitHub Release；带预发布后缀的版本标为 prerelease。
+1. 手动运行 **Release** 创建带序号的预发布版。覆盖率通过后构建三种双架构镜像，校验匿名访问、清单摘要、部署文件和两种架构的原生安装，演练上一个发行版的数据库升级与备份恢复。
+2. 在隔离环境部署 RC，运行 **Quality qualification**。正式版必须提供同版本的 RC 和成功验收的运行编号。工作流按原摘要添加正式标签，再次验证安装。正式标签指向 RC 源码提交。
+3. 每次发布都附带 `docker-compose.yml`、`release.json` 和 `SHA256SUMS`。通过 PR 同步已验证的原始 Compose。安装者只需使用该附件，不必运行发布脚本。
 
-发布过程中任一镜像或检查失败，不创建 Release。已上传的镜像可能保留，可修复后重跑同一提交；已发布的版本必须使用新版本号，不能覆盖。生成的发行附件是唯一模板的版本化产物，不另设环境专用 Compose，也不要求安装者运行发布脚本。
+任一检查失败都会阻止后续发布步骤。已上传的标签可能保留，禁止直接覆盖或重跑写入。部分正式标签已写入时先冻结该版本，按[异常处理](RELEASE.md#异常处理和回滚)核实状态。
 
 维护者已完成三种镜像发布时，也可在安装 Python 3.11+ 与 Docker Buildx 的机器上，从源码根目录打包（参数中的摘要必须来自该版本的真实多架构 manifest）：
 

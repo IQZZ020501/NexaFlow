@@ -10,6 +10,7 @@ import type { TFunction } from "@/i18n"
 import type {
   Agent,
   AgentApprovalMode,
+  AgentChatContext,
   AgentIntegrationSelection,
 } from "@/lib/api/agents"
 import { integrationCatalog, integrationToolName } from "@/lib/integrations"
@@ -26,13 +27,24 @@ import {
   transferredFiles,
 } from "./agent-attachment-list"
 import { AgentChatSubmitButton } from "./agent-chat-submit-button"
+import {
+  AgentChatContextPicker,
+  ChatContextTags,
+  type ChatContextTarget,
+} from "./agent-chat-context"
 import { AgentFilePicker } from "./agent-file-picker"
 import { AgentPromptBar, AgentPromptInput } from "./agent-prompt-bar"
 
 const MAX_QUESTION_LENGTH = 4000
 
 export type AgentChatComposerApi = {
-  setDraft: (value: string, integration?: AgentIntegrationSelection) => void
+  setDraft: (
+    value: string,
+    integration?: AgentIntegrationSelection,
+    context?: AgentChatContext
+  ) => void
+  getContext: () => AgentChatContext | undefined
+  clearContext: () => void
   prefillDraft: (value: string) => void
   clearMatchingDraft: (expected: string) => void
 }
@@ -65,6 +77,7 @@ type PublicComposerProps = {
 }
 
 type ComposerProps = (DebugComposerProps | PublicComposerProps) & {
+  contextTarget?: ChatContextTarget
   isEmptyConversation: boolean
   modelName?: string
   integrations?: Agent["integrations"]
@@ -106,6 +119,8 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
   const [captureId, resetCapture] = React.useReducer((id) => id + 1, 0)
   const debug = props.mode === "debug" ? props : undefined
   const [localQuestion, setLocalQuestion] = React.useState("")
+  const [context, setContext] = React.useState<AgentChatContext>()
+  const [picker, setPicker] = React.useState<"knowledge" | "conversation">()
   const [selectedIntegration, setSelection] =
     React.useState<AgentIntegrationSelection>()
   const unavailable = !!selectedIntegration && !props.integrations?.some(
@@ -139,9 +154,16 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
   React.useImperativeHandle(
     composerApiRef,
     () => ({
-      setDraft(value, integration) {
-        // A failed send must not attach the previous tool to a new draft.
-        if (integration && question) return
+      getContext: () => context,
+      clearContext() {
+        setContext(undefined)
+        setPicker(undefined)
+      },
+      setDraft(value, integration, previousContext) {
+        // A failed send must not attach old references or tools to a new draft.
+        if ((integration || previousContext) && question) return
+        setContext(previousContext)
+        setPicker(undefined)
         setSelection(integration)
         // Reset even when a new conversation replaces an already empty draft.
         resetCapture()
@@ -156,12 +178,17 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
         setQuestion((current) => (current.trim() === expected ? "" : current))
       },
     }),
-    [question, setQuestion]
+    [context, question, setQuestion]
   )
 
   function addFiles(selected: File[]) {
     if (props.mode === "public") props.onClearSendError()
     setFiles((current) => appendAttachmentFiles(current, selected))
+  }
+
+  function changeContext(value?: AgentChatContext) {
+    if (props.mode === "public") props.onClearSendError()
+    setContext(value)
   }
 
   function handlePaste(event: React.ClipboardEvent<HTMLElement>) {
@@ -267,8 +294,11 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
         maxLength={MAX_QUESTION_LENGTH}
         rows={1}
       />
-      {files.length > 0 || selectedIntegration ? (
+      {files.length > 0 || selectedIntegration || context ? (
         <div className="bui-prompt-files">
+          {context && (
+            <ChatContextTags context={context} onChange={changeContext} t={t} />
+          )}
           {service && selectedIntegration && (
             <span className="mx-0.5 mb-1 inline-flex max-w-full items-center gap-1.5 rounded-lg border bg-muted/50 py-0.5 pr-1 pl-2 text-xs">
               <BuiltinToolIcon
@@ -288,6 +318,7 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
                 type="button"
                 className="inline-flex size-6 max-sm:size-10 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 aria-label={t("移除集成工具")}
+                title={t("移除集成工具")}
                 onClick={() => setSelection(undefined)}
               >
                 <XIcon className="size-3.5" />
@@ -318,6 +349,7 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
                 isSending || isRunsLoading || isReadingFiles || debugBlocked
               }
               onFiles={addFiles}
+              onContextPick={props.contextTarget ? setPicker : undefined}
               integrations={props.integrations}
               integrationWorkspaceId={props.integrationWorkspaceId}
               onConnectWeixin={
@@ -375,6 +407,19 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
           />
         </div>
       </div>
+      {picker && props.contextTarget && !isSending && !isRunsLoading && (
+        <AgentChatContextPicker
+          kind={picker}
+          target={props.contextTarget}
+          context={context}
+          onChange={changeContext}
+          onClose={() => setPicker(undefined)}
+          returnFocus={() =>
+            formRef.current?.querySelector<HTMLElement>(".bui-prompt-input")?.focus()
+          }
+          t={t}
+        />
+      )}
     </AgentPromptBar>
   )
 })

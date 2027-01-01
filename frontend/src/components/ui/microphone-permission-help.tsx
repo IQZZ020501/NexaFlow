@@ -47,6 +47,7 @@ export function MicrophonePermissionHelp({
                 variant="ghost"
                 size="icon-xs"
                 aria-label={t("关闭提示")}
+                title={t("关闭提示")}
               >
                 <XIcon />
               </Button>

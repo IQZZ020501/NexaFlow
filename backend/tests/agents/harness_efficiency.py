@@ -3,14 +3,23 @@
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from typing import cast
 from unittest.mock import AsyncMock, patch
 
 import tests.support  # noqa: F401
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import ToolMessage
 from tests.agents.evaluation import ScriptedModel, answer_message
 from tests.agents.harness import call
 
-from app.domain.agents.runtime import AgentToolResult, create_agent_tool, run_agent
+from app.domain.agents.runtime import (
+    AgentRunnerError,
+    AgentToolResult,
+    create_agent_tool,
+    run_agent,
+)
 from app.domain.agents.runtime.capabilities import CapabilityRegistry
+from app.domain.agents.runtime.context import AgentContextManager
 from app.domain.agents.runtime.extensions import AgentExtension, ExtensionRuntime
 from app.domain.agents.runtime.session import AgentSession
 
@@ -39,6 +48,12 @@ def registry():
 
 
 def assert_guide_loadout_boundaries():
+    catalog = registry().catalog_message()
+    assert catalog is not None and isinstance(catalog.content, str)
+    directory = json.loads(catalog.content.split("\n", 1)[1])
+    entries = {entry["name"]: entry for entry in directory["tools"]}
+    assert entries["documents_skill"] == {"name": "documents_skill", "active": True}
+    assert entries["optional_0"]["description"] == "optional_0"
     reference_tool = registry().extensions.tools[-1]
     tools = tuple(
         reference_tool.model_copy(
@@ -302,7 +317,193 @@ async def assert_efficiency_feedback():
     assert len(model.requests) == 1
 
 
+async def assert_repeated_tool_feedback():
+    async def execute(raw):
+        # Tracing metadata changes per request even when the evidence is identical.
+        hit = {"trace_id": str(len(checkpoints)), "chunk_id": "id", "content": "same"}
+        return AgentToolResult(
+            content=json.dumps(hit), summary="same", output={"hits": [hit]},
+        )
+
+    lookup = create_agent_tool(
+        name="search_knowledge",
+        kind="knowledge",
+        description="Search",
+        parameters={"type": "object"},
+        execute=execute,
+    )
+    checkpoints = []
+
+    async def save(state, _phase):
+        checkpoints.append(json.loads(json.dumps(state)))
+
+    model = ScriptedModel(
+        [call(lookup.name, {"query": "fact"}, str(i)) for i in range(3)]
+        + [answer_message("No more findings")]
+    )
+    await run_agent(model, [], [lookup], on_checkpoint=save)
+    assert "change approach" in model.requests[2][-1].content
+    assert "Tools are disabled" in model.requests[3][-1].content
+    assert len(model.bindings) == 3
+
+    # Restoring the second result must not give the same query a fresh allowance.
+    checkpoint = next(
+        s for s in checkpoints if s["turn"] == 2 and not s["pending_tool_calls"]
+    )
+    resumed = ScriptedModel(
+        [
+            call(lookup.name, {"query": "fact"}, "again"),
+            answer_message("Done"),
+        ]
+    )
+    await run_agent(resumed, [], [lookup], checkpoint=checkpoint)
+    assert len(resumed.bindings) == 1
+    assert "change approach" in resumed.requests[0][-1].content
+
+    stalled = next(
+        s for s in checkpoints if s["turn"] == 3 and not s["pending_tool_calls"]
+    )
+    assert "fact" not in str(stalled["harness"]["tool_rounds"])
+    refused = ScriptedModel([call(lookup.name, {"query": "fact"}, "ignore")])
+    try:
+        await run_agent(refused, [], [lookup], checkpoint=stalled)
+    except AgentRunnerError as exc:
+        assert "without making progress" in str(exc)
+    else:
+        raise AssertionError("Ran a tool despite synthesis-only mode.")
+
+    # New delegated instructions arrive before the next model turn.
+    extensions = ExtensionRuntime([AgentExtension("test", "1", (lookup,))])
+    session = AgentSession(
+        CapabilityRegistry(extensions, []),
+        input_source=AsyncMock(return_value=[{"id": 7, "content": "Check a new fact"}]),
+        receive_before_turn=True,
+    )
+    redirected = ScriptedModel(
+        [call(lookup.name, {"query": "new"}, "redirect"), answer_message("Done")]
+    )
+    result = await run_agent(redirected, [], [], checkpoint=stalled, session=session)
+    assert len(redirected.bindings) == 2
+    assert result.harness["input_ids"] == [7]
+    assert "tool calls used 3/" in redirected.requests[0][-1].content
+
+    # A new query, new evidence, or a successful command can be real progress.
+    for name, results, queries in (
+        ("search_knowledge", ["A", "A", "A"], ["a", "a", "b"]),
+        ("search_knowledge", ["A", "A", "B"], ["a", "a", "a"]),
+        ("bash", ["ok", "ok", "ok"], ["a", "a", "a"]),
+    ):
+        tool = create_agent_tool(
+            name=name,
+            kind="builtin" if name == "bash" else "knowledge",
+            description=name,
+            parameters={"type": "object"},
+            execute=AsyncMock(
+                side_effect=[AgentToolResult(content=s, summary=s) for s in results]
+            ),
+        )
+        model = ScriptedModel(
+            [call(name, {"query": key}, str(i)) for i, key in enumerate(queries)]
+            + [answer_message("Done")]
+        )
+        await run_agent(model, [], [tool])
+        assert len(model.bindings) == 4
+        assert "change approach" not in model.requests[-1][-1].content
+
+
+async def assert_repeated_cycles():
+    for cycle in ("A", "AB", "ABC", "ABB"):
+        execute = AsyncMock(
+            return_value=AgentToolResult(
+                content="not found",
+                summary="Failed",
+                output={"exit_code": 1},
+            )
+        )
+        tool = create_agent_tool(
+            name="bash",
+            kind="builtin",
+            description="Run a command",
+            parameters={"type": "object"},
+            execute=execute,
+        )
+        model = ScriptedModel(
+            [
+                call("bash", {"command": command}, str(i))
+                for i, command in enumerate(cycle * 3)
+            ]
+            + [answer_message("Cannot locate the file")]
+        )
+        await run_agent(model, [], [tool], max_turns=12)
+        assert execute.await_count == len(model.bindings) == 3 * len(cycle)
+        assert "change approach" in model.requests[2 * len(cycle)][-1].content
+        assert "Tools are disabled" in model.requests[-1][-1].content
+
+    for name, effect, repeated in (
+        ("lookup", "external_read", True),
+        ("write", "external_write", False),
+        ("bash", "pure", False),
+    ):
+        tool = create_agent_tool(
+            name=name,
+            description=name,
+            parameters={"type": "object"},
+            effect=effect,
+            execute=AsyncMock(
+                return_value=AgentToolResult(content="ok", summary="Done")
+            ),
+        )
+        model = ScriptedModel(
+            [call(name, {}, str(i)) for i in range(3)] + [answer_message("Done")]
+        )
+        await run_agent(model, [], [tool])
+        disabled = "Tools are disabled" in model.requests[-1][-1].content
+        assert disabled == repeated, name
+
+
+async def assert_duplicate_results_are_request_only():
+    payload = json.dumps({"items": list(range(250))})
+    execute = AsyncMock(return_value=AgentToolResult(content=payload, summary="Read"))
+    tools = tuple(
+        create_agent_tool(
+            name=name, description=name, parameters={"type": "object"}, execute=execute
+        )
+        for name in ("lookup", "other")
+    )
+    model = ScriptedModel([
+        call("lookup", {}, "first"),
+        call("other", {}, "different"),
+        call("lookup", {}, "second"),
+        call("lookup", {}, "latest"),
+        answer_message("Done"),
+    ])
+    checkpoints = []
+
+    async def save(state, phase):
+        checkpoints.append(state)
+
+    registry = CapabilityRegistry(ExtensionRuntime([AgentExtension("read", "1", tools)]), [])
+    await run_agent(
+        cast(BaseChatModel, model), [], [],
+        session=AgentSession(registry, AgentContextManager(model, 32768)),
+        max_turns=5, on_checkpoint=save,
+    )
+    for request, target in zip(model.requests[-2:], ("second", "latest"), strict=True):
+        outputs = {
+            msg.tool_call_id: msg.text for msg in request if isinstance(msg, ToolMessage)
+        }
+        assert outputs["different"] == outputs[target] == payload
+        assert json.loads(outputs["first"])["superseded_by_call_id"] == target
+        if target == "latest":
+            assert json.loads(outputs["second"])["superseded_by_call_id"] == target
+    assert execute.await_count == 4
+    assert "superseded_by_call_id" not in json.dumps(checkpoints)
+
+
 def main():
+    asyncio.run(assert_duplicate_results_are_request_only())
+    asyncio.run(assert_repeated_tool_feedback())
+    asyncio.run(assert_repeated_cycles())
     asyncio.run(assert_basic_capabilities_survive_large_catalogs())
     asyncio.run(assert_efficiency_feedback())
     print("AGENT_EFFICIENCY_OK")

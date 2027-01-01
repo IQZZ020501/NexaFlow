@@ -7,6 +7,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [部署说明](DEPLOYMENT.md) | 单机 Compose 安装、配置、升级、存储与容量 |
+| [发布与回滚](RELEASE.md) | 质量门槛、候选版验收、镜像复用、上线观察与回滚 |
 | [后端 README](../backend/README.md) | FastAPI 开发入口、Worker 角色、迁移和检查命令 |
 | [前端 README](../frontend/README.md) | Next.js 开发、API 代理与检查命令 |
 | [OpenSandbox 部署](../deploy/opensandbox/README.md) | 必选执行环境、网络边界、Kata 主机和执行平面检查 |

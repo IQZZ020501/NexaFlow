@@ -25,7 +25,7 @@ from opensandbox.exceptions import SandboxApiException, SandboxError
 from redis.exceptions import RedisError
 from tests.support import settings
 
-from app.adapters.execution import capacity, lifecycle, transport
+from app.adapters.execution import capacity, lifecycle, pool, transport
 from app.adapters.execution import opensandbox as adapter
 from app.adapters.mcp import client as mcp
 from app.entities.defaults import utc_now
@@ -2137,6 +2137,45 @@ async def assert_placed_release_due_isolates_host_mismatch():
     assert released == [("adm-valid", "ws-1")], released
 
 
+async def assert_warm_pool_isolation():
+    config = replace(runtime_settings(), opensandbox_warm_pool_size=2)
+    platform = adapter.OpenSandboxExecution(config)
+    assert pool.current_pool_names(config) == {
+        pool.pool_name(config, profile) for profile in ("standard", "heavy")
+    }
+    new_image = replace(config, opensandbox_image="execution:next")
+    assert not pool.current_pool_names(config) & pool.current_pool_names(new_image)
+    sdk = AsyncMock()
+    sdk.acquire.side_effect = ["first", "second"]
+    with (
+        patch.dict(pool._pools, clear=True),
+        patch.dict(pool._locks, clear=True),
+        patch.object(pool, "AsyncRedisPoolStateStore"),
+        patch.object(pool.Redis, "from_url"),
+        patch.object(pool, "SandboxPoolAsync", return_value=sdk) as create,
+        patch.object(platform, "_require_enforcement", new=AsyncMock()) as enforce,
+    ):
+        assert await pool.acquire(platform, "small", 60) is None
+        create.assert_not_called()
+        guests = await asyncio.gather(
+            pool.acquire(platform, "heavy", 30), pool.acquire(platform, "heavy", 90)
+        )
+        assert guests == ["first", "second"]
+        create.assert_called_once()
+        sdk.start.assert_awaited_once()
+        assert [call.kwargs["sandbox_timeout"] for call in sdk.acquire.await_args_list] == [
+            timedelta(seconds=30), timedelta(seconds=90)
+        ]
+        options = create.call_args.kwargs
+        assert options["max_idle"] == 1
+        spec = options["creation_spec"]
+        assert spec.image == config.opensandbox_image
+        assert spec.network_policy.default_action == "deny"
+        assert {rule.target for rule in spec.network_policy.egress if rule.action == "deny"} == set(DENIED_NETWORKS)
+        await options["warmup_sandbox_preparer"]("guest")
+        enforce.assert_awaited_once_with("guest", [])
+
+
 def main():
     from tests.execution.availability import assert_execution_host_startup
 
@@ -2175,6 +2214,7 @@ def main():
             raise AssertionError("A retry changed its command network policy")
     for check in (
         assert_execution_host_startup,
+        assert_warm_pool_isolation,
         assert_execution_lifecycle,
         assert_agent_run_session_lifecycle,
         assert_failure_and_cancellation_cleanup,

@@ -26,6 +26,7 @@ from app.application.agents import (
     get_external_agent_run,
     get_public_agent_profile,
     get_workspace_published_agent_context,
+    list_chat_knowledge_bases,
     list_external_agent_run_tool_calls,
     list_external_agent_runs,
     list_public_agent_conversations,
@@ -50,6 +51,7 @@ from app.schemas.agents.contracts import (
     AgentSessionInputResponse,
     AgentToolCallResponse,
     AgentUploadResponse,
+    ChatKnowledgeBase,
     ConversationId,
     ExternalAgentRunListResponse,
     ExternalAgentRunResponse,
@@ -245,6 +247,18 @@ async def list_public_agent_runs(
     )
 
 
+@public_router.get("/chat-knowledge-bases")
+async def public_chat_knowledge_bases(
+    agent_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[User, Depends(require_password_changed)],
+) -> list[ChatKnowledgeBase]:
+    context = await get_workspace_published_agent_context(db, agent_id, user)
+    return await list_chat_knowledge_bases(
+        db, context.agent.workspace_id, agent_id, user, context=context
+    )
+
+
 @public_router.post(
     "/runs",
     response_model=ExternalAgentRunResponse,
@@ -272,6 +286,8 @@ async def create_public_agent_run(
         use_memory=payload.use_memory,
         from_suggestion=payload.from_suggestion,
         integration=payload.integration,
+        selected_knowledge_ids=payload.knowledge_base_ids,
+        reference_ids=payload.conversation_references,
     )
 
 

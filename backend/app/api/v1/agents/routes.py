@@ -42,6 +42,8 @@ from app.application.agents import (
     list_agent_run_tool_calls,
     list_agent_runs,
     list_agents,
+    list_chat_conversations,
+    list_chat_knowledge_bases,
     prepare_agent_run,
     regenerate_agent_run,
     require_agent_edit,
@@ -96,6 +98,8 @@ from app.schemas.agents.contracts import (
     AgentToolCallResponse,
     AgentUpdateRequest,
     AgentUploadResponse,
+    ChatConversationReference,
+    ChatKnowledgeBase,
     RunFeedbackRequest,
 )
 from app.schemas.agents.embed import EmbedSettings
@@ -644,6 +648,24 @@ async def upload_workspace_agent_attachments(
     )
 
 
+@router.get("/{agent_id}/chat-knowledge-bases")
+async def workspace_chat_knowledge_bases(
+    agent_id: str,
+    context: Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> list[ChatKnowledgeBase]:
+    return await list_chat_knowledge_bases(db, context.workspace.id, agent_id, context.user)
+
+
+@router.get("/{agent_id}/chat-conversations")
+async def workspace_chat_conversations(
+    agent_id: str,
+    context: Annotated[WorkspaceContext, Depends(get_workspace_context_from_path)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> list[ChatConversationReference]:
+    return await list_chat_conversations(db, context.workspace.id, agent_id, context.user)
+
+
 @router.post(
     "/{agent_id}/runs",
     response_model=AgentRunResponse,
@@ -670,6 +692,8 @@ async def create_workspace_agent_run(
         request_id=payload.request_id,
         use_memory=payload.use_memory,
         integration=payload.integration,
+        selected_knowledge_ids=payload.knowledge_base_ids,
+        reference_ids=payload.conversation_references,
     )
 
 
@@ -849,6 +873,8 @@ async def stream_workspace_agent_run(
         approval_mode=payload.approval_mode,
         use_memory=payload.use_memory,
         integration=payload.integration,
+        selected_knowledge_ids=payload.knowledge_base_ids,
+        reference_ids=payload.conversation_references,
     )
     await enqueue_prepared_agent_run(
         run.id,

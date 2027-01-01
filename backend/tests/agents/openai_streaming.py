@@ -2,14 +2,17 @@
 
 import asyncio
 import json
+from dataclasses import replace
+from functools import partial
 from unittest.mock import patch
 
 import httpx
+from langchain_core.messages import AIMessageChunk
 from openai import APIError, AsyncOpenAI
 from tests.agents.agent_access import agent_model_server, model_payload
 from tests.agents.agents import GatedStreamingProvider
 from tests.agents.chat_completions import publish
-from tests.support import activate_admin, auth_headers, test_client
+from tests.support import activate_admin, auth_headers, settings, test_client
 from tests.workflows.workflows import graph
 
 from app.application.agents.runs import executor as agent_executor
@@ -24,8 +27,29 @@ class GatedProvider(GatedStreamingProvider):
         return super().astream(_messages)
 
 
-async def check_live(app, token, model, executor, responses, interrupted=False):
-    provider = GatedProvider(asyncio.Event(), asyncio.Event())
+class SearchProvider(GatedStreamingProvider):
+    def bind_tools(self, tools, **_kwargs):
+        assert "web_search" in {tool.name for tool in tools}
+        return self
+
+    async def astream(self, _messages):
+        yield AIMessageChunk(content="Let me check.")
+        self.chunk_emitted.set()
+        await self.finish.wait()
+        yield AIMessageChunk(
+            content="",
+            tool_calls=[
+                {"id": "call-1", "name": "web_search", "args": {"query": "news"}}
+            ],
+            response_metadata={"finish_reason": "tool_calls"},
+        )
+
+
+async def check_live(
+    app, token, model, executor, responses, interrupted=False, *, search=False
+):
+    provider_cls = SearchProvider if search else GatedProvider
+    provider = provider_cls(asyncio.Event(), asyncio.Event())
     live = asyncio.Queue()
 
     async def publish_delta(_publisher, event):
@@ -45,6 +69,9 @@ async def check_live(app, token, model, executor, responses, interrupted=False):
             event = await asyncio.wait_for(live.get(), block_ms / 1000)
         except TimeoutError:
             return []
+        if search and event.get("type") == "answer_delta":
+            # Deliver the draft and the later retraction in separate batches.
+            provider.finish.set()
         return [(f"{int((after or '0-0').split('-')[0]) + 1}-0", event)]
 
     async def observe(scope, receive, send):
@@ -116,6 +143,16 @@ async def check_live(app, token, model, executor, responses, interrupted=False):
                         assert not any(e.type == "response.completed" for e in events)
                         return
                     final = await stream.get_final_response()
+                if search:
+                    assert not any(
+                        e.type == "response.output_text.delta" for e in events
+                    )
+                    (approval,) = final.output
+                    assert (
+                        approval.type == "function_call"
+                        and approval.name == "approve_tool"
+                    )
+                    return
                 assert final.output_text == "Live answer."
                 assert sum(e.type == "response.output_item.added" for e in events) == 1
                 assert sum(e.type == "response.content_part.added" for e in events) == 1
@@ -158,7 +195,7 @@ def publish_llm(client, path, admin):
     assert published.status_code == 201, published.text
 
 
-def run():
+def check_streams(*, search=False):
     with test_client() as client, agent_model_server() as base:
         login, workspace_id = activate_admin(client)
         admin = auth_headers(login)
@@ -175,6 +212,16 @@ def run():
             model, token, _ = publish(
                 client, workspace, admin, registered.json()["id"], kind
             )
+            if search:
+                client.portal.call(
+                    partial(check_live, search=True),
+                    client.app,
+                    token,
+                    model,
+                    executor,
+                    True,
+                )
+                return
             if kind == "workflow":
                 publish_llm(client, f"{workspace}/workflows/{model}", admin)
             for responses in (True, False):
@@ -185,6 +232,13 @@ def run():
                     client.portal.call(
                         check_live, client.app, token, model, executor, responses, True
                     )
+
+
+def run():
+    check_streams()
+    configured = replace(settings(), searxng_url="https://search.example.org")
+    with patch("tests.support.settings", return_value=configured):
+        check_streams(search=True)
 
 
 if __name__ == "__main__":

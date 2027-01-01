@@ -50,56 +50,6 @@ def _office_container(content, kind):
         raise ValueError("File is not a readable Office document.") from exc
 
 
-def _check_cjk_render(page):
-    """Sample painted Han characters, including broken fonts with zero-width glyphs."""
-    import pymupdf
-
-    scale = min(2, 1080 / max(page.rect.width, page.rect.height))
-    matrix = pymupdf.Matrix(scale, scale)
-    transform = page.rotation_matrix * matrix
-    boxes = []
-    for span in page.get_texttrace():
-        # Ignore invisible OCR text and vertical/rotated runs. A bad CID mapping
-        # can return a valid Unicode value but an empty glyph bounding box.
-        size = span["size"]
-        if (
-            span["type"] not in (0, 1) or span["opacity"] < 0.1
-            or span["dir"] != (1, 0) or size * scale < 7
-        ):
-            continue
-        # PyMuPDF scales insert_text's border_width by the font size. A
-        # heavy outline can turn Han titles into solid blocks even when
-        # extraction and the blank-glyph check both succeed.
-        if (
-            span["type"] == 1 and span["linewidth"] >= .25 * size
-            and any(0x3400 <= char[0] <= 0x9fff for char in span["chars"])
-        ):
-            raise ValueError(
-                f"Page {page.number + 1} has excessively thick CJK text strokes. "
-                "Rebuild with render_mode=0 and an explicit fill color or a real bold font."
-            )
-        if len(boxes) == 96:
-            continue
-        for code, _, (x, y), _ in span["chars"]:
-            if 0x3400 <= code <= 0x9fff:
-                box = pymupdf.Rect(x + .1 * size, y - .76 * size, x + .9 * size, y)
-                if page.rect.contains(box * page.rotation_matrix):
-                    boxes.append(box * transform)
-            if len(boxes) == 96:
-                break
-    if len(boxes) < 4:
-        return False
-    pixmap = page.get_pixmap(matrix=matrix, annots=False, alpha=False)
-    blank = sum(pixmap.color_topusage(clip=box)[0] >= .99 for box in boxes)
-    if blank >= .85 * len(boxes):
-        raise ValueError(
-            f"Page {page.number + 1} has extractable CJK text but most glyphs render blank. "
-            "Rebuild with page.insert_font(fontname='CN', fontbuffer=pymupdf.Font('cjk').buffer), "
-            "insert_text(..., fontname='CN'), then doc.subset_fonts() before saving."
-        )
-    return True
-
-
 def _inspect_content(filename, content):
     # In the isolated parser (-I), load only the image's read-only helpers.
     skills = str(Path(__file__).resolve().parents[1] / "skills")
@@ -211,6 +161,7 @@ def _inspect_content(filename, content):
         checks.append("presentation_parse")
     elif kind == "pdf":
         import pymupdf
+        from office_design.pdf_visibility import check_cjk_render
 
         with pymupdf.open(stream=content, filetype="pdf") as document:
             if document.needs_pass or not 0 < document.page_count <= 500:
@@ -221,7 +172,7 @@ def _inspect_content(filename, content):
             for page in document:
                 text = page.get_text("text")
                 if checked < 12 and any("\u3400" <= c <= "\u9fff" for c in text):
-                    checked += int(_check_cjk_render(page))
+                    checked += int(check_cjk_render(page))
             details = {"pages": document.page_count}
             if checked:
                 details["cjk_pages_checked"] = checked

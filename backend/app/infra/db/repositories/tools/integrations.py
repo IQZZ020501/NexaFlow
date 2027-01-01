@@ -35,10 +35,17 @@ async def connection_by_id(db, connection_id, *, lock=False):
     )
 
 
-async def has_agent_consent(db, connection_id: str, agent_id: str, scope_hash: str) -> bool:
-    # A newer version's consent must not overwrite an older pinned schedule.
-    key = (connection_id, agent_id, scope_hash)
-    return await db.get(models.AgentIntegrationConsent, key) is not None
+async def list_agent_consents(
+    db, connection_id: str, agent_id: str, *, scope_hash: str | None = None
+) -> list[entities.AgentIntegrationConsent]:
+    model = models.AgentIntegrationConsent
+    query = select(model).where(
+        model.connection_id == connection_id, model.agent_id == agent_id
+    )
+    if scope_hash is not None:
+        query = query.where(model.scope_hash == scope_hash)
+    rows = await db.scalars(query.order_by(model.scope_hash))
+    return [mapping.to_entity(entities.AgentIntegrationConsent, row) for row in rows]
 
 
 async def save_agent_consent(db, consent: entities.AgentIntegrationConsent):

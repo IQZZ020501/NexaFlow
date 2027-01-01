@@ -796,6 +796,9 @@ function MemoryPageContent({
                                 aria-label={t("删除记忆：{key}", {
                                   key: item.key,
                                 })}
+                                title={t("删除记忆：{key}", {
+                                  key: item.key,
+                                })}
                                 onClick={() => void remove(item)}
                               >
                                 <Trash2Icon className="size-4" />

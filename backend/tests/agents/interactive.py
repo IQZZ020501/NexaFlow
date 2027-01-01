@@ -1010,29 +1010,21 @@ def _integration_chat(client, workspace, base, owner, stranger):
         if item["kind"] == "integration"
     } == set(selection["operations"])
     asyncio.run(_dispatch_once(fresh))
-    assert (
-        _drive(
-            fresh,
-            StreamingProvider(
-                [_call("connect_integration", {"provider": "dida"})], [[]]
-            ),
-        )
-        == "awaiting_input"
+    redundant = StreamingProvider(
+        [
+            _call("connect_integration", {"provider": "dida"}),
+            ModelCompletion("Done", (), "stop"),
+        ],
+        [[], []],
     )
+    assert _drive(fresh, redundant) == "finished"
     url = f"{base}/runs/{fresh}"
-    (card,) = client.get(url, headers=owner).json()["questions"]
-    client.post(
-        url + "/answers",
-        headers=owner,
-        json={"question_id": card["id"], "answer": "cancel"},
-    ).raise_for_status()
-    assert not effective_tools(asyncio.run(_current(fresh)), [])
-    asyncio.run(_dispatch_once(fresh))
-    assert (
-        _drive(
-            fresh, StreamingProvider([ModelCompletion("Cancelled", (), "stop")], [[]])
-        )
-        == "finished"
+    assert not asyncio.run(_current(fresh)).checkpoint["harness"].get("questions")
+    (record,) = client.get(url + "/tool-calls", headers=owner).json()
+    assert record["tool_name"] == "connect_integration" and record["status"] == "succeeded"
+    assert any(
+        "already authorized" in msg.content and "list_projects" in msg.content
+        for msg in redundant.requests[1] if isinstance(msg, ToolMessage)
     )
 
     write = next(
@@ -1059,20 +1051,12 @@ def _scheduling_with_dida(client, workspace, base, owner, write):
         assert new.status_code == 201, new.text
         return new.json()["id"]
 
-    # The shared publication now needs an explicit grant, even for the publisher.
+    # This publication only uses a subset of the owner's prior explicit grant.
     grant_id = start("Use my tasks")
-    assert _drive(grant_id, StreamingProvider(
-        [_call("connect_integration", {"provider": "dida"})], [[]]
-    )) == "awaiting_input"
-    grant_url = f"{public}/{grant_id}"
-    (question,) = client.get(grant_url, headers=owner).json()["questions"]
-    client.post(
-        grant_url + "/answers", headers=owner,
-        json={
-            "question_id": question["id"], "answer": "connect",
-            "connection_generation": write.execution_spec["generation"],
-        },
-    ).raise_for_status()
+    assert [
+        tool["tool_id"] for tool in asyncio.run(_current(grant_id)).tool_snapshots
+        if tool["kind"] == "integration"
+    ] == [write.tool_id]
     assert _drive(grant_id, StreamingProvider([ModelCompletion("Done", (), "stop")], [[]])) == "finished"
     activate = _call("activate_tools", {"names": [write.function_name]})
     task = _call(

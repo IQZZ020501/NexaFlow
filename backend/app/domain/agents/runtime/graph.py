@@ -34,6 +34,12 @@ from app.domain.agents.runtime.callbacks import (
     compaction_event,
     safe_event_value,
 )
+from app.domain.agents.runtime.context import project_tool_outputs
+from app.domain.agents.runtime.progress import (
+    progress_key,
+    record_round,
+    repeated_rounds,
+)
 from app.domain.agents.runtime.session import AgentSession
 from app.domain.agents.runtime.state import AgentState, PendingToolCall
 from app.domain.agents.runtime.tools import (
@@ -63,6 +69,7 @@ MAX_AGENT_TOOL_CALLS = 12
 # Keep enough of each model turn for a useful, inspectable analysis trail while
 # still bounding durable event and live-stream payloads.
 MAX_REASONING_CHARS = 12_000
+MODEL_FIRST_CHUNK_TIMEOUT_SECONDS = 180
 MODEL_RESPONSE_TIMEOUT_SECONDS = 60
 TOOL_RESPONSE_TIMEOUT_SECONDS = 30
 
@@ -96,6 +103,7 @@ class AgentRuntimeContext:
     session: AgentSession | None = None
     execution_deadline_at: datetime | None = None
     run_id: str | None = None
+    on_compacted: Callable[[AgentState], Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True)
@@ -527,14 +535,20 @@ async def agent_node(
     async def record_compaction(status):
         await runtime.context.callback.process(compaction_event(state["turn"] + 1, status))
 
+    # New child instructions must clear the previous cycle before choosing tools.
+    if runtime.context.session and runtime.context.session.receive_before_turn:
+        state, _ = await runtime.context.session.apply_follow_ups(state)
     turn = state["turn"] + 1
+    repeats = repeated_rounds(state.get("harness", {}))
+    stalled = repeats >= 3
     tool_budget_exhausted = state["tool_call_count"] >= runtime.context.max_tool_calls
     limit = turn_limit(
         state, runtime.context.max_turns,
         runtime.context.session.turn_window if runtime.context.session else None,
     )
-    allow_tools = turn < limit and not tool_budget_exhausted
+    allow_tools = turn < limit and not tool_budget_exhausted and not stalled
     if runtime.context.session is not None:
+        previous_compactions = state.get("harness", {}).get("compaction_count", 0)
         try:
             state = await runtime.context.session.prepare_turn(
                 state, on_compaction=record_compaction, allow_tools=allow_tools
@@ -543,6 +557,13 @@ async def agent_node(
             raise AgentRunnerError("Agent model response timed out.") from exc
         except ValueError as exc:
             raise AgentRunnerError(str(exc)) from exc
+        # A summary and the following model request are admitted separately.
+        # Save the completed work without spending a turn before that request.
+        if (
+            runtime.context.on_compacted is not None
+            and state.get("harness", {}).get("compaction_count", 0) > previous_compactions
+        ):
+            await runtime.context.on_compacted(state)
 
     callback = runtime.context.callback
     thought = callback.thought(turn)
@@ -586,7 +607,7 @@ async def agent_node(
     )
     outstanding = state.get("harness", {}).get("open_subagents")
     if outstanding and (
-        turn == limit - 1 or state["tool_call_count"] == runtime.context.max_tool_calls - 1
+        stalled or turn == limit - 1 or state["tool_call_count"] == runtime.context.max_tool_calls - 1
     ):
         # Use the last available tool turn for the join before asking the
         # provider to make another decision. Never discard a requested action.
@@ -610,15 +631,16 @@ async def agent_node(
             state["tool_call_count"], runtime.context.max_tool_calls,
             runtime.context.execution_deadline_at,
             retry_truncated=state.get("finish_reason") == "length",
+            repeats=repeats,
         ),
     ]
-    model_messages = persistent_messages
+    model_messages = project_tool_outputs(persistent_messages)
     # Image bytes are transient provider input. Keep them out of checkpoints,
     # compaction prompts, chat transcripts and the streamed tool ledger.
     if runtime.context.session is not None and runtime.context.session.image_messages:
         previews = await runtime.context.session.image_messages(state)
         if previews:
-            model_messages = [*persistent_messages, *previews]
+            model_messages = [*model_messages, *previews]
     bound_model = (
         model.bind_tools(available_tools) if allow_tools and available_tools else model
     )
@@ -653,9 +675,11 @@ async def agent_node(
         if callback.enabled:
             async with aclosing(bound_model.astream(model_messages)) as stream:
                 aggregate: AIMessageChunk | None = None
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + MODEL_FIRST_CHUNK_TIMEOUT_SECONDS
                 while True:
                     try:
-                        async with asyncio.timeout(MODEL_RESPONSE_TIMEOUT_SECONDS):
+                        async with asyncio.timeout_at(deadline):
                             chunk = await anext(stream)
                     except StopAsyncIteration:
                         break
@@ -663,7 +687,8 @@ async def agent_node(
                         raise AgentRunnerError(
                             "Agent model returned an invalid stream message."
                         )
-                    await emit_reasoning_delta(reasoning_content(chunk))
+                    reasoning_delta = reasoning_content(chunk)
+                    await emit_reasoning_delta(reasoning_delta)
                     if chunk.tool_call_chunks:
                         if not tool_call_started:
                             tool_call_started = True
@@ -716,6 +741,9 @@ async def agent_node(
                         if visible_text:
                             await emit_answer_delta(visible_text)
                     aggregate = chunk if aggregate is None else aggregate + chunk
+                    # Role-only frames and keepalives must not reset either deadline.
+                    if chunk.text or reasoning_delta or chunk.tool_call_chunks:
+                        deadline = loop.time() + MODEL_RESPONSE_TIMEOUT_SECONDS
                 for streamed in streamed_tool_calls.values():
                     if streamed["announced"]:
                         await emit_tool_preview(streamed, streamed["name"], streamed["id"])
@@ -771,6 +799,8 @@ async def agent_node(
                 "Agent model returned invalid tool call identifiers."
             )
         if not allow_tools:
+            if stalled:
+                raise AgentRunnerError("Agent repeated tool calls without making progress.")
             raise AgentRunnerError(
                 "Agent tool call limit reached."
                 if tool_budget_exhausted
@@ -1149,8 +1179,12 @@ async def tool_node(
     messages = list(state["messages"])
     events = list(state["events"])
     harness = dict(state.get("harness", {}))
+    round_keys: list[str | None] = []
     for index, prepared in enumerate(prepared_calls):
         result, event = execution_results[index]
+        round_keys.append(
+            progress_key(prepared.call["name"], prepared.arguments, prepared.metadata, result)
+        )
         message = tool_message(prepared.call, result)
         if (
             prepared.metadata.get("policy_mode") == "subagent"
@@ -1178,6 +1212,7 @@ async def tool_node(
                 joined.update(result.output["agent_ids"])
             harness["open_subagents"] = sorted(pending)
             harness["joined_subagents"] = sorted(joined)
+    record_round(harness, round_keys)
     return {
         "messages": messages,
         "events": events,

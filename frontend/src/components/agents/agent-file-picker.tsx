@@ -2,7 +2,8 @@
 
 import { useLayoutEffect, useRef, useState } from "react"
 import Image from "next/image"
-import { FolderOpenIcon, PaperclipIcon, PlusIcon } from "lucide-react"
+import { FolderOpenIcon, MessagesSquareIcon, PaperclipIcon, PlusIcon } from "lucide-react"
+import { KnowledgeIcon } from "@/components/knowledge/knowledge-icon"
 import { BuiltinToolIcon } from "@/components/tools/builtin-tool-icon"
 import { Button } from "@/components/ui/button"
 import {
@@ -31,6 +32,7 @@ export function AgentFilePicker({
   integrationWorkspaceId,
   selectedIntegration,
   onIntegrationChange,
+  onContextPick,
   onConnectWeixin,
 }: {
   disabled: boolean
@@ -41,6 +43,7 @@ export function AgentFilePicker({
   integrationWorkspaceId?: string
   selectedIntegration?: AgentIntegrationSelection
   onIntegrationChange?: (value?: AgentIntegrationSelection) => void
+  onContextPick?: (kind: "knowledge" | "conversation") => void
   onConnectWeixin?: (trigger: HTMLButtonElement) => void
 }) {
   const fileInput = useRef<HTMLInputElement>(null)
@@ -50,7 +53,7 @@ export function AgentFilePicker({
   const [provider, setProvider] = useState<AgentIntegration["provider"]>()
   const [bounds, setBounds] = useState({ width: 0, left: 0, top: 0 })
   const trigger = useRef<HTMLButtonElement>(null)
-  const openingWeixin = useRef(false)
+  const openingDialog = useRef(false)
   const available =
     integrationWorkspaceId && onIntegrationChange
       ? integrations?.filter(
@@ -157,8 +160,8 @@ export function AgentFilePicker({
               : "w-44 min-w-44 rounded-xl p-1.5"
           }
           onCloseAutoFocus={(event) => {
-            if (active || openingWeixin.current) event.preventDefault()
-            openingWeixin.current = false
+            if (active || openingDialog.current) event.preventDefault()
+            openingDialog.current = false
           }}
         >
           {grouped && (
@@ -188,6 +191,33 @@ export function AgentFilePicker({
             />
             {t("选择文件夹")}
           </DropdownMenuItem>
+          {onContextPick && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                className={itemClass}
+                aria-haspopup="dialog"
+                onSelect={() => {
+                  openingDialog.current = true
+                  onContextPick("knowledge")
+                }}
+              >
+                <KnowledgeIcon className="size-3.5" />
+                {t("本轮知识库")}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className={itemClass}
+                aria-haspopup="dialog"
+                onSelect={() => {
+                  openingDialog.current = true
+                  onContextPick("conversation")
+                }}
+              >
+                <MessagesSquareIcon className="size-3.5" />
+                {t("引用对话")}
+              </DropdownMenuItem>
+            </>
+          )}
           {grouped && (
             <DropdownMenuLabel className="mt-1 py-1 text-xs text-muted-foreground">
               {t("集成")}
@@ -239,7 +269,7 @@ export function AgentFilePicker({
                 aria-haspopup="dialog"
                 onSelect={() => {
                   if (!trigger.current) return
-                  openingWeixin.current = true
+                  openingDialog.current = true
                   onConnectWeixin(trigger.current)
                 }}
               >

@@ -50,6 +50,7 @@ const TOOL_ICONS = {
   knowledge_retrieval: KnowledgeIcon,
   activate_tools: ToggleRightIcon,
   read_conversation_history: HistoryIcon,
+  read_referenced_conversation: HistoryIcon,
   ask_user: MessageCircleIcon,
   connect_integration: PlugIcon,
   view_image: ImageIcon,

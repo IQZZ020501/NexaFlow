@@ -185,7 +185,7 @@ async def execute_shell(settings, arguments, context, *, network=False):
                 )
                 await db.commit()
         except ValueError as exc:
-            warnings.append(f"Output omitted: {str(exc)[:200]}")
+            warnings.append(f"Output omitted: {item['relative_path']}: ValueError: {str(exc)[:200]}")
             continue
         artifacts.append(
             {

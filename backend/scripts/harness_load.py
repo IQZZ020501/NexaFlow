@@ -34,6 +34,20 @@ def require(condition, detail="Load invariant failed"):
         raise AssertionError(str(detail))
 
 
+def wait_until_ready(process, api_port, *, timeout=60):
+    deadline = time.monotonic() + timeout
+    with httpx.Client(timeout=2, trust_env=False) as client:
+        while process.poll() is None and time.monotonic() < deadline:
+            try:
+                response = client.get(f"http://127.0.0.1:{api_port}/health")
+                if response.status_code == 200 and response.json().get("status") == "ok":
+                    return
+            except httpx.TransportError:
+                pass
+            time.sleep(0.2)
+    raise RuntimeError("The isolated overflow API did not become ready.")
+
+
 def port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -399,6 +413,23 @@ def main():
                     },
                 )
             applications.append((workspace, base))
+        # Start the overflow API before holding model calls or starting the timer.
+        env["RUN_QUEUE_SIZE"] = "1"
+        overflow_port = port()
+        overflow = process(
+            "overflow-api",
+            [
+                "-m",
+                "uvicorn",
+                "app.main:app",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(overflow_port),
+            ],
+        )
+        env["RUN_QUEUE_SIZE"] = str(options.requests + 8)
+        wait_until_ready(overflow, overflow_port)
         provider.requests = provider.maximum = 0
         provider.gate.clear()
         for index, queues in enumerate(
@@ -467,6 +498,8 @@ def main():
                 [expired_id],
             )
             streams = stack.enter_context(ThreadPoolExecutor(max_workers=2))
+            # Release the provider before waiting for SSE observers on failure.
+            stack.callback(provider.gate.set)
 
             def observe(run):
                 events = []
@@ -518,40 +551,19 @@ def main():
                 )
                 for workflow in (False, True)
             ]
-            # A separate API process uses a one-item queue against this same backlog.
-            env["RUN_QUEUE_SIZE"] = "1"
-            overflow_port = port()
-            overflow = process(
-                "overflow-api",
-                [
-                    "-m",
-                    "uvicorn",
-                    "app.main:app",
-                    "--host",
-                    "127.0.0.1",
-                    "--port",
-                    str(overflow_port),
-                ],
+            response = httpx.post(
+                f"http://127.0.0.1:{overflow_port}/api/v1{applications[0][1]}/runs",
+                headers=dict(client.headers),
+                json={"goal": "overflow-case", "use_memory": False},
+                timeout=10,
+                trust_env=False,
             )
-            for _ in range(100):
-                try:
-                    response = httpx.post(
-                        f"http://127.0.0.1:{overflow_port}/api/v1{applications[0][1]}/runs",
-                        headers=dict(client.headers),
-                        json={"goal": "overflow-case", "use_memory": False},
-                        timeout=5,
-                        trust_env=False,
-                    )
-                    break
-                except httpx.ConnectError:
-                    time.sleep(0.1)
             require(
                 response.status_code == 429 and response.headers.get("Retry-After"),
                 response.text,
             )
             os.killpg(overflow.pid, signal.SIGTERM)
             overflow.wait(timeout=10)
-            env["RUN_QUEUE_SIZE"] = str(options.requests + 8)
             provider.gate.set()
             maxima = {"runs": 0, "workspace": 0, "consumer": 0, "model": 0}
             deadline = time.monotonic() + 180

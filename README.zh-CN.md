@@ -75,6 +75,8 @@ make dev
 
 自动初始化 `.env`、同步依赖、启动 PostgreSQL / Redis / Qdrant / OpenSandbox、执行迁移，并统一托管 API、支持热重载的 Celery Worker 和前端。
 
+启动前可用 `make doctor` 检查环境，启动失败时也会自动诊断。需要后台运行时用 `make dev-daemon`，在同一工作树执行 `make stop` 停止。Docker 基础设施和复用的 OpenSandbox 会继续运行。日志与停止范围见[本地开发与诊断](docs/DEPLOYMENT.md#本地开发与诊断)。
+
 - 前端界面：<http://localhost:3000>
 - API 文档：<http://localhost:8000/docs>
 - 独立启动与规范：[后端说明](backend/README.md) · [前端说明](frontend/README.md) · [测试与开发规范](AGENTS.md)

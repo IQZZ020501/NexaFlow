@@ -219,6 +219,7 @@ export function AutomationExecutionList({
               variant="outline"
               size="icon-xs"
               aria-label={t("上一页")}
+              title={t("上一页")}
               disabled={!hasPrevious}
               onClick={() => onPageChange(page - 1)}
             >
@@ -232,6 +233,7 @@ export function AutomationExecutionList({
               variant="outline"
               size="icon-xs"
               aria-label={t("下一页")}
+              title={t("下一页")}
               disabled={!hasNext}
               onClick={() => onPageChange(page + 1)}
             >

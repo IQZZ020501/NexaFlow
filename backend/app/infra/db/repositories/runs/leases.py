@@ -149,13 +149,18 @@ async def renew_agent_run_lease(
     worker_task_id: str,
     lease_expires_at: datetime,
 ) -> bool:
+    # Admission can reuse the slot as soon as the lease expires, even if
+    # nobody has reclaimed this particular Run.
+    now = func.clock_timestamp() if db.get_bind().dialect.name == "postgresql" else utc_now()
     result = await db.execute(
         update(AgentRunState)
         .where(
             AgentRunState.run_id == run_id,
             AgentRunState.status.in_(AGENT_RUN_RUNNING_STATUSES),
             AgentRunState.worker_task_id == worker_task_id,
+            AgentRunState.lease_expires_at > now,
         )
+        .execution_options(synchronize_session="fetch")
         .values(
             lease_expires_at=lease_expires_at,
             state_version=AgentRunState.state_version + 1,

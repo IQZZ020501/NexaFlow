@@ -43,6 +43,7 @@ from app.infra.db.repositories.runs.session_inputs import (
     pending_session_inputs,
 )
 from app.infra.db.session import get_session_factory
+from app.ports.llm import ModelAdmissionBusy
 
 
 def call(name, args, call_id):
@@ -348,7 +349,7 @@ async def assert_loading_script_skill_activates_authorized_runner():
     assert registry.active_names == [] and registry.loaded_skills == []
 
 
-async def assert_shell_is_always_active():
+async def assert_core_tools_are_always_active():
     execute = AsyncMock(return_value=AgentToolResult(content="ready", summary="Done"))
     bash = create_agent_tool(
         name="bash",
@@ -360,13 +361,16 @@ async def assert_shell_is_always_active():
     optional = tuple(
         replace_tool_name(bash, f"optional_{number}") for number in range(9)
     )
-    extensions = ExtensionRuntime([AgentExtension("tools", "1", (*optional, bash))])
+    search = replace_tool_name(bash, "web_search")
+    extensions = ExtensionRuntime(
+        [AgentExtension("tools", "1", (*optional, bash, search))]
+    )
     registry = CapabilityRegistry(extensions, [])
-    assert registry.active_names == ["bash"]
+    assert registry.active_names == ["bash", "web_search"]
     await registry.management_tools[1].ainvoke({"names": []})
-    assert registry.active_names == ["bash"]
+    assert registry.active_names == ["bash", "web_search"]
     registry.restore({"active_tools": []})
-    assert registry.active_names == ["bash"]
+    assert registry.active_names == ["bash", "web_search"]
     model = ScriptedModel([call("bash", {}, "command"), answer_message("Done")])
     result = await run_agent(
         model,
@@ -375,7 +379,8 @@ async def assert_shell_is_always_active():
         session=AgentSession(registry),
     )
     assert result.content == "Done"
-    assert "bash" in model.bindings[0] and "optional_0" not in model.bindings[0]
+    assert {"bash", "web_search"} <= set(model.bindings[0])
+    assert "optional_0" not in model.bindings[0]
     execute.assert_awaited_once()
 
     large_tool = create_agent_tool(
@@ -389,6 +394,146 @@ async def assert_shell_is_always_active():
         ExtensionRuntime([AgentExtension("tools", "1", (large_tool, bash))]), []
     )
     assert small_catalog.active_names == ["bash"]
+
+
+def assert_implicit_web_search():
+    from app.application.agents.runs.children import preflight_workflow_agent_snapshots
+    from app.application.agents.runs.service import prepare_agent_run
+    from app.domain.agents.access.publications import agent_publication_hash
+    from app.infra.db.repositories.identity import users
+    from app.infra.db.repositories.tools import repository as tools
+
+    configured = replace(
+        test_settings(),
+        searxng_url="https://search.example.org",
+        opensandbox_api_key="",
+    )
+    with (
+        patch("tests.support.settings", return_value=configured),
+        test_client() as client,
+        agent_model_server() as base_url,
+    ):
+        token, workspace_id = activate_admin(client)
+        headers = auth_headers(token)
+        model = client.post(
+            f"/api/v1/workspaces/{workspace_id}/models",
+            headers=headers,
+            json=model_payload(base_url),
+        )
+        model.raise_for_status()
+        created = client.post(
+            agents_url(workspace_id),
+            headers=headers,
+            json={"name": "Search", "model_id": model.json()["id"]},
+        )
+        created.raise_for_status()
+        agent_id = created.json()["id"]
+        published = client.patch(
+            agents_url(workspace_id, f"/{agent_id}"),
+            headers=headers,
+            json={"published": True, "publication_scope": "workspace"},
+        )
+        published.raise_for_status()
+        assert published.json()["tools"] == []
+
+        async def check():
+            async with get_session_factory()() as db:
+                actor = await users.get_active_user_by_username(db, "admin")
+                version = await agent_repository.get_agent_publication_version(
+                    db, workspace_id, published.json()["current_published_version_id"]
+                )
+                assert actor is not None and version is not None
+                assert version.resource_snapshot["tools"] == []
+
+                async def prepare(settings=configured, **options):
+                    run, _ = await prepare_agent_run(
+                        db,
+                        workspace_id,
+                        agent_id,
+                        "Find news",
+                        actor,
+                        "admin",
+                        persist=False,
+                        settings=settings,
+                        **options,
+                    )
+                    return run.tool_snapshots
+
+                (search,) = await prepare()
+                assert search["function_name"] == "web_search"
+                assert configured.searxng_url not in str(search)
+                assert await prepare(publication_version=version) == [search]
+                assert await prepare(
+                    publication_version=version,
+                    access_source="api",
+                    consumer_id="api-client",
+                ) == [search]
+                assert not await tools.list_application_tool_bindings(
+                    db, workspace_id, agent_id
+                )
+                assert not await prepare(
+                    publication_version=version, authorized_by_parent=True
+                )
+                assert not await prepare(
+                    publication_version=version,
+                    access_source="public",
+                    consumer_id=actor.id,
+                    conversation_id="fs:bot",
+                    feishu_chat_id="bot",
+                    use_memory=False,
+                )
+
+                # An older publication may already carry the same explicit pin.
+                resources = {**version.resource_snapshot, "tools": [search]}
+                legacy = replace(
+                    version,
+                    resource_snapshot=resources,
+                    configuration_hash=agent_publication_hash(
+                        version.configuration_snapshot, resources
+                    ),
+                )
+                assert await prepare(publication_version=legacy) == [search]
+                assert not await prepare(
+                    replace(configured, searxng_url=""), publication_version=legacy
+                )
+                assert legacy.resource_snapshot["tools"] == [search]
+                policy = await tools.get_tool_policy(
+                    db, workspace_id, search["tool_id"]
+                )
+                assert policy is not None
+                policy.allowed_access_sources = ["console"]
+                await tools.save_tool_policy(db, policy)
+                assert not await prepare(
+                    publication_version=legacy,
+                    access_source="api",
+                    consumer_id="api-client",
+                )
+                policy.approval = "disabled"
+                await tools.save_tool_policy(db, policy)
+                assert not await prepare(publication_version=legacy)
+                # A Workflow Agent node may still pin the historical publication.
+                snapshot = {
+                    "agent_id": agent_id,
+                    "version_id": legacy.id,
+                    "configuration_hash": legacy.configuration_hash,
+                    "configuration_snapshot": legacy.configuration_snapshot,
+                    "resource_snapshot": legacy.resource_snapshot,
+                    "bound_by_user_id": actor.id,
+                }
+                with patch.object(
+                    agent_repository,
+                    "get_agent_publication_version",
+                    return_value=legacy,
+                ):
+                    await preflight_workflow_agent_snapshots(
+                        db,
+                        workspace_id,
+                        [snapshot],
+                        execution_user_id=actor.id,
+                        access_source="console",
+                    )
+
+        asyncio.run(check())
 
 
 def assert_implicit_shell_agent_run():
@@ -614,6 +759,37 @@ async def assert_shell_follow_up_budget():
     assert result.harness["inputs"][0]["previous_answer"] == "Invalid presentation."
     assert not result.harness.get("delivery_error")
     assert not results
+
+    # Neither a different file nor a same-named export in another folder
+    # repairs a missing deliverable. A follow-up may repair the original path.
+    for path, follow_up, incomplete in (
+        ("notes.txt", False, True),
+        ("draft/slides.pptx", False, True),
+        ("notes.txt", True, True),
+        ("final/slides.pptx", True, False),
+    ):
+        results = [
+            {"exit_code": 0, "warnings": [
+                "Output omitted: final/slides.pptx (limit: 8 files, 5 MiB each).",
+                "Output omitted: Report: draft.pdf: ValueError: invalid package",
+            ]},
+            {"exit_code": 0, "artifacts": [
+                {"relative_path": path, "filename": path.split("/")[-1]},
+                {"relative_path": "Report: draft.pdf", "filename": "Report: draft.pdf"},
+            ]},
+        ]
+        model = ScriptedModel([
+            call("bash", {}, "first"),
+            *([answer_message("Export failed.")] if follow_up else []),
+            call("bash", {}, "second"), answer_message("Done."),
+        ])
+        result = await run_agent(
+            model, [{"role": "user", "content": "Create a deck and report"}], registry.tools,
+            session=AgentSession(registry, input_source=inputs if follow_up else None),
+        )
+        assert result.harness.get("delivery_error") == (
+            "Agent file delivery incomplete." if incomplete else None
+        )
 
 
 async def assert_follow_up_queue():
@@ -1109,6 +1285,50 @@ def assert_session_input_api_isolation():
         assert "Then summarize" not in str(AgentModelHandler.calls[0])
 
 
+async def assert_compaction_survives_model_wait():
+    from app.domain.agents.runtime.context import MEMORY_FIELDS
+
+    summaries = []
+    checkpoints = []
+    messages = [
+        {"role": "user", "content": "A" * 5700},
+        {"role": "assistant", "content": "B" * 1100},
+        {"role": "user", "content": "C" * 2650},
+    ]
+
+    async def save(state, _phase):
+        checkpoints.append(json.loads(json.dumps(state)))
+
+    class Model(ScriptedModel):
+        async def ainvoke(self, messages):
+            if "Extract durable memory" in str(messages[0].content):
+                summaries.append(messages)
+                memory = {key: [] for key in MEMORY_FIELDS}
+                memory["goals"] = ["Finish the report"]
+                return answer_message(json.dumps(memory), tokens=60)
+            if not self.responses:
+                raise ModelAdmissionBusy("model_rate_limit", 60)
+            assert "Finish the report" in str(messages)
+            return await super().ainvoke(messages)
+
+    for attempt in range(3):
+        model = Model([answer_message("Done", tokens=10)] if attempt == 2 else [])
+        registry = CapabilityRegistry(ExtensionRuntime([]), [])
+        try:
+            result = await run_agent(
+                model, messages, [], on_checkpoint=save,
+                checkpoint=checkpoints[-1] if checkpoints else None,
+                session=AgentSession(registry, AgentContextManager(model, 16384)),
+            )
+        except ModelAdmissionBusy:
+            assert attempt < 2 and checkpoints[-1]["turn"] == 0
+        else:
+            assert attempt == 2 and result.content == "Done"
+            assert result.model_usage["total_tokens"] == 70
+            assert result.model_usage["compaction"]["model_calls"] == 1
+    assert len(summaries) == 1
+
+
 async def assert_compaction_checkpoint_resume_and_result_readback():
     from app.domain.agents.runtime import deserialize_agent_state
     from app.domain.agents.runtime.context import MEMORY_FIELDS
@@ -1299,11 +1519,13 @@ def main():
     asyncio.run(assert_efficiency_feedback())
     asyncio.run(assert_skill_file_reads_and_revocation())
     asyncio.run(assert_loading_script_skill_activates_authorized_runner())
-    asyncio.run(assert_shell_is_always_active())
+    asyncio.run(assert_core_tools_are_always_active())
+    assert_implicit_web_search()
     assert_implicit_shell_agent_run()
     asyncio.run(assert_shell_follow_up_budget())
     asyncio.run(assert_follow_up_queue())
     asyncio.run(assert_context_compaction_and_hooks())
+    asyncio.run(assert_compaction_survives_model_wait())
     asyncio.run(assert_compaction_checkpoint_resume_and_result_readback())
     asyncio.run(assert_durable_input_finalization())
     assert_session_input_api_isolation()

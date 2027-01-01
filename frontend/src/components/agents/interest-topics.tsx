@@ -189,6 +189,9 @@ export function InterestTopics({
             aria-label={t("删除兴趣主题“{topic}”", {
               topic: item.topic,
             })}
+            title={t("删除兴趣主题“{topic}”", {
+              topic: item.topic,
+            })}
             onClick={() => void remove(item)}
           >
             <Trash2Icon className="size-4" />

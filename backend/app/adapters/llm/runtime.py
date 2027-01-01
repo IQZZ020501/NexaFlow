@@ -992,6 +992,16 @@ def build_registered_chat_model(
     from app.infra.models.metering import MeteredChatModel
 
     chat = _build_registered_chat_model(model, settings, "LLM", timeout=timeout)
+    # LangChain times parsed chunks separately from the HTTP read timeout.
+    if (
+        timeout is not None
+        and isinstance(
+            chat, (OpenAICompatibleChatModel, DeepSeekChatModel, AzureChatModel)
+        )
+        and chat.stream_chunk_timeout is not None
+        and chat.stream_chunk_timeout < timeout
+    ):
+        chat.stream_chunk_timeout = timeout
     profile: ModelProfile = chat.profile.copy() if chat.profile else {}
     image_inputs = image_input_override(model)
     if (

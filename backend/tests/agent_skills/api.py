@@ -29,6 +29,7 @@ from app.domain.tools.catalog.service import (
     build_skill_artifact_tool,
     build_skill_dependency_installer_tool,
 )
+from app.domain.tools.catalog.web_search import build_web_search_tool
 from app.domain.tools.runtime import tool_snapshot_from_payload
 from app.entities.defaults import utc_now
 from app.entities.tools import ApplicationToolBinding
@@ -397,10 +398,12 @@ def test_agent_skill_lifecycle() -> None:
         )
         bash, bash_version, _ = build_shell_tool(workspace_id)
         creator, creator_version, _ = build_skill_artifact_tool(workspace_id, "skill-creator")
+        search, search_version, _ = build_web_search_tool(workspace_id)
         implicit_tools = [
             (installer, installer_version),
             (bash, bash_version),
             (creator, creator_version),
+            (search, search_version),
         ]
 
         async def bind_legacy_implicit_tools(agent_id: str):

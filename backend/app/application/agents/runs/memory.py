@@ -362,14 +362,32 @@ async def prepare_conversation_memory(
     if budget <= 0:
         return PreparedConversationMemory(messages=[], model_usage=empty_usage())
     summary_message = _summary_message(previous_summary)
-    all_messages = ([summary_message] if summary_message else []) + _flatten(history)
     # Roll up the bounded history page before its oldest runs fall out of the
     # repository query, even when a large model window still has room.
-    if _approx_tokens(all_messages) <= budget and len(history) < MAX_MEMORY_RUNS:
-        return PreparedConversationMemory(
-            messages=_fit_memory(previous_summary, history, budget),
-            model_usage=empty_usage(),
-        )
+    if len(history) < MAX_MEMORY_RUNS:
+        prefix = [summary_message] if summary_message else []
+        turns = [_run_messages(item) for item in history]
+        messages = prefix + [message for turn in turns for message in turn]
+        excess = _approx_tokens(messages) - budget
+        if excess <= 0:
+            return PreparedConversationMemory(messages=messages, model_usage=empty_usage())
+
+        # Try older attachments in order. Keep the latest turn, all user
+        # constraints, answers and the previous summary verbatim. This is a
+        # request projection, so it must never advance the summary anchor.
+        if any(getattr(tool, "name", None) == "read_conversation_history" for tool in tools):
+            for index, item in enumerate(history[:-1]):
+                if not item.attachment_context:
+                    continue
+                compact = _run_messages(item, compact_attachments=True)
+                excess -= _approx_tokens(turns[index]) - _approx_tokens(compact)
+                turns[index] = compact
+                if excess <= 0:
+                    messages = prefix + [message for turn in turns for message in turn]
+                    if _approx_tokens(messages) <= budget:
+                        return PreparedConversationMemory(
+                            messages=messages, model_usage=empty_usage()
+                        )
 
     # Leave space for new turns after compaction. Six recent runs are a
     # preference, not a minimum that can fill the budget again immediately.

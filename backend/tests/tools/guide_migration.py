@@ -101,9 +101,14 @@ def check_upgrade(connection, *, revision="202611170003"):
         row["tool_id"]: row for row in connection.execute(sa.select(policies)).mappings()
     }
 
+    selected = {
+        "202612300002": {"documents_skill", "pdf_skill", "pptx_skill"},
+        "202701010003": {"pptx_skill"},
+        "202701010004": {"pdf_skill"},
+    }.get(revision)
     refreshed = {
         tool.id: version.id for tool, version, _ in originals
-        if revision != "202612300002" or tool.function_name != "spreadsheets_skill"
+        if selected is None or tool.function_name in selected
     }
     scripts = ScriptDirectory(str(Path(__file__).parents[2] / "alembic"))
     migration = scripts.get_revision(revision).module
@@ -190,7 +195,7 @@ def check_upgrade(connection, *, revision="202611170003"):
 
 
 def test_guide_upgrade():
-    for revision in ("202611170003", "202612300001", "202612300002"):
+    for revision in ("202611170003", "202612300001", "202612300002", "202701010003", "202701010004"):
         with sa.create_engine("sqlite://").begin() as connection:
             check_upgrade(connection, revision=revision)
 

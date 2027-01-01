@@ -11,6 +11,29 @@ function tFor(language: Language): TFunction {
 
 describe("API error localization", () => {
   test.each([
+    [
+      "Selected knowledge base is unavailable.",
+      "知识库",
+      "知識庫",
+      "knowledge base",
+    ],
+    [
+      "Referenced conversation is unavailable.",
+      "引用的对话",
+      "引用的對話",
+      "referenced chat",
+    ],
+  ])(
+    "localizes expired Agent chat selections for %s",
+    (detail, hans, hant, en) => {
+      const failure = new ApiError(422, detail)
+      expect(getErrorMessage(failure, tFor("zh-Hans"))).toContain(hans)
+      expect(getErrorMessage(failure, tFor("zh-Hant"))).toContain(hant)
+      expect(getErrorMessage(failure, tFor("en"))).toContain(en)
+    }
+  )
+
+  test.each([
     ["Model test failed with provider status 401.", "凭据", "憑證", "credentials"],
     ["Model test failed with provider status 403.", "权限", "權限", "permission"],
     ["Model test failed with provider status 404.", "模型名称", "模型名稱", "model name"],

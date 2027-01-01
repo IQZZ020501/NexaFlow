@@ -423,7 +423,7 @@ describe("KnowledgeHitTest", () => {
     fireEvent.submit(screen.getByLabelText("查询内容").closest("form")!)
     expect(await screen.findByText("faq.csv")).toBeTruthy()
     expect(screen.getByText(/候选召回/)).toBeTruthy()
-    expect(screen.getByText(/Q{50,}\.\.\./)).toBeTruthy()
+    expect(screen.getByText(/Q{50,}\.\.\./).title).toBe(longQuestion)
 
     // Open details for first hit (with parent_id, rerank_score, empty sources) and close
     fireEvent.click(screen.getByText("faq.csv").closest("button")!)

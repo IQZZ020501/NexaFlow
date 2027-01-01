@@ -61,18 +61,19 @@ function formatNumber(value: number | null, digits = 3) {
   return Number(value.toFixed(digits)).toString()
 }
 
-/**
- * Creates a compact summary of a knowledge-query hit.
- *
- * @param hit - The hit whose question or content provides the summary text
- * @returns A normalized summary truncated to 220 characters, or `"-"` when no text is available
- */
-function hitSummary(hit: KnowledgeQueryHit) {
+/** Keep the card preview compact while making the entire hit available on hover. */
+function HitSummary({ hit }: { hit: KnowledgeQueryHit }) {
   const source = hit.kind === "qa" && hit.question ? hit.question : hit.content
-  const summary = source.replace(/\s+/g, " ").trim()
-  if (!summary) return "-"
-  if (summary.length <= 220) return summary
-  return `${summary.slice(0, 217).trimEnd()}...`
+  const summary = source.replace(/\s+/g, " ").trim() || "-"
+  const shortened = summary.length > 220
+  return (
+    <p
+      className="mt-3 line-clamp-3 text-sm leading-5 wrap-anywhere text-muted-foreground"
+      title={shortened ? summary : undefined}
+    >
+      {shortened ? `${summary.slice(0, 217).trimEnd()}...` : summary}
+    </p>
+  )
 }
 
 /**
@@ -426,9 +427,7 @@ export function KnowledgeHitTest({
                     <span className="text-xs text-muted-foreground">-</span>
                   )}
                 </div>
-                <p className="mt-3 line-clamp-3 text-sm leading-5 text-muted-foreground">
-                  {hitSummary(hit)}
-                </p>
+                <HitSummary hit={hit} />
               </button>
             ))}
           </div>

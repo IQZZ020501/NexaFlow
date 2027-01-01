@@ -4,10 +4,13 @@ import asyncio
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import tests.support  # noqa: F401 -- initialize isolated defaults before importing app.main
 import uvicorn
 from tests.agents.agents import agent_model_server, model_payload
+from tests.models.llm import model_payload as embedding_payload
+from tests.models.llm import model_test_server
 
 from app.application.models.service import create_registered_model
 from app.application.workspaces.service import create_workspace
@@ -22,9 +25,12 @@ from app.infra.security.auth import hash_password
 from app.main import create_app
 from app.schemas.models.contracts import RegisteredModelCreateRequest
 from app.schemas.workspaces.contracts import WorkspaceCreateRequest
+from scripts.e2e_artifacts import BrowserFiles, BrowserModel
 
 
-async def seed_workflow_workspace(settings: Settings, model_url: str) -> None:
+async def seed_workflow_workspace(
+    settings: Settings, model_url: str, embedding_url: str
+) -> None:
     """Give a regular member a shared local model without using the admin's session."""
     async with get_session_factory()() as db:
         await seed_bootstrap_admin(db, settings)
@@ -48,22 +54,41 @@ async def seed_workflow_workspace(settings: Settings, model_url: str) -> None:
             admin,
             settings,
         )
-        member = await users.create_user(
+        await create_registered_model(
             db,
-            User(
-                username="browser-member",
-                email="browser-member@example.invalid",
-                name="Browser Member",
-                password_hash=hash_password("Browser-Member-Test-1234!"),
-                must_change_password=False,
+            workspace_id,
+            RegisteredModelCreateRequest.model_validate(
+                {
+                    **embedding_payload(embedding_url),
+                    "name": "Browser Embedding",
+                    "provider": "model_openai_provider",
+                    "provider_type": "openai_compatible",
+                    "model_type": "EMBEDDING",
+                    "model_name": "text-embedding-3-small",
+                }
             ),
+            admin,
+            settings,
         )
-        await users.create_workspace_membership(
-            db,
-            WorkspaceMembership(
-                workspace_id=workspace_id, user_id=member.id, role="member"
-            ),
-        )
+        for role in ("member", "author", "reader", "editor", "manager", "owner"):
+            member = await users.create_user(
+                db,
+                User(
+                    username=f"browser-{role}",
+                    email=f"browser-{role}@example.invalid",
+                    name=f"Browser {role.title()}",
+                    password_hash=hash_password("Browser-Member-Test-1234!"),
+                    must_change_password=False,
+                ),
+            )
+            await users.create_workspace_membership(
+                db,
+                WorkspaceMembership(
+                    workspace_id=workspace_id,
+                    user_id=member.id,
+                    role="admin" if role == "owner" else "member",
+                ),
+            )
         await db.commit()
 
 
@@ -71,10 +96,22 @@ async def main() -> None:
     with (
         TemporaryDirectory(prefix="nexaflow-browser-test-") as workdir,
         agent_model_server() as model_url,
+        model_test_server() as embedding_url,
+        patch("app.application.agents.runs.executor.build_chat_model", BrowserModel),
+        patch(
+            "app.application.tools.runtime.adapters.shell.build_execution_platform",
+            lambda _settings: BrowserFiles(),
+        ),
+        patch(
+            "app.ports.execution.build_execution_platform",
+            lambda _settings: BrowserFiles(),
+        ),
     ):
         settings = Settings(
             database_url=f"sqlite+aiosqlite:///{workdir}/test.db",
             environment="test",
+            opensandbox_api_key="playwright-local-fixture",
+            opensandbox_url="http://127.0.0.1:1",
             bootstrap_admin_username="browser-admin",
             bootstrap_admin_email="browser-admin@example.invalid",
             bootstrap_admin_name="Browser Admin",
@@ -92,7 +129,7 @@ async def main() -> None:
         app = create_app(settings)
         async with get_engine().begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
-        await seed_workflow_workspace(settings, model_url)
+        await seed_workflow_workspace(settings, model_url, embedding_url)
         server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=8131))
         await server.serve()
 

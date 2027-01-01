@@ -14,6 +14,8 @@ SUITES = (
     "agents.event_id_migration",
     "agents.harness",
     "agents.harness_efficiency",
+    "agents.chat",
+    "agents.replay",
     "agents.admission",
     "agents.extensions",
     "agents.reliability",
@@ -30,6 +32,7 @@ SUITES = (
     "automations.migration",
     "notifications.unit",
     "execution.unit",
+    "execution.optional_sandbox",
     "execution.cli_cache",
     "execution.probe_unit",
     "execution.sessions",
@@ -55,6 +58,7 @@ SUITES = (
     "models.migration",
     "platform.unit",
     "infra.unit",
+    "infra.blocking_io",
     "infra.duplicate_indexes",
     "infra.logger",
     "infra.timezone",
@@ -223,7 +227,7 @@ def main() -> int:
             print("no coverage data found", file=sys.stderr)
             return 1
         return subprocess.run(
-            [sys.executable, "-m", "coverage", "report", "--fail-under=97", "-m"],
+            [sys.executable, "-m", "coverage", "report", "--precision=2", "--fail-under=97", "-m"],
             check=False,
             timeout=COMMAND_TIMEOUT_SECONDS,
         ).returncode

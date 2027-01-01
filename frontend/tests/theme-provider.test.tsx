@@ -739,6 +739,31 @@ describe("ThemeProvider palettes", () => {
 })
 
 describe("ThemeProvider appearance axes", () => {
+  test("syncs each appearance preference across tabs and resets only the invalid one", () => {
+    render(
+      <ThemeProvider defaultTheme="light">
+        <Probe />
+      </ThemeProvider>
+    )
+    const settings = {
+      font: "serif",
+      radius: "0.3",
+      density: "large",
+      sidebar: "floating",
+      layout: "full",
+      "content-width": "centered",
+    }
+    for (const [key, value] of Object.entries(settings)) {
+      const output = screen.getByTestId(key + "-value")
+      const initial = output.textContent
+      dispatchStorage(key, value, localStorage)
+      expect(output.textContent).toBe(value)
+      dispatchStorage(key, "invalid", localStorage)
+      expect(output.textContent).toBe(initial)
+      expect(screen.getByTestId("theme-value").textContent).toBe("light")
+    }
+  })
+
   test("applies and persists font, radius, density, sidebar, layout, and width", () => {
     render(
       <ThemeProvider defaultTheme="light">

@@ -50,6 +50,19 @@ HTTP → api/deps.py（Bearer 校验、WorkspaceContext、角色守卫）
 
 已发布 Agent 和工作流的 `GET /conversations` 默认返回当前成员在该应用中的全部对话。可重复传入 `conversation_id` 筛选最多 100 条对话。聊天页只在有后台对话仍在执行时刷新这些记录，切换对话不会取消已提交的任务。
 
+### Agent 单轮聊天范围
+
+控制台的 `/api/v1/workspaces/{workspace_id}/agents/{agent_id}` 与登录聊天的 `/api/v1/public/agents/{agent_id}` 均提供 `GET /chat-knowledge-bases`，返回当前可以选择的 `{id, name}` 列表。控制台的 `GET /chat-conversations` 返回最近 100 个有成功回答的本人对话，每项含 `conversation_id` 和 `title`。登录聊天沿用 `GET /conversations`。
+
+创建 Run 时可附加下列字段，控制台的流式创建也支持。两项都参与请求幂等校验。
+
+| 字段 | 省略时 | 指定时 |
+| --- | --- | --- |
+| `knowledge_base_ids` | 按 Agent 与技能的已有授权检索 | `[]` 关闭本轮知识库检索，非空数组仅检索所选库 |
+| `conversation_references` | 不引用其他对话 | 最多 3 个不同的本人历史对话 ID，排除当前对话和渠道会话 |
+
+知识库或对话不可用时返回 422。Run 和终态事件里的 `knowledge_scope` 回显本轮选择（包括空数组），`conversation_references` 回显对话 ID 和标题，`used_skills` 是去重后的技能显示名或内置指南标识。默认范围及空引用、空技能列表可省略。详见[聊天范围与原文检索](AGENTS_RUNTIME.md#聊天范围与原文检索)。
+
 ## OpenAI 兼容对话
 
 发布到工作空间的 Agent 和工作流推荐通过 `POST /v1/responses` 调用。将客户端的 Base URL 设为站点地址加 `/v1`，用该应用的 API Key 作为 Bearer 凭据，模型名填写应用 ID。可以在应用专属 API 文档页复制应用 ID，也可以通过 `client.models.list()` 获取。自建反向代理需把 `/v1/` 转发到后端并关闭响应缓冲。
@@ -137,7 +150,7 @@ while True:
 
 两个对话接口都支持 `stream=True`。普通 Agent 边生成边返回正文。工作流在结束节点直接采用唯一前驱 LLM 的文本时可实时返回，例如 `outputs.result` 为 `{{answer.text}}`，其中 `answer` 是开启了结果输出的 LLM 节点。未指定 `result` 且只有这一个回答来源时也支持。
 
-- 有业务工具、知识库或技能的 Agent，以及需工具决策、重试、错误分支、循环或多节点拼接的输出，等本轮结果确定后发送。启用沙箱时，自动加载的 Skill Creator 也会触发这一行为。Responses 和开启交互的 Chat 在任务暂停后以函数调用返回表单与审批。
+- 加载了[联网搜索](WEB_SEARCH.md)、其他业务工具、知识库或技能的 Agent，以及需工具决策、重试、错误分支、循环或多节点拼接的输出，等本轮结果确定后发送。仅自动加载 Bash 或 Skill Creator 时，普通回答仍实时输出。Responses 和开启交互的 Chat 在任务暂停后以函数调用返回表单与审批。
 - 实时流只发送对应任务的公开正文。推理、工具参数草稿和命令日志不会转发。Redis 不可用或增量缺失时，服务端根据已发送的前缀从持久化结果补齐。
 - 增量在收到成功结束事件前都是暂定内容。若重试后正文与已发送的前缀冲突，流会报错并停止。Responses 客户端可用 `response.created` 中的 ID 查询实际结果。未收到结束事件时，请勿把局部输出当成完整回答或自动重发请求。
 

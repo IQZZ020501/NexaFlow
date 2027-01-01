@@ -5,6 +5,11 @@ import json
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from app.application.agents.tools.builder import (
+    cited_source_refs,
+    knowledge_source_ref,
+    normalize_agent_source_links,
+)
 from app.application.publications.service import get_workspace_published_agent_context
 from app.application.runs.admission import persist_queued_run
 from app.domain.agents.access.permissions import require_agent_view
@@ -12,6 +17,7 @@ from app.domain.agents.models import (
     AGENT_RUN_ACTIVE_STATUSES,
     AGENT_RUN_RUNNING_STATUSES,
     AGENT_RUN_SUCCEEDED_STATUS,
+    AGENT_RUN_UNIFIED_CLAIMABLE_STATUSES,
 )
 from app.domain.agents.runtime import (
     AgentExecutionPaused,
@@ -20,15 +26,17 @@ from app.domain.agents.runtime import (
     AgentToolResult,
     create_agent_tool,
 )
+from app.domain.agents.runtime.callbacks import MAX_EVENT_LIST_ITEMS
 from app.domain.agents.subagents import (
-    MAX_RESULT_CHARS,
     MAX_SUBAGENTS,
     SUBAGENT_TOOLS,
     can_delegate,
     child_result,
+    delegated_goal,
     delegated_read_tools,
     delegated_run,
     progress_event,
+    share_report_budget,
     supports_subagent_messages,
 )
 from app.domain.applications.admission import RunQueueFull, aware
@@ -83,7 +91,8 @@ def subagent_tools(parent: AgentRun):
                 "spawn_agent",
                 SpawnAgent,
                 "Delegate one independent read-only investigation or analysis. "
-                "Provide all needed facts and a short role in the user's language. "
+                "Provide facts, a distinct scope and a short role in the user's language. "
+                "Identical active tasks reuse the same agent_id. "
                 "No chat history, files, secrets, shell or integrations. Max 4 tasks, 2 parallel. "
                 + access,
             ),
@@ -101,8 +110,8 @@ def subagent_tools(parent: AgentRun):
             (
                 "followup_task",
                 FollowupTask,
-                "Continue a successful child in this Run with its context and remaining "
-                "budget. Collect the new result with wait_agent.",
+                "Continue a successful child only after collecting its report with wait_agent. "
+                "Reuse its context and remaining budget. Collect the new result with wait_agent.",
             ),
         )
         if name in {"spawn_agent", "wait_agent"} or supports_subagent_messages(parent)
@@ -194,10 +203,15 @@ async def _wait(db, parent, call, request, children):
         await db.commit()
         raise SubagentsPaused(call.call_id, "Waiting for delegated tasks.")
 
-    hits = []
+    hits = {}
+    cited = set()
+    reports = []
     for child in selected:
         await publish_progress(db, child)
+        report = child_result(child)
+        reports.append(report)
         if child.status == "succeeded":
+            report["result"] = normalize_agent_source_links(report["result"], child.events)
             for event in child.events:
                 output = event.get("output")
                 if (
@@ -206,13 +220,20 @@ async def _wait(db, parent, call, request, children):
                     and isinstance(output, dict)
                     and isinstance(output.get("hits"), list)
                 ):
-                    hits.extend(output["hits"])
-    call.result_output = {"agent_ids": ids, "hits": hits[:20]}
-    # Keep a batch within one tool-result budget even for four long reports.
-    limit = MAX_RESULT_CHARS // len(selected)
-    call.result_content = json.dumps(
-        [child_result(child, limit=limit) for child in selected], ensure_ascii=False
-    )
+                    for hit in output["hits"]:
+                        chunk = hit.get("chunk_id") if isinstance(hit, dict) else None
+                        if isinstance(chunk, str) and chunk:
+                            hits.setdefault(knowledge_source_ref(chunk), hit)
+    reports = share_report_budget(reports)
+    for report in reports:
+        cited.update(cited_source_refs(report.get("result", "")))
+    # Prioritize the reports' citations before the event projection caps the list.
+    ordered = sorted(hits, key=lambda ref: ref not in cited)
+    call.result_output = {
+        "agent_ids": ids,
+        "hits": [hits[ref] for ref in ordered[:MAX_EVENT_LIST_ITEMS]],
+    }
+    call.result_content = json.dumps(reports, ensure_ascii=False, separators=(",", ":"))
     call.result_summary = "agent.subagents_collected"
     return None
 
@@ -249,6 +270,8 @@ async def _message_child(db, parent, call, request, children, settings):
         return "Subtask has no remaining time, turns or message capacity."
 
     if followup:
+        if child.id not in parent.checkpoint.get("harness", {}).get("joined_subagents", []):
+            return "Collect this subtask's report with wait_agent before following up."
         try:
             await prepare_queue(db, child, admission_limits(settings))
         except RunQueueFull:
@@ -356,20 +379,30 @@ async def run_subagent_tool(
                 )
                 if not error and name == "followup_task":
                     dispatch_id = request.agent_id
-            elif len(children) >= MAX_SUBAGENTS:
-                error = (
-                    "Subagent limit reached. Collect existing tasks with wait_agent."
-                )
             else:
-                child = delegated_run(
-                    parent, call, SpawnAgent.model_validate(arguments)
-                )
-                spawned = await persist_queued_run(db, child, settings)
-                dispatch_id = spawned.id
-                await publish_progress(db, spawned)
-                call.result_output = child_result(spawned)
-                call.result_content = json.dumps(call.result_output, ensure_ascii=False)
-                call.result_summary = "agent.subagent_spawned"
+                request = SpawnAgent.model_validate(arguments)
+                goal = delegated_goal(request)
+                # The parent lock serializes new IDs as well as replay. A
+                # steered or resumed child no longer has the original task.
+                active = next((
+                    child for child in children
+                    if child.status in AGENT_RUN_UNIFIED_CLAIMABLE_STATUSES
+                    and child.goal == goal and not child.session_inputs
+                    and _is_direct_child(parent, child)
+                ), None)
+                if active is not None:
+                    call.result_output = {**child_result(active), "reused": True}
+                elif len(children) >= MAX_SUBAGENTS:
+                    error = "Subagent limit reached. Collect existing tasks with wait_agent."
+                else:
+                    child = delegated_run(parent, call, request)
+                    spawned = await persist_queued_run(db, child, settings)
+                    dispatch_id = spawned.id
+                    await publish_progress(db, spawned)
+                    call.result_output = child_result(spawned)
+                if not error:
+                    call.result_content = json.dumps(call.result_output, ensure_ascii=False)
+                    call.result_summary = "agent.subagent_spawned"
         except ValidationError:
             error = "Invalid delegation arguments. Check the tool schema."
         except HTTPException as exc:

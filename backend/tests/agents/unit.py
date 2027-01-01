@@ -98,6 +98,7 @@ def test_tool_ref_requires_stable_ids() -> None:
     else:
         raise AssertionError("ToolRef must be immutable.")
 
+
 def test_agent_publication_snapshot_is_canonical_and_tool_versioned() -> None:
     from app.domain.agents.access.publications import (
         agent_publication_hash,
@@ -108,8 +109,10 @@ def test_agent_publication_snapshot_is_canonical_and_tool_versioned() -> None:
     from app.domain.agents.service import (
         _agent_has_unpublished_changes,
         agent_publication_from_version,
+        is_agent_implicit_tool,
         skill_creator_tool_id,
     )
+    from app.domain.tools.catalog.web_search import build_web_search_tool
     from app.entities.agents import AgentPublicationVersion
     from app.entities.runs import AgentRun
     from app.entities.tools import ToolSnapshot
@@ -208,17 +211,23 @@ def test_agent_publication_snapshot_is_canonical_and_tool_versioned() -> None:
         tool_id=skill_creator_tool_id(agent.workspace_id),
         function_name="skill_creator",
     )
-    old_resources = build_agent_resource_snapshot([], [first, creator])
+    search, _, _ = build_web_search_tool(agent.workspace_id)
+    assert is_agent_implicit_tool(agent.workspace_id, search.id)
+    assert not is_agent_implicit_tool(agent.workspace_id, search.id, "workflow")
+    web = replace(first, kind="builtin", tool_id=search.id, function_name="web_search")
+    old_resources = build_agent_resource_snapshot([], [first, creator, web])
     old_version = replace(
         version,
         resource_snapshot=old_resources,
         configuration_hash=agent_publication_hash(configuration, old_resources),
     )
     published = replace(agent, published=True)
-    assert not _agent_has_unpublished_changes(published, [], old_version, [first, creator])
+    assert not _agent_has_unpublished_changes(
+        published, [], old_version, [first, creator, web]
+    )
     assert not _agent_has_unpublished_changes(published, [], old_version, [first])
     assert _agent_has_unpublished_changes(published, [], old_version, [])
-    assert len(old_version.resource_snapshot["tools"]) == 2
+    assert len(old_version.resource_snapshot["tools"]) == 3
 
     version.configuration_hash = "0" * 64
     try:
@@ -777,6 +786,39 @@ def test_tool_adapter_contract_is_provider_neutral() -> None:
     assert result.ok is True
     assert result.outcome == "confirmed"
 
+def test_integration_consent_requires_one_verified_scope() -> None:
+    from app.domain.agents.integrations import consent_hash, matching_consent
+    from app.entities.tools.integrations import (
+        AgentIntegrationConsent,
+        IntegrationConnection,
+    )
+
+    account = IntegrationConnection(id="account", generation=3)
+    read = {"digest": "v1", "operations": ["read"]}
+    write = {"digest": "v1", "operations": ["write"]}
+    both = {"digest": "v1", "operations": ["read", "write"]}
+
+    def grant(contract):
+        return AgentIntegrationConsent(
+            account.id, "agent", consent_hash(account, contract, "old"),
+            operations=contract["operations"], configuration_hash="old",
+        )
+
+    separate = [grant(read), grant(write)]
+    assert matching_consent(account, both, "new", separate) is None
+    broad = grant(both)
+    assert matching_consent(account, read, "new", [broad]) == broad.scope_hash
+    assert matching_consent(account, both, "new", [broad]) == broad.scope_hash
+    changed = {**read, "digest": "v2"}
+    assert matching_consent(account, changed, "new", [broad]) is None
+    assert matching_consent(replace(account, generation=4), read, "new", [broad]) is None
+    altered = replace(separate[0], operations=both["operations"])
+    assert matching_consent(account, both, "new", [altered]) is None
+    legacy = replace(broad, operations=None, configuration_hash=None)
+    assert matching_consent(account, both, "old", [legacy]) == legacy.scope_hash
+    assert matching_consent(account, both, "new", [legacy]) is None
+
+
 def test_interactive_scheduling_destinations() -> None:
     from app.domain.agents.scheduling import blocks_reminder_substitution
     from app.entities.runs import AgentRun
@@ -1127,6 +1169,7 @@ def test_agent_tool_definition_comes_from_unified_snapshot() -> None:
         "server_id": "",
         "definition_hash": "hash-1",
         "source_tool_name": "",
+        "effect": "pure",
     }
 
 def test_agent_tool_runtime_uses_stable_invocation_identity_and_envelope() -> None:
@@ -2895,6 +2938,47 @@ def test_agent_memory_reuses_history_with_large_context() -> None:
     assert prepared.model_usage["model_calls"] == 0
 
 
+def test_agent_memory_uses_history_reader_before_summarizing_attachments() -> None:
+    from langchain_core.tools import StructuredTool
+
+    from app.application.agents.runs import memory as agent_memory
+    from app.entities.runs import AgentRun
+
+    history = [
+        AgentRun(
+            id=f"run-{i}", status="succeeded", goal=f"Keep rule {i}", result=f"Answer {i}",
+            attachment_context="old file " * 330 if i < 2 else "recent file " * 60 if i == 7 else "",
+        )
+        for i in range(8)
+    ]
+    reader = StructuredTool(
+        name="read_conversation_history", description="Read history",
+        args_schema={"type": "object"}, coroutine=AsyncMock(),
+    )
+    model = SimpleNamespace(profile={"max_input_tokens": 8192}, ainvoke=AsyncMock())
+    anchor = AgentRun(context_summary="Preserve the original constraint")
+    with patch.object(
+        agent_memory.agent_repository, "list_conversation_memory_runs",
+        new=AsyncMock(return_value=(anchor, history)),
+    ), patch.object(
+        agent_memory.agent_repository, "save_conversation_summary", new=AsyncMock(),
+    ) as save:
+        prepared = asyncio.run(agent_memory.prepare_conversation_memory(
+            AsyncMock(), AgentRun(goal="continue"), SimpleNamespace(meta={}), model,
+            [{"role": "system", "content": "rules"}], [reader],
+        ))
+    model.ainvoke.assert_not_awaited()
+    save.assert_not_awaited()
+    assert len(prepared.messages) == 17 and prepared.model_usage["model_calls"] == 0
+    assert prepared.messages[0]["content"].endswith(anchor.context_summary)
+    assert "read_conversation_history(run_id='run-0'" in prepared.messages[1]["content"]
+    assert "old file" not in prepared.messages[1]["content"]
+    assert "recent file" in prepared.messages[-2]["content"]
+    for i in range(8):
+        assert f"Keep rule {i}" in prepared.messages[2 * i + 1]["content"]
+        assert prepared.messages[2 * i + 2]["content"] == f"Answer {i}"
+
+
 def test_agent_memory_compaction_leaves_headroom() -> None:
     from langchain_core.messages import AIMessage
 
@@ -3203,6 +3287,9 @@ def test_agent_memory_query_is_bounded_and_projected() -> None:
             return []
 
     class FakeDatabase:
+        def get_bind(self):
+            return SimpleNamespace(dialect=postgresql.dialect())
+
         async def execute(self, statement):
             statements.append(statement)
             return EmptyResult()
@@ -3236,11 +3323,11 @@ def test_agent_memory_query_is_bounded_and_projected() -> None:
         assert "agent_run_snapshots" not in sql
         assert "agent_run_events" not in sql
         assert "agent_run_states.plan" not in sql
-        assert "agent_run_states.checkpoint -> 'harness'" in sql
+        assert "agent_run_states.checkpoint" in sql and "-> 'harness'" in sql
         assert "'inputs'" in sql and "AS input_history" in sql
     # Only the small input/answer history subtree is loaded, never the full
     # checkpoint's tool outputs or serialized model transcript.
-    assert "checkpoint" not in agent_repository._memory_run_query().selected_columns.keys()
+    assert all("checkpoint" not in query.selected_columns.keys() for query in statements)
 
 def test_mcp_server_to_response() -> None:
     from mcp.types import Tool as McpTool
@@ -4888,7 +4975,10 @@ def test_context_clearing_matches_reused_call_ids_to_own_group() -> None:
 def test_context_clearing_requires_native_reader_and_unique_target() -> None:
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-    from app.domain.agents.runtime.context import AgentContextManager
+    from app.domain.agents.runtime.context import (
+        AgentContextManager,
+        project_tool_outputs,
+    )
 
     manager = AgentContextManager(SimpleNamespace(), 4096)
     for page in (
@@ -4914,6 +5004,20 @@ def test_context_clearing_requires_native_reader_and_unique_target() -> None:
     ]
     cleared = manager._clear_redundant_tool_outputs(messages, [], manager.budget)
     assert cleared[1].content == repeated, "A duplicate stub must not point to an ambiguous call ID"
+    assert project_tool_outputs(messages) == messages
+
+    def pair(call_id, status="success"):
+        return [
+            AIMessage(content="", tool_calls=[{"name": "lookup", "args": {}, "id": call_id}]),
+            ToolMessage(content=repeated, tool_call_id=call_id, status=status),
+        ]
+
+    original = [*pair("first"), *pair("second")]
+    saved = manager._clear_redundant_tool_outputs(original, [], manager.budget)
+    assert json.loads(saved[1].text)["superseded_by_call_id"] == "second"
+    resumed = [*saved, *pair("failed", "error"), *pair("third")]
+    assert project_tool_outputs(resumed) == resumed
+    assert manager._clear_redundant_tool_outputs(resumed, [], manager.budget) == resumed
 
 
 def test_context_reopened_work_survives_merge_and_consolidation() -> None:
@@ -5433,6 +5537,7 @@ def main() -> None:
     test_tool_contracts_deep_freeze_nested_json()
     test_freeze_json_rejects_non_json_values()
     test_tool_adapter_contract_is_provider_neutral()
+    test_integration_consent_requires_one_verified_scope()
     test_interactive_scheduling_destinations()
     test_agent_approval_modes_only_change_interactive_consent()
     test_model_mcp_approval_envelope_preserves_arguments()
@@ -5470,6 +5575,7 @@ def main() -> None:
     test_agent_image_model_selection_is_frozen_and_validated()
     test_agent_memory_compacts_old_turns()
     test_agent_memory_reuses_history_with_large_context()
+    test_agent_memory_uses_history_reader_before_summarizing_attachments()
     test_agent_memory_compaction_leaves_headroom()
     test_agent_memory_summary_options_match_provider()
     test_agent_memory_rolls_up_bounded_history_page()

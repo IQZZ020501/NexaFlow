@@ -2019,6 +2019,136 @@ describe("PublicWorkflowChat", () => {
 })
 
 describe("PublicAgentChat", () => {
+  test("removes a stale scope explicitly and never carries references into a new chat", async () => {
+    const routes = agentFetchHandler({
+      conversations: {
+        items: [{ ...conversation("prior", "Notes"), status: "succeeded" }],
+      },
+    })
+    let bases = [{ id: "kb", name: "Office" }]
+    fetchHandler = (url, init) =>
+      url.endsWith("/chat-knowledge-bases")
+        ? jsonResponse(bases)
+        : routes(url, init)
+    renderPage(<PublicAgentChat agentId="agent-1" />)
+    async function open(name: string) {
+      fireEvent.keyDown(await screen.findByLabelText("添加附件"), {
+        key: "ArrowDown",
+      })
+      fireEvent.click(await screen.findByRole("menuitem", { name }))
+      return within(await screen.findByRole("dialog", { name }))
+    }
+    let picker = await open("本轮知识库")
+    fireEvent.click(picker.getByLabelText("指定知识库"))
+    fireEvent.click(await picker.findByLabelText("Office"))
+    fireEvent.click(picker.getByText("确认"))
+    bases = []
+    picker = await open("本轮知识库")
+    await picker.findByText("所选知识库不可用，请重新选择。")
+    expect(picker.getByText("确认").hasAttribute("disabled")).toBe(true)
+    fireEvent.click(picker.getByText("取消"))
+    expect(screen.getByLabelText("移除 知识库 · Office")).toBeTruthy()
+    picker = await open("本轮知识库")
+    fireEvent.click(picker.getByLabelText("全部"))
+    fireEvent.click(picker.getByText("确认"))
+    expect(screen.queryByText("知识库 · Office")).toBeNull()
+    const history = await open("引用对话")
+    fireEvent.click(await history.findByLabelText("Notes"))
+    fireEvent.click(history.getByText("确认"))
+    expect(screen.getByText("引用 · Notes")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "新建对话" }))
+    expect(screen.queryByText("引用 · Notes")).toBeNull()
+  })
+
+  test("limits one-off references, keeps failed selections and sends an explicit empty knowledge scope", async () => {
+    const bodies: Record<string, unknown>[] = []
+    const items = [
+      "current",
+      "wx:1",
+      "fs:2",
+      "one",
+      "two",
+      "three",
+      "four",
+    ].map((id) => ({ ...conversation(id, id), status: "succeeded" }))
+    items.push({ ...conversation("pending", "pending"), status: "running" })
+    const routes = agentFetchHandler({
+      conversations: { items },
+      history: { items: [] },
+      createRun(body) {
+        bodies.push(body)
+        if (bodies.length === 1) {
+          return jsonResponse(
+            { detail: "Referenced conversation is unavailable." },
+            422
+          )
+        }
+        return jsonResponse(
+          run({
+            conversation_id: "current",
+            question: String(body.goal),
+            knowledge_scope: [],
+            conversation_references: [
+              { conversation_id: "one", title: "First chat" },
+            ],
+            used_skills: ["pdf_skill"],
+          }),
+          201
+        )
+      },
+    })
+    let calls = 0
+    fetchHandler = (url, init) => {
+      if (url === "/api/v1/public/agents/agent-1/chat-knowledge-bases") {
+        return ++calls === 1
+          ? jsonResponse({}, 503)
+          : jsonResponse([{ id: "base-id", name: "Base name" }])
+      }
+      return routes(url, init)
+    }
+    renderPage(
+      <PublicAgentChat agentId="agent-1" initialConversationId="current" />
+    )
+    async function open(name: string) {
+      const add = await screen.findByLabelText("添加附件")
+      await waitFor(() => expect(add.hasAttribute("disabled")).toBe(false))
+      fireEvent.keyDown(add, { key: "ArrowDown" })
+      fireEvent.click(await screen.findByRole("menuitem", { name }))
+      return within(await screen.findByRole("dialog", { name }))
+    }
+    const kb = await open("本轮知识库")
+    fireEvent.click(kb.getByLabelText("指定知识库"))
+    fireEvent.click(await kb.findByText("重试"))
+    fireEvent.click(await kb.findByLabelText("Base name"))
+    fireEvent.click(kb.getByLabelText("关闭"))
+    fireEvent.click(kb.getByText("确认"))
+    const chats = await open("引用对话")
+    await chats.findByLabelText("one")
+    expect(chats.getAllByRole("checkbox")).toHaveLength(4)
+    for (const title of ["one", "two", "three"]) {
+      fireEvent.click(chats.getByLabelText(title))
+    }
+    expect(chats.getByLabelText("four").hasAttribute("disabled")).toBe(true)
+    fireEvent.change(chats.getByRole("searchbox"), {
+      target: { value: "none" },
+    })
+    expect(chats.getByText("没有匹配的对话")).toBeTruthy()
+    fireEvent.click(chats.getByText("确认"))
+    fireEvent.click(screen.getByLabelText("移除 引用 · three"))
+    sendMessage("Summarize")
+    await screen.findByText("引用的对话不可用，请重新选择或移除引用。")
+    expect(screen.getByDisplayValue("Summarize")).toBeTruthy()
+    expect(bodies[0].conversation_references).toEqual(["one", "two"])
+    fireEvent.click(screen.getByLabelText("移除 引用 · two"))
+    fireEvent.click(screen.getByLabelText("发送问题"))
+    await screen.findByText("使用的技能 · 生成 PDF")
+    expect(bodies[1].knowledge_base_ids).toEqual([])
+    expect(bodies[1].conversation_references).toEqual(["one"])
+    expect(screen.getByText("引用 · First chat")).toBeTruthy()
+    expect(screen.getByText("本轮不检索知识库")).toBeTruthy()
+    expect(screen.queryByLabelText("移除 本轮不检索知识库")).toBeNull()
+  })
+
   function expectWelcome(composer: HTMLElement) {
     const welcome = composer.previousElementSibling
     const icon = welcome?.querySelector(

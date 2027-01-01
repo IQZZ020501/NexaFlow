@@ -438,12 +438,11 @@ function normalizeConditionBranches(branches: ConditionBranch[]) {
  * Creates a compact preview of a string value.
  *
  * @param value - The value to preview
- * @returns The trimmed, whitespace-normalized value truncated to 42 characters, or an empty string for non-string values
+ * @returns The normalized text for the ellipsized label and its tooltip
  */
 function previewValue(value: unknown) {
   if (typeof value !== "string") return ""
-  const compact = value.replace(/\s+/g, " ").trim()
-  return compact.length > 42 ? `${compact.slice(0, 42)}...` : compact
+  return value.replace(/\s+/g, " ").trim()
 }
 
 /**
@@ -3458,6 +3457,9 @@ function NodeConfigFields({
                                     size="icon-sm"
                                     disabled={readOnly}
                                     aria-label={t("移除工具 {name}", {
+                                      name: group.name,
+                                    })}
+                                    title={t("移除工具 {name}", {
                                       name: group.name,
                                     })}
                                     onClick={() => toggleMcpGroup(group, false)}

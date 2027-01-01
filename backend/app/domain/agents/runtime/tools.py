@@ -42,6 +42,7 @@ def create_agent_tool(
     server_id: str = "",
     definition_hash: str = "",
     source_tool_name: str = "",
+    effect: str = "",
     model_decides_approval: bool = False,
 ) -> StructuredTool:
     try:
@@ -114,6 +115,7 @@ def create_agent_tool(
             "server_id": server_id,
             "definition_hash": definition_hash,
             "source_tool_name": source_tool_name,
+            **({"effect": effect} if effect else {}),
             **({"model_approval": "true"} if model_decides_approval else {}),
         },
     )
@@ -129,6 +131,7 @@ def agent_tool_metadata(tool: StructuredTool) -> dict[str, str]:
         "server_id": str(metadata.get("server_id") or ""),
         "definition_hash": str(metadata.get("definition_hash") or ""),
         "source_tool_name": str(metadata.get("source_tool_name") or ""),
+        **({"effect": str(metadata["effect"])} if metadata.get("effect") else {}),
         **({"model_approval": "true"} if metadata.get("model_approval") == "true" else {}),
     }
 

@@ -5,6 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.domain.agents.evaluation_citations import (
+    CitationExpectation,
+    citation_expectations,
+    evaluate_citations,
+)
 from app.domain.agents.evaluation_files import (
     EvaluationFileExpectation,
     EvaluationFileObservation,
@@ -55,6 +60,8 @@ class AgentEvaluationExpectation:
     max_model_calls: int | None = None
     max_duration_ms: int | None = None
     files: tuple[EvaluationFileExpectation, ...] = ()
+    citations: tuple[CitationExpectation, ...] = ()
+    retained_facts: tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, value: Any) -> AgentEvaluationExpectation:
@@ -72,6 +79,8 @@ class AgentEvaluationExpectation:
             raise ValueError("expect.min_sources must be a non-negative integer.")
         return cls(
             files=file_expectations(value.get("files")),
+            citations=citation_expectations(value.get("citations", [])),
+            retained_facts=_strings(value.get("retained_facts"), "expect.retained_facts"),
             status=status.strip(),
             answer_contains=_strings(
                 value.get("answer_contains"),
@@ -186,6 +195,12 @@ class AgentEvaluationObservation:
     model_usage: dict[str, Any] = field(default_factory=dict)
     duration_ms: int = 0
     files: tuple[EvaluationFileObservation, ...] = ()
+    queue_ms: int | None = None
+    execution_ms: int | None = None
+    first_answer_ms: int | None = None
+    sources: tuple[dict[str, Any], ...] = field(default=(), repr=False)
+    knowledge_hits: tuple[dict[str, Any], ...] = field(default=(), repr=False)
+    compacted: bool = False
 
 
 @dataclass(frozen=True)
@@ -211,6 +226,13 @@ def evaluate_agent_observation(
     failures.extend(evaluate_files(expected.files, observation.files))
     if observation.status != expected.status:
         failures.append(f"status:{observation.status}")
+    if expected.retained_facts:
+        if not observation.compacted:
+            failures.append("compaction:not_observed")
+        else:
+            for index, fact in enumerate(expected.retained_facts, 1):
+                if fact not in observation.answer:
+                    failures.append(f"retained_fact_missing:{index}")
     for index, text in enumerate(expected.answer_contains, start=1):
         if text not in observation.answer:
             failures.append(f"answer_missing:{index}")
@@ -227,6 +249,14 @@ def evaluate_agent_observation(
             failures.append(f"tool_forbidden:{name}")
     if observation.source_count < expected.min_sources:
         failures.append(f"sources:{observation.source_count}")
+    failures.extend(
+        evaluate_citations(
+            expected.citations,
+            observation.answer,
+            observation.sources,
+            observation.knowledge_hits,
+        )
+    )
 
     usage = observation.model_usage
     model_calls = _observed_non_negative_int(usage.get("model_calls"))

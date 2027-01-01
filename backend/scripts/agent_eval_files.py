@@ -5,10 +5,10 @@ import json
 import uuid
 from io import BytesIO
 from pathlib import PurePosixPath
-from xml.etree import ElementTree
 from zipfile import ZipFile
 
 from app.domain.agents.evaluation_files import EvaluationFileObservation
+from scripts.eval_presentation import WORD, inspect_slides, table_rows, xml
 
 MAX_FILE = 5 * 1024 * 1024
 MAX_TEXT = 200000
@@ -51,13 +51,6 @@ def delivered_files(events):
     return files
 
 
-def _xml(archive, path):
-    data = archive.read(path)
-    if b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper():
-        raise ValueError("Unsupported XML entity declaration.")
-    return ElementTree.fromstring(data)
-
-
 def inspect_deliverable(expected, artifact_id, content, *, inspection_passed, previous_hash=""):
     """Bounded text and selected cells only; never evaluate workbook formulas."""
     if not 0 < len(content) <= MAX_FILE:
@@ -66,6 +59,8 @@ def inspect_deliverable(expected, artifact_id, content, *, inspection_passed, pr
     text = ""
     pages = slides = 0
     cells = {}
+    page_text, rows, series = [], set(), set()
+    visible_page_text = frozenset()
     if kind in {".docx", ".xlsx", ".pptx"}:
         with ZipFile(BytesIO(content)) as archive:
             members = archive.infolist()
@@ -75,24 +70,14 @@ def inspect_deliverable(expected, artifact_id, content, *, inspection_passed, pr
             if len(names) != len(set(names)) or archive.testzip() is not None:
                 raise ValueError("Corrupt Office file.")
             if kind == ".docx":
-                root = _xml(archive, "word/document.xml")
-                namespace = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-                text = "\n".join("".join(p.itertext()) for p in root.iter(f"{namespace}p"))[:MAX_TEXT]
+                root = xml(archive, "word/document.xml")
+                text = "\n".join("".join(p.itertext()) for p in root.iter(WORD + "p"))[:MAX_TEXT]
+                if expected.table_rows:
+                    rows.update(table_rows(root))
             elif kind == ".pptx":
-                paths = sorted((name for name in names if name.startswith("ppt/slides/slide") and name.endswith(".xml")), key=lambda name: int(PurePosixPath(name).stem[5:]))
-                if len(paths) > 500:
-                    raise ValueError("Presentation exceeds evaluation page limit.")
-                slides = len(paths)
-                chunks = []
-                length = 0
-                for path in paths:
-                    root = _xml(archive, path)
-                    for paragraph in root.iter("{http://schemas.openxmlformats.org/drawingml/2006/main}p"):
-                        chunk = "".join(paragraph.itertext())
-                        if length < MAX_TEXT:
-                            chunks.append(chunk[: MAX_TEXT - length])
-                        length += len(chunk) + 1
-                text = "\n".join(chunks)
+                page_text, rows, series = inspect_slides(archive, expected, MAX_TEXT)
+                slides = len(page_text)
+                text = "\n".join(page_text)[:MAX_TEXT]
             else:
                 from openpyxl import load_workbook
 
@@ -124,24 +109,28 @@ def inspect_deliverable(expected, artifact_id, content, *, inspection_passed, pr
     elif kind == ".pdf":
         from pypdf import PdfReader
 
+        from scripts.eval_pdf import visible_fields
+
         document = PdfReader(BytesIO(content), strict=True)
         if document.is_encrypted or not 0 < len(document.pages) <= 500:
             raise ValueError("PDF exceeds evaluation limits or is encrypted.")
         pages = len(document.pages)
-        chunks = []
         length = 0
         for page in document.pages:
             chunk = page.extract_text() or ""
-            if length < MAX_TEXT:
-                chunks.append(chunk[: MAX_TEXT - length])
+            page_text.append(chunk[:max(0, MAX_TEXT - length)])
             length += len(chunk) + 1
-        text = "\n".join(chunks)
+        text = "\n".join(page_text)[:MAX_TEXT]
+        if expected.page_text:
+            visible_page_text = visible_fields(content, expected.page_text, page_text)
     else:
         text = content.decode("utf-8-sig")[:MAX_TEXT]
     digest = hashlib.sha256(content).hexdigest()
     return EvaluationFileObservation(
         path=expected.path, artifact_id=artifact_id, sha256=digest,
         text=text, cells=cells, pages=pages, slides=slides,
+        table_rows=frozenset(rows), chart_series=frozenset(series), page_text=tuple(page_text),
+        visible_page_text=visible_page_text,
         inspection_passed=inspection_passed,
         changed=bool(previous_hash and digest != previous_hash),
     )

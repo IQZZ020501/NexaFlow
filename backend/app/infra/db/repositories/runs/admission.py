@@ -8,6 +8,7 @@ from collections import Counter, defaultdict, deque
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, or_, select, text, update
+from sqlalchemy.orm import load_only
 
 from app.domain.agents.models import (
     AGENT_RUN_ACTIVE_STATUSES,
@@ -80,6 +81,7 @@ async def initialize_waiters(db, now, limits):
 
 
 async def expire_waiters(db, now):
+    failure = "Run queue wait deadline exceeded."
     expired = list(
         await db.scalars(
             update(AgentRunState)
@@ -89,7 +91,7 @@ async def expire_waiters(db, now):
             )
             .values(
                 status="failed",
-                last_error="Run queue wait deadline exceeded.",
+                last_error=failure,
                 wait_reason=None,
                 finished_at=now,
                 worker_task_id=None,
@@ -102,20 +104,28 @@ async def expire_waiters(db, now):
     )
     if expired:
         from app.domain.workflows.models import WorkflowNodeExecution
+        from app.infra.db.repositories.execution import sessions
+        from app.infra.db.repositories.tools import repository as tools
 
+        await tools.settle_exhausted_agent_tool_invocations(
+            db, expired, now, failure_message=failure
+        )
         await db.execute(
             update(WorkflowNodeExecution)
             .where(
                 WorkflowNodeExecution.run_id.in_(expired),
-                WorkflowNodeExecution.status == "running",
+                WorkflowNodeExecution.status.in_(
+                    ("running", "awaiting_input", "awaiting_approval", "awaiting_child")
+                ),
             )
             .values(
                 status="failed",
-                error="Run queue wait deadline exceeded.",
+                error=failure,
                 finished_at=now,
                 updated_at=now,
             )
         )
+        await sessions.close_runs(db, expired)
 
 
 async def prepare_queue(db, run, limits: AdmissionLimits):
@@ -151,6 +161,24 @@ async def candidates(db, now, limits: AdmissionLimits):
     """Round-robin workspaces, FIFO among runnable work of each workspace."""
     from app.domain.automations.models import Automation, AutomationExecution
 
+    # Keep checkpoints and result bodies out of the admission lock. Only
+    # selected waiters need writable ORM state for their delivery stamp.
+    identity = (
+        AgentRunState.run_id,
+        AgentRunState.workspace_id,
+        AgentRunState.access_source,
+        AgentRunState.consumer_id,
+    )
+    live = (await db.execute(
+        select(*identity).where(
+            AgentRunState.status.in_(AGENT_RUN_RUNNING_STATUSES),
+            AgentRunState.lease_expires_at > now,
+        )
+    )).all()
+    free = limits.run_concurrency - len(live)
+    if free <= 0:
+        return []
+
     paused = (
         select(AutomationExecution.id)
         .join(
@@ -164,35 +192,16 @@ async def candidates(db, now, limits: AdmissionLimits):
         )
         .exists()
     )
-    live = list(
-        (
-            await db.scalars(
-                select(AgentRunState).where(
-                    AgentRunState.status.in_(AGENT_RUN_RUNNING_STATUSES),
-                    AgentRunState.lease_expires_at > now,
-                )
-            )
-        ).all()
-    )
-    workspaces = Counter(item.workspace_id for item in live)
-    consumers = Counter(
-        (item.workspace_id, item.access_source, item.consumer_id) for item in live
-    )
-    free = max(0, limits.run_concurrency - len(live))
-    recent = dict(
-        (
-            await db.execute(
-                select(
-                    AgentRunState.workspace_id,
-                    func.max(AgentRunState.admitted_at),
-                ).group_by(AgentRunState.workspace_id)
-            )
-        ).all()
-    )
     waiting = list(
         (
             await db.scalars(
                 select(AgentRunState)
+                .options(load_only(
+                    *identity,
+                    AgentRunState.queued_at,
+                    AgentRunState.redispatched_at,
+                    AgentRunState.worker_generation,
+                ))
                 .join(
                     AgentRun,
                     AgentRun.id == AgentRunState.run_id,
@@ -234,10 +243,16 @@ async def candidates(db, now, limits: AdmissionLimits):
             )
         ).all()
     )
+    if not waiting:
+        return []
+    workspaces = Counter(item.workspace_id for item in live)
+    consumers = Counter(
+        (item.workspace_id, item.access_source, item.consumer_id) for item in live
+    )
     # The ordinary consumer ceiling often already bounds siblings. Retain
     # the per-parent limit when operators raise that ceiling.
     parents = {}
-    if limits.consumer_concurrency > MAX_PARALLEL_SUBAGENTS and waiting:
+    if limits.consumer_concurrency > MAX_PARALLEL_SUBAGENTS:
         parents = dict((await db.execute(
             select(AgentRun.id, AgentRun.parent_run_id)
             .join(AgentRunSnapshot, AgentRunSnapshot.run_id == AgentRun.id)
@@ -251,6 +266,13 @@ async def candidates(db, now, limits: AdmissionLimits):
     queues = defaultdict(deque)
     for item in waiting:
         queues[item.workspace_id].append(item)
+    recent = {}
+    if len(queues) > 1:
+        recent = dict((await db.execute(
+            select(AgentRunState.workspace_id, func.max(AgentRunState.admitted_at))
+            .where(AgentRunState.workspace_id.in_(queues.keys()))
+            .group_by(AgentRunState.workspace_id)
+        )).all())
     order = sorted(
         queues,
         key=lambda workspace: (

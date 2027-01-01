@@ -3756,6 +3756,83 @@ describe("AgentsPage card menu: permissions and delete", () => {
 })
 
 describe("AgentsPage run flows", () => {
+  test("scopes preview retrieval and chat references to one message and shows the accepted snapshot", async () => {
+    const submitted: Record<string, unknown>[] = []
+    const path = `/api/v1/workspaces/${WS}/agents/agent-1`
+    const base = { id: "kb-1", name: "报销制度" }
+    const source = { conversation_id: "earlier", title: "差旅政策" }
+    await renderDetail({
+      initialView: "settings",
+      initialConversationId: "conversation-1",
+      extraRoutes: [
+        {
+          method: "GET",
+          pathname: `${path}/runs`,
+          respond: () => jsonResponse([]),
+        },
+        {
+          method: "GET",
+          pathname: `${path}/chat-knowledge-bases`,
+          respond: () => jsonResponse([base, { id: "kb-2", name: "旧版政策" }]),
+        },
+        {
+          method: "GET",
+          pathname: `${path}/chat-conversations`,
+          respond: () => jsonResponse([source]),
+        },
+        {
+          method: "POST",
+          pathname: `${path}/runs`,
+          respond: (init) => {
+            const body = JSON.parse(String(init?.body))
+            submitted.push(body)
+            return jsonResponse(
+              makeRun({
+                id: `run-${submitted.length}`,
+                goal: body.goal,
+                result: `Reply ${submitted.length}`,
+                knowledge_scope: submitted.length === 1 ? [base] : null,
+                conversation_references: submitted.length === 1 ? [source] : [],
+                used_skills: ["documents_skill", "周报", "周报"],
+              }),
+              201
+            )
+          },
+        },
+      ],
+    })
+    async function open(label: string) {
+      fireEvent.keyDown(screen.getByLabelText("添加附件"), { key: "ArrowDown" })
+      fireEvent.click(await screen.findByRole("menuitem", { name: label }))
+      return within(await screen.findByRole("dialog", { name: label }))
+    }
+    const input = await screen.findByLabelText("向 Agent 提问")
+    fireEvent.change(input, { target: { value: "Summarize" } })
+    const kb = await open("本轮知识库")
+    fireEvent.click(kb.getByLabelText("指定知识库"))
+    expect(kb.getByText("确认").hasAttribute("disabled")).toBe(true)
+    fireEvent.click(await kb.findByLabelText(base.name))
+    fireEvent.click(kb.getByText("确认"))
+    const history = await open("引用对话")
+    fireEvent.click(await history.findByLabelText(source.title))
+    fireEvent.click(history.getByText("确认"))
+    fireEvent.click(screen.getByLabelText("发送问题"))
+    await screen.findByText("Reply 1")
+    expect(submitted[0].knowledge_base_ids).toEqual([base.id])
+    expect(submitted[0].conversation_references).toEqual([
+      source.conversation_id,
+    ])
+    expect(screen.getByText("知识库 · 报销制度")).toBeTruthy()
+    expect(screen.getByText("引用 · 差旅政策")).toBeTruthy()
+    expect(screen.getByText("使用的技能 · 生成 Word · 周报")).toBeTruthy()
+    expect(screen.queryByLabelText("移除 引用 · 差旅政策")).toBeNull()
+    fireEvent.change(input, { target: { value: "Next" } })
+    fireEvent.click(screen.getByLabelText("发送问题"))
+    await screen.findByText("Reply 2")
+    expect(submitted[1]).not.toHaveProperty("knowledge_base_ids")
+    expect(submitted[1]).not.toHaveProperty("conversation_references")
+  })
+
   test("hides retired skipped grounding events on historical runs", async () => {
     const run = makeRun({
       grounding_status: "skipped",

@@ -59,6 +59,7 @@ from app.infra.db.mapping import (
     to_entity,
     to_orm,
 )
+from app.infra.db.repositories.runs.expressions import projectable_json
 
 _RUN_CORE_FIELDS = (
     "id",
@@ -262,6 +263,18 @@ def _snapshot_event(
     step = event.get("event")
     if isinstance(step, dict) and step.get("summary") == "agent.subagent":
         return {**event, "event": {**step, "sequence": sequence}}
+    # A Run snapshot can date a delivered artifact from its original tool
+    # event, even when a later poll is the first time the client sees it.
+    if (
+        isinstance(step, dict)
+        and step.get("type") == "tool"
+        and step.get("status") == "succeeded"
+        and not step.get("created_at")
+    ):
+        return {
+            **event,
+            "event": {**step, "created_at": to_app_timezone(created_at).isoformat()},
+        }
     return _with_answer_ready_timestamp(event, created_at)
 
 
@@ -309,6 +322,7 @@ async def _attach_events_and_session_inputs(
     if not entities:
         return
     by_id = {entity.id: entity for entity in entities}
+    payload = projectable_json(db, AgentRunEvent.event)
     rows = await db.execute(
         select(
             AgentRunEvent.run_id,
@@ -318,7 +332,7 @@ async def _attach_events_and_session_inputs(
         )
         .where(
             AgentRunEvent.run_id.in_(by_id),
-            AgentRunEvent.event["type"].as_string().in_(("process", "session_input")),
+            payload["type"].as_string().in_(("process", "session_input")),
         )
         .order_by(AgentRunEvent.id)
     )

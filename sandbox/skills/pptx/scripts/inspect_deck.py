@@ -128,7 +128,7 @@ def main():
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Summarize layout issues and exit 1 if review is needed.",
+        help="Summarize layout and data consistency issues and exit 1 if review is needed.",
     )
     arguments = parser.parse_args()
     report = inspect_deck(arguments.presentation)

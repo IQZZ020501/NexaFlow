@@ -9,7 +9,7 @@ import os
 import sys
 import time
 import uuid
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -25,7 +25,8 @@ from app.domain.agents.evaluation import (
     agent_evaluation_gate,
     evaluate_agent_observation,
 )
-from scripts.agent_eval_files import MAX_FILE, observe_deliverables
+from scripts.agent_eval_files import MAX_FILE, delivered_files, observe_deliverables
+from scripts.agent_eval_metrics import quality_summary, tool_metrics
 
 TERMINAL_RUN_STATUSES = frozenset(
     {"succeeded", "failed", "cancelled", "awaiting_approval", "awaiting_input"}
@@ -34,6 +35,23 @@ TERMINAL_RUN_STATUSES = frozenset(
 
 class AgentEvaluationError(RuntimeError):
     """A bounded, user-safe live evaluation error."""
+
+
+@dataclass
+class EvaluationBudget:
+    remaining: int
+
+    def charge(self, usage):
+        calls = usage.get("model_calls")
+        tokens = usage.get("total_tokens")
+        if (
+            type(calls) is not int or calls <= 0 or usage.get("reported_model_calls") != calls
+            or type(tokens) is not int or tokens <= 0
+        ):
+            raise AgentEvaluationError("Incomplete token usage. Further evaluation stopped.")
+        self.remaining -= tokens
+        if self.remaining < 0:
+            raise AgentEvaluationError("Reported token budget exceeded.")
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -130,12 +148,30 @@ def _parse_timestamp(value: Any) -> datetime | None:
         return None
 
 
-def _duration_ms(run: dict[str, Any], fallback_seconds: float) -> int:
-    started = _parse_timestamp(run.get("started_at"))
-    finished = _parse_timestamp(run.get("finished_at"))
-    if started is not None and finished is not None:
-        return max(0, round((finished - started).total_seconds() * 1000))
-    return max(0, round(fallback_seconds * 1000))
+def _elapsed_ms(start: Any, end: Any) -> int | None:
+    first, last = _parse_timestamp(start), _parse_timestamp(end)
+    if first is None or last is None or (first.tzinfo is None) != (last.tzinfo is None):
+        return None
+    return round((last - first).total_seconds() * 1000) if last >= first else None
+
+
+def _knowledge_hits(events: list[Any]) -> tuple[dict[str, Any], ...]:
+    hits = []
+    for event in events:
+        if (
+            not isinstance(event, dict)
+            or event.get("type") != "tool"
+            or event.get("status") != "succeeded"
+            or (
+                event.get("tool_kind") != "knowledge"
+                and event.get("summary") != "agent.subagents_collected"
+            )
+        ):
+            continue
+        output = event.get("output")
+        if isinstance(output, dict) and isinstance(output.get("hits"), list):
+            hits.extend(hit for hit in output["hits"] if isinstance(hit, dict))
+    return tuple(hits)
 
 
 def observation_from_run(
@@ -163,16 +199,79 @@ def observation_from_run(
         and event.get("tool_name")
     )
     sources = run.get("sources")
+    safe_sources = sources if isinstance(sources, list) else []
     usage = run.get("model_usage")
+    created, started, finished = (run.get(key) for key in ("created_at", "started_at", "finished_at"))
+    duration = _elapsed_ms(created, finished)
+    first_answer = min(
+        (
+            elapsed for event in safe_events
+            if isinstance(event, dict) and event.get("type") == "thought"
+            and event.get("summary") == "agent.answer_ready"
+            and event.get("status") == "succeeded"
+            and (elapsed := _elapsed_ms(created, event.get("created_at"))) is not None
+        ),
+        default=None,
+    )
     return AgentEvaluationObservation(
         status=str(run.get("status") or "unknown"),
         answer=str(run.get("result") or ""),
         successful_tool_names=successful,
         observed_tool_names=observed,
-        source_count=len(sources) if isinstance(sources, list) else 0,
+        source_count=len(safe_sources),
+        sources=tuple(
+            source for source in safe_sources
+            if isinstance(source, dict) and isinstance(source.get("source_ref"), str)
+        ),
+        knowledge_hits=_knowledge_hits(safe_events),
         model_usage=usage if isinstance(usage, dict) else {},
-        duration_ms=_duration_ms(run, fallback_seconds),
+        duration_ms=duration if duration is not None else max(0, round(fallback_seconds * 1000)),
+        queue_ms=_elapsed_ms(created, started),
+        execution_ms=_elapsed_ms(started, finished),
+        first_answer_ms=first_answer,
+        compacted=any(
+            isinstance(event, dict) and event.get("type") == "compaction"
+            and event.get("status") == "succeeded" for event in safe_events
+        ),
     )
+
+
+def _quality_evidence(
+    run: dict[str, Any], turn: AgentEvaluationCase, observation: AgentEvaluationObservation,
+    failures: tuple[str, ...],
+) -> dict[str, Any]:
+    events = run.get("events")
+    events = events if isinstance(events, list) else []
+    facts = turn.expectation.retained_facts if observation.compacted else ()
+    citations = turn.expectation.citations
+    files_passed = first_file = None
+    if turn.expectation.files:
+        files_passed = observation.status == "succeeded" and not any(
+            failure.startswith("file:") for failure in failures
+        )
+        if files_passed:
+            # Match the exact accepted versions, ignoring earlier drafts.
+            accepted = {file.artifact_id for file in observation.files}
+            first_file = min(
+                (
+                    elapsed for event in events
+                    if isinstance(event, dict)
+                    and (elapsed := _elapsed_ms(run.get("created_at"), event.get("created_at"))) is not None
+                    and accepted.intersection(delivered_files([event]).values())
+                ),
+                default=None,
+            )
+    return {
+        **tool_metrics(events),
+        "compacted": observation.compacted,
+        "checked_facts": len(facts),
+        "retained_facts": sum(fact in observation.answer for fact in facts),
+        "evidence_retrieval": len(citations) - sum(f.startswith("retrieval:") for f in failures),
+        "answer_claims": sum(rule.claim in observation.answer for rule in citations),
+        "citation_matches": len(citations) - sum(f.startswith("citation:") for f in failures),
+        "files_passed": files_passed,
+        "first_file_ms": first_file,
+    }
 
 
 def execute_case(
@@ -184,6 +283,7 @@ def execute_case(
     sample: int,
     poll_seconds: float,
     timeout_seconds: float,
+    budget: EvaluationBudget | None = None,
 ) -> AgentEvaluationResult:
     root = (
         "/api/v1/workspaces/"
@@ -196,11 +296,14 @@ def execute_case(
     failures = []
     evidence = []
     run_id = ""
-    for number, turn in enumerate((case, *case.follow_ups), 1):
+    turns = (case, *case.follow_ups)
+    for number, turn in enumerate(turns, 1):
         started = time.monotonic()
         if started >= deadline:
             failures.append(f"turn:{number}:timed_out")
             break
+        if budget is not None and budget.remaining <= 0:
+            raise AgentEvaluationError("Reported token budget exhausted.")
         run = client.request(
             "POST", f"{root}/runs",
             {"goal": turn.goal, "conversation_id": conversation, "request_id": str(uuid.uuid4())},
@@ -220,6 +323,8 @@ def execute_case(
             observation_from_run(run, fallback_seconds=time.monotonic() - started),
             files=observe_deliverables(client, run, turn.expectation.files, previous),
         )
+        if budget is not None:
+            budget.charge(observation.model_usage)
         result = evaluate_agent_observation(turn, observation, sample=sample)
         prefix = f"turn:{number}:" if case.follow_ups else ""
         failures.extend(prefix + item for item in result.failures)
@@ -230,12 +335,20 @@ def execute_case(
         evidence.append({
             "run_id": run_id,
             "duration_ms": observation.duration_ms,
+            "queue_ms": observation.queue_ms,
+            "execution_ms": observation.execution_ms,
+            "first_answer_ms": observation.first_answer_ms,
+            **_quality_evidence(run, turn, observation, result.failures),
             "model_usage": {key: value for key, value in observation.model_usage.items() if key in {"input_tokens", "output_tokens", "total_tokens", "model_calls", "reported_model_calls"} and type(value) in {int, float}},
             "execution_manifest": run.get("execution_manifest", {}),
             "files": [{"artifact_id": file.artifact_id, "sha256": file.sha256, "inspection_passed": file.inspection_passed, "readable": not file.error} for file in observation.files],
         })
         if run.get("status") != "succeeded":
             break
+    # A pause can satisfy this turn's assertion, but cannot satisfy later turns.
+    for number in range(len(evidence) + 1, len(turns) + 1):
+        if f"turn:{number}:timed_out" not in failures:
+            failures.append(f"turn:{number}:not_run")
     if case.follow_ups:
         for index, (source_run_id, artifact_id, digest) in enumerate(saved_files, 1):
             try:
@@ -256,6 +369,7 @@ def _report(
     results: list[AgentEvaluationResult],
 ) -> tuple[bool, dict[str, Any]]:
     passed, summary = agent_evaluation_gate(suite, results)
+    summary["quality"] = quality_summary(suite, results)
     return passed, {
         "schema_version": 2,
         "gate": "passed" if passed else "failed",
@@ -306,7 +420,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--timeout-seconds", type=float, default=600.0)
     parser.add_argument("--request-timeout-seconds", type=float, default=30.0)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--max-runs", type=int)
+    parser.add_argument("--max-reported-tokens", type=int)
+    parser.add_argument("--metrics-only", action="store_true")
     args = parser.parse_args()
+    if any(value is not None and value < 1 for value in (args.max_runs, args.max_reported_tokens)):
+        parser.error("Evaluation limits must be positive.")
     if not args.workspace_id or not args.agent_id:
         parser.error("--workspace-id and --agent-id are required")
     if args.poll_seconds <= 0 or args.timeout_seconds <= 0:
@@ -324,6 +443,10 @@ def main() -> int:
         return 2
     try:
         suite = _load_suite(args.dataset)
+        runs = sum(case.samples * (1 + len(case.follow_ups)) for case in suite.cases)
+        if args.max_runs is not None and runs > args.max_runs:
+            raise AgentEvaluationError("Dataset exceeds the authorized Run count.")
+        budget = EvaluationBudget(args.max_reported_tokens) if args.max_reported_tokens else None
         client = AgentEvaluationClient(
             args.base_url,
             token,
@@ -338,11 +461,29 @@ def main() -> int:
                 sample=sample,
                 poll_seconds=args.poll_seconds,
                 timeout_seconds=args.timeout_seconds,
+                budget=budget,
             )
             for case in suite.cases
             for sample in range(1, case.samples + 1)
         ]
         passed, report = _report(suite, results)
+        if args.metrics_only:
+            summary = report["summary"]
+            metrics = summary["quality"]
+            report = {
+                "passed": passed, "samples": summary["total"], "pass_rate": summary["pass_rate"],
+                "executed_turns": metrics["executed_turns"],
+                "file_pass_rate": metrics["file_delivery"]["pass_rate"],
+                "duration_ms": metrics["duration_ms"]["median"],
+                "first_file_ms": metrics["first_file_ms"]["median"],
+                "model_calls": metrics["model_usage"]["model_calls"]["total"],
+                "error_task_pass_rate": metrics["passed_after_bash_error"]["pass_rate"],
+                **{name: metrics[name] for name in (
+                    "bash_calls", "bash_failures", "bash_timeouts", "bash_diagnostics",
+                    "repeated_bash_errors", "repeated_tool_rate",
+                )},
+                "tokens": metrics["model_usage"]["total_tokens"]["total"],
+            }
         rendered = json.dumps(report, ensure_ascii=False, indent=2)
         print(rendered)
         if args.output is not None:
@@ -355,7 +496,8 @@ def main() -> int:
                 ) from exc
         return 0 if passed else 1
     except AgentEvaluationError as exc:
-        print(f"Agent evaluation failed: {exc}", file=sys.stderr)
+        detail = "See the private QA environment." if args.metrics_only else str(exc)
+        print(f"Agent evaluation failed: {detail}", file=sys.stderr)
         return 2
 
 

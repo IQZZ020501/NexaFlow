@@ -75,6 +75,8 @@ make dev
 
 This initializes `.env`, syncs dependencies, starts PostgreSQL / Redis / Qdrant / OpenSandbox, runs migrations, and launches API, Celery worker (with auto-reload), and Next.js together.
 
+Run `make doctor` to check prerequisites before starting. The launcher also runs these checks on failure. For background development, use `make dev-daemon` and then `make stop` in the same checkout. This leaves Docker infrastructure and any reused OpenSandbox server running. See [local development](docs/DEPLOYMENT.md#本地开发与诊断) for logs and shutdown behavior.
+
 - Web UI: <http://localhost:3000>
 - API Docs: <http://localhost:8000/docs>
 - Standalone instructions: [Backend](backend/README.md) · [Frontend](frontend/README.md) · [Testing & Conventions](AGENTS.md)

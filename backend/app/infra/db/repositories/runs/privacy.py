@@ -32,6 +32,7 @@ def private_conversation():
             turn.consumer_id == AgentRun.consumer_id,
             turn.conversation_id == AgentRun.conversation_id,
             or_(
+                snapshot.application_snapshot["conversation_references"].as_string().is_not(None),
                 snapshot.application_snapshot["feishu_chat_id"].as_string().is_not(None),
                 snapshot.application_snapshot["weixin_channel_id"].as_string().is_not(None),
                 resources["publication_scope"].as_string() == "private",

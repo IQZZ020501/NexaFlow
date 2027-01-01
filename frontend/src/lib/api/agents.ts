@@ -208,7 +208,26 @@ export type AgentQuestion = {
   answer: string | null
 }
 
-export type AgentRun = {
+export type ChatKnowledgeBase = { id: string; name: string }
+export type ChatConversation = { conversation_id: string; title: string }
+
+export type AgentChatContext = {
+  knowledge_scope?: ChatKnowledgeBase[] | null
+  conversation_references?: ChatConversation[]
+}
+
+export function chatContextPayload(context?: AgentChatContext) {
+  return {
+    // Omission keeps the Agent's default. An empty list disables retrieval.
+    knowledge_base_ids: context?.knowledge_scope?.map((base) => base.id),
+    conversation_references: context?.conversation_references?.length
+      ? context.conversation_references.map((item) => item.conversation_id)
+      : undefined,
+  }
+}
+
+export type AgentRun = AgentChatContext & {
+  used_skills?: string[]
   id: string
   workspace_id: string
   agent_id: string
@@ -777,6 +796,30 @@ export function getAgentMonitoring(
   )
 }
 
+export function listChatKnowledgeBases(
+  token: AccessToken,
+  workspaceId: string,
+  agentId: string,
+  signal: AbortSignal
+) {
+  return request<ChatKnowledgeBase[]>(
+    agentsPath(workspaceId, `/${agentId}/chat-knowledge-bases`),
+    { token, signal }
+  )
+}
+
+export function listChatConversations(
+  token: AccessToken,
+  workspaceId: string,
+  agentId: string,
+  signal: AbortSignal
+) {
+  return request<ChatConversation[]>(
+    agentsPath(workspaceId, `/${agentId}/chat-conversations`),
+    { token, signal }
+  )
+}
+
 export function listAgentRuns(
   token: AccessToken,
   workspaceId: string,
@@ -804,13 +847,15 @@ export function createAgentRun(
   fileIds: string[] = [],
   approvalMode: AgentApprovalMode = "always_ask",
   requestId?: string,
-  integration?: AgentIntegrationSelection
+  integration?: AgentIntegrationSelection,
+  context?: AgentChatContext
 ) {
   return requestRun<AgentRun>(
     agentsPath(workspaceId, `/${agentId}/runs`),
     {
       goal,
       integration,
+      ...chatContextPayload(context),
       request_id: requestId,
       ...(conversationId ? { conversation_id: conversationId } : {}),
       ...(fileIds.length ? { file_ids: fileIds } : {}),
@@ -1055,7 +1100,8 @@ export async function streamAgentRun(
   conversationId?: string | null,
   fileIds: string[] = [],
   approvalMode: AgentApprovalMode = "always_ask",
-  integration?: AgentIntegrationSelection
+  integration?: AgentIntegrationSelection,
+  context?: AgentChatContext
 ) {
   const run = await createAgentRun(
     token,
@@ -1067,7 +1113,8 @@ export async function streamAgentRun(
     fileIds,
     approvalMode,
     undefined,
-    integration
+    integration,
+    context
   )
   onEvent({ type: "run", sequence: 0, run })
   if (TERMINAL_RUN_STATUSES.has(run.status)) {
