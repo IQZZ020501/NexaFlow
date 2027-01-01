@@ -10,6 +10,7 @@ from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
 from typing import ClassVar
+from unittest.mock import patch
 
 from fastapi import HTTPException
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
@@ -680,12 +681,16 @@ class FinalTurnAwareProvider:
 
 
 class HangingStreamingProvider:
+    def __init__(self, first: AIMessageChunk | None = None):
+        self.first = first
+
     def bind_tools(self, *_args, **_kwargs):
         return self
 
     async def astream(self, _messages: list[BaseMessage]):
+        if self.first is not None:
+            yield self.first
         await asyncio.Event().wait()
-        yield AIMessageChunk(content="")
 
 
 class ActiveStreamingProvider:
@@ -693,6 +698,9 @@ class ActiveStreamingProvider:
         return self
 
     async def astream(self, _messages: list[BaseMessage]):
+        # A role-only frame can arrive well before the first actual output.
+        yield AIMessageChunk(content="")
+        await asyncio.sleep(0.15)
         for content in ("Still", " working", "."):
             await asyncio.sleep(0.05)
             yield AIMessageChunk(content=content)
@@ -753,9 +761,7 @@ async def assert_active_model_stream_does_not_time_out() -> None:
     async def emit(_event: dict) -> None:
         return None
 
-    original_timeout = agent_graph_module.MODEL_RESPONSE_TIMEOUT_SECONDS
-    agent_graph_module.MODEL_RESPONSE_TIMEOUT_SECONDS = 0.12
-    try:
+    with patch.object(agent_graph_module, "MODEL_RESPONSE_TIMEOUT_SECONDS", 0.12):
         result = await asyncio.wait_for(
             run_agent(
                 ActiveStreamingProvider(),  # type: ignore[arg-type]
@@ -766,42 +772,41 @@ async def assert_active_model_stream_does_not_time_out() -> None:
             timeout=5,
         )
         assert result.content == "Still working."
-    finally:
-        agent_graph_module.MODEL_RESPONSE_TIMEOUT_SECONDS = original_timeout
 
 
 async def assert_hanging_model_stream_times_out() -> None:
     async def emit(_event: dict) -> None:
         return None
 
-    original_timeout = getattr(
-        agent_graph_module,
-        "MODEL_RESPONSE_TIMEOUT_SECONDS",
+    assert agent_graph_module.MODEL_FIRST_CHUNK_TIMEOUT_SECONDS == 180
+    assert agent_graph_module.MODEL_RESPONSE_TIMEOUT_SECONDS == 60
+    for first in (
         None,
-    )
-    agent_graph_module.MODEL_RESPONSE_TIMEOUT_SECONDS = 0.01
-    try:
-        try:
-            await asyncio.wait_for(
-                run_agent(
-                    HangingStreamingProvider(),  # type: ignore[arg-type]
-                    [{"role": "user", "content": "Run it"}],
-                    [],
-                    on_event=emit,
-                ),
-                timeout=5,
-            )
-        except AgentRunnerError as exc:
-            assert str(exc) == "Agent model response timed out."
-        except TimeoutError as exc:
-            raise AssertionError("Agent model stream did not time out.") from exc
-        else:
-            raise AssertionError("Hanging agent model stream completed.")
-    finally:
-        if original_timeout is None:
-            del agent_graph_module.MODEL_RESPONSE_TIMEOUT_SECONDS
-        else:
-            agent_graph_module.MODEL_RESPONSE_TIMEOUT_SECONDS = original_timeout
+        AIMessageChunk(content="Partial"),
+        AIMessageChunk(content="", additional_kwargs={"reasoning_content": "Thinking"}),
+        AIMessageChunk(
+            content="", tool_call_chunks=[tool_call_chunk(name="lookup", index=0)]
+        ),
+    ):
+        with patch.multiple(
+            agent_graph_module,
+            MODEL_FIRST_CHUNK_TIMEOUT_SECONDS=0.05 if first is None else 5,
+            MODEL_RESPONSE_TIMEOUT_SECONDS=5 if first is None else 0.05,
+        ):
+            try:
+                await asyncio.wait_for(
+                    run_agent(
+                        HangingStreamingProvider(first),  # type: ignore[arg-type]
+                        [{"role": "user", "content": "Run it"}],
+                        [],
+                        on_event=emit,
+                    ),
+                    timeout=2,
+                )
+            except AgentRunnerError as exc:
+                assert str(exc) == "Agent model response timed out."
+            else:
+                raise AssertionError("Hanging agent model stream completed.")
 
 
 async def assert_truncated_tool_call_is_not_executed() -> None:

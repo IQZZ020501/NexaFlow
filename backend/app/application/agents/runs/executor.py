@@ -86,6 +86,7 @@ from app.domain.agents.runtime import (
     run_agent,
 )
 from app.domain.agents.runtime.callbacks import compaction_event
+from app.domain.agents.runtime.graph import MODEL_FIRST_CHUNK_TIMEOUT_SECONDS
 from app.domain.agents.runtime.usage import merge_usage
 from app.domain.agents.service import (
     accessible_agent_knowledge_bases,
@@ -671,7 +672,9 @@ async def _execute_claimed_agent_run(
         and not run.checkpoint
         and not any(item.kind == "integration" for item in scope.tool_snapshots)
     )
-    chat_model = build_chat_model(settings, scope.model)
+    chat_model = build_chat_model(
+        settings, scope.model, timeout=MODEL_FIRST_CHUNK_TIMEOUT_SECONDS
+    )
     viewer = None
     if run.depth == 0 and run.access_source in {"console", "public"}:
         if can_connect(run):

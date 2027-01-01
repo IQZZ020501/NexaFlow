@@ -6596,7 +6596,8 @@ def main() -> None:
     holder = SimpleNamespace(model=None)
     original_build_chat_model = agent_executor.build_chat_model
 
-    def patched_build_chat_model(_settings, _model):
+    def patched_build_chat_model(_settings, _model, *, timeout):
+        assert timeout == 180
         assert holder.model is not None, "model stub was not installed"
         return holder.model
 

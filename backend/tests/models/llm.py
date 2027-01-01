@@ -70,10 +70,11 @@ def test_registered_chat_model_uses_configured_timeout() -> None:
 
     assert chat_model.request_timeout == 77
     assert chat_model.max_tokens is None
-    assert (
-        build_registered_chat_model(model, runtime_settings, timeout=90).request_timeout
-        == 90
-    )
+    with patch.dict("os.environ", LANGCHAIN_OPENAI_STREAM_CHUNK_TIMEOUT_S="120"):
+        agent_chat = build_registered_chat_model(model, runtime_settings, timeout=180)
+    assert agent_chat.request_timeout == 180
+    assert agent_chat.root_async_client.timeout == 180
+    assert agent_chat.stream_chunk_timeout == 180
 
 
 class ModelTestHandler(BaseHTTPRequestHandler):
@@ -1191,6 +1192,7 @@ async def assert_reasoning_tool_round_trip() -> None:
 
 
 def main() -> None:
+    test_registered_chat_model_uses_configured_timeout()
     asyncio.run(assert_reasoning_tool_round_trip())
     assert_provider_factories()
     assert_provider_catalog_contract()

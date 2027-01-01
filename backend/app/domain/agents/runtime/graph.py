@@ -69,6 +69,7 @@ MAX_AGENT_TOOL_CALLS = 12
 # Keep enough of each model turn for a useful, inspectable analysis trail while
 # still bounding durable event and live-stream payloads.
 MAX_REASONING_CHARS = 12_000
+MODEL_FIRST_CHUNK_TIMEOUT_SECONDS = 180
 MODEL_RESPONSE_TIMEOUT_SECONDS = 60
 TOOL_RESPONSE_TIMEOUT_SECONDS = 30
 
@@ -674,9 +675,11 @@ async def agent_node(
         if callback.enabled:
             async with aclosing(bound_model.astream(model_messages)) as stream:
                 aggregate: AIMessageChunk | None = None
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + MODEL_FIRST_CHUNK_TIMEOUT_SECONDS
                 while True:
                     try:
-                        async with asyncio.timeout(MODEL_RESPONSE_TIMEOUT_SECONDS):
+                        async with asyncio.timeout_at(deadline):
                             chunk = await anext(stream)
                     except StopAsyncIteration:
                         break
@@ -684,7 +687,8 @@ async def agent_node(
                         raise AgentRunnerError(
                             "Agent model returned an invalid stream message."
                         )
-                    await emit_reasoning_delta(reasoning_content(chunk))
+                    reasoning_delta = reasoning_content(chunk)
+                    await emit_reasoning_delta(reasoning_delta)
                     if chunk.tool_call_chunks:
                         if not tool_call_started:
                             tool_call_started = True
@@ -737,6 +741,9 @@ async def agent_node(
                         if visible_text:
                             await emit_answer_delta(visible_text)
                     aggregate = chunk if aggregate is None else aggregate + chunk
+                    # Role-only frames and keepalives must not reset either deadline.
+                    if chunk.text or reasoning_delta or chunk.tool_call_chunks:
+                        deadline = loop.time() + MODEL_RESPONSE_TIMEOUT_SECONDS
                 for streamed in streamed_tool_calls.values():
                     if streamed["announced"]:
                         await emit_tool_preview(streamed, streamed["name"], streamed["id"])
