@@ -14,7 +14,12 @@ cd "$(dirname "$0")/.."
 COV_DIR="$(mktemp -d)"
 trap 'rm -rf "$COV_DIR"' EXIT
 
-bun test --isolate --coverage --coverage-reporter=lcov --coverage-dir="$COV_DIR" >/dev/null 2>&1
+if ! bun test --isolate --timeout=15000 --coverage --coverage-reporter=lcov \
+  --coverage-dir="$COV_DIR" >"$COV_DIR/tests.log" 2>&1; then
+    grep -E '^\(fail\)|^error:' "$COV_DIR/tests.log" >&2 || true
+    tail -n 15 "$COV_DIR/tests.log" >&2
+    exit 1
+fi
 
 python3 - "$COV_DIR" "${1:-}" <<'EOF'
 import glob

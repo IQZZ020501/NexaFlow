@@ -4272,7 +4272,9 @@ async def assert_durable_execution_paths(
         tool_adapters.call_mcp_tool = original_call_inject
 
     # -- run timeout (781) --
-    short_settings = dataclasses.replace(settings, agent_run_timeout_seconds=0.2)
+    # Give the real claim and run setup time to finish under instrumentation.
+    # The streaming provider blocks until the deadline, independent of CPU speed.
+    short_settings = dataclasses.replace(settings, agent_run_timeout_seconds=2)
     holder.model = HangingStreamingProvider()
     run, _ = await prepare_console_run(
         workspace_id, agent_id, "Timeout this run", persist=False
@@ -6581,7 +6583,46 @@ async def assert_orphaned_stream_observes_recovery(
     assert events[-1]["run"]["result"] == "recovered"
 
 
+def assert_frozen_run_limits() -> None:
+    deadline = utc_now() + timedelta(minutes=5)
+    limits = dict(
+        max_turns=3, max_tool_calls=4, max_knowledge_calls=2,
+        max_knowledge_rounds=1, max_model_tokens=1000,
+    )
+    run = SimpleNamespace(
+        **limits, depth=1, execution_deadline_at=None, max_runtime_seconds=300,
+        application_snapshot={},
+    )
+    config = test_settings()
+    snapshot = {**limits, "deadline_at": deadline.isoformat()}
+    run.application_snapshot["runtime_limits"] = snapshot
+    assert agent_executor._run_limits(run, config) == (deadline, 3, 4, 2, 1, 1000)
+    # A resumed child must keep the original deadline, even when SQLite lost its timezone.
+    earlier = deadline - timedelta(minutes=1)
+    run.execution_deadline_at = earlier.replace(tzinfo=None)
+    assert agent_executor._run_limits(run, config)[0] == earlier
+    for depth, frozen, expires in (
+        (1, None, None),
+        (1, {**snapshot, "deadline_at": "bad"}, None),
+        (1, {**snapshot, "deadline_at": "2027-01-01T10:00:00"}, None),
+        (1, {**snapshot, "max_turns": True}, None),
+        (1, {**snapshot, "max_knowledge_calls": 5}, None),
+        (1, {**snapshot, "max_knowledge_rounds": 4}, None),
+        (2, snapshot, None),
+        (1, snapshot, utc_now() - timedelta(seconds=1)),
+    ):
+        run.depth = depth
+        run.application_snapshot["runtime_limits"] = frozen
+        run.execution_deadline_at = expires
+        try:
+            agent_executor._run_limits(run, config)
+        except AgentRunnerError:
+            continue
+        raise AssertionError("Invalid nested run was accepted")
+
+
 def main() -> None:
+    assert_frozen_run_limits()
     assert_usage_normalization()
     assert_agent_tool_construction()
     assert_tool_protocol_envelopes_and_text_filtering()

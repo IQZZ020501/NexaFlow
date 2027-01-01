@@ -67,11 +67,14 @@ def assert_mcp_calls():
             {**_definition("other"), "annotations": {"destructiveHint": True}},
         ]
     )
-    settings = replace(test_settings(), agent_tool_timeout_seconds=0.15)
+    settings = replace(test_settings(), agent_tool_timeout_seconds=2)
 
     async def simulate(_connection, config, name, arguments, **kwargs):
         assert arguments == {"input": "synthetic"}
-        await asyncio.sleep(0.35)
+        # Leave time for the invocation ledger under coverage. The intentional
+        # cancellation must land in the simulated transport, not SQLite I/O.
+        if config.mcp_request_timeout_seconds == 30:
+            await asyncio.sleep(4)
         return McpCallResult([{"type": "text", "text": "Local result"}])
 
     with (

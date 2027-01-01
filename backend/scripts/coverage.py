@@ -32,6 +32,7 @@ SUITES = (
     "automations.migration",
     "notifications.unit",
     "execution.unit",
+    "execution.optional_sandbox",
     "execution.cli_cache",
     "execution.probe_unit",
     "execution.sessions",
@@ -226,7 +227,7 @@ def main() -> int:
             print("no coverage data found", file=sys.stderr)
             return 1
         return subprocess.run(
-            [sys.executable, "-m", "coverage", "report", "--fail-under=97", "-m"],
+            [sys.executable, "-m", "coverage", "report", "--precision=2", "--fail-under=97", "-m"],
             check=False,
             timeout=COMMAND_TIMEOUT_SECONDS,
         ).returncode

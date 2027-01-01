@@ -860,7 +860,7 @@ def test_retired_stdio_mcp_fails_closed_across_http_binding_and_runtime():
                             return_value=[
                                 (
                                     "app-1",
-                                    SimpleNamespace(bound_by_user_id=creator_id),
+                                    SimpleNamespace(tool_id=active_tool.id, bound_by_user_id=creator_id),
                                     active_tool,
                                     active_source,
                                     active_ver,

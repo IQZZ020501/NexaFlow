@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
 import * as React from "react"
 
-import { showIntegrationLoading } from "@/components/tools/integration-loading"
+import { installStageLabel, showIntegrationLoading } from "@/components/tools/integration-loading"
 import { IntegrationOAuthCallbackPage } from "@/components/tools/integration-oauth-callback"
 import { IntegrationsPage } from "@/components/tools/integrations-page"
 import { McpAgentCallsDialog } from "@/components/tools/mcp-agent-calls"
@@ -317,6 +317,30 @@ describe("McpConnectionDialog, McpLongTasksDialog, McpAgentCallsDialog coverage"
 })
 
 describe("OAuth callbacks, integration-loading, useIntegrationAuthorization, IntegrationsPage, ToolPicker, SkillDialog", () => {
+  test("the authorization popup shows live install stages and distinguishes a reconnect", () => {
+    const popup = document.implementation.createHTMLDocument("popup")
+    const progress = showIntegrationLoading(
+      { document: popup } as unknown as Window,
+      "feishu",
+      t
+    )
+    const status = popup.querySelector('[role="status"]')
+    for (const [stage, label] of [
+      ["waiting", "等待空位"],
+      ["sandbox", "启动安装环境"],
+      ["cache", "检查安装包缓存"],
+      ["download", "下载并验证"],
+      ["verify", "验证缓存"],
+      ["save", "保存已验证"],
+      ["authorization", "获取授权链接"],
+    ] as const) {
+      progress?.(stage)
+      expect(status?.textContent).toContain(label)
+    }
+    expect(installStageLabel("confirming", t)).toContain("确认授权结果")
+    expect(installStageLabel("reconnecting", t)).toContain("重新查询授权结果")
+  })
+
   test("McpOAuthCallbackPage handles invalid params and refresh failure", async () => {
     navState.search = "error=access_denied"
     const v1 = renderPage(<McpOAuthCallbackPage />)

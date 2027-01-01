@@ -95,7 +95,8 @@ class ImageResponseTests(unittest.IsolatedAsyncioTestCase):
                 },
             ),
         ):
-            async with asyncio.timeout(1):
+            # This guards against a stalled stream, not CPU time spent decoding large fixtures.
+            async with asyncio.timeout(5 if chunks is not None else 1):
                 return await image_adapter.generate_registered_image(
                     SimpleNamespace(
                         id="image-model",

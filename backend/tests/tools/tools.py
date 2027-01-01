@@ -4309,7 +4309,7 @@ async def assert_tool_runtime_edge_branches(
 
     # An outer Tool deadline must retain evidence that a command was dispatched.
     dispatched_invocation = await queue_invocation(
-        make_context("edge-dispatched-timeout", deadline_at=utc_now() + timedelta(seconds=0.3))
+        make_context("edge-dispatched-timeout", deadline_at=utc_now() + timedelta(seconds=2))
     )
 
     class DispatchedAdapter:

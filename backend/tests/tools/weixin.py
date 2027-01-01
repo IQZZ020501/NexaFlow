@@ -4,6 +4,8 @@ import asyncio
 import json
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
+from unittest import TestCase
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -25,7 +27,7 @@ from app.adapters.integrations import weixin as adapter
 from app.application.agents.tools.integrations import can_connect
 from app.application.artifacts.service import create_generated_artifact
 from app.application.runs.lifecycle import require_agent_run_access
-from app.application.weixin import disconnect
+from app.application.weixin import disconnect, receiver
 from app.application.weixin.receiver import StaleChannel, process
 from app.domain.tools.integrations import service
 from app.domain.tools.integrations.guides import integration_guides
@@ -789,6 +791,92 @@ async def http_test():
             raise AssertionError("Send timeout was reported as success")
 
 
+async def recovery_test():
+    """Recover a committed Run once and never send a superseded or deleted attachment."""
+    db, client = AsyncMock(), AsyncMock()
+    account = SimpleNamespace(workspace_id="workspace", user_id="owner")
+    channel = SimpleNamespace(id="channel", agent_id="agent", connection_id="connection")
+    current = SimpleNamespace(agent=SimpleNamespace(current_published_version_id="v2"))
+    old = SimpleNamespace(
+        id="run", status="running", agent_publication_version_id="v1",
+        application_snapshot={"weixin_channel_id": channel.id},
+    )
+    entry = {"id": 1, "items": message()["item_list"], "context": "ctx"}
+    state = {"inbox": [entry]}
+    with (
+        patch.object(runs, "get_agent_run_by_request", return_value=old),
+        patch.object(receiver.agents, "create_external_agent_run") as create,
+    ):
+        await receiver._start(db, channel, state, settings(), client, account, current)
+        assert entry["run"] == old.id and entry["version"] == "v1" and "items" not in entry
+        create.assert_not_awaited()
+        client.download.assert_not_awaited()
+        with TestCase().assertRaises(StaleChannel):
+            await receiver._start(db, SimpleNamespace(id="other", agent_id="agent"), state,
+                                  settings(), client, account, current)
+    with (
+        patch.object(weixin, "current", return_value=True),
+        patch.object(runs, "get_agent_run_by_id", return_value=old),
+        patch.object(receiver.agents, "cancel_external_agent_run", side_effect=HTTPException(409)),
+    ):
+        await receiver._retire_superseded_run(db, channel, entry, account)
+        assert "run" not in entry and entry["reply"] == [{"text": receiver._UPDATED}]
+
+    entry.clear()
+    entry.update(run=old.id, context="ctx", notified=True)
+    with (
+        patch.object(runs, "get_agent_run_poll_state", side_effect=[
+            ("running",), None, ("cancelled",), ("succeeded",), ("succeeded",), ("succeeded",),
+        ]),
+        patch.object(receiver.agents, "get_external_agent_run", side_effect=[
+            HTTPException(404), HTTPException(403), SimpleNamespace(application_snapshot={}),
+        ]),
+    ):
+        await receiver._result(db, channel, state, settings(), account)
+        assert "notified" not in entry and "reply" not in entry
+        for _ in range(3):
+            await receiver._result(db, channel, state, settings(), account)
+            assert entry.pop("reply") == [{"text": receiver._FAILED}]
+        with TestCase().assertRaises(HTTPException) as raised:
+            await receiver._result(db, channel, state, settings(), account)
+        assert raised.exception.status_code == 403
+        with TestCase().assertRaises(StaleChannel):
+            await receiver._result(db, channel, state, settings(), account)
+
+    entry["reply"] = [{"file": "missing"}]
+    with (
+        patch.object(receiver, "get_generated_artifact", return_value=None),
+        patch.object(weixin, "checkpoint", return_value=True),
+    ):
+        await receiver._deliver(db, channel, state, settings(), client, account)
+    client.send_file.assert_not_awaited()
+    client.send_text.assert_awaited_once()
+    assert "missing" not in client.send_text.await_args.args[2] and not state["inbox"]
+
+    # A publication change during submission must leave the input for a fresh
+    # authorization check. A rejected or malformed message must not loop forever.
+    previous = SimpleNamespace(agent=SimpleNamespace(current_published_version_id="v1"))
+    with (
+        patch.object(runs, "get_agent_run_by_request", return_value=None),
+        patch.object(weixin, "current", return_value=True),
+        patch.object(receiver, "_access", return_value=(account, current)),
+        patch.object(receiver.agents, "create_external_agent_run", side_effect=[
+            HTTPException(409), HTTPException(403), HTTPException(413), api.ChannelError(),
+        ]),
+    ):
+        for context, expected in (
+            (previous, None), (current, receiver._FAILED),
+            (current, receiver._UNSUPPORTED), (current, receiver._UNSUPPORTED),
+        ):
+            entry = {"id": 2, "items": message(2)["item_list"]}
+            state["inbox"] = [entry]
+            await receiver._start(db, channel, state, settings(), client, account, context)
+            if expected is None:
+                assert "items" in entry and "reply" not in entry
+            else:
+                assert "items" not in entry and entry["reply"] == [{"text": expected}]
+
+
 async def protocol_test():
     client = adapter.ILinkClient()
     records = []
@@ -856,6 +944,7 @@ async def protocol_test():
 if __name__ == "__main__":
     asyncio.run(http_test())
     asyncio.run(protocol_test())
+    asyncio.run(recovery_test())
     channel_test()
     publication_test()
     personal_integrations_test()
