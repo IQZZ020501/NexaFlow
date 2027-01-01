@@ -9,7 +9,7 @@ import os
 import sys
 import time
 import uuid
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -35,6 +35,23 @@ TERMINAL_RUN_STATUSES = frozenset(
 
 class AgentEvaluationError(RuntimeError):
     """A bounded, user-safe live evaluation error."""
+
+
+@dataclass
+class EvaluationBudget:
+    remaining: int
+
+    def charge(self, usage):
+        calls = usage.get("model_calls")
+        tokens = usage.get("total_tokens")
+        if (
+            type(calls) is not int or calls <= 0 or usage.get("reported_model_calls") != calls
+            or type(tokens) is not int or tokens <= 0
+        ):
+            raise AgentEvaluationError("Incomplete token usage. Further evaluation stopped.")
+        self.remaining -= tokens
+        if self.remaining < 0:
+            raise AgentEvaluationError("Reported token budget exceeded.")
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -266,6 +283,7 @@ def execute_case(
     sample: int,
     poll_seconds: float,
     timeout_seconds: float,
+    budget: EvaluationBudget | None = None,
 ) -> AgentEvaluationResult:
     root = (
         "/api/v1/workspaces/"
@@ -284,6 +302,8 @@ def execute_case(
         if started >= deadline:
             failures.append(f"turn:{number}:timed_out")
             break
+        if budget is not None and budget.remaining <= 0:
+            raise AgentEvaluationError("Reported token budget exhausted.")
         run = client.request(
             "POST", f"{root}/runs",
             {"goal": turn.goal, "conversation_id": conversation, "request_id": str(uuid.uuid4())},
@@ -303,6 +323,8 @@ def execute_case(
             observation_from_run(run, fallback_seconds=time.monotonic() - started),
             files=observe_deliverables(client, run, turn.expectation.files, previous),
         )
+        if budget is not None:
+            budget.charge(observation.model_usage)
         result = evaluate_agent_observation(turn, observation, sample=sample)
         prefix = f"turn:{number}:" if case.follow_ups else ""
         failures.extend(prefix + item for item in result.failures)
@@ -398,7 +420,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--timeout-seconds", type=float, default=600.0)
     parser.add_argument("--request-timeout-seconds", type=float, default=30.0)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--max-runs", type=int)
+    parser.add_argument("--max-reported-tokens", type=int)
+    parser.add_argument("--metrics-only", action="store_true")
     args = parser.parse_args()
+    if any(value is not None and value < 1 for value in (args.max_runs, args.max_reported_tokens)):
+        parser.error("Evaluation limits must be positive.")
     if not args.workspace_id or not args.agent_id:
         parser.error("--workspace-id and --agent-id are required")
     if args.poll_seconds <= 0 or args.timeout_seconds <= 0:
@@ -416,6 +443,10 @@ def main() -> int:
         return 2
     try:
         suite = _load_suite(args.dataset)
+        runs = sum(case.samples * (1 + len(case.follow_ups)) for case in suite.cases)
+        if args.max_runs is not None and runs > args.max_runs:
+            raise AgentEvaluationError("Dataset exceeds the authorized Run count.")
+        budget = EvaluationBudget(args.max_reported_tokens) if args.max_reported_tokens else None
         client = AgentEvaluationClient(
             args.base_url,
             token,
@@ -430,11 +461,29 @@ def main() -> int:
                 sample=sample,
                 poll_seconds=args.poll_seconds,
                 timeout_seconds=args.timeout_seconds,
+                budget=budget,
             )
             for case in suite.cases
             for sample in range(1, case.samples + 1)
         ]
         passed, report = _report(suite, results)
+        if args.metrics_only:
+            summary = report["summary"]
+            metrics = summary["quality"]
+            report = {
+                "passed": passed, "samples": summary["total"], "pass_rate": summary["pass_rate"],
+                "executed_turns": metrics["executed_turns"],
+                "file_pass_rate": metrics["file_delivery"]["pass_rate"],
+                "duration_ms": metrics["duration_ms"]["median"],
+                "first_file_ms": metrics["first_file_ms"]["median"],
+                "model_calls": metrics["model_usage"]["model_calls"]["total"],
+                "error_task_pass_rate": metrics["passed_after_bash_error"]["pass_rate"],
+                **{name: metrics[name] for name in (
+                    "bash_calls", "bash_failures", "bash_timeouts", "bash_diagnostics",
+                    "repeated_bash_errors", "repeated_tool_rate",
+                )},
+                "tokens": metrics["model_usage"]["total_tokens"]["total"],
+            }
         rendered = json.dumps(report, ensure_ascii=False, indent=2)
         print(rendered)
         if args.output is not None:
@@ -447,7 +496,8 @@ def main() -> int:
                 ) from exc
         return 0 if passed else 1
     except AgentEvaluationError as exc:
-        print(f"Agent evaluation failed: {exc}", file=sys.stderr)
+        detail = "See the private QA environment." if args.metrics_only else str(exc)
+        print(f"Agent evaluation failed: {detail}", file=sys.stderr)
         return 2
 
 

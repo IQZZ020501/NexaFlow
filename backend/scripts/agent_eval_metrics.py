@@ -1,6 +1,7 @@
 """Aggregate the live evaluation's redacted, per-Run measurements."""
 
 import json
+import re
 from statistics import median
 from typing import Any
 
@@ -23,21 +24,53 @@ def tool_metrics(events: list[Any]) -> dict[str, int]:
         identity = (event.get("turn"), call_id) if call_id else index
         completed[identity] = event
 
-    bash = comparable = repeats = 0
+    bash = comparable = repeats = diagnostics = failures = timeouts = repeated_failures = 0
     seen = set()
+    failed_commands = set()
     for event in completed.values():
         name = event["tool_name"]
-        bash += name in ("bash", "network_bash")
+        command_issue = False
+        if name in ("bash", "network_bash"):
+            bash += 1
+            output = event.get("output")
+            if isinstance(output, str):
+                try:
+                    output = json.loads(output)
+                except ValueError:
+                    output = None
+            output = output if isinstance(output, dict) else {}
+            timeout = output.get("timed_out") is True
+            timeouts += timeout
+            command_issue = timeout or event["status"] == "failed" or output.get("exit_code") not in (0, None)
+            failures += command_issue
+            if not command_issue and output.get("exit_code") == 0:
+                # A pipeline can hide an earlier nonzero exit. Keep this advisory
+                # separate from the delivery verdict and never include raw output.
+                command_issue = any(
+                    isinstance(output.get(key), str) and re.search(
+                        r"(?m)^(?:Traceback \(most recent call last\):|[^\n]{1,100}: error: (?:unrecognized arguments|the following arguments are required))",
+                        output[key][:32768],
+                    ) is not None
+                    for key in ("stdout", "stderr")
+                )
+                diagnostics += command_issue
         arguments = event.get("input")
         if not isinstance(arguments, dict):
             continue
         signature = (name, json.dumps(arguments, sort_keys=True))
+        if command_issue:
+            repeated_failures += signature in failed_commands
+            failed_commands.add(signature)
         comparable += 1
         repeats += signature in seen
         seen.add(signature)
     return {
         "tool_calls": len(completed),
         "bash_calls": bash,
+        "bash_diagnostics": diagnostics,
+        "bash_failures": failures,
+        "bash_timeouts": timeouts,
+        "repeated_bash_errors": repeated_failures,
         "comparable_tool_calls": comparable,
         "repeated_tool_calls": repeats,
     }
@@ -77,7 +110,10 @@ def quality_summary(
     turns = [turn for result in results for turn in result.turns]
     tools = {
         key: sum(turn[key] for turn in turns)
-        for key in ("tool_calls", "bash_calls", "comparable_tool_calls", "repeated_tool_calls")
+        for key in (
+            "tool_calls", "bash_calls", "bash_diagnostics", "bash_failures", "bash_timeouts",
+            "repeated_bash_errors", "comparable_tool_calls", "repeated_tool_calls",
+        )
     }
 
     def latency(key: str) -> dict[str, Any]:
@@ -102,6 +138,10 @@ def quality_summary(
     )
     retained = sum(turn["retained_facts"] for turn in turns)
     checked = sum(turn["checked_facts"] for turn in turns)
+    with_errors = [
+        result for result in results
+        if any(turn["bash_failures"] or turn["bash_diagnostics"] for turn in result.turns)
+    ]
     return {
         "executed_turns": len(turns),
         **tools,
@@ -114,6 +154,7 @@ def quality_summary(
             )
         },
         "file_delivery": _score(delivered, len(deliveries)),
+        "passed_after_bash_error": _score(sum(result.passed for result in with_errors), len(with_errors)),
         "context_retention": {"expected": expected_facts, **_score(retained, checked)},
         **{
             key: _score(sum(turn[key] for turn in turns), expected_citations)

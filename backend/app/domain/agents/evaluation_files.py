@@ -9,6 +9,61 @@ from app.domain.artifacts.services import artifact_workspace_path
 
 
 @dataclass(frozen=True)
+class TableRow:
+    slide: int | None
+    cells: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ChartSeries:
+    slide: int
+    name: str
+    categories: tuple[str, ...]
+    values: tuple[float, ...]
+    format_code: str
+
+
+def _rules(value, key, suffixes):
+    rules = value.get(key, [])
+    if not isinstance(rules, list) or len(rules) > 50 or any(not isinstance(rule, dict) for rule in rules):
+        raise ValueError(f"files.{key} must contain at most 50 objects.")
+    if rules and not value["path"].lower().endswith(suffixes):
+        raise ValueError(f"files.{key} is incompatible with the file type.")
+    return rules
+
+
+def _page(number):
+    if type(number) is not int or not 1 <= number <= 500:
+        raise ValueError("A page or slide must be between 1 and 500.")
+    return number
+
+
+def _label(value):
+    if not isinstance(value, str) or not value.strip() or len(value) > 2000:
+        raise ValueError("Expected bounded nonempty text.")
+    return value.strip()
+
+
+def _labels(items):
+    if not isinstance(items, list) or not 1 <= len(items) <= 100:
+        raise ValueError("Expected between 1 and 100 labels.")
+    return tuple(map(_label, items))
+
+
+def _series(rule):
+    categories = _labels(rule.get("categories"))
+    values = rule.get("values")
+    if not isinstance(values, list) or len(values) != len(categories) or any(
+        type(item) not in (int, float) or not -1e100 <= item <= 1e100 for item in values
+    ):
+        raise ValueError("Expected a finite number per category.")
+    return ChartSeries(
+        _page(rule.get("slide")), _label(rule.get("name")), categories,
+        tuple(values), _label(rule.get("format_code")),
+    )
+
+
+@dataclass(frozen=True)
 class EvaluationFileExpectation:
     path: str
     text_contains: tuple[str, ...] = ()
@@ -18,6 +73,9 @@ class EvaluationFileExpectation:
     min_slides: int | None = None
     changed: bool = False
     require_inspection: bool = True
+    table_rows: tuple[TableRow, ...] = ()
+    chart_series: tuple[ChartSeries, ...] = ()
+    page_text: tuple[tuple[int, str], ...] = ()
 
     @classmethod
     def from_dict(cls, value: Any):
@@ -58,8 +116,20 @@ class EvaluationFileExpectation:
         for key in ("changed", "require_inspection"):
             if key in value and type(value[key]) is not bool:
                 raise ValueError(f"files.{key} must be boolean.")
+        rows = []
+        for rule in _rules(value, "table_rows", (".docx", ".pptx")):
+            if path.lower().endswith(".docx") and "slide" in rule:
+                raise ValueError("Word rows cannot specify a slide.")
+            slide = _page(rule.get("slide")) if path.lower().endswith(".pptx") else None
+            rows.append(TableRow(slide, _labels(rule.get("cells"))))
         return cls(
             path=path, **texts, cells=cells, **counts,
+            table_rows=tuple(rows),
+            chart_series=tuple(_series(rule) for rule in _rules(value, "chart_series", (".pptx",))),
+            page_text=tuple(
+                (_page(rule.get("page")), _label(rule.get("text")))
+                for rule in _rules(value, "page_text", (".pdf", ".pptx"))
+            ),
             changed=value.get("changed", False),
             require_inspection=value.get("require_inspection", True),
         )
@@ -88,6 +158,10 @@ class EvaluationFileObservation:
     inspection_passed: bool = False
     changed: bool = False
     error: bool = False
+    table_rows: frozenset[TableRow] = frozenset()
+    chart_series: frozenset[ChartSeries] = frozenset()
+    page_text: tuple[str, ...] = ()
+    visible_page_text: frozenset[tuple[int, str]] = frozenset()
 
 
 def evaluate_files(expected, observed) -> list[str]:
@@ -119,4 +193,15 @@ def evaluate_files(expected, observed) -> list[str]:
             failures.append(f"{prefix}:slides")
         if item.changed and not actual.changed:
             failures.append(f"{prefix}:unchanged")
+        for index, row in enumerate(item.table_rows, 1):
+            if row not in actual.table_rows:
+                failures.append(f"{prefix}:table_row:{index}")
+        for index, series in enumerate(item.chart_series, 1):
+            if series not in actual.chart_series:
+                failures.append(f"{prefix}:chart_series:{index}")
+        for index, (page, text) in enumerate(item.page_text, 1):
+            if page > len(actual.page_text) or text not in actual.page_text[page - 1]:
+                failures.append(f"{prefix}:page_text:{index}")
+            elif item.path.lower().endswith(".pdf") and (page, text) not in actual.visible_page_text:
+                failures.append(f"{prefix}:page_visibility:{index}")
     return failures

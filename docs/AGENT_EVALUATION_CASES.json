@@ -45,6 +45,52 @@
           "expect": {"answer_contains": ["南仓 79"], "required_tool_names": ["bash"]}
         }
       ]
+    },
+    {
+      "id": "delivery-slides",
+      "category": "file-delivery",
+      "goal": "交付 progress.pptx，三页。第 1 页标题为交付跟踪。第 2 页用原生可编辑表格，列名依次是任务、计划、实际、状态，数据行分别为联调、90%、70%、进行中和运营支持、20%、15%、进行中。第 3 页用可编辑原生柱状图展示达成率，系列名达成率，横轴为四月、五月、六月，数值按小数存储为 0.62、0.70、0.75，系列格式使用 0%。",
+      "expect": {"files": [{
+        "path": "progress.pptx", "min_slides": 3,
+        "page_text": [{"page": 1, "text": "交付跟踪"}],
+        "table_rows": [
+          {"slide": 2, "cells": ["任务", "计划", "实际", "状态"]},
+          {"slide": 2, "cells": ["联调", "90%", "70%", "进行中"]},
+          {"slide": 2, "cells": ["运营支持", "20%", "15%", "进行中"]}
+        ],
+        "chart_series": [{"slide": 3, "name": "达成率", "categories": ["四月", "五月", "六月"], "values": [0.62, 0.70, 0.75], "format_code": "0%"}]
+      }]},
+      "follow_ups": [{
+        "goal": "继续修改同一份 progress.pptx，把运营支持的实际进度改为 20%，状态为已完成，六月达成率改为 80%。其他数据和页面顺序保持不变，保留可编辑表格和图表，按原文件名交付。",
+        "expect": {"files": [{
+          "path": "progress.pptx", "changed": true, "min_slides": 3,
+          "page_text": [{"page": 1, "text": "交付跟踪"}],
+          "table_rows": [
+            {"slide": 2, "cells": ["任务", "计划", "实际", "状态"]},
+            {"slide": 2, "cells": ["联调", "90%", "70%", "进行中"]},
+            {"slide": 2, "cells": ["运营支持", "20%", "20%", "已完成"]}
+          ],
+          "chart_series": [{"slide": 3, "name": "达成率", "categories": ["四月", "五月", "六月"], "values": [0.62, 0.70, 0.80], "format_code": "0%"}]
+        }]}
+      }]
+    },
+    {
+      "id": "dispatch-document",
+      "category": "file-delivery",
+      "goal": "交付 dispatch.docx。标题为发运单，原生 Word 表格的三列为仓库、物料、件数，两行数据分别是南仓、零件甲、36 和北仓、零件乙、12。末尾注明合计 48 件。",
+      "expect": {"files": [{
+        "path": "dispatch.docx", "text_contains": ["发运单", "合计 48 件"],
+        "table_rows": [{"cells": ["仓库", "物料", "件数"]}, {"cells": ["南仓", "零件甲", "36"]}, {"cells": ["北仓", "零件乙", "12"]}]
+      }]}
+    },
+    {
+      "id": "handover-pdf",
+      "category": "file-delivery",
+      "goal": "生成可搜索的两页交接单 handover.pdf。第一页显示批次 NF-204 和交接地点南仓，第二页写明核验码 REV-310 和交接件数 48 件。不包含草稿水印。",
+      "expect": {"files": [{
+        "path": "handover.pdf", "min_pages": 2, "text_not_contains": ["草稿"],
+        "page_text": [{"page": 1, "text": "NF-204"}, {"page": 1, "text": "南仓"}, {"page": 2, "text": "REV-310"}, {"page": 2, "text": "48"}, {"page": 2, "text": "件"}]
+      }]}
     }
   ]
 }
