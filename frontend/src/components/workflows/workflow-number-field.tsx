@@ -63,7 +63,7 @@ export function WorkflowNumberField({
         <div className="grid grid-rows-2 border-l border-input max-sm:grid-cols-2 max-sm:grid-rows-1">
           <button
             type="button"
-            className="grid place-items-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-30"
+            className="grid place-items-center text-muted-foreground transition-colors enabled:hover:bg-accent enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
             aria-label={t("增加数值")}
             title={t("增加数值")}
             disabled={readOnly || value >= max}
@@ -73,7 +73,7 @@ export function WorkflowNumberField({
           </button>
           <button
             type="button"
-            className="grid place-items-center border-t border-input text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-30 max-sm:border-t-0 max-sm:border-l"
+            className="grid place-items-center border-t border-input text-muted-foreground transition-colors enabled:hover:bg-accent enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30 max-sm:border-t-0 max-sm:border-l"
             aria-label={t("减少数值")}
             title={t("减少数值")}
             disabled={readOnly || value <= min}

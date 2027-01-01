@@ -297,6 +297,7 @@ function DomainRules({
                 size="icon"
                 className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                 aria-label={t("删除规则 {n}", { n: index + 1 })}
+                title={t("删除规则 {n}", { n: index + 1 })}
                 disabled={busy}
                 onClick={() => setRules(rules.filter((_, i) => i !== index))}
               >

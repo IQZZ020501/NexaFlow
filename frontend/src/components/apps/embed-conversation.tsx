@@ -434,6 +434,7 @@ export function EmbedConversation({
                   size="icon"
                   className="rounded-full"
                   aria-label={t("停止生成")}
+                  title={t("停止生成")}
                   disabled={busy}
                   onClick={() => void updateActive()}
                 >
@@ -445,6 +446,7 @@ export function EmbedConversation({
                   size="icon"
                   className="rounded-full"
                   aria-label={t("发送问题")}
+                  title={t("发送问题")}
                   disabled={busy || !question.trim()}
                 >
                   {busy ? (

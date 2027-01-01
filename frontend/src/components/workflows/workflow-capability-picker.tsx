@@ -93,6 +93,7 @@ export function WorkflowCapabilityPicker({
           variant="ghost"
           className="size-6"
           aria-label={t("添加工具和技能")}
+          title={t("添加工具和技能")}
           disabled={readOnly}
           onClick={() => {
             setSearch("")
@@ -129,6 +130,7 @@ export function WorkflowCapabilityPicker({
                 variant="ghost"
                 className="size-5 shrink-0"
                 aria-label={t("移除 {name}", { name: group.name })}
+                title={t("移除 {name}", { name: group.name })}
                 disabled={readOnly}
                 onClick={() => removeTools(group.references)}
               >
@@ -156,6 +158,7 @@ export function WorkflowCapabilityPicker({
                 variant="ghost"
                 className="size-5 shrink-0"
                 aria-label={t("移除 {name}", { name })}
+                title={t("移除 {name}", { name })}
                 disabled={readOnly}
                 onClick={() =>
                   onChange({
@@ -293,6 +296,7 @@ export function WorkflowCapabilityPicker({
                       variant="ghost"
                       disabled={readOnly}
                       aria-label={t("移除 {name}", { name })}
+                      title={t("移除 {name}", { name })}
                       onClick={() =>
                         removeTools(
                           group.tools.map((tool) => ({

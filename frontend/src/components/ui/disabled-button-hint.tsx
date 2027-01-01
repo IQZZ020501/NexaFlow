@@ -24,10 +24,14 @@ export function DisabledButtonHint({
   return (
     <TooltipProvider delayDuration={250}>
       <Tooltip>
-        <TooltipTrigger asChild>
+        <TooltipTrigger
+          asChild
+          data-slot={reason ? "tooltip-trigger" : undefined}
+        >
           <span
             className={cn(
               "inline-flex rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              reason && "[&>button:disabled]:pointer-events-none",
               className
             )}
             tabIndex={reason ? 0 : undefined}

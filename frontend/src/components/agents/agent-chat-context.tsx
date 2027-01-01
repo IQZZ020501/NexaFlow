@@ -75,6 +75,7 @@ export function ChatContextTags({
             type="button"
             className="-mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded-md hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-sm:size-10"
             aria-label={t("移除 {name}", { name })}
+            title={t("移除 {name}", { name })}
             onClick={() => updateContext(remove, onChange)}
           >
             <XIcon className="size-3.5" />

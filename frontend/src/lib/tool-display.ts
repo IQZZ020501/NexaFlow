@@ -91,12 +91,11 @@ export function toolInputSummary(input?: Record<string, unknown>) {
   for (const field of ["command", "filename", "relative_path", "path", "query"]) {
     const value = input?.[field]
     if (typeof value !== "string" || !value.trim()) continue
-    const characters = Array.from(value.trim().replace(/\s+/g, " "))
+    const text = value.trim().replace(/\s+/g, " ")
+    const characters = Array.from(text)
     return {
-      text:
-        characters.length > 96
-          ? `${characters.slice(0, 96).join("")}…`
-          : characters.join(""),
+      text: characters.length > 96 ? `${characters.slice(0, 96).join("")}…` : text,
+      ...(characters.length > 96 && { fullText: text }),
       isCode: field !== "query",
     }
   }

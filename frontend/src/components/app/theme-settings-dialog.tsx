@@ -267,6 +267,7 @@ export function ThemeSettingsDialog({
             size="icon"
             className="-mr-1 text-muted-foreground"
             aria-label={t("关闭")}
+            title={t("关闭")}
             onClick={() => onOpenChange(false)}
           >
             <XIcon aria-hidden="true" />

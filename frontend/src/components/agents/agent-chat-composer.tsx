@@ -318,6 +318,7 @@ export const AgentChatComposer = React.memo(function AgentChatComposer(
                 type="button"
                 className="inline-flex size-6 max-sm:size-10 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 aria-label={t("移除集成工具")}
+                title={t("移除集成工具")}
                 onClick={() => setSelection(undefined)}
               >
                 <XIcon className="size-3.5" />

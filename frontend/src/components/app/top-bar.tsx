@@ -160,6 +160,7 @@ export function TopBar() {
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:flex-none">
             <Link
               href="/app/apps"
+              aria-label={t("返回应用列表")}
               onNavigate={() => beginNavigation("/app/apps")}
               className="flex size-10 shrink-0 items-center justify-center rounded-full focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
             >
@@ -338,6 +339,7 @@ export function TopBar() {
                   variant="ghost"
                   size="icon-lg"
                   aria-label={t("打开用户菜单")}
+                  title={t("打开用户菜单")}
                 >
                   <Avatar>
                     <AvatarFallback>{initials(me.user.name)}</AvatarFallback>

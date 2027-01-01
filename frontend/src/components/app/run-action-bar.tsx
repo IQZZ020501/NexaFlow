@@ -89,7 +89,6 @@ export function RunActionBar({
               size="icon-xs"
               className="text-muted-foreground"
               aria-label={label}
-              title={label}
               aria-busy={regenerating}
               disabled={regenerateButtonDisabled}
               onClick={onRegenerate}

@@ -3,6 +3,9 @@ import { Tooltip as TooltipPrimitive } from "radix-ui"
 
 import { cn } from "@/lib/utils"
 
+export const tooltipSurfaceClass =
+  "rounded-md border bg-popover px-2 py-1 text-xs wrap-anywhere text-popover-foreground shadow-md"
+
 /**
  * Provides shared timing behavior for a group of tooltips.
  */
@@ -44,7 +47,8 @@ function TooltipContent({
         data-slot="tooltip-content"
         sideOffset={sideOffset}
         className={cn(
-          "z-50 max-w-64 rounded-md border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-md",
+          tooltipSurfaceClass,
+          "z-50 max-w-64",
           className
         )}
         {...props}

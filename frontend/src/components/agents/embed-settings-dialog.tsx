@@ -222,6 +222,7 @@ export function EmbedSettingsDialog({
               className="-mr-1.5 text-muted-foreground"
               disabled={saving}
               aria-label={t("关闭")}
+              title={t("关闭")}
               onClick={onClose}
             >
               <XIcon />

@@ -1683,6 +1683,9 @@ export function KnowledgeUploadFlow({
                           aria-label={t("移除 {value}", {
                             value: document.filename,
                           })}
+                          title={t("移除 {value}", {
+                            value: document.filename,
+                          })}
                           disabled={isNavigationLocked}
                           onClick={() => void handleRemoveDocument(document)}
                         >

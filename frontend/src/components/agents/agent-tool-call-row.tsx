@@ -141,7 +141,10 @@ export function AgentToolCallRow({
           </span>
         )}
         {summary && !isOpen ? (
-          <span className={cn("bui-tool-chip", summary.isCode && "font-mono")}>
+          <span
+            className={cn("bui-tool-chip", summary.isCode && "font-mono")}
+            title={summary.fullText}
+          >
             {summary.text}
           </span>
         ) : null}

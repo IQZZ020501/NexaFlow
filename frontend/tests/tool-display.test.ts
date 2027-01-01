@@ -225,9 +225,10 @@ describe("tool display helpers", () => {
   })
 
   test("bounds long summaries without breaking Unicode characters", () => {
-    expect(toolInputSummary({ query: "📄".repeat(100) })?.text).toBe(
-      `${"📄".repeat(96)}…`
-    )
+    const query = "📄".repeat(100)
+    const summary = toolInputSummary({ query, token: "private" })
+    expect(summary?.text).toBe(`${"📄".repeat(96)}…`)
+    expect(summary?.fullText).toBe(query)
   })
 
   test("preserves the whole authenticated artifact path when normalizing links", () => {
