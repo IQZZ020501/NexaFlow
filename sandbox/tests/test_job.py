@@ -82,7 +82,6 @@ class JobTests(unittest.TestCase):
                 "shell": {
                     "manager": "python",
                     "command": (
-                        'mkdir -p "$NEXAFLOW_PYTHON_PACKAGES" && '
                         "printf 'VALUE = 7\\n' > "
                         '"$NEXAFLOW_PYTHON_PACKAGES/demo_dependency.py"'
                     ),
