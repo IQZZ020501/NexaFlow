@@ -1,0 +1,34 @@
+name: Production readiness
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/15 * * * *"
+permissions:
+  contents: read
+concurrency:
+  group: production-readiness
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.NEXAFLOW_MONITOR == 'true')
+    runs-on: ubuntu-latest
+    environment: production-monitor
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Confirm API and login page readiness
+        env:
+          QA_SITE_URL: ${{ vars.PRODUCTION_SITE_URL }}
+        run: python3 -m scripts.qa_health --seconds 120 --interval 30 --output "$RUNNER_TEMP/health.json"
+      - name: Show health metrics and alert on failure
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/health.json"; then
+            cat "$RUNNER_TEMP/health.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "${{ job.status }}" == failure ]]; then
+            echo "::error::Readiness check failed. Pause rollout and consult docs/RELEASE.md."
+          fi

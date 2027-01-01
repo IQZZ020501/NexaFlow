@@ -280,14 +280,13 @@ Compose 只写版本标签，例如 `nexaflow-app:vX.Y.Z`。OpenSandbox 官方�
 
 发布维护者完成以下一次性准备：在 ACR 确认上述三个仓库为公开仓库，并在 GitHub 仓库 Secrets 中配置 `ALIYUN_REGISTRY_USERNAME` 与 `ALIYUN_REGISTRY_PASSWORD`。凭据只供 CI 登录使用，不进入 Compose、镜像构建参数或发行附件。
 
-完成代码审查、合入 `main` 并等待该提交 CI 全部通过后，在 GitHub Actions 手动运行 **Release**，选择 `main` 并填写一个未使用的新版本号。该操作会向镜像仓库和 GitHub 写入发布内容，应在取得发布授权后执行。流程依次：
+合入 `main` 并等该提交的 push CI 成功后，按[发布与回滚流程](RELEASE.md)操作。发布、预发布环境付费评测和生产部署分别授权。
 
-1. 校验版本号、部署测试及该提交的 CI 状态，拒绝已存在的标签或 Release。
-2. 从同一个提交构建并推送三种 `linux/amd64` / `linux/arm64` 镜像，记录源码提交和发行版本；沿用 ACR 个人版兼容参数 `provenance=false`、`sbom=false`。
-3. 退出镜像仓库登录，再检查三个版本标签可匿名读取、与构建返回的摘要一致且包含两个 Linux 架构。
-4. 从根 Compose 模板生成配套 `docker-compose.yml` 与 `SHA256SUMS`，校验含 OpenSandbox 的部署配置和附件校验和，再为同一源码提交创建 GitHub Release；带预发布后缀的版本标为 prerelease。
+1. 手动运行 **Release** 创建带序号的预发布版。覆盖率通过后构建三种双架构镜像，校验匿名访问、清单摘要、部署文件和两种架构的原生安装，演练上一个发行版的数据库升级与备份恢复。
+2. 在隔离环境部署 RC，运行 **Quality qualification**。正式版必须提供同版本的 RC 和成功验收的运行编号。工作流按原摘要添加正式标签，再次验证安装。正式标签指向 RC 源码提交。
+3. 每次发布都附带 `docker-compose.yml`、`release.json` 和 `SHA256SUMS`。通过 PR 同步已验证的原始 Compose。安装者只需使用该附件，不必运行发布脚本。
 
-发布过程中任一镜像或检查失败，不创建 Release。已上传的镜像可能保留，可修复后重跑同一提交；已发布的版本必须使用新版本号，不能覆盖。生成的发行附件是唯一模板的版本化产物，不另设环境专用 Compose，也不要求安装者运行发布脚本。
+任一检查失败都会阻止后续发布步骤。已上传的标签可能保留，禁止直接覆盖或重跑写入。部分正式标签已写入时先冻结该版本，按[异常处理](RELEASE.md#异常处理和回滚)核实状态。
 
 维护者已完成三种镜像发布时，也可在安装 Python 3.11+ 与 Docker Buildx 的机器上，从源码根目录打包（参数中的摘要必须来自该版本的真实多架构 manifest）：
 

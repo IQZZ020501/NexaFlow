@@ -1,0 +1,41 @@
+name: Release coverage
+on:
+  workflow_call:
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      redis:
+        image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: python -m pip install uv==0.14.0
+      - run: uv --directory backend run --locked python scripts/coverage.py
+        env:
+          NEXAFLOW_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+          COVERAGE_JOBS: "2"
+      - run: bash sandbox/run_coverage.sh
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26.15.1"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+      - working-directory: frontend
+        run: |
+          bun install --frozen-lockfile
+          bash scripts/coverage.sh

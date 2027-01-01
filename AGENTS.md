@@ -192,9 +192,12 @@ not trigger unrelated cleanup.
   `scripts/release.py` verifies published tags, digests
   and both Linux architectures, then packages this template and `SHA256SUMS` without
   publishing or starting services. The manually dispatched Release workflow
-  requires a successful CI run on `main`, publishes all three images, checks
-  anonymous access, and attaches the matching deployment files to a new Release;
-  invoking it requires release authorization. OpenSandbox TOML remains inline
+  requires successful push CI on `main`. Numbered prereleases build all three
+  images after coverage gates. Stable tags promote an exact matching, qualified
+  RC by digest. Both paths check anonymous access and run isolated native Linux
+  installs before creating a Release. See `docs/RELEASE.md` for evidence,
+  permissions and rollback. Invoking Release requires release authorization.
+  OpenSandbox TOML remains inline
   through `configs.content`. Compose runs eight resident containers (`api`,
   `frontend`, `worker`, `agent-worker`, PostgreSQL, Redis, Qdrant, `opensandbox`)
   plus one-shot `migrate` and three `*-image` pre-pull services. Set a private
@@ -779,7 +782,7 @@ examples.
   platform.workspaces, platform.unit, platform.workspace_admin_coverage,
   platform.teams, platform.system_governance, platform.resource_folders,
   models.llm, models.unit, infra.infra_unit_coverage, infra.unit, infra.blocking_io, infra.logger,
-  infra.mcp_transports, infra.architecture, execution.unit, execution.cli_cache,
+  infra.mcp_transports, infra.architecture, execution.unit, execution.optional_sandbox, execution.cli_cache,
   execution.sessions, execution.probe_unit,
   agent_skills.unit, agent_skills.api, smoke.test_main). For migration changes,
   run Alembic against the target database or a temporary explicit test
@@ -806,11 +809,17 @@ examples.
   `docker compose config --services`. Render the local infrastructure configuration
   returned by `scripts.dev.infrastructure_configuration` on Compose stdin too.
   Development tooling changes run
-  `uv run --project backend python -m unittest scripts.dev_test scripts.compose_test scripts.release_test`
+  `uv run --project backend python -m unittest scripts.dev_test scripts.compose_test scripts.release_test scripts.qa_test`
   from root. The deployment tests validate the split-container Compose
   topology, credential isolation, worker roles, timezone, and OpenSandbox
   config consistency. `scripts.dev_test.WorkerReloadTests` exercises local
   reloads with a temporary worker and no external services.
+  Test visual comparisons with `uv run --project sandbox --locked python -m unittest scripts.qa_visual_test`.
+  Use the isolated browser API and test Redis for `cd frontend && bun run test:e2e`.
+  `scripts.qa_install` runs only on disposable hosted Linux runners.
+  `scripts.qa_model` and the Quality qualification workflow create billable
+  Runs on staging. They require separate authorization and an explicit budget.
+  Keep scheduled QA and production monitoring disabled until configured.
   For backend development reload changes, also run
   `uv run python -m tests.smoke.test_main` from `backend/` with test Redis
   available to check that idle message streams finish during shutdown.
@@ -842,7 +851,7 @@ examples.
     cross-platform `backend/scripts/coverage.py` runner to execute all suites
     in parallel (each with an isolated `KNOWLEDGE_STORAGE_DIR`), trace TestClient
     threads and SQLAlchemy greenlets, and merge with coverage.py; the gate is
-    97%. The offline Agent gate runs `tests.agents.evaluation` and
+    97% with two decimal places. The offline Agent gate runs `tests.agents.evaluation` and
     `tests.agents.evaluation_files`. Run `uv run python -m tests.agents.replay`
     to verify recorded model requests and FastAPI SSE events offline. Its
     explicit `--record` mode calls a provider and requires separate authorization.

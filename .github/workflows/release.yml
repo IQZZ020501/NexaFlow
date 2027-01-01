@@ -4,25 +4,35 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "New version, for example v0.1.0-alpha.7"
+        description: "New version, for example v1.0.0-rc.1 or v1.0.0"
         required: true
         type: string
+
+      candidate:
+        description: "Stable only. Matching RC, e.g. v1.0.0-rc.1"
+        type: string
+        default: ""
+      quality_run:
+        description: "Stable only. Successful qualification workflow run ID"
+        type: string
+        default: ""
 
 concurrency:
   group: release-${{ inputs.version }}
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 jobs:
-  release:
+  validate:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
       RELEASE_VERSION: ${{ inputs.version }}
-      IMAGE_REGISTRY: registry.cn-shanghai.aliyuncs.com/ai-studios
+      CANDIDATE: ${{ inputs.candidate }}
+      QUALITY_RUN: ${{ inputs.quality_run }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -31,8 +41,8 @@ jobs:
 
       - name: Validate version and deployment packaging
         run: |
-          python -c 'import os; from scripts.release import validate_version; validate_version(os.environ["RELEASE_VERSION"])'
-          python -m unittest scripts.dev_test scripts.compose_test scripts.release_test
+          python -m scripts.release_gate plan
+          python -m unittest scripts.dev_test scripts.compose_test scripts.release_test scripts.qa_test
 
       - name: Require successful CI and an unused version
         uses: actions/github-script@v9
@@ -40,11 +50,15 @@ jobs:
           script: |
             const repository = {owner: context.repo.owner, repo: context.repo.repo};
             const version = process.env.RELEASE_VERSION;
+            const main = await github.rest.repos.getBranch({...repository, branch: 'main'});
+            if (main.data.commit.sha !== context.sha) {
+              throw new Error('Start a new release run from the current main commit.');
+            }
             const runs = await github.rest.actions.listWorkflowRuns({
               ...repository, workflow_id: 'ci.yml', head_sha: context.sha,
-              status: 'success', per_page: 1,
+              branch: 'main', event: 'push', per_page: 1,
             });
-            if (!runs.data.workflow_runs.length) {
+            if (runs.data.workflow_runs[0]?.conclusion !== 'success') {
               throw new Error('Wait for CI to pass on this main commit before releasing.');
             }
             for (const [method, args] of [
@@ -60,7 +74,39 @@ jobs:
               throw new Error(`Version ${version} already exists; use a new version.`);
             }
 
+  coverage:
+    needs: validate
+    if: inputs.candidate == ''
+    uses: ./.github/workflows/coverage.yml
+
+  package:
+    needs: [validate, coverage]
+    if: >-
+      ${{ !cancelled() && needs.validate.result == 'success' &&
+          (needs.coverage.result == 'success' ||
+          (inputs.candidate != '' && needs.coverage.result == 'skipped')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    environment: ${{ inputs.candidate && 'stable-release' || 'prerelease' }}
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+      CANDIDATE: ${{ inputs.candidate }}
+      QUALITY_RUN: ${{ inputs.quality_run }}
+      IMAGE_REGISTRY: registry.cn-shanghai.aliyuncs.com/ai-studios
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Recheck main after approval and before writing any image tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
       - uses: docker/setup-qemu-action@v4
+        if: inputs.candidate == ''
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
@@ -68,8 +114,22 @@ jobs:
           username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
           password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
 
+      - name: Reject used image tags before starting a build
+        if: inputs.candidate == ''
+        run: python -m scripts.release_gate available
+      - name: Verify the RC and promote the exact manifests
+        id: promote
+        if: inputs.candidate != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$CANDIDATE" -p release.json -D "$RUNNER_TEMP/candidate"
+          gh run download "$QUALITY_RUN" -n qualification -D "$RUNNER_TEMP"
+          python -m scripts.release_gate promote
+
       - name: Publish application image
         id: app
+        if: inputs.candidate == ''
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -86,6 +146,7 @@ jobs:
 
       - name: Publish PostgreSQL image
         id: postgres
+        if: inputs.candidate == ''
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -102,6 +163,7 @@ jobs:
 
       - name: Publish sandbox image
         id: sandbox
+        if: inputs.candidate == ''
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -118,9 +180,10 @@ jobs:
 
       - name: Package and validate the release Compose
         env:
-          APP_DIGEST: ${{ steps.app.outputs.digest }}
-          POSTGRES_DIGEST: ${{ steps.postgres.outputs.digest }}
-          SANDBOX_DIGEST: ${{ steps.sandbox.outputs.digest }}
+          SOURCE_SHA: ${{ steps.promote.outputs.source || github.sha }}
+          APP_DIGEST: ${{ steps.app.outputs.digest || steps.promote.outputs.app }}
+          POSTGRES_DIGEST: ${{ steps.postgres.outputs.digest || steps.promote.outputs.postgres }}
+          SANDBOX_DIGEST: ${{ steps.sandbox.outputs.digest || steps.promote.outputs.sandbox }}
         run: |
           docker logout registry.cn-shanghai.aliyuncs.com
           python -m scripts.release --version "$RELEASE_VERSION" \
@@ -129,13 +192,87 @@ jobs:
           docker compose -f "$RUNNER_TEMP/nexaflow-release/docker-compose.yml" config --quiet
           docker compose -f "$RUNNER_TEMP/nexaflow-release/docker-compose.yml" config --images
           docker compose -f "$RUNNER_TEMP/nexaflow-release/docker-compose.yml" config --services | grep -x opensandbox
+          python -m scripts.release_gate record
           cd "$RUNNER_TEMP/nexaflow-release"
+          sha256sum release.json >> SHA256SUMS
           sha256sum --check SHA256SUMS
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-manifest
+          path: ${{ runner.temp }}/nexaflow-release/
+          if-no-files-found: error
+          retention-days: 30
+
+  install:
+    needs: package
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+      IMAGE_REGISTRY: registry.cn-shanghai.aliyuncs.com/ai-studios
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-manifest
+          path: ${{ runner.temp }}/nexaflow-release
+      - name: Verify the same packaged deployment on both architectures
+        run: |
+          cd "$RUNNER_TEMP/nexaflow-release"
+          sha256sum --check SHA256SUMS
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: python -m pip install uv==0.14.0
+      - name: Rehearse a clean install from the packaged asset
+        env:
+          QA_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python3 -m scripts.qa_install "$RUNNER_TEMP/nexaflow-release/docker-compose.yml"
+
+      - name: Verify previous release upgrade, backup restore and re-upgrade
+        if: inputs.candidate == ''
+        run: |
+          previous=$(docker compose config --format json | jq -er '.services.api.image')
+          previous_db=$(docker compose config --format json | jq -er '.services.db.image')
+          docker pull "$previous"
+          docker pull "$previous_db"
+          python3 -m scripts.rehearse_upgrade \
+            --app "$IMAGE_REGISTRY/nexaflow-app:$RELEASE_VERSION" \
+            --database "$IMAGE_REGISTRY/nexaflow-postgres:$RELEASE_VERSION" \
+            --previous-app "$previous" --previous-database "$previous_db"
+
+  release:
+    needs: install
+    if: ${{ !cancelled() && needs.install.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-manifest
+          path: ${{ runner.temp }}/nexaflow-release
       - name: Publish release and matching deployment assets
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          (cd "$RUNNER_TEMP/nexaflow-release" && sha256sum --check SHA256SUMS)
+          source_sha=$(jq -er .source "$RUNNER_TEMP/nexaflow-release/release.json")
+          python3 -c 'import json, sys; from scripts.release import verify_images; m=json.load(open(sys.argv[1])); verify_images(m["version"],m["digests"])' "$RUNNER_TEMP/nexaflow-release/release.json"
           release_options=()
           if [[ "$RELEASE_VERSION" == *-* ]]; then
             release_options+=(--prerelease)
@@ -143,5 +280,7 @@ jobs:
           gh release create "$RELEASE_VERSION" \
             "$RUNNER_TEMP/nexaflow-release/docker-compose.yml" \
             "$RUNNER_TEMP/nexaflow-release/SHA256SUMS" \
-            --target "$GITHUB_SHA" --title "$RELEASE_VERSION" \
+            "$RUNNER_TEMP/nexaflow-release/release.json" \
+            --target "$source_sha" --title "$RELEASE_VERSION" \
+            --notes "本版已通过双架构安装检查。升级前请核对 SHA256SUMS，备份数据库、向量、队列及用户文件，阅读[升级说明与已知限制](https://github.com/$GITHUB_REPOSITORY/blob/$source_sha/docs/RELEASE.md)。" \
             --generate-notes "${release_options[@]}"
