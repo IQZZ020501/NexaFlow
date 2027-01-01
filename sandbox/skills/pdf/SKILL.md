@@ -94,20 +94,37 @@ Check long tokens and split oversized rows or graphics before retrying. Keep
 charts local and high resolution (plot produces 300 dpi PNG). Avoid repeating
 the same numbers in three forms unless each serves a distinct reader need.
 
-For certificates, overlays or other precise placement, use
-`text_box(page, (48, 48, 500, 98), "年度报告", size=18)` in points.
-It registers `pymupdf.Font("cjk").buffer` with page.insert_font and rejects
-overflow. Use doc.subset_fonts() once before saving newly created files
-with garbage=4 and deflate=True. Do not rebuild a supplied form as a report.
+For a new fixed-layout form or certificate, use the same embedded font for
+all Chinese headings, labels, values and units. The bundled text_box registers
+`pymupdf.Font("cjk").buffer` and rejects overflow. Coordinates are in points.
 
-Use fill-only text (`render_mode=0`) with an explicit contrasting color. Use a
-real bold font or larger type for headings. PyMuPDF scales `border_width` by
+```python
+import sys, pymupdf
+sys.path.insert(0, "/opt/nexaflow/skills/pdf/scripts")
+from pdf_kit import text_box
+
+with pymupdf.open() as doc:
+    page = doc.new_page()
+    text_box(page, (48, 48, 500, 98), "收货凭证", size=22)
+    text_box(page, (48, 112, 500, 150), "收货部门  采购部", size=13)
+    # Finish all pages and footers before subsetting the original fonts once.
+    doc.subset_fonts()
+    doc.save("/workspace/form.pdf", garbage=4, deflate=True)
+```
+
+Use `page.draw_rect(rect, color=..., fill=...)` without an endpoints argument.
+Omit radius for square corners. A rounded radius is a fraction in (0, 0.5].
+Keep supplied forms intact when filling fields or adding overlays.
+
+Use fill-only text (`render_mode=0`) with an explicit contrasting color. Use
+larger type for Chinese headings. PyMuPDF scales `border_width` by
 font size in `insert_text`, so simulated bold can obscure entire CJK titles.
 
-Avoid manually renumbering glyphs in Noto CJK CFF subsets. Text extraction can
-succeed while the embedded font paints blank characters. Rebuild from the
-source if the export check reports missing CJK glyphs. The check samples
-rendered text and does not establish that the layout is correct.
+Do not manually subset or renumber Noto CJK CFF fonts, or subset an already
+subsetted font again. Report.save() handles subsetting itself. A broken bold
+font can leave headings blank even when body text renders and search works.
+If preview or export reports blank CJK glyphs, rebuild from the original
+source with text_box for the affected text and repeat preview before export.
 
 Page copying/editing can invalidate signatures and affect document-level forms,
 bookmarks, links or attachments. Inspect and preserve those relevant to the task,
@@ -124,7 +141,8 @@ python /opt/nexaflow/skills/pdf/scripts/preview.py /workspace/report.pdf --outpu
 
 Review sizes, blank-page warnings and pages with extractable Chinese. If
 view_image is available open /workspace/pdf-preview/contact-sheet.png, then the
-affected PNGs. Check painted glyphs, line endings, isolated headings, table
+affected PNGs. Check every heading, field value and unit in place, including
+values repeated elsewhere on the page. Check line endings, isolated headings, table
 breaks, repeated headers and page numbers. Correct defects and rerender before
 copying the verified file to outputs. Conversion success is not visual review.
 

@@ -388,6 +388,44 @@ class DesignTests(unittest.TestCase):
                 if "分店流水" in text:
                     self.assertIn("甲000", text)
 
+    def test_missing_title_font_after_visible_body_fails_preview_and_export(self):
+        path = self.root / "handover.pdf"
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            for row in range(6):
+                page.insert_text(
+                    (45, 100 + row * 20), "普通正文正常可见，交接地点为南仓，数量四十八件。",
+                    fontname="china-s", fontsize=12,
+                )
+            font = page.insert_font(fontname="CN", fontbuffer=pymupdf.Font("cjk").buffer)
+            page.draw_rect((35, 25, 190, 78), fill=(0.94, 0.97, 0.96), color=None)
+            page.insert_text((45, 60), "交接单", fontname="CN", fontsize=24)
+            page.insert_text((45, 270), "隐藏识别文字", fontname="CN", render_mode=3)
+            doc.subset_fonts()
+            visible = doc.tobytes(garbage=4, deflate=True)
+            # Preserve ToUnicode but map the embedded font's CIDs to its space glyph.
+            descendant = int(doc.xref_get_key(font, "DescendantFonts")[1][1:].split()[0])
+            mapping = doc.get_new_xref()
+            doc.update_object(mapping, "<<>>")
+            doc.update_stream(mapping, b"\x00\x01" * 65536)
+            doc.xref_set_key(descendant, "CIDToGIDMap", f"{mapping} 0 R")
+            broken = doc.tobytes(garbage=4, deflate=True)
+        for content, expected in ((broken, "failed"), (visible, "passed")):
+            path.write_bytes(content)
+            with pymupdf.open(path) as doc:
+                self.assertIn("交接单", doc[0].get_text())
+                title = doc[0].get_pixmap(clip=pymupdf.Rect(40, 30, 180, 75))
+                self.assertEqual(title.color_topusage()[0] == 1, expected == "failed")
+            result = inspect_artifact(path.name, content)
+            report = preview_pdf(path, self.root / "handover", expect_cjk=True)
+            self.assertEqual(result["status"], expected, result)
+            if expected == "failed":
+                self.assertIn("CJK", result["error"])
+                self.assertIn("Page 1", result["error"])
+                self.assertIn(report["warnings"][0], result["error"])
+            else:
+                self.assertEqual(report["warnings"], [])
+
     def test_preview_contact_sheet_flags_blanks_and_widths(self):
         path = self.root / "sample.pdf"
         with pymupdf.open() as doc:

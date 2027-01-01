@@ -104,6 +104,7 @@ def check_upgrade(connection, *, revision="202611170003"):
     selected = {
         "202612300002": {"documents_skill", "pdf_skill", "pptx_skill"},
         "202701010003": {"pptx_skill"},
+        "202701010004": {"pdf_skill"},
     }.get(revision)
     refreshed = {
         tool.id: version.id for tool, version, _ in originals
@@ -194,7 +195,7 @@ def check_upgrade(connection, *, revision="202611170003"):
 
 
 def test_guide_upgrade():
-    for revision in ("202611170003", "202612300001", "202612300002", "202701010003"):
+    for revision in ("202611170003", "202612300001", "202612300002", "202701010003", "202701010004"):
         with sa.create_engine("sqlite://").begin() as connection:
             check_upgrade(connection, revision=revision)
 

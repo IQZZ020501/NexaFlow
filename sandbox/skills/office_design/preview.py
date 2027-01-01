@@ -12,6 +12,8 @@ from pathlib import Path
 import pymupdf
 from PIL import Image, ImageDraw
 
+from .pdf_visibility import check_cjk_render
+
 FILTERS = {".pptx": "impress", ".docx": "writer", ".xlsx": "calc"}
 
 
@@ -61,6 +63,10 @@ def preview_pdf(source: Path, output_dir: Path, *, prefix="page", expect_cjk=Fal
             text = page.get_text()
             if re.search(r"[\u3400-\u9fff]", text):
                 cjk_pages.append(i + 1)
+                try:
+                    check_cjk_render(page, pixmap=pix, scale=scale)
+                except ValueError as exc:
+                    warnings.append(str(exc))
             if "\ufffd" in text or re.search(r"#{3,}", text):
                 warnings.append(
                     f"Page {i + 1}: replacement character or ###, check fonts and widths."

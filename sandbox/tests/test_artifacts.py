@@ -323,7 +323,10 @@ class ArtifactQualityTests(unittest.TestCase):
             page.insert_text((40, 60), "中文字", fontname="CN", fontsize=14)
             pdf.subset_fonts()
             report = _inspect_content("few_cjk.pdf", pdf.tobytes(garbage=4, deflate=True))
-            self.assertNotIn("pdf_cjk_render", report["checks"])
+            self.assertIn("pdf_cjk_render", report["checks"])
+            page.draw_rect((30, 35, 110, 80), color=None, fill=(1, 1, 1))
+            with self.assertRaisesRegex(ValueError, "render blank"):
+                _inspect_content("few_hidden.pdf", pdf.tobytes(garbage=4, deflate=True))
 
         with pymupdf.open() as pdf:
             page = pdf.new_page()
