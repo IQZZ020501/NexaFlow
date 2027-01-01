@@ -640,7 +640,7 @@ def personal_integrations_test():
         asyncio.run(step())
         asyncio.run(step())
 
-        # A broader operation list requires fresh web consent, not a new QR login.
+        # Only the expanded GitHub scope needs fresh web consent.
         client.patch(
             root + "/agents/" + agent_id,
             headers=admin,
@@ -657,12 +657,15 @@ def personal_integrations_test():
         ).raise_for_status()
         unconfirmed = next_run()
         assert unconfirmed.conversation_id == run.conversation_id
-        assert not any(t["kind"] == "integration" for t in unconfirmed.tool_snapshots)
+        assert [
+            t["execution_spec"]["operation"]
+            for t in unconfirmed.tool_snapshots
+            if t["kind"] == "integration"
+        ] == ["send_email"]
         assert _drive(unconfirmed.id, model(done)) == "finished"
         asyncio.run(step())
         asyncio.run(step())
         consent(member, "github", 1)
-        consent(member, "mailbox", mailbox.json()["generation"])
         confirmed = next_run()
         assert {
             t["execution_spec"]["operation"]

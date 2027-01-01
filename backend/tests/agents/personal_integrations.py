@@ -2,8 +2,13 @@
 
 import asyncio
 from datetime import timedelta
+from pathlib import Path
 from unittest.mock import patch
 
+import sqlalchemy as sa
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from alembic.util import load_python_file
 from tests.agents.agents import StreamingProvider
 from tests.agents.interactive import _call, _current, _drive
 from tests.agents.transfer import upload
@@ -22,6 +27,142 @@ from app.ports.llm import ModelCompletion
 
 def model(*calls):
     return StreamingProvider(list(calls), [[] for _ in calls])
+
+
+def assert_consent_scope_migration():
+    migration = load_python_file(
+        Path(__file__).parents[2] / "alembic/versions",
+        "202701010001_agent_consent_scope_key.py",
+    )
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as db, Operations.context(MigrationContext.configure(db)):
+        db.exec_driver_sql("PRAGMA foreign_keys = ON")
+        for table in ("integration_connections", "agents"):
+            db.exec_driver_sql(f"CREATE TABLE {table} (id TEXT PRIMARY KEY)")
+            db.exec_driver_sql(f"INSERT INTO {table} VALUES ('one')")
+        db.exec_driver_sql(
+            "CREATE TABLE agent_integration_consents ("
+            "connection_id TEXT NOT NULL, agent_id TEXT NOT NULL, scope_hash TEXT NOT NULL, "
+            "PRIMARY KEY (connection_id, agent_id), "
+            "FOREIGN KEY (connection_id) REFERENCES integration_connections(id) ON DELETE CASCADE, "
+            "FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE CASCADE)"
+        )
+        db.exec_driver_sql(
+            "CREATE INDEX ix_agent_integration_consents_agent_id ON agent_integration_consents (agent_id)"
+        )
+        insert = "INSERT INTO agent_integration_consents VALUES ('one', 'one', ?)"
+        db.exec_driver_sql(insert, ("original",))
+        migration.upgrade()
+        db.exec_driver_sql(insert, ("revised",))
+        version = db.exec_driver_sql("PRAGMA schema_version").scalar()
+        migration.upgrade()
+        migration.downgrade()
+        assert db.exec_driver_sql("PRAGMA schema_version").scalar() == version
+        table = "agent_integration_consents"
+        inspector = sa.inspect(db)
+        assert inspector.get_pk_constraint(table)["constrained_columns"] == [
+            "connection_id",
+            "agent_id",
+            "scope_hash",
+        ]
+        assert inspector.get_indexes(table)[0]["column_names"] == ["agent_id"]
+        assert len(inspector.get_foreign_keys(table)) == 2
+        assert db.exec_driver_sql(
+            "SELECT scope_hash FROM agent_integration_consents ORDER BY scope_hash"
+        ).scalars().all() == ["original", "revised"]
+        db.exec_driver_sql("DELETE FROM integration_connections")
+        assert not db.exec_driver_sql(
+            "SELECT 1 FROM agent_integration_consents"
+        ).first()
+    engine.dispose()
+
+
+def assert_consent_operations_migration():
+    import json
+    from types import SimpleNamespace
+
+    from app.domain.agents.integrations import consent_hash
+
+    versions = Path(__file__).parents[2] / "alembic/versions"
+    initial = load_python_file(versions, "202612270001_agent_integration_consent.py")
+    migration = load_python_file(versions, "202701010002_agent_consent_operations.py")
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as db, Operations.context(MigrationContext.configure(db)):
+        execute = db.exec_driver_sql
+        execute("PRAGMA foreign_keys = ON")
+        execute("CREATE TABLE agents (id TEXT PRIMARY KEY)")
+        execute("CREATE TABLE automations (id TEXT PRIMARY KEY)")
+        execute(
+            "CREATE TABLE integration_connections (id TEXT PRIMARY KEY, workspace_id TEXT, "
+            "user_id TEXT, provider TEXT, generation INTEGER)"
+        )
+        execute(
+            "CREATE TABLE agent_publication_versions (agent_id TEXT, workspace_id TEXT, "
+            "configuration_hash TEXT, resource_snapshot JSON)"
+        )
+        execute(
+            "CREATE TABLE agent_runs (id TEXT PRIMARY KEY, agent_id TEXT, workspace_id TEXT, "
+            "consumer_id TEXT, access_source TEXT, depth INTEGER)"
+        )
+        execute(
+            "CREATE TABLE agent_run_snapshots (run_id TEXT, agent_id TEXT, workspace_id TEXT, "
+            "application_snapshot_hash TEXT, application_snapshot JSON)"
+        )
+        initial.upgrade()
+        execute("INSERT INTO agents (id) VALUES ('agent')")
+        execute(
+            "INSERT INTO integration_connections VALUES ('c', 'ws', 'me', 'github', 2)"
+        )
+        published = {"digest": "v1", "operations": ["list_repos"]}
+        draft = {"digest": "v1", "operations": ["list_issues"]}
+        execute(
+            "INSERT INTO agent_publication_versions VALUES ('agent', 'ws', 'pub', ?)",
+            (json.dumps({"integrations": {"github": published}}),),
+        )
+        snapshot = json.dumps(
+            {"interactive_tools": {"integrations": {"github": draft}}}
+        )
+        for owner in ("me", "other"):
+            execute(
+                "INSERT INTO agent_runs VALUES (?, 'agent', 'ws', ?, 'console', 0)",
+                (owner, owner),
+            )
+            execute(
+                "INSERT INTO agent_run_snapshots VALUES (?, 'agent', 'ws', ?, ?)",
+                (owner, owner, snapshot),
+            )
+
+        def grant(contract, configuration, generation=2):
+            connection = SimpleNamespace(id="c", generation=generation)
+            scope = consent_hash(connection, contract, configuration)
+            execute(
+                "INSERT INTO agent_integration_consents VALUES ('c', 'agent', ?)",
+                (scope,),
+            )
+            return scope
+
+        expected = {
+            grant(published, "pub"): ("pub", published["operations"]),
+            grant(draft, "me"): ("me", draft["operations"]),
+            grant(draft, "other"): (None, None),
+            grant(published, "deleted"): (None, None),
+            grant(published, "pub", generation=1): (None, None),
+        }
+        migration.upgrade()
+        rows = execute(
+            "SELECT scope_hash, configuration_hash, operations FROM agent_integration_consents"
+        )
+        assert {
+            scope: (config, json.loads(ops) if ops else None)
+            for scope, config, ops in rows
+        } == expected
+        migration.downgrade()
+        assert set(
+            execute("SELECT scope_hash FROM agent_integration_consents").scalars()
+        ) == set(expected)
+        execute("DELETE FROM agents")
+        assert not execute("SELECT 1 FROM agent_integration_consents").first()
+    engine.dispose()
 
 
 def drive_with_status(identity, stream, expected):
@@ -396,6 +537,22 @@ def assert_personal_integrations():
             if t["kind"] == "integration"
         } == {read, write}
         finish(reused.id, model(done))
+        client.patch(
+            url,
+            headers=admin,
+            json={
+                "published": True,
+                "instructions": "Only list mail.",
+                "integrations": [{"provider": "mailbox", "operations": ["list_emails"]}],
+            },
+        ).raise_for_status()
+        reduced = asyncio.run(_current(start(headers, integration=choice)))
+        assert reduced.application_snapshot_hash != saved.application_snapshot_hash
+        assert [
+            tool["function_name"] for tool in reduced.tool_snapshots
+            if tool["kind"] == "integration"
+        ] == [read]
+        finish(reduced.id, model(done))
         expanded = [{"provider": "mailbox", "operations": [*operations, "move_email"]}]
         client.patch(
             url, headers=admin, json={"integrations": expanded, "published": True}
@@ -461,4 +618,6 @@ def assert_personal_integrations():
 
 
 if __name__ == "__main__":
+    assert_consent_scope_migration()
+    assert_consent_operations_migration()
     assert_personal_integrations()

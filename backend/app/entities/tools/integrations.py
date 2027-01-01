@@ -28,6 +28,8 @@ class AgentIntegrationConsent:
     connection_id: str
     agent_id: str
     scope_hash: str
+    operations: list[str] | None = None
+    configuration_hash: str | None = None
 
 
 @dataclass(slots=True)

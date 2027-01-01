@@ -17,6 +17,7 @@ from app.domain.knowledge.service import get_default_knowledge_model
 from app.domain.models.runtime import build_model_runtime_snapshot
 from app.domain.tools.integrations.service import status as integration_status
 from app.entities.agents import AgentToolCall
+from app.entities.defaults import utc_now
 from app.infra.db.repositories.agents import repository
 from app.infra.db.session import get_session_factory
 from app.schemas.agents.contracts import (
@@ -69,6 +70,20 @@ def question_tool():
     )
 
 
+def _granted_operations(run, account, snapshots):
+    if account["status"] != "connected":
+        return []
+    return [
+        item.execution_spec["operation"]
+        for item in snapshots
+        if item.kind == "integration"
+        and item.bound_by_user_id == run.consumer_id
+        and item.source_id == account["source_id"]
+        and item.execution_spec["provider"] == account["provider"]
+        and item.execution_spec["generation"] == account["generation"]
+    ]
+
+
 async def connection_tool(db, run, contracts, snapshots, settings):
     async def unavailable(_raw):
         raise AgentRunnerError("Connecting requires an interactive Run.")
@@ -83,14 +98,7 @@ async def connection_tool(db, run, contracts, snapshots, settings):
         state = account["status"]
         operations = contract["operations"]
         if state == "connected":
-            granted = [
-                item.execution_spec["operation"]
-                for item in snapshots
-                if item.kind == "integration"
-                and item.bound_by_user_id == run.consumer_id
-                and item.execution_spec["provider"] == provider
-                and item.execution_spec["generation"] == account["generation"]
-            ]
+            granted = _granted_operations(run, account, snapshots)
             if granted:
                 state = "connected, authorized"
                 operations = granted
@@ -118,7 +126,7 @@ async def connection_tool(db, run, contracts, snapshots, settings):
 
 async def ask_user(
     run_id, worker_task_id, turn, call_id, arguments, *, tool_name="ask_user",
-    initial_checkpoint=None,
+    initial_checkpoint=None, snapshots=(), settings=None,
 ):
     connecting = tool_name == "connect_integration"
     try:
@@ -223,19 +231,34 @@ async def ask_user(
                     summary="Integration declined.",
                     is_error=True,
                 )
-        call = await repository.create_agent_tool_call(
-            db,
-            AgentToolCall(
-                workspace_id=run.workspace_id,
-                run_id=run.id,
-                turn=turn,
-                call_id=call_id,
-                tool_name=tool_name,
-                tool_kind="builtin",
-                policy_mode="question",
-                arguments=call_arguments,
-            ),
+        call = AgentToolCall(
+            workspace_id=run.workspace_id,
+            run_id=run.id,
+            turn=turn,
+            call_id=call_id,
+            tool_name=tool_name,
+            tool_kind="builtin",
+            policy_mode="question",
+            arguments=call_arguments,
         )
+        if connecting and snapshots:
+            # A provider may have expired since the model saw the tool catalog.
+            account = await integration_status(
+                db, run.workspace_id, run.consumer_id, provider, settings=settings
+            )
+            granted = _granted_operations(run, account, snapshots)
+            if granted:
+                call.status = "succeeded"
+                call.started_at = call.finished_at = utc_now()
+                call.result_summary = "Integration already authorized."
+                call.result_content = (
+                    f"{provider} is already authorized for this Run: {', '.join(granted)}. "
+                    "Use search_tools and activate_tools for these operations."
+                )
+        call = await repository.create_agent_tool_call(db, call)
+        if call.status == "succeeded":
+            await db.commit()
+            return AgentToolResult(content=call.result_content, summary=call.result_summary)
         question = AgentQuestion.model_validate(
             {"id": call.id, "turn": turn, **fields}
         ).model_dump()

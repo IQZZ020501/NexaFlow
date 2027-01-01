@@ -786,6 +786,39 @@ def test_tool_adapter_contract_is_provider_neutral() -> None:
     assert result.ok is True
     assert result.outcome == "confirmed"
 
+def test_integration_consent_requires_one_verified_scope() -> None:
+    from app.domain.agents.integrations import consent_hash, matching_consent
+    from app.entities.tools.integrations import (
+        AgentIntegrationConsent,
+        IntegrationConnection,
+    )
+
+    account = IntegrationConnection(id="account", generation=3)
+    read = {"digest": "v1", "operations": ["read"]}
+    write = {"digest": "v1", "operations": ["write"]}
+    both = {"digest": "v1", "operations": ["read", "write"]}
+
+    def grant(contract):
+        return AgentIntegrationConsent(
+            account.id, "agent", consent_hash(account, contract, "old"),
+            operations=contract["operations"], configuration_hash="old",
+        )
+
+    separate = [grant(read), grant(write)]
+    assert matching_consent(account, both, "new", separate) is None
+    broad = grant(both)
+    assert matching_consent(account, read, "new", [broad]) == broad.scope_hash
+    assert matching_consent(account, both, "new", [broad]) == broad.scope_hash
+    changed = {**read, "digest": "v2"}
+    assert matching_consent(account, changed, "new", [broad]) is None
+    assert matching_consent(replace(account, generation=4), read, "new", [broad]) is None
+    altered = replace(separate[0], operations=both["operations"])
+    assert matching_consent(account, both, "new", [altered]) is None
+    legacy = replace(broad, operations=None, configuration_hash=None)
+    assert matching_consent(account, both, "old", [legacy]) == legacy.scope_hash
+    assert matching_consent(account, both, "new", [legacy]) is None
+
+
 def test_interactive_scheduling_destinations() -> None:
     from app.domain.agents.scheduling import blocks_reminder_substitution
     from app.entities.runs import AgentRun
@@ -5501,6 +5534,7 @@ def main() -> None:
     test_tool_contracts_deep_freeze_nested_json()
     test_freeze_json_rejects_non_json_values()
     test_tool_adapter_contract_is_provider_neutral()
+    test_integration_consent_requires_one_verified_scope()
     test_interactive_scheduling_destinations()
     test_agent_approval_modes_only_change_interactive_consent()
     test_model_mcp_approval_envelope_preserves_arguments()

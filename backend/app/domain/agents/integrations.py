@@ -8,6 +8,10 @@ from app.domain.tools.integrations.catalog import OPERATIONS
 from app.domain.tools.integrations.guides import integration_manifest
 from app.domain.tools.integrations.service import operation_spec, status
 from app.entities.tools import ToolSnapshot
+from app.entities.tools.integrations import (
+    AgentIntegrationConsent,
+    IntegrationConnection,
+)
 from app.infra.db.repositories.tools import integrations, repository
 from app.schemas.agents.contracts import AgentIntegration
 
@@ -82,6 +86,33 @@ def consent_hash(connection, contract, configuration_hash) -> str:
             "configuration_hash": configuration_hash,
         }
     )
+
+
+def matching_consent(
+    connection: IntegrationConnection,
+    contract: dict,
+    configuration_hash: str,
+    consents: list[AgentIntegrationConsent],
+) -> str | None:
+    """Verify one original grant without combining separately approved scopes."""
+    exact = consent_hash(connection, contract, configuration_hash)
+    if any(item.scope_hash == exact for item in consents):
+        # Older records without a recoverable operation list remain exact-only.
+        return exact
+    requested = set(contract["operations"])
+    for item in consents:
+        if not item.configuration_hash or not isinstance(item.operations, list):
+            continue
+        if not all(isinstance(op, str) for op in item.operations):
+            continue
+        if not requested.issubset(item.operations):
+            continue
+        # Reconstruct the approved scope using the current connection generation
+        # and definition digest. Only the Agent's unrelated settings may differ.
+        original = {**contract, "operations": item.operations}
+        if consent_hash(connection, original, item.configuration_hash) == item.scope_hash:
+            return item.scope_hash
+    return None
 
 
 async def connected_tools(db, connection, contract, *, settings=None):
@@ -160,12 +191,12 @@ async def authorized_integrations(
         connection = await integrations.connection(db, workspace_id, user_id, provider)
         if not connection:
             continue
-        scope_hash = consent_hash(connection, contract, configuration_hash)
-        if not await integrations.has_agent_consent(
-            db, connection.id, agent_id, scope_hash
-        ):
-            continue
-        if pins is not None and pins[provider] != scope_hash:
+        consents = await integrations.list_agent_consents(
+            db, connection.id, agent_id,
+            scope_hash=pins[provider] if pins is not None else None,
+        )
+        scope_hash = matching_consent(connection, contract, configuration_hash, consents)
+        if not scope_hash:
             continue
         try:
             tools = await connected_tools(db, connection, contract, settings=settings)

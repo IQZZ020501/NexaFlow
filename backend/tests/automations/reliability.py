@@ -681,34 +681,73 @@ def test_published_agent_integration() -> None:
         job.raise_for_status()
         assert job.json()["owner_user_id"] == caller_id
         assert job.json()["has_personal_integrations"] and "integration_grants" not in job.json()
-        # Approving a new publication must not replace the pinned job's grant.
+        # Changing the instructions does not change the member's consent.
         client.patch(
             url, headers=publisher, json={"published": True, "instructions": "New version"}
         ).raise_for_status()
         member_chat = f"/api/v1/public/agents/{agent_id}/runs"
-        newer = client.post(member_chat, headers=caller, json={"goal": "New projects"})
+        newer = client.post(
+            member_chat,
+            headers=caller,
+            json={
+                "goal": "New projects",
+                "integration": {"provider": "dida"},
+                "approval_mode": "ask_risky",
+            },
+        )
         newer.raise_for_status()
         newer_id = newer.json()["id"]
-        assert _drive(newer_id, StreamingProvider(
-            [_call("connect_integration", {"provider": "dida"})], [[]]
-        )) == "awaiting_input"
-        (prompt,) = client.get(f"{member_chat}/{newer_id}", headers=caller).json()["questions"]
+        revised = asyncio.run(_current(newer_id))
+        assert revised.application_snapshot_hash != member_run.application_snapshot_hash
+        assert [
+            t["tool_id"] for t in revised.tool_snapshots if t["kind"] == "integration"
+        ] == [personal.tool_id]
+        done = StreamingProvider([ModelCompletion("Done", (), "stop")], [[]])
+        assert _drive(newer_id, done) == "finished"
+
+        # Approving a broader scope must not change the pinned job's grant.
+        operations = ["list_projects", "list_tags"]
+        client.patch(
+            url,
+            headers=publisher,
+            json={
+                "published": True,
+                "tools": [],
+                "integrations": [{"provider": "dida", "operations": operations}],
+            },
+        ).raise_for_status()
+        expanded = client.post(
+            member_chat,
+            headers=caller,
+            json={"goal": "List tags", "integration": {"provider": "dida"}},
+        )
+        expanded.raise_for_status()
+        expanded_id = expanded.json()["id"]
+        assert _drive(expanded_id, StreamingProvider([], [])) == "awaiting_input"
+        endpoint = f"{member_chat}/{expanded_id}"
+        (prompt,) = client.get(endpoint, headers=caller).json()["questions"]
+        assert prompt["operations"] == operations
         client.post(
-            f"{member_chat}/{newer_id}/answers", headers=caller,
+            f"{endpoint}/answers",
+            headers=caller,
             json={**answer, "question_id": prompt["id"]},
         ).raise_for_status()
         execution = client.post(
             f"{base}/automations/{job.json()['id']}/execute", headers=caller
         )
         execution.raise_for_status()
-        for run_id in (chat.json()["id"], execution.json()["run_id"]):
+        for run_id in (chat_id, execution.json()["run_id"]):
             run = asyncio.run(_current(run_id))
             assert (
                 run.consumer_id == caller_id and run.execution_user_id == publisher_id
             )
             if run.access_source == "automation":
                 assert "integrations" not in run.application_snapshot.get("interactive_tools", {})
-                assert personal.tool_id in str(run.tool_snapshots)
+                assert [
+                    t["tool_id"]
+                    for t in run.tool_snapshots
+                    if t["kind"] == "integration"
+                ] == [personal.tool_id]
             model = StreamingProvider(
                 [
                     _call("activate_tools", {"names": [personal.function_name]}),

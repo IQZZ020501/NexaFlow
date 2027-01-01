@@ -372,13 +372,16 @@ not trigger unrelated cleanup.
   but dispatch personal tools using the authenticated consumer's connection
   and recheck ownership and scope. Only the caller in a top-level console
   draft or signed-in published chat may answer `connect_integration`.
-  Bind the answer to the question and Run. Reuse consent only for the same
-  Agent, configuration hash, contract and connection generation. API keys,
+  Bind the answer to the question and Run. Reuse one verified grant for the
+  same Agent, account generation and provider definition when it covers all
+  requested operations. Never combine grants or expand the Run's operations.
+  Keep the original scope hash for pinned schedules. API keys,
   embeds, Workflows and delegated Runs cannot use these integrations.
   Keep personal conversations out of shared question analytics and hide
   their content from other users in management logs, including later turns.
   Migration `202612270001` adds Agent operation selections, consent records
-  and pinned automation grants.
+  and pinned automation grants. Migration `202701010002` recovers verifiable
+  operation lists. Unresolved grants still require an exact scope hash.
 - Weixin iLink is an owner-only chat channel under Integrations. Bind one
   Agent per connection and resolve its current published version for each new
   Run. Pause on loss of access and resume without a QR login when access

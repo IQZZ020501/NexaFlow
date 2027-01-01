@@ -84,7 +84,11 @@ async def answer_integration(
         await integrations.save_agent_consent(
             db,
             AgentIntegrationConsent(
-                connection.id, run.agent_id, consent_hash(connection, contract, run.application_snapshot_hash)
+                connection.id,
+                run.agent_id,
+                consent_hash(connection, contract, run.application_snapshot_hash),
+                operations=list(declared),
+                configuration_hash=run.application_snapshot_hash,
             ),
         )
     run.checkpoint["harness"].setdefault("integration_grants", {})[provider] = {

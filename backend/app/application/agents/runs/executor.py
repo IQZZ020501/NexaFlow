@@ -934,7 +934,8 @@ async def _execute_claimed_agent_run(
             "ask_user", "connect_integration",
         }:
             return await ask_user(
-                run.id, worker_task_id, turn, call["id"], arguments, tool_name=call["name"]
+                run.id, worker_task_id, turn, call["id"], arguments,
+                tool_name=call["name"], snapshots=scope.tool_snapshots, settings=settings,
             )
         return await durable_before(turn, call, metadata, arguments)
 

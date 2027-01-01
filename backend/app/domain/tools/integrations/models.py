@@ -84,6 +84,8 @@ class AgentIntegrationConsent(Base):
         ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True, index=True
     )
     scope_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    operations: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    configuration_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class IntegrationAuthorization(Base):

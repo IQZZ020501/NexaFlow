@@ -224,7 +224,7 @@ Agent feature 测试并入 `backend/tests/agents/` 包，从 `backend/` 以 `uv 
 - Agent 创建者可以私有发布，只有同时为工作空间管理员的创建者才能发布到工作空间。发布固化当时的模型、知识库、常规工具版本和个人集成操作范围。后续草稿修改不会改变已发布版本。草稿查看授权与发布范围独立。
 - 私有发布允许创建者使用个人主模型和本人邮箱。私有版本在资源快照中记录 `publication_scope=private`，使用发布快照 schema v2。聊天只允许本人使用当前版本，定时任务可固定同一范围内的旧版本。执行、恢复和邮箱调用时复核用户及版本。私有聊天不开放子任务委派。私有版本不向其他成员展示问题和回答。
 - 工作空间发布沿用 schema v1。分享页和自动化保留发布者的执行身份，个人集成单独按调用者 `consumer_id` 解析。共享版本只固定平台、操作清单和目录摘要。机器 API、嵌入、Webhook、工作流和子任务不能使用个人集成。管理 API 凭据需要管理员权限。机器 API 只允许原有 API 策略已授权的只读工具。
-- [个人集成](INTEGRATIONS.md)通过 `GET /api/v1/workspaces/{workspace_id}/integrations/catalog` 提供无需安装的操作目录，Agent 的 `integrations` 字段按平台保存显式操作清单。迁移 `202612270001` 增加 `agents.integration_operations`、`agent_integration_consents` 和 `automations.integration_grants`。授权问题绑定工作空间、调用者、Run、调用记录和操作清单，确认时检查连接代次。提交授权后用检查点中的工具继续原任务，后续任务仅复用与该 Agent 配置摘要、操作定义和账号连接代次匹配的授权。派发时再次核实运行归属和具体工具。
+- [个人集成](INTEGRATIONS.md)通过 `GET /api/v1/workspaces/{workspace_id}/integrations/catalog` 提供无需安装的操作目录，Agent 的 `integrations` 字段按平台保存显式操作清单。授权问题绑定工作空间、调用者、Run、调用记录和操作清单，确认时检查连接代次。提交授权后用检查点中的工具继续原任务。后续任务按同一 Agent、本人连接代次和平台定义摘要核验原授权，要求单条授权覆盖该平台当前声明的全部操作。迁移 `202701010002` 保存原操作清单和配置摘要，用于重算并验证原 `scope_hash`。派发时再次核实运行归属和具体工具。
 - 控制台和登录成员聊天创建 Run 时可用 `integration` 指定平台及可选操作，例如 `{"provider":"mailbox","operation":"list_emails"}`。选择参与请求幂等校验，保存在 `interactive_tools.selected_integration`，不改写用户原文或 Agent 配置摘要。未获授权时，首个检查点和授权问题在同一事务提交，计入工具调用预算。保存授权时以卡片列明的完整操作范围为准，本次 Run 的个人工具在创建、授权恢复和派发时都受选择限制。
 - 个人集成会话从工作空间高频问题中排除，管理日志对其他人隐藏问题、回答和错误详情。判定范围包括同一工作空间、Agent、入口、使用者和对话内的其他轮次，防止换版后追问带出历史内容。对话次数和用量仍可统计。
 - 公开访客 Cookie 和 API Key 都使用高熵随机值，数据库只保存 SHA-256 派生标识或密钥哈希。外部提交同时受 Agent 总量桶和来源主体桶限流；Redis 不可用时成本型请求失败关闭，不先排队后补跑。
