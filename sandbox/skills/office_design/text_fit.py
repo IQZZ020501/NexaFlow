@@ -1,6 +1,9 @@
 """Conservative slide text estimates in points. Not a substitute for rendering."""
 
+from itertools import islice
 from unicodedata import combining, east_asian_width
+
+from .slide_content import content_warnings
 
 
 def _advance(char):
@@ -35,11 +38,11 @@ def text_height(text, width, size, spacing=1.3):
 
 
 def slide_warnings(slide, number):
-    """Advisories only. Skip rotated/grouped text and non-text decorations."""
+    """Review native data and estimate layout for unrotated, ungrouped text."""
     from pptx.enum.text import MSO_AUTO_SIZE
 
     boxes = []
-    issues = []
+    issues = list(islice(content_warnings(slide, number), 10))
     for shape in slide.shapes:
         if not shape.has_text_frame or not shape.text.strip() or shape.rotation:
             continue

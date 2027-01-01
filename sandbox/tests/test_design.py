@@ -78,6 +78,117 @@ class DesignTests(unittest.TestCase):
             self.assertIn(b'a:ea typeface="Noto Sans CJK SC"', xml)
             self.assertIn(b'a:latin typeface="Liberation Sans"', xml)
 
+    def test_slide_content_review_agrees_with_export_before_and_after_repair(self):
+        deck = Presentation()
+        kit = Design()
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        table = kit.table(
+            slide,
+            [
+                ["计划完成", "实际完成", "状态"],
+                ["20%", "0%", "未启动"],
+                ["20%", "15%", "未启动"],
+            ],
+            1,
+            2,
+            [2, 2, 2],
+        )
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        title = kit.text(slide, "月度达成率稳步提升，Q3 目标超额完成", 0.5, 0.3, 9, 1)
+        kit.chart(
+            slide,
+            ["6月", "7月", "8月", "9月"],
+            {"月度目标达成率（%）": [110, 80, 84, 89]},
+            1,
+            2,
+            8,
+            4,
+            fmt='0"%"',
+        )
+        path = self.root / "review.pptx"
+
+        def review():
+            deck.save(path)
+            issues = inspect_deck(path)["warnings"]
+            exported = inspect_artifact(path.name, path.read_bytes())
+            self.assertEqual(exported["status"], "passed")
+            self.assertEqual(exported["warnings"], issues)
+            return issues
+
+        issues = review()
+        self.assertEqual(len(issues), 2)
+        self.assertRegex(issues[0], "Slide 1: .*row 3.*15%.*未启动")
+        self.assertRegex(issues[1], "Slide 2: .*Q3.*89%")
+        table.cell(2, 2).text = "进行中"
+        title.text = "第三季度月度目标达成率从 80% 升至 89%"
+        self.assertEqual(review(), [])
+
+    def test_slide_review_requires_unambiguous_progress_and_quarter_data(self):
+        deck = Presentation()
+        kit = Design()
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        kit.table(slide, [["计划进度", "状态"], ["50%", "未开始"]], 1, 1, [2, 2])
+        kit.table(
+            slide, [["实际进度", "状态"], [" ５．５ ％ ", "未开始"]], 1, 3, [2, 2]
+        )
+        kit.table(
+            slide,
+            [["实际进度", "完成率", "状态"], ["0%", "5%", "未开始"]],
+            1,
+            5,
+            [2, 2, 2],
+        )
+        claim = "第二季度超额完成目标"
+        months = ["4月", "5月", "6月"]
+        rates = {"目标达成率": [0.8, 0.9, 1]}
+        for heading, labels, series in [
+            (claim, months, rates),
+            (claim, months, {"目标达成率": [0.8, 0.9, 1.01]}),
+            (claim, months, {"增长率": [0.8, 0.9, 1]}),
+            (claim, months, {**rates, "其他": [1, 2, 3]}),
+            (claim, ["3月", "4月", "5月"], rates),
+            (claim, ["4月", "5月", "5月"], rates),
+            (claim, months, {"目标达成率": [0.8, None, 1]}),
+            ("预计" + claim, months, rates),
+            ("预测：" + claim, months, rates),
+            (claim + "？", months, rates),
+            ("Q2 目标未超额完成", months, rates),
+        ]:
+            slide = deck.slides.add_slide(deck.slide_layouts[6])
+            kit.text(slide, heading, 0.5, 0.3, 9, 1)
+            kit.chart(slide, labels, series, 1, 2, 8, 4, fmt="0.0%")
+        path = self.root / "edge-cases.pptx"
+        deck.save(path)
+        issues = inspect_deck(path)["warnings"]
+        self.assertEqual(len(issues), 2, issues)
+        self.assertRegex(issues[0], "Slide 1: .*5.5%.*未开始")
+        self.assertRegex(issues[1], "Slide 2: .*Q2.*100%")
+
+    def test_slide_review_skips_ambiguous_units_and_incomplete_chart_caches(self):
+        deck = Presentation()
+        kit = Design()
+        for fmt in ("General", "0%", '0"%"'):
+            slide = deck.slides.add_slide(deck.slide_layouts[6])
+            kit.text(slide, "Q1 目标超额完成", 0.5, 0.3, 9, 1)
+            chart = kit.chart(
+                slide,
+                ["1月", "2月", "3月"],
+                {"目标达成率": [0.8, 0.9, 0.95]},
+                1,
+                2,
+                8,
+                4,
+                fmt=fmt,
+            )
+            cache = chart._chartSpace.xpath(".//c:val/c:numRef/c:numCache")[0]
+            if fmt == "0%":
+                cache.find("{*}ptCount").set("val", "1000000000")
+            elif fmt == '0"%"':
+                cache.find("{*}pt").set("formatCode", "0%")
+        path = self.root / "incomplete.pptx"
+        deck.save(path)
+        self.assertEqual(inspect_deck(path)["warnings"], [])
+
     def test_slide_panel_keeps_legacy_calls_borderless(self):
         deck = Presentation()
         kit = Design()

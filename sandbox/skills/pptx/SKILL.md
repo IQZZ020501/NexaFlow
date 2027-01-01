@@ -10,6 +10,8 @@ the Run-private workspace. This Skill supplies a workflow and design judgment;
 it does not restrict layouts, palettes, fonts, or slide count to a template API.
 MarkItDown, Pillow, PyMuPDF, Noto CJK fonts and LibreOffice Impress are bundled.
 No package installation or external service is needed for ordinary PPT work.
+Use the imports below directly. Skip package listings and source scans unless
+an import fails. For environment details use `nexaflow-env`.
 
 ## Workspace and delivery
 
@@ -45,8 +47,8 @@ python /opt/nexaflow/skills/pptx/scripts/inspect_deck.py /workspace/outputs/inpu
 ```
 
 The helper reports dimensions, text, layouts, notes, shapes, tables, charts,
-media and embedded-part hashes, relationships, ZIP integrity and geometry
-warnings. Its default text preview is bounded; inspect relevant paragraphs/runs
+media and embedded-part hashes, relationships, ZIP integrity, layout and data
+warnings. Its default text preview is bounded. Inspect relevant paragraphs/runs
 directly when a change depends on full content or rich formatting.
 
 Extracted text does not capture composition, layering or every package feature.
@@ -82,12 +84,14 @@ generic filler, fabricated screenshots and text baked into images.
 Compose with the offline helpers below. All geometry is in inches, font sizes
 in pt, palette colors in hex without #. Reuse the same palette across formats
 when appropriate. Choose ocean, jade, clay, mono, night or override the accent.
-Use your own shapes, type and brand colors freely.
+Use your own shapes, type and brand colors freely. Import helpers from
+`design_kit`. Direct `office_design` imports require the parent directory
+`/opt/nexaflow/skills` on sys.path.
 
 ```python
 import sys
 sys.path.insert(0, "/opt/nexaflow/skills/pptx/scripts")
-from design_kit import Design, plot, icon_names, text_height
+from design_kit import Design, icon_names, palette, plot, text_height, text_width
 from pptx import Presentation
 from pptx.util import Inches
 
@@ -126,6 +130,14 @@ Use a takeaway headline, one dominant visual anchor and only the support needed
 to understand it. Put detail, assumptions and `[Sources]` citations in notes or
 an appendix. Use original data faithfully, with units and defensible baselines.
 
+Use one dataset for tables, charts and claims, even in sample templates.
+Check status against actual progress, separately from plan. A task with work
+done has started. Match each conclusion to the same metric, period and target.
+Use `fmt="0%"` for 0.80 or `fmt='0"%"'` for 80. A rising rate alone cannot
+prove overachievement. Without quarterly totals and targets, describe the
+observed monthly range or change. Never average rates with unknown weights.
+Flag conflicting source data for review and keep the original figures.
+
 Default to the user's modern visual direction: bold headline typography,
 varied compositions, deliberate whitespace and a few purposeful color blocks.
 Choose a visual identity for the subject or supplied brand, then keep it coherent.
@@ -160,13 +172,16 @@ the source: slide order, text/runs, notes, charts, chart workbooks, media and
 other package parts. A changed title should not silently delete an image or a
 chart workbook. Investigate geometry warnings; intentional bleed can be valid.
 
-For new or changed layouts run both checks on the scratch file before export.
+Add shared footers and page numbers once per slide. If they overlap, check for
+duplicate creation in the generator and rebuild once from a clean source.
+Run creation and both checks together when possible. Keep exit codes visible.
+`--check` exits 1 for review, including some status and target conflicts.
 Resolve unexpected warnings and rerun. Text overlap and height are estimates,
 especially with inherited fonts, auto-fit, groups or rotation. Verify exceptions
 visually. Include --expect-cjk for Chinese content only.
 
 ```bash
-python /opt/nexaflow/skills/pptx/scripts/inspect_deck.py /workspace/review.pptx --check
+python /opt/nexaflow/skills/pptx/scripts/inspect_deck.py /workspace/review.pptx --check &&
 python /opt/nexaflow/skills/pptx/scripts/preview.py /workspace/review.pptx --output-dir /workspace/pptx-preview --expect-cjk
 ```
 
