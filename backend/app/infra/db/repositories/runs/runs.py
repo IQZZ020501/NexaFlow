@@ -59,6 +59,7 @@ from app.infra.db.mapping import (
     to_entity,
     to_orm,
 )
+from app.infra.db.repositories.runs.expressions import projectable_json
 
 _RUN_CORE_FIELDS = (
     "id",
@@ -321,6 +322,7 @@ async def _attach_events_and_session_inputs(
     if not entities:
         return
     by_id = {entity.id: entity for entity in entities}
+    payload = projectable_json(db, AgentRunEvent.event)
     rows = await db.execute(
         select(
             AgentRunEvent.run_id,
@@ -330,7 +332,7 @@ async def _attach_events_and_session_inputs(
         )
         .where(
             AgentRunEvent.run_id.in_(by_id),
-            AgentRunEvent.event["type"].as_string().in_(("process", "session_input")),
+            payload["type"].as_string().in_(("process", "session_input")),
         )
         .order_by(AgentRunEvent.id)
     )

@@ -14,6 +14,7 @@ from app.domain.agents.models import (
 )
 from app.entities.runs import AgentRunEvent as Event
 from app.infra.db.mapping import to_entity
+from app.infra.db.repositories.runs.expressions import projectable_json
 
 
 async def live_answer_epoch(
@@ -38,11 +39,12 @@ async def live_answer_epoch(
         )
     )
     if response_id:
+        event = projectable_json(db, AgentRunEvent.event)
         query = query.where(
             ~exists().where(
                 AgentRunEvent.run_id == run_id,
-                AgentRunEvent.event["type"].as_string() == "response_continuation",
-                AgentRunEvent.event["previous"]["id"].as_string() == response_id,
+                event["type"].as_string() == "response_continuation",
+                event["previous"]["id"].as_string() == response_id,
             )
         )
     return await db.scalar(query)
@@ -89,13 +91,12 @@ async def continuation(
     db: AsyncSession, run_id: str, *, previous_id: str | None = None
 ) -> Event | None:
     """Find the latest transition or the frozen output of an earlier turn."""
+    event = projectable_json(db, AgentRunEvent.event)
     query = select(AgentRunEvent).where(
         AgentRunEvent.run_id == run_id,
-        AgentRunEvent.event["type"].as_string() == "response_continuation",
+        event["type"].as_string() == "response_continuation",
     )
     if previous_id is not None:
-        query = query.where(
-            AgentRunEvent.event["previous"]["id"].as_string() == previous_id
-        )
+        query = query.where(event["previous"]["id"].as_string() == previous_id)
     row = await db.scalar(query.order_by(AgentRunEvent.id.desc()).limit(1))
     return to_entity(Event, row) if row else None

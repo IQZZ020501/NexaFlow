@@ -99,6 +99,7 @@ from app.infra.db.repositories.runs.events import (
     append_owned_agent_run_event,
     list_agent_run_events,
 )
+from app.infra.db.repositories.runs.expressions import projectable_json
 from app.infra.db.repositories.runs.leases import (
     cancel_agent_run_tree,
     claim_agent_run,
@@ -139,7 +140,8 @@ from app.infra.db.repositories.runs.runs import (
 )
 
 
-def _memory_run_query():
+def _memory_run_query(db: AsyncSession):
+    checkpoint = projectable_json(db, AgentRunState.checkpoint)
     return select(
         AgentRun.id,
         AgentRun.workspace_id,
@@ -154,8 +156,8 @@ def _memory_run_query():
         AgentRunState.status,
         AgentRunState.result,
         AgentRunState.context_summary,
-        AgentRunState.checkpoint["harness"]["inputs"].label("input_history"),
-        AgentRunState.checkpoint["harness"]["questions"].label("question_history"),
+        checkpoint["harness"]["inputs"].label("input_history"),
+        checkpoint["harness"]["questions"].label("question_history"),
     ).join(AgentRunState, AgentRunState.run_id == AgentRun.id)
 
 
@@ -1113,10 +1115,11 @@ async def chat_source_turns(
     reference: dict | None = None,
 ):
     """Project only message text. Never load tool output, files or full checkpoints."""
+    checkpoint = projectable_json(db, AgentRunState.checkpoint)
     query = (
         select(
             AgentRun.id, AgentRunState.status, AgentRun.goal, AgentRunState.result,
-            AgentRunState.checkpoint["harness"]["inputs"].label("inputs"),
+            checkpoint["harness"]["inputs"].label("inputs"),
         )
         .join(AgentRunState, AgentRunState.run_id == AgentRun.id)
         .where(*_visible_chat_turns(run))
@@ -1205,7 +1208,7 @@ async def list_conversation_memory_runs(
     )
     anchor_row = (
         await db.execute(
-        _memory_run_query()
+        _memory_run_query(db)
         .where(
             *scope,
             AgentRunState.context_summary != "",
@@ -1236,7 +1239,7 @@ async def list_conversation_memory_runs(
             ),
         )
     statement = (
-        _memory_run_query()
+        _memory_run_query(db)
         .where(
             *scope,
             before_current,

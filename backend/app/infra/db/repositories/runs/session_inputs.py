@@ -14,6 +14,7 @@ from app.entities.defaults import utc_now
 from app.entities.runs import AgentRun as AgentRunEntity
 from app.entities.runs import AgentRunEvent as AgentRunEventEntity
 from app.infra.db.mapping import to_entity
+from app.infra.db.repositories.runs.expressions import projectable_json
 
 MAX_SESSION_INPUTS = 32
 
@@ -53,11 +54,12 @@ async def queue_subagent_followup(db: AsyncSession, child: AgentRunEntity) -> No
 async def list_session_inputs(
     db: AsyncSession, run_id: str
 ) -> list[AgentRunEventEntity]:
+    event = projectable_json(db, AgentRunEvent.event)
     rows = await db.scalars(
         select(AgentRunEvent)
         .where(
             AgentRunEvent.run_id == run_id,
-            AgentRunEvent.event["type"].as_string() == "session_input",
+            event["type"].as_string() == "session_input",
         )
         .order_by(AgentRunEvent.id)
         .limit(MAX_SESSION_INPUTS)

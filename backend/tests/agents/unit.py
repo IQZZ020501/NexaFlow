@@ -3287,6 +3287,9 @@ def test_agent_memory_query_is_bounded_and_projected() -> None:
             return []
 
     class FakeDatabase:
+        def get_bind(self):
+            return SimpleNamespace(dialect=postgresql.dialect())
+
         async def execute(self, statement):
             statements.append(statement)
             return EmptyResult()
@@ -3320,11 +3323,11 @@ def test_agent_memory_query_is_bounded_and_projected() -> None:
         assert "agent_run_snapshots" not in sql
         assert "agent_run_events" not in sql
         assert "agent_run_states.plan" not in sql
-        assert "agent_run_states.checkpoint -> 'harness'" in sql
+        assert "agent_run_states.checkpoint" in sql and "-> 'harness'" in sql
         assert "'inputs'" in sql and "AS input_history" in sql
     # Only the small input/answer history subtree is loaded, never the full
     # checkpoint's tool outputs or serialized model transcript.
-    assert "checkpoint" not in agent_repository._memory_run_query().selected_columns.keys()
+    assert all("checkpoint" not in query.selected_columns.keys() for query in statements)
 
 def test_mcp_server_to_response() -> None:
     from mcp.types import Tool as McpTool
