@@ -83,7 +83,7 @@ jobs:
     if: inputs.candidate == ''
     uses: ./.github/workflows/coverage.yml
 
-  package:
+  publish:
     needs: [validate, coverage]
     if: >-
       ${{ !cancelled() && needs.validate.result == 'success' &&
@@ -92,6 +92,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     environment: ${{ inputs.candidate && 'stable-release' || 'prerelease' }}
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    outputs:
+      source: ${{ steps.promote.outputs.source || github.sha }}
+      app: ${{ steps.app.outputs.digest || steps.promote.outputs.app }}
+      postgres: ${{ steps.postgres.outputs.digest || steps.promote.outputs.postgres }}
+      sandbox: ${{ steps.sandbox.outputs.digest || steps.promote.outputs.sandbox }}
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       CANDIDATE: ${{ inputs.candidate }}
@@ -114,9 +123,9 @@ jobs:
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
-          registry: docker.io
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
       - name: Reject used image tags before starting a build
         if: inputs.candidate == ''
@@ -182,14 +191,30 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ env.RELEASE_VERSION }}
 
-      - name: Package and validate the release Compose
+  # New GHCR packages default to private. Retry anonymous checks on a fresh
+  # runner after making them public, without rebuilding or writing tags again.
+  package:
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Verify public GHCR images and package the release Compose
         env:
-          SOURCE_SHA: ${{ steps.promote.outputs.source || github.sha }}
-          APP_DIGEST: ${{ steps.app.outputs.digest || steps.promote.outputs.app }}
-          POSTGRES_DIGEST: ${{ steps.postgres.outputs.digest || steps.promote.outputs.postgres }}
-          SANDBOX_DIGEST: ${{ steps.sandbox.outputs.digest || steps.promote.outputs.sandbox }}
+          SOURCE_SHA: ${{ needs.publish.outputs.source }}
+          APP_DIGEST: ${{ needs.publish.outputs.app }}
+          POSTGRES_DIGEST: ${{ needs.publish.outputs.postgres }}
+          SANDBOX_DIGEST: ${{ needs.publish.outputs.sandbox }}
         run: |
-          docker logout
           python -m scripts.release --version "$RELEASE_VERSION" \
             --app-digest "$APP_DIGEST" --postgres-digest "$POSTGRES_DIGEST" \
             --sandbox-digest "$SANDBOX_DIGEST" --output-dir "$RUNNER_TEMP/nexaflow-release"

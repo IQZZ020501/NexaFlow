@@ -29,8 +29,7 @@ def verify_staging(project, record):
         "qdrant",
     ):
         component = {"db": "postgres", "execution-image": "sandbox"}.get(service, "app")
-        # Docker may omit its default registry in Config.Image and RepoDigests.
-        repository = f"{REGISTRY}/{REPOSITORIES[component]}".removeprefix("docker.io/")
+        repository = f"{REGISTRY}/{REPOSITORIES[component]}"
         ids = (
             docker(
                 "ps",
@@ -64,13 +63,13 @@ def verify_staging(project, record):
             started[identity] = timestamp
             if service in {"opensandbox", "redis", "qdrant"}:
                 continue
-            if tag.removeprefix("docker.io/") != f"{repository}:{version}":
+            if tag != f"{repository}:{version}":
                 raise RuntimeError(f"Unexpected staging version or status: {service}")
             digests = json.loads(
                 docker("image", "inspect", "--format", "{{json .RepoDigests}}", image)
             )
             expected_digest = f"{repository}@{record['digests'][component]}"
-            if not any(ref.removeprefix("docker.io/") == expected_digest for ref in digests):
+            if expected_digest not in digests:
                 raise RuntimeError(f"Unexpected staging digest: {service}")
     return started
 

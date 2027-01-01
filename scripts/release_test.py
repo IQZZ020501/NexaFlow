@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import subprocess
 import tempfile
 import tomllib
@@ -15,6 +16,7 @@ from unittest.mock import patch
 from scripts.release import (
     ROOT,
     VENDOR_IMAGES,
+    ghcr_registry,
     main,
     render_compose,
     validate_version,
@@ -31,6 +33,12 @@ class ReleaseTests(unittest.TestCase):
             "postgres": "sha256:" + "b" * 64,
             "sandbox": "sha256:" + "c" * 64,
         }
+
+    def test_ghcr_follows_the_repository_owner_and_normalizes_case(self) -> None:
+        self.assertEqual(ghcr_registry("Next-Org"), "ghcr.io/next-org")
+        for owner in ("", "owner/other", "owner\nregistry=other", "user:tag", ".."):
+            with self.subTest(owner=owner), self.assertRaises(ValueError):
+                ghcr_registry(owner)
 
     def test_version_accepts_stable_and_prerelease_docker_tags(self) -> None:
         for version in ("v0.1.0", "v1.2.3-alpha.7", "v1.2.3-rc.1", "v1.2.3-beta"):
@@ -85,10 +93,11 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(config["x-settings"]["sandbox-api-key"], "")
             images = config["x-images"]
             if template == content:
+                owner = os.getenv("GITHUB_REPOSITORY_OWNER", "IQZZ020501").lower()
                 for component in self.digests:
                     self.assertEqual(
                         images[component],
-                        f"docker.io/yangfuhua/nexaflow-{component}:v1.2.3-alpha.1",
+                        f"ghcr.io/{owner}/nexaflow-{component}:v1.2.3-alpha.1",
                     )
                 for component, image in VENDOR_IMAGES.items():
                     self.assertEqual(images[component], image.partition("@")[0])
