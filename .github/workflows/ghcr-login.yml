@@ -1,8 +1,9 @@
-name: Docker Hub login check
+name: GHCR login check
 on:
   workflow_dispatch:
 
-permissions: {}
+permissions:
+  packages: read
 
 jobs:
   login:
@@ -11,9 +12,9 @@ jobs:
     environment: prerelease
     timeout-minutes: 5
     steps:
-      - name: Verify prerelease registry credentials
+      - name: Verify read-only GHCR login
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
-          registry: docker.io
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import tomllib
@@ -14,7 +15,15 @@ ROOT = Path(__file__).resolve().parents[1]
 VENDOR_IMAGES = tomllib.loads(
     (ROOT / "deploy" / "vendor-images.toml").read_text(encoding="utf-8")
 )
-REGISTRY = "docker.io/yangfuhua"
+
+
+def ghcr_registry(owner: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*", owner):
+        raise ValueError("Expected a GitHub user or organization name.")
+    return f"ghcr.io/{owner.lower()}"
+
+
+REGISTRY = ghcr_registry(os.getenv("GITHUB_REPOSITORY_OWNER", "IQZZ020501"))
 REPOSITORIES = {
     "app": "nexaflow-app",
     "postgres": "nexaflow-postgres",

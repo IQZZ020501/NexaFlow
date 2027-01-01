@@ -15,11 +15,11 @@
 
 ## 首次配置
 
-新的发行镜像推送到 Docker Hub 的 `docker.io/yangfuhua`。构建、升级演练、质量验收、正式版晋升和 Compose 渲染共用 [发布脚本](../scripts/release.py) 的 `REGISTRY`。升级演练仍从上次发行的 Compose 读取旧镜像。首次迁移需要能拉取 ACR 上的旧版应用和 PostgreSQL，工作流不会向 ACR 写入。
+新版本推送至 GitHub Container Registry（GHCR）。[发布脚本](../scripts/release.py) 将 GitHub Actions 提供的 `GITHUB_REPOSITORY_OWNER` 转为小写，生成 `ghcr.io/<owner>`。构建、升级演练、质量验收、正式版晋升和 Compose 渲染共用这个地址。本地默认使用 `ghcr.io/iqzz020501`，在其他账号或组织下手动打包时请设置对应的 `GITHUB_REPOSITORY_OWNER`。升级演练从上次发行的 Compose 读取旧镜像，首次迁移时仍需能从 ACR 拉取旧版应用和 PostgreSQL。
 
-配置或更换预发布凭据后，在 GitHub Actions 中选择 [Docker Hub login check](../.github/workflows/dockerhub-login.yml)，从 `main` 手动运行。它只用 `prerelease` 环境的凭据登录 Docker Hub，结束时退出登录。成功表示凭据有效，推送权限由实际发布验证。检查不会构建或推送镜像，也不会创建 Release。
+在 GitHub Actions 中选择 [GHCR login check](../.github/workflows/ghcr-login.yml)，从 `main` 手动运行。它在 `prerelease` 环境用仅有 `packages: read` 的临时 `GITHUB_TOKEN` 登录，结束时退出。登录检查不构建或推送镜像，也不创建 Release。只有 Release 的 `publish` 任务申请 `packages: write`。若同名包已存在，请在包的 **Package settings → Manage Actions access** 核对当前仓库的写权限。
 
-1. 在 GitHub 为 `main` 配置保护和必需检查。创建 `prerelease`、`stable-release`、`staging-qa`、`production-monitor` 环境，限制为受保护的 main。为正式版设置必需审批人，禁止自批。工作流引用环境名不会自动配置审批规则。在 Docker Hub 创建三个允许匿名拉取的[公开仓库](DEPLOYMENT.md#镜像命名与发布)，保护已发布的版本标签。分别在两个发行环境的 Secrets 中配置 `DOCKERHUB_USERNAME`（Docker ID）和 `DOCKERHUB_TOKEN`（有读写权限的访问令牌，无需删除权限）。使用独立的限时令牌，到期前轮换。
+1. 在 GitHub 为 `main` 配置保护和必需检查。创建 `prerelease`、`stable-release`、`staging-qa`、`production-monitor` 环境，限制为受保护的 main。为正式版设置必需审批人，禁止自批。工作流引用环境名不会自动配置审批规则。确认仓库所有者允许 GitHub Actions 创建和公开容器包。无需另存镜像仓库密码或个人令牌。
 2. 预留 GitHub 托管的 `ubuntu-24.04` 和 `ubuntu-24.04-arm`。安装测试要把 Docker socket 交给 OpenSandbox，仅限一次性 Linux 主机。为预发布单独准备标签为 `self-hosted, linux, nexaflow-qa` 的可信专机，安装 Git、GitHub CLI、Docker、Compose 和 Buildx。该机能访问测试模型、镜像仓库和 QA 站点，不与生产、开发或不受信任的 PR 共用。保持主机连续在线至少 28 小时。
 3. 使用候选版附件在这台专机部署独立 Compose 项目。为评测创建已改密的低权限测试账号、独立工作空间和固定模型的 Agent，启用沙箱及四种文档指南，禁用真实个人集成、外部写入和生产知识。确认选用新版本的指南，发布快照需要由所有者重新发布才会采用更新。保留模型版本、提示词、工具策略和供应商费用限额供复核。
 4. 在 `staging-qa` 设置下表中的参数。仅经预算审批后打开仓库变量 `NEXAFLOW_NIGHTLY_QA=true`。所有开关默认关闭。定时 CI 和质量抽查分别计划在北京时间 01:37 和 02:17 启动，实际时间取决于 Actions 排队。夜间与手动验收串行使用专机，预约候选版窗口时暂停夜间付费抽查。
@@ -31,10 +31,16 @@
 | 预发布环境 Secrets | `QA_USERNAME`、`QA_PASSWORD`、`QA_WORKSPACE_ID`、`QA_AGENT_ID` | 专用测试账号和目标。每次新建登录会话，评测 CLI 仅接收本次访问令牌和目标，最后注销 |
 | 生产监控环境变量 | `PRODUCTION_SITE_URL` | 不含账号、路径或查询参数的 HTTPS 站点根地址。仓库变量 `NEXAFLOW_MONITOR=true` 开启每 15 分钟只读探测 |
 
+## 首次公开镜像
+
+GHCR 新建的包默认私有，即使代码仓库已经公开。首次获准发布或切换仓库所有者后，等 `publish` 成功，再到所有者的 **Packages** 页面，逐一核对[三个包](DEPLOYMENT.md#镜像命名与发布)的来源和版本。公开前确认内容可对外分发并取得授权，然后在 **Package settings → Change visibility** 选择 **Public**。详见 [GitHub 包可见性说明](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)。
+
+`package` 在未登录 GHCR 的独立主机上校验三个摘要和两种架构。如果仅因包尚未公开而失败，设为公开后在原运行中选择 **Re-run failed jobs**，复用 `publish` 输出的源码和摘要。不要重跑全部任务。若 `publish` 本身失败或摘要不符，请按[异常处理](#异常处理和回滚)核实，禁止覆盖已有标签。
+
 ## 从候选版到正式版
 
 1. **冻结版本。** 在 PR 中审查迁移影响、升级步骤、已知问题和恢复路径。合并到 main 后等 push CI 成功。带序号的 `alpha.N` 用于内部验证，`beta.N` 用于试用，`rc.N` 用于冻结后的验收。编号从 1 开始。
-2. **构建一次。** 取得发版授权后，从 main 手动运行 Release，只填 `version=v0.1.0-rc.1`。流程拒绝已用的 Git 标签、Release、镜像标签及无法确认的仓库状态。三种镜像都包含 linux/amd64 和 linux/arm64。流程退出 registry 登录后核对匿名可读性，将版本、源码提交、构建编号、三个清单摘要和 Compose 校验和写入 `release.json`。
+2. **构建一次。** 取得发版授权后，从 main 手动运行 Release，只填 `version=v0.1.0-rc.1`。流程拒绝已用的 Git 标签、Release、镜像标签及无法确认的仓库状态。三种镜像都包含 linux/amd64 和 linux/arm64。匿名检查通过后，流程将版本、源码提交、构建编号、三个清单摘要和 Compose 校验和写入 `release.json`。
 3. **双架构演练。** 两台原生 Linux runner 下载同一份构建产物并检查 `SHA256SUMS`。每台用随机隔离配置验证八个常驻服务、迁移、首次改密、工作空间创建和真实 OpenSandbox 冒烟。预发布还用根 Compose 指向的上次发行镜像创建旧库，演练下一节的逻辑备份、升级与恢复。两台均成功后创建 GitHub Release。通过独立 PR 将原始 `docker-compose.yml` 同步回仓库，不提交带密码的副本。
 4. **预发布验收。** 部署该 RC，核对 QA 地址确实路由到同一项目。使用 main 手动运行 Quality qualification，填 `candidate=v0.1.0-rc.1`。运行期间冻结站点与模型配置。检查报告、抽查实际 Office 文件并记录环境和已知限制。手动验收成功生成 `qualification`，有效保留期 14 天。原始构建清单保留 30 天。任一证据失效都需要相应的重新验证。
 5. **人工放行。** 记录合格 RC、源码 SHA、三个摘要、验收运行编号、全量恢复记录、变更说明与回滚负责人。核对正式版没有未解决的高优先级缺陷。用单独审批运行 Release，填 `version=v0.1.0`、`candidate=v0.1.0-rc.1`、`quality_run=<验收工作流数字编号>`。该编号来自 Actions URL 的 `/runs/` 后面，不是构建编号。

@@ -266,7 +266,7 @@ psql -X -v ON_ERROR_STOP=1 -f backend/app/infra/db/sql/maintenance/postgres_stor
 
 ### 镜像命名与发布
 
-新版本的三个发行镜像位于 Docker Hub 的 `docker.io/yangfuhua`，使用同一个 `v<major>.<minor>.<patch>` 版本号（可带 `-alpha.N` / `-beta.N` / `-rc.N`）。历史版本仍使用各自发行附件中的镜像地址。
+新版本的三个发行镜像位于 GitHub Container Registry（GHCR）的 `ghcr.io/<仓库所有者的小写名称>`，使用同一个 `v<major>.<minor>.<patch>` 版本号（可带 `-alpha.N` / `-beta.N` / `-rc.N`）。例如 `ghcr.io/iqzz020501/nexaflow-app:v0.1.0-rc.1`。安装时以对应版本的 Compose 附件为准，历史版本仍保留原镜像地址。
 
 | 镜像 | Compose 引用 | 内容 |
 | --- | --- | --- |
@@ -278,7 +278,7 @@ Compose 只写版本标签，例如 `nexaflow-app:vX.Y.Z`。OpenSandbox 官方�
 
 仓库根目录的 `docker-compose.yml` 跟随最新发行版，包括预发布版。维护者每次发布时通过 PR 将校验过的发行附件同步到仓库根目录。`SHA256SUMS` 只校验同次发布的原始附件。`v0.1.0-beta.1` 的原附件仍含摘要，与改用版本标签的根文件不同。只有三个镜像均已发布并通过匿名拉取检查后，才能更新根文件。
 
-发布维护者在 Docker Hub 确认上述三个仓库均可公开拉取，按[首次配置](RELEASE.md#首次配置)为 GitHub 的 `prerelease` 和 `stable-release` 环境分别设置 `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN`。凭据只供发布工作流和登录检查使用，不进入 Compose、镜像构建参数或发行附件。
+GitHub Actions 使用临时 `GITHUB_TOKEN` 推送镜像。首次发布时，维护者按[首次公开镜像](RELEASE.md#首次公开镜像)逐个设置包的可见性。安装者无需登录 GHCR，Compose、构建参数和发行附件中均不包含发布凭据。
 
 合入 `main` 并等该提交的 push CI 成功后，按[发布与回滚流程](RELEASE.md)操作。发布、预发布环境付费评测和生产部署分别授权。
 
