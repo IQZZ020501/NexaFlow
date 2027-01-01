@@ -29,6 +29,8 @@ jobs:
   validate:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    outputs:
+      registry: ${{ steps.plan.outputs.registry }}
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       CANDIDATE: ${{ inputs.candidate }}
@@ -40,8 +42,10 @@ jobs:
           python-version: "3.14"
 
       - name: Validate version and deployment packaging
+        id: plan
         run: |
           python -m scripts.release_gate plan
+          echo "registry=$(python -c 'from scripts.release import REGISTRY; print(REGISTRY)')" >> "$GITHUB_OUTPUT"
           python -m unittest scripts.dev_test scripts.compose_test scripts.release_test scripts.qa_test
 
       - name: Require successful CI and an unused version
@@ -92,7 +96,7 @@ jobs:
       RELEASE_VERSION: ${{ inputs.version }}
       CANDIDATE: ${{ inputs.candidate }}
       QUALITY_RUN: ${{ inputs.quality_run }}
-      IMAGE_REGISTRY: registry.cn-shanghai.aliyuncs.com/ai-studios
+      IMAGE_REGISTRY: ${{ needs.validate.outputs.registry }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -108,11 +112,11 @@ jobs:
       - uses: docker/setup-qemu-action@v4
         if: inputs.candidate == ''
       - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
-          registry: registry.cn-shanghai.aliyuncs.com
-          username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
-          password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Reject used image tags before starting a build
         if: inputs.candidate == ''
@@ -185,7 +189,7 @@ jobs:
           POSTGRES_DIGEST: ${{ steps.postgres.outputs.digest || steps.promote.outputs.postgres }}
           SANDBOX_DIGEST: ${{ steps.sandbox.outputs.digest || steps.promote.outputs.sandbox }}
         run: |
-          docker logout registry.cn-shanghai.aliyuncs.com
+          docker logout
           python -m scripts.release --version "$RELEASE_VERSION" \
             --app-digest "$APP_DIGEST" --postgres-digest "$POSTGRES_DIGEST" \
             --sandbox-digest "$SANDBOX_DIGEST" --output-dir "$RUNNER_TEMP/nexaflow-release"
@@ -205,7 +209,7 @@ jobs:
           retention-days: 30
 
   install:
-    needs: package
+    needs: [validate, package]
     if: ${{ !cancelled() && needs.package.result == 'success' }}
     strategy:
       fail-fast: false
@@ -215,7 +219,7 @@ jobs:
     timeout-minutes: 60
     env:
       RELEASE_VERSION: ${{ inputs.version }}
-      IMAGE_REGISTRY: registry.cn-shanghai.aliyuncs.com/ai-studios
+      IMAGE_REGISTRY: ${{ needs.validate.outputs.registry }}
     steps:
       - uses: actions/checkout@v7
         with:

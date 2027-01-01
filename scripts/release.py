@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VENDOR_IMAGES = tomllib.loads(
     (ROOT / "deploy" / "vendor-images.toml").read_text(encoding="utf-8")
 )
-REGISTRY = "registry.cn-shanghai.aliyuncs.com/ai-studios"
+REGISTRY = "docker.io/yangfuhua"
 REPOSITORIES = {
     "app": "nexaflow-app",
     "postgres": "nexaflow-postgres",
