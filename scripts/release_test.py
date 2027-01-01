@@ -86,8 +86,9 @@ class ReleaseTests(unittest.TestCase):
             images = config["x-images"]
             if template == content:
                 for component in self.digests:
-                    self.assertTrue(
-                        images[component].endswith(f"/nexaflow-{component}:v1.2.3-alpha.1")
+                    self.assertEqual(
+                        images[component],
+                        f"docker.io/yangfuhua/nexaflow-{component}:v1.2.3-alpha.1",
                     )
                 for component, image in VENDOR_IMAGES.items():
                     self.assertEqual(images[component], image.partition("@")[0])

@@ -197,10 +197,16 @@ class ComposeTests(unittest.TestCase):
         self.assertTrue(header.startswith(prefix))
         version = header.removeprefix(prefix)
         validate_version(version)
+        # The published beta.1 template stays on ACR until the next asset sync.
+        registry = (
+            "registry.cn-shanghai.aliyuncs.com/ai-studios"
+            if version == "v0.1.0-beta.1"
+            else REGISTRY
+        )
         for component, repository in REPOSITORIES.items():
             with self.subTest(component=component):
                 self.assertEqual(
-                    self.config["x-images"][component], f"{REGISTRY}/{repository}:{version}"
+                    self.config["x-images"][component], f"{registry}/{repository}:{version}"
                 )
 
     def test_compose_omits_retired_managed_user_password(self) -> None:

@@ -285,6 +285,25 @@ class ReleaseGateTests(unittest.TestCase):
             ):
                 qa_install.install(Path("unused"))
 
+    def test_staging_accepts_docker_hub_short_names_but_not_other_registries(self):
+        def inspect(*args):
+            if args[0] == "ps":
+                return args[-1].split("=")[-1].encode()
+            service = args[-1]
+            component = {"db": "postgres", "execution-image": "sandbox"}.get(service, "app")
+            name = f"yangfuhua/{REPOSITORIES[component]}"
+            if args[0] == "image":
+                return json.dumps([f"{registry}{name}@{self.digests[component]}"]).encode()
+            state = "exited" if service == "execution-image" else "running"
+            return f"{prefix}{name}:{self.version} {service} {state} 0 timestamp none".encode()
+
+        with patch("scripts.qa_staging.docker", side_effect=inspect):
+            for prefix, registry in (("docker.io/", ""), ("", "docker.io/")):
+                self.assertEqual(len(qa_staging.verify_staging("qa", self.record)), 9)
+            for prefix, registry in (("other.example/", ""), ("", "other.example/")):
+                with self.assertRaises(RuntimeError):
+                    qa_staging.verify_staging("qa", self.record)
+
     def test_staging_rejects_an_image_with_the_right_tag_but_wrong_digest(self):
         tag = f"{REGISTRY}/nexaflow-app:{self.version}"
         with (

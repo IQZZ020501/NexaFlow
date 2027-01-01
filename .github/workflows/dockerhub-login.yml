@@ -1,4 +1,4 @@
-name: ACR login check
+name: Docker Hub login check
 on:
   workflow_dispatch:
 
@@ -14,6 +14,6 @@ jobs:
       - name: Verify prerelease registry credentials
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
-          registry: registry.cn-shanghai.aliyuncs.com
-          username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
-          password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
