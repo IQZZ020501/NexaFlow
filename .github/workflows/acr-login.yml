@@ -1,0 +1,19 @@
+name: ACR login check
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  login:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: prerelease
+    timeout-minutes: 5
+    steps:
+      - name: Verify prerelease registry credentials
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: registry.cn-shanghai.aliyuncs.com
+          username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+          password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}

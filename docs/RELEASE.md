@@ -15,6 +15,8 @@
 
 ## 首次配置
 
+配置或更换预发布凭据后，在 GitHub Actions 中选择 [ACR login check](../.github/workflows/acr-login.yml)，从 `main` 手动运行。它只用 `prerelease` 环境的凭据登录上海 ACR，结束时退出登录。成功表示凭据有效，不能证明有权推送到指定仓库。检查不会构建或推送镜像，也不会创建 Release。
+
 1. 在 GitHub 为 `main` 配置保护和必需检查。创建 `prerelease`、`stable-release`、`staging-qa`、`production-monitor` 环境，限制为受保护的 main。为正式版设置必需审批人，禁止自批。工作流引用环境名不会自动配置审批规则。三种 ACR 仓库需支持匿名读取和标签保护，向两个发行环境提供 `ALIYUN_REGISTRY_USERNAME`、`ALIYUN_REGISTRY_PASSWORD`。
 2. 预留 GitHub 托管的 `ubuntu-24.04` 和 `ubuntu-24.04-arm`。安装测试要把 Docker socket 交给 OpenSandbox，仅限一次性 Linux 主机。为预发布单独准备标签为 `self-hosted, linux, nexaflow-qa` 的可信专机，安装 Git、GitHub CLI、Docker、Compose 和 Buildx。该机能访问测试模型、镜像仓库和 QA 站点，不与生产、开发或不受信任的 PR 共用。保持主机连续在线至少 28 小时。
 3. 使用候选版附件在这台专机部署独立 Compose 项目。为评测创建已改密的低权限测试账号、独立工作空间和固定模型的 Agent，启用沙箱及四种文档指南，禁用真实个人集成、外部写入和生产知识。确认选用新版本的指南，发布快照需要由所有者重新发布才会采用更新。保留模型版本、提示词、工具策略和供应商费用限额供复核。

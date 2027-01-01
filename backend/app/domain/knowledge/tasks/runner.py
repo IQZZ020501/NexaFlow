@@ -30,9 +30,9 @@ from app.domain.knowledge.storage.cleanup import (
 from app.domain.knowledge.tasks.orchestration import (
     TASK_STOPPED_MESSAGE,
     chunk_search_text,
-    enqueue_index_knowledge_document,
     extract_document_chunk_contents,
     parse_task_options_from_task,
+    queue_knowledge_task,
     replace_document_chunks,
     resolve_embedding_model,
     task_error_message,
@@ -264,7 +264,9 @@ async def run_parse_task(
 
     task.total_items = len(chunks.children)
     task.processed_items = len(chunks.children)
-    document.status = DOCUMENT_PARSED_STATUS
+    # A list refresh must not observe an idle document between automatic stages.
+    if not options["auto_index"]:
+        document.status = DOCUMENT_PARSED_STATUS
     document.meta.pop("edited_chunks", None)
     document.meta = {
         **(document.meta or {}),
@@ -812,6 +814,14 @@ async def run_knowledge_task(
                 raise KnowledgePipelineError("Unsupported knowledge task type.")
 
             ensure_knowledge_task_lease(lease_lost)
+            should_chain_index = (
+                task.task_type == TASK_PARSE
+                and parse_task_options_from_task(task)["auto_index"]
+            )
+            if should_chain_index:
+                # Match stop/delete lock order before updating the task lease.
+                if not await knowledge_base_repository.lock_knowledge_base(db, knowledge_base):
+                    raise KnowledgePipelineError("Knowledge base no longer exists.")
             owns_lease = await knowledge_base_repository.renew_knowledge_task_lease(
                 db,
                 task.id,
@@ -840,11 +850,34 @@ async def run_knowledge_task(
                 },
                 workspace_id=task.workspace_id,
             )
-            should_chain_index = (
-                task.task_type == TASK_PARSE
-                and document is not None
-                and parse_task_options_from_task(task)["auto_index"]
-            )
+            if should_chain_index and document is not None:
+                try:
+                    # Commit parse completion and index handoff together. A queue
+                    # failure must still leave the parsed preview available.
+                    async with db.begin_nested():
+                        index_task = await queue_knowledge_task(
+                            db, knowledge_base, document, TASK_INDEX, actor
+                        )
+                    chained_task_ids.append(index_task.id)
+                except Exception as exc:
+                    log_error(
+                        logger,
+                        "Knowledge chain index enqueue failed.",
+                        exc,
+                        task_id=task.id,
+                    )
+                    current = await knowledge_base_repository.get_knowledge_document_by_id(
+                        db, document.id
+                    )
+                    if (
+                        current is not None
+                        and current.workspace_id == task.workspace_id
+                        and current.knowledge_base_id == task.knowledge_base_id
+                        and current.status == DOCUMENT_PARSING_STATUS
+                    ):
+                        current.status = DOCUMENT_PARSED_STATUS
+                        current.last_error = task_error_message(exc)
+                        await knowledge_base_repository.save_knowledge_document(db, current)
             await db.commit()
             log_event(
                 logger,
@@ -855,33 +888,6 @@ async def run_knowledge_task(
                 worker_task_id=worker_task_id,
                 duration_ms=round((utc_now() - started_at).total_seconds() * 1000),
             )
-            if should_chain_index:
-                try:
-                    index_task = await enqueue_index_knowledge_document(
-                        db,
-                        knowledge_base,
-                        document,
-                        actor,
-                    )
-                    chained_task_ids.append(index_task.id)
-                except Exception as exc:
-                    log_error(
-                        logger,
-                        "Knowledge chain index enqueue failed.",
-                        exc,
-                        task_id=task.id,
-                    )
-                    await db.rollback()
-                    if document is None:
-                        raise KnowledgePipelineError("Knowledge task document no longer exists.") from exc
-                    if await knowledge_base_repository.lock_knowledge_base(db, knowledge_base):
-                        current = await knowledge_base_repository.get_knowledge_document_by_id(
-                            db, document.id
-                        )
-                        if current is not None and current.status == DOCUMENT_PARSED_STATUS:
-                            current.last_error = task_error_message(exc)
-                            await knowledge_base_repository.save_knowledge_document(db, current)
-                        await db.commit()
         except Exception as exc:
             await db.rollback()
             if lease_lost.is_set():

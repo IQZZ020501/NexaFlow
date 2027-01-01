@@ -75,6 +75,7 @@ from app.entities.knowledge import (
     DOCUMENT_INDEX_QUEUED_STATUS,
     DOCUMENT_INDEXED_STATUS,
     DOCUMENT_PARSED_STATUS,
+    DOCUMENT_PARSING_STATUS,
     TASK_FAILED_STATUS,
     TASK_INDEX,
     TASK_PARSE,
@@ -2773,11 +2774,13 @@ async def run_task_runner_direct_tests(
         task = await knowledge_repository.get_knowledge_task_by_id(db, chain_task2_id)
         assert task is not None
         assert task.status == TASK_QUEUED_STATUS
-    with patch.object(
-        task_runner_service,
-        "enqueue_index_knowledge_document",
-        new=AsyncMock(side_effect=RuntimeError("chain boom")),
-    ):
+    insert_task = knowledge_repository.create_knowledge_task
+
+    async def fail_after_insert(db, task: KnowledgeTask) -> None:
+        await insert_task(db, task)
+        raise RuntimeError("chain boom")
+
+    with patch.object(knowledge_repository, "create_knowledge_task", fail_after_insert):
         outcome = await run_knowledge_task(chain_task2_id, settings)
     assert outcome == TASK_RUN_FINISHED
     async with get_session_factory()() as db:
@@ -2790,6 +2793,9 @@ async def run_task_runner_direct_tests(
         assert task.status == TASK_SUCCEEDED_STATUS
         assert doc.status == DOCUMENT_PARSED_STATUS
         assert "chain boom" in (doc.last_error or "")
+        kb = await knowledge_repository.get_knowledge_base_by_id(db, indexed_kb_id)
+        assert kb is not None
+        assert await knowledge_repository.get_open_document_task(db, kb, chain_doc_id) is None
 
     # chain success: enqueue_task callback receives the chained index task
     chain_task3_id = await enqueue_parse(
@@ -2799,16 +2805,34 @@ async def run_task_runner_direct_tests(
         {"auto_index": True},
     )
     chained_ids: list[str] = []
+    observed_statuses: list[str] = []
+
+    async def observe_document() -> None:
+        async with get_session_factory()() as reader:
+            doc = await knowledge_repository.get_knowledge_document_by_id(reader, chain_doc_id)
+            assert doc is not None
+            observed_statuses.append(doc.status)
+
+    async def parse_and_read(*args, **kwargs) -> None:
+        await run_parse_task(*args, **kwargs)
+        # A list refresh here must keep polling until the index task takes over.
+        await observe_document()
 
     async def record_chain(task_id: str, _settings) -> None:
+        await observe_document()
         chained_ids.append(task_id)
 
-    outcome = await run_knowledge_task(
-        chain_task3_id,
-        settings,
-        enqueue_task=record_chain,
-    )
+    with patch.object(task_runner_service, "run_parse_task", parse_and_read):
+        outcome = await run_knowledge_task(
+            chain_task3_id,
+            settings,
+            enqueue_task=record_chain,
+        )
     assert outcome == TASK_RUN_FINISHED
+    assert observed_statuses == [
+        DOCUMENT_PARSING_STATUS,
+        DOCUMENT_INDEX_QUEUED_STATUS,
+    ], observed_statuses
     assert chained_ids, "chained index task must be enqueued"
     async with get_session_factory()() as db:
         task = await knowledge_repository.get_knowledge_task_by_id(
